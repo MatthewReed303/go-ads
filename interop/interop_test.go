@@ -678,7 +678,10 @@ func testClient(t *testing.T, net string, f Fixture, target ams.Addr) {
 		// arrive on the new one, and are dropped.
 		eventually(t, "a sample of an old subscription", func() bool { return c.Stats().Unmatched > 0 })
 		back(3)
-		if st := s.Stats(); st.Connections < 4 || st.Subscriptions != 2 {
+		if st := s.Stats(); st.Connections < 4 || st.Subscriptions != 2 || st.Total.Requests <= c.Stats().Requests {
+			t.Errorf("%+v", st)
+		}
+		if st := structure.Stats(); st.Gaps != 3 || st.Subscribed != 4 || st.Samples < 4 || st.Lost != 0 {
 			t.Errorf("%+v", st)
 		}
 		if err := s.Shutdown(ctx); err != nil {

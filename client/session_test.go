@@ -23,6 +23,7 @@ import (
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/internal/pipe"
+	"github.com/otfabric/go-ads/internal/transport"
 	"github.com/otfabric/go-ads/server"
 )
 
@@ -48,6 +49,39 @@ type plant struct {
 	stall    time.Duration // of the first write on each new connection
 	silent   bool          // accept, read, and answer nothing
 	mute     bool          // accept and close, as a router without a route
+
+	// When set, a peer that answers each request with what this makes of the right
+	// answer.
+	forge func(h ams.Header, body []byte) (ams.Header, []byte)
+	split time.Duration // between the header of such an answer and its body
+	cutIn bool          // the connection ends there
+	first int           // bytes of the body that come before that
+}
+
+// answers is a peer for one connection that uses forge.
+func (p *plant) answers(conn net.Conn, forge func(ams.Header, []byte) (ams.Header, []byte)) {
+	in := transport.NewTCP(conn, 1<<16, time.Minute)
+	for {
+		h, err := in.Next()
+		if err != nil {
+			return
+		}
+		h.Target, h.Source, h.StateFlags = h.Source, h.Target, h.StateFlags|adscodec.FlagResponse
+		h, body := forge(h, []byte{0, 0, 0, 0, 5, 0, 0, 0}) // the state: running
+		h.Length = uint32(len(body))
+		time.Sleep(time.Duration(p.delay.Load()))
+		frame := binary.LittleEndian.AppendUint32([]byte{0, 0}, ams.HeaderLen+h.Length)
+		_, _ = conn.Write(h.Append(frame))
+		p.mu.Lock()
+		split, cutIn, first := p.split, p.cutIn, p.first
+		p.mu.Unlock()
+		_, _ = conn.Write(body[:first])
+		time.Sleep(split)
+		if cutIn {
+			_ = conn.Close()
+		}
+		_, _ = conn.Write(body[first:])
+	}
 }
 
 func newPLC(t *testing.T, typ string, data []byte, types ...adscodec.DataType) *server.Server {
@@ -75,6 +109,12 @@ func (p *plant) dial(ctx context.Context, network, address string) (net.Conn, er
 	}
 	if p.refuse != nil {
 		return nil, p.refuse
+	}
+	if p.forge != nil {
+		a, b := pipe.Conns("192.0.2.20:50000", "192.0.2.10:48898")
+		go p.answers(b, p.forge)
+		p.conns = append(p.conns, &tracked{Conn: a, delay: new(atomic.Int64), released: &p.released})
+		return p.conns[len(p.conns)-1], nil
 	}
 	if p.silent {
 		a, b := pipe.Conns("192.0.2.20:50000", "192.0.2.10:48898")
@@ -603,6 +643,235 @@ func TestSessionSilent(t *testing.T) {
 		}
 		if _, err := c.Device(plcAddr).Read(t.Context(), 0x1234, 0, 1); err == nil || c.Err() != nil {
 			t.Error(err, c.Err())
+		}
+	})
+}
+
+// Only a valid answer to a request shows that the router works: a frame that is just
+// marked as an answer does not keep a connection. It makes no difference whether
+// somebody still waits for it.
+func TestSessionForgedAnswers(t *testing.T) {
+	type forge = func(ams.Header, []byte) (ams.Header, []byte)
+	type answer struct {
+		forge forge
+		kept  bool
+		ask   func(context.Context, *client.Device) // State when nil
+	}
+	answers := map[string]answer{
+		"right":              {func(h ams.Header, b []byte) (ams.Header, []byte) { return h, b }, true, nil},
+		"an error":           {func(h ams.Header, b []byte) (ams.Header, []byte) { return h, []byte{4, 7, 0, 0} }, true, nil},
+		"an error, header":   {func(h ams.Header, b []byte) (ams.Header, []byte) { h.ErrorCode = 6; return h, nil }, true, nil},
+		"another invoke ID":  {func(h ams.Header, b []byte) (ams.Header, []byte) { h.InvokeID += 1000; return h, b }, false, nil},
+		"another command":    {func(h ams.Header, b []byte) (ams.Header, []byte) { h.Command = adscodec.CmdRead; return h, b }, false, nil},
+		"another source":     {func(h ams.Header, b []byte) (ams.Header, []byte) { h.Source.Port++; return h, b }, false, nil},
+		"another, header":    {func(h ams.Header, b []byte) (ams.Header, []byte) { h.Source.Port++; h.ErrorCode = 6; return h, nil }, false, nil},
+		"no return code":     {func(h ams.Header, b []byte) (ams.Header, []byte) { return h, b[:3] }, false, nil},
+		"more than asked":    {func(h ams.Header, b []byte) (ams.Header, []byte) { return h, append(b, 0) }, false, nil},
+		"for another client": {func(h ams.Header, b []byte) (ams.Header, []byte) { h.Target.Port++; return h, b }, false, nil},
+	}
+	// Each command with what comes after the return code of a success, as Beckhoff
+	// specifies it, and with less or something else.
+	for name, c := range map[string]struct {
+		ask   func(context.Context, *client.Device)
+		right []byte
+		wrong [][]byte
+	}{
+		"state": {nil, []byte{5, 0, 0, 0}, [][]byte{{}, {5, 0}, {5, 0, 0}}},
+		"info":  {func(ctx context.Context, d *client.Device) { _, _ = d.Info(ctx) }, make([]byte, 20), [][]byte{{}, make([]byte, 4), make([]byte, 19)}},
+		"read": {func(ctx context.Context, d *client.Device) { _, _ = d.Read(ctx, 1, 0, 4) }, []byte{2, 0, 0, 0, 7, 0},
+			[][]byte{{}, {0, 0, 0}, {2, 0, 0, 0}, {2, 0, 0, 0, 7}, {1, 0, 0, 0, 7, 0}, {255, 255, 255, 255, 7, 0}}},
+		"read nothing": {func(ctx context.Context, d *client.Device) { _, _ = d.Read(ctx, 1, 0, 4) }, []byte{0, 0, 0, 0}, nil},
+		"read-write":   {func(ctx context.Context, d *client.Device) { _, _ = d.ReadWrite(ctx, 1, 0, 2, nil) }, []byte{2, 0, 0, 0, 7, 0}, [][]byte{{}, {2, 0, 0, 0}, {3, 0, 0, 0, 7, 0}}},
+		"subscribe": {func(ctx context.Context, d *client.Device) {
+			_, _ = d.Subscribe(ctx, client.SubscribeRequest{Group: 1, Length: 2}, func(client.Sample) {})
+		}, []byte{9, 0, 0, 0}, [][]byte{{}, {9, 0}}},
+		"write":   {func(ctx context.Context, d *client.Device) { _ = d.Write(ctx, 1, 0, []byte{1}) }, nil, [][]byte{{0}, {0, 0, 0, 0}}},
+		"control": {func(ctx context.Context, d *client.Device) { _ = d.WriteControl(ctx, adscodec.StateRun, 0, nil) }, nil, [][]byte{{0, 0, 0, 0}}},
+	} {
+		with := func(code byte, b []byte) forge {
+			return func(h ams.Header, _ []byte) (ams.Header, []byte) { return h, append([]byte{code, 0, 0, 0}, b...) }
+		}
+		answers[name] = answer{with(0, c.right), true, c.ask}
+		answers[name+", an error"] = answer{with(1, nil), true, c.ask}
+		for i, b := range c.wrong {
+			answers[fmt.Sprintf("%s, wrong %d", name, i)] = answer{with(0, b), false, c.ask}
+		}
+	}
+	for name, c := range answers {
+		if c.ask == nil {
+			c.ask = func(ctx context.Context, d *client.Device) { _, _ = d.State(ctx) }
+		}
+		for _, when := range []string{"on time", "late", "body late"} {
+			t.Run(name+", "+when, func(t *testing.T) {
+				session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+					p.mu.Lock()
+					p.forge = c.forge
+					p.mu.Unlock()
+					p.cut(nil)
+					time.Sleep(time.Second)
+					now, err := s.WaitClient(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					limit := 4 * time.Second
+					switch when {
+					case "late":
+						p.delay.Store(int64(2 * time.Second))
+						limit = time.Second
+					case "body late": // the request ends while its answer is read
+						p.mu.Lock()
+						p.split = 2 * time.Second
+						p.mu.Unlock()
+						limit = time.Second
+					}
+					for range 2 { // the second one finds the reader at the right place
+						ctx, cancel := context.WithTimeout(t.Context(), limit/2)
+						c.ask(ctx, now.Device(plcAddr))
+						cancel()
+					}
+					p.mu.Lock()
+					p.forge = nil
+					p.mu.Unlock()
+					time.Sleep(time.Minute)
+					p.delay.Store(0)
+					if kept := now.Err() == nil; kept != c.kept || !kept && !strings.HasSuffix(now.Err().Error(), "no valid answer to any request") {
+						t.Errorf("%v, %+v", now.Err(), s.Stats())
+					}
+				})
+			})
+		}
+	}
+}
+
+// A late answer that breaks off says nothing, and ends the connection as any other.
+func TestSessionLateAnswerCut(t *testing.T) {
+	for _, first := range []int{0, 5, 12} { // of the 24 bytes
+		session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+			p.mu.Lock()
+			p.forge = func(h ams.Header, b []byte) (ams.Header, []byte) { return h, make([]byte, 24) }
+			p.split, p.cutIn, p.first = time.Second, true, first // the client has read the header by then
+			p.mu.Unlock()
+			p.cut(nil)
+			time.Sleep(time.Second)
+			c, err := s.WaitClient(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.delay.Store(int64(2 * time.Second))
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if _, err := c.Device(plcAddr).Info(ctx); !errors.Is(err, client.ErrTimeout) {
+				t.Error(err)
+			}
+			p.set(errRefused, false)
+			time.Sleep(2500 * time.Millisecond)
+			if !errors.Is(c.Err(), io.ErrUnexpectedEOF) {
+				t.Errorf("after %d bytes: %v", first, c.Err())
+			}
+			p.delay.Store(0)
+		})
+	}
+}
+
+// An answer in the very moment in which the request ends is its result or is late,
+// and the caller gets one or the other.
+func TestAnswerAtDeadline(t *testing.T) {
+	session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+		p.mu.Lock()
+		p.forge = func(h ams.Header, b []byte) (ams.Header, []byte) { return h, b }
+		p.mu.Unlock()
+		p.cut(nil)
+		time.Sleep(time.Second)
+		c, err := s.WaitClient(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.delay.Store(int64(time.Second))
+		var answers, late int
+		for range 1000 {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			state, err := c.Device(plcAddr).State(ctx)
+			cancel()
+			switch {
+			case err == nil && state.ADS == adscodec.StateRun:
+				answers++
+			case errors.Is(err, client.ErrTimeout) && errors.Is(err, client.ErrOutcomeUnknown):
+				late++
+			default:
+				t.Fatal(state, err)
+			}
+			synctest.Wait()
+		}
+		if st := c.Stats(); st.Answers != uint64(answers) || st.Unmatched != uint64(late) || st.Pending != 0 || st.Memory != 0 {
+			t.Errorf("%d answers, %d late, %+v", answers, late, st)
+		}
+		p.delay.Store(0)
+	})
+}
+
+// The statistics have every connection, also one that ended before anybody looked.
+func TestSessionStats(t *testing.T) {
+	session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+		var got record
+		hold := make(chan struct{})
+		var u *client.SessionSubscription
+		var inHandler client.SessionSubscriptionStats
+		u, err := s.Subscribe(t.Context(), plcAddr, "Main.x", client.SubscribeRequest{QueueSamples: 1}, func(up client.Update) {
+			got.add(up)
+			if up.Gap == nil && up.Sample.Data[0] == 2 {
+				<-hold
+				inHandler = u.Stats()
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		var requests uint64
+		for range 3 { // each connection has some traffic
+			c, err := s.WaitClient(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Device(plcAddr).State(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Second) // the subscription is back too
+			requests += c.Stats().Requests
+			p.cut(nil)
+			time.Sleep(5 * time.Second)
+		}
+		c, err := s.Client()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total := s.Stats().Total; total.Requests != requests+c.Stats().Requests || total.Handles != 1 || total.Subscriptions != 1 || total.Pending != 0 || total.Memory != c.Stats().Memory {
+			t.Errorf("%+v, the connections before had %d requests, the last one %+v", total, requests, c.Stats())
+		}
+		for v := range byte(4) { // 2 is with the handler, 3 and 4 are lost, 5 waits
+			set(t, p.plc, 2+v)
+		}
+		if n := u.Stats().Lost; n != 2 {
+			t.Errorf("%d lost", n)
+		}
+		p.cut(nil)
+		time.Sleep(5 * time.Second) // the connection ended, its handler did not
+		if s := s.Stats(); s.Total.SamplesLost != 2 || s.Total.Handles != 0 || s.Connections != 5 {
+			t.Errorf("%+v", s)
+		}
+		close(hold)
+		time.Sleep(5 * time.Second)
+		got.want(t, "1 gap 1 gap 1 gap 1 2 gap 5")
+		if want := (client.SessionSubscriptionStats{Subscribed: 5, Samples: 6, Gaps: 4, Lost: 2}); u.Stats() != want {
+			t.Errorf("%+v", u.Stats())
+		}
+		if want := (client.SessionSubscriptionStats{Subscribed: 4, Samples: 5, Gaps: 3, Lost: 2}); inHandler != want {
+			t.Errorf("in the handler: %+v", inHandler)
+		}
+		_ = s.Close()
+		<-s.Done()
+		if total := s.Stats().Total; total.SamplesLost != 2 || total.Pending+total.Subscriptions+total.Handles != 0 || total.Memory != 0 || total.Answers <= requests {
+			t.Errorf("at the end: %+v", total)
 		}
 	})
 }

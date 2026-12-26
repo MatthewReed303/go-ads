@@ -38,9 +38,9 @@ The seven references together provide 130 of 162 in a client and 94 in a server.
 | G8 | Transmission modes "in context", and the maximum delay in the server | Samples in step with the PLC cycle; less load by batches | AdsLib, .NET, ads-async | A device for in context | S | P2 | v0.10.0 |
 | G9 | Notifications of 0xF008 in the server. PLC4X does not open a symbol without them | Clients that watch for a download | PLC4X, .NET server | | S | P1 | v0.10.0 |
 | G10 | Value by name in one request (0xF004), one type by name (0xF011) in the client | Fewer round trips on slow links; devices with large type tables | ads-client, .NET | | S | P2 | v0.10.0 |
-| G11 | Files: open, read, write, seek, close, delete, find | Recipes, logs, boot files | AdsLib, ads-rs, ads-async | A device, as the one test server simulates a single file | M | P2 | v0.12.0 |
-| G12 | System service: time, router and target information, state of the system | Asset inventory, diagnostics | AdsLib, .NET, ads-client, each a part | Several AMS ports for the server; a device | M | P3 | v0.12.0 |
-| G13 | Secure ADS | Plants that forbid plain text on the network | .NET | [ADR 0005](adr/0005-secure-ads-tls.md); a device | L | P1 for production use | v0.13.0 |
+| G11 | Files: open, read, write, seek, close, delete, find | Recipes, logs, boot files | AdsLib, ads-rs, ads-async | A device, as the one test server simulates a single file | M | P2 | v0.13.0 |
+| G12 | System service: time, router and target information, state of the system | Asset inventory, diagnostics | AdsLib, .NET, ads-client, each a part | Several AMS ports for the server; a device | M | P3 | v0.13.0 |
+| G13 | Secure ADS | Plants that forbid plain text on the network | .NET | [ADR 0005](adr/0005-secure-ads-tls.md); a device | L | P1 for production use | v0.14.0 |
 | G14 | ADS over MQTT | Machines behind NAT, central brokers | None of the seven | A module of its own; a device | L | P3 | after v1.0.0 |
 | G15 | CoE, SoE, EtherCAT master, NC | Drives and terminals | AdsLib for the master | Raw requests carry them today | M each | P3 | on demand |
 | G16 | Process image: clear, exchange, sizes; JSON by ADS; address by handle | Commissioning | None | A device | S each | P3 | on demand |
@@ -147,14 +147,15 @@ Version numbers give the order. Compatibility is no argument before v1.0.0.
 | v0.9.0 | **Correct values and an orderly end**: subscriptions (G1), character encoding (G2), subranges (G3), inherited types (G4), revisions of the program (G5) | |
 | v0.10.0 | **Complete sums and notifications**: G6, G8 to G10, G19, G23, T1 to T4. Also times as durations, and attributes: G20, G21 | G7 until D7 |
 | v0.11.0 | **Router and reconnection**: G17, G18 | |
-| v0.12.0 | Files and the system service: G11, G12 | |
-| v0.13.0 | An experimental TLS transport for Secure ADS: G13 | The claim to support Secure ADS, until D11 |
+| v0.12.0 | **Hardening**: which answers show that a connection works, and statistics over all connections of a session | |
+| v0.13.0 | Files and the system service: G11, G12 | |
+| v0.14.0 | An experimental TLS transport for Secure ADS: G13 | The claim to support Secure ADS, until D11 |
 | v1.0.0 | T1 to T7 are closed, and the API is frozen, without what is experimental | D1 to D12, which stay documented as unverified |
 | Later | MQTT (G14), G15, G16, G22 | |
 
 **An independent milestone, tied to none of these:** the transaction contract is validated with TwinCAT (D5) when somebody with a device does so, then finalized, then published as an API.
 
-The sequence matters more than the numbers. Changes to the roadmap before this: correctness comes first, sums and notifications get a release of their own, files move behind the router, and MQTT moves behind v1.0.0, because no reference has it and it does not change the API.
+The sequence matters more than the numbers. Changes to the roadmap before this: correctness comes first, sums and notifications get a release of their own, files move behind the router and get a release of their own, and MQTT moves behind v1.0.0, because no reference has it and it does not change the API.
 
 ## Decisions
 
