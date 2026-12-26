@@ -46,7 +46,8 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `DialSession`, `Session`, `Reconnect` | One client after the other for one address: it connects again after a loss |
 | `Session.Client`, `Session.WaitClient` | The client of now, or `ErrNotSent` at once; or wait for one |
 | `Session.Subscribe`, `SessionSubscription`, `Update`, `Gap` | A subscription to a symbol by name that comes back, and says when samples may be missing |
-| `Session.Shutdown`, `Close`, `Done`, `Wait`, `Stats`, `SessionStats` | Its lifecycle and counters |
+| `Session.Shutdown`, `Close`, `Done`, `Wait`, `Stats`, `SessionStats` | Its lifecycle, and its counters over all connections |
+| `SessionSubscription.Stats`, `SessionSubscriptionStats` | What a subscription got and lost over all connections |
 
 A client does not reconnect, and neither a client nor a session repeats a request. `Close` and `Unsubscribe` do not wait for a notification handler; `Done` and `Wait` do.
 

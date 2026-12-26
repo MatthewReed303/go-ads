@@ -25,6 +25,21 @@ type Stats struct {
 	Memory        int64  `json:"memory"`        // bytes counted against [Limits].Memory now
 }
 
+func (s *Stats) add(o Stats) {
+	s.Requests += o.Requests
+	s.Answers += o.Answers
+	s.Notifications += o.Notifications
+	s.SamplesLost += o.SamplesLost
+	s.Malformed += o.Malformed
+	s.Unmatched += o.Unmatched
+	s.Compatibility += o.Compatibility
+	s.LogDropped += o.LogDropped
+	s.Pending += o.Pending
+	s.Subscriptions += o.Subscriptions
+	s.Handles += o.Handles
+	s.Memory += o.Memory
+}
+
 type counters struct {
 	requests, answers, notifications, lost, malformed, unmatched, compatibility atomic.Uint64
 }

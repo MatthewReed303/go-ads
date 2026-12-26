@@ -15,7 +15,7 @@ Planned, not promised. The version numbers show the order.
 | v0.9.0 | Correct values and an orderly end: subscriptions removed when a client closes, the encoding of strings, subranges, inherited types, and program changes that can be missed today |
 | v0.10.0 | More sum commands and notifications, times and attributes |
 | v0.11.0 | Several devices behind one address, and a session that reconnects ([ADR 0008](adr/0008-router-and-reconnection.md)) |
-| v0.12.0 | File access and the system service |
+| v0.12.0 | Statistics of a session over all connections, a stricter check that a connection works, file access and the system service |
 | v0.13.0 | An experimental TLS transport for Secure ADS ([ADR 0005](adr/0005-secure-ads-tls.md)) |
 | v1.0.0 | A stable API, and the evidence of [automated tests](#evidence) for it |
 
@@ -35,8 +35,6 @@ go-ads against go-ads proves little on its own, because both sides can share a m
 **TwinCAT devices stay an unverified environment**, and every document and release note that touches on them says so. What only a device can confirm is not claimed: method calls, transactions and Secure ADS stay experimental, also in v1.0.0, and outside its promise of a stable API. Reports of tests with a device are welcome, with the exact version and a capture or a log. [GAP-ANALYSIS.md](GAP-ANALYSIS.md#6-only-a-twincat-device-can-tell) has the questions.
 
 Experimental does not mean less tested. Secure ADS gets the full set of tests that needs no device: verification of certificates, authentication of both sides, interoperability, and failures that must send nothing in plain ADS. What stays open is whether a TwinCAT router takes it.
-
-The next round of hardening has two parts. Sessions and their subscriptions get statistics over all their connections, which an application now has to add up itself and can miss for a short connection. And the client counts a connection as answering only after an answer was matched to a request and checked. Today any frame that is marked as an answer is enough, so a peer that sends only answers to nothing keeps a session from trying another connection.
 
 ## Apart from the releases
 

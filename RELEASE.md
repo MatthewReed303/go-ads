@@ -2,6 +2,24 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.12.0
+
+**Status:** draft
+**Previous release:** v0.11.1
+
+No TwinCAT device was tested.
+
+### Added
+
+- `SessionStats.Total` adds up the counters of every connection of a session, also of one that ended before the application saw it.
+- `SessionSubscription.Stats` has the samples, gaps and losses of a subscription over all connections, and how often it was made.
+
+### Changed
+
+- A `Session` keeps a connection only after a valid answer to a request: invoke ID, command and source have to match, and the data has to be able to be an answer. An answer that comes after its request ended counts too. Before, any frame that was marked as an answer was enough, so a peer that sent only wrong ones kept the session from trying another connection.
+
+---
+
 ## v0.11.1
 
 **Date:** 2026-12-26

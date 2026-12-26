@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -82,7 +83,8 @@ type Session struct {
 	changed chan struct{} // closed when client changes
 	ending  bool          // Close or Shutdown was called
 	running int           // goroutines
-	stats   SessionStats
+	stats   SessionStats  // Total is of the clients that ended
+	clients []*Client     // those that did not end yet: a handler can outlive its connection
 }
 
 // SessionStats counts what a session did.
@@ -90,6 +92,10 @@ type SessionStats struct {
 	Connections    uint64 `json:"connections"`    // made, the first included
 	FailedAttempts uint64 `json:"failedAttempts"` // to connect again
 	Subscriptions  int    `json:"subscriptions"`  // of [Session.Subscribe], now
+
+	// Total adds up the [Stats] of every connection, also of those that were short.
+	// Pending, Subscriptions, Handles and Memory are what is in use now.
+	Total Stats `json:"total"`
 }
 
 // DialSession connects as [Dial] does. When that fails it returns the error and
@@ -126,7 +132,7 @@ func (s *Session) run(c *Client) {
 	for {
 		s.watch(c)
 		_ = c.Close() // a second connection would break the first one
-		if c.accepted.Load() {
+		if c.answered.Load() {
 			b.next = 0
 		}
 		err := c.Err()
@@ -148,10 +154,11 @@ func (s *Session) run(c *Client) {
 }
 
 // watch returns when the connection or the session has ended. It ends a connection
-// on which nothing was answered within the request timeout after the first request
-// went out. The time counts from there: what waits in the queue of the writer, or is
-// stuck on its way out, says nothing about the router. When the application gives
-// its request up does not matter, nor does it whether it still waits for the answer.
+// on which no valid answer to a request came within the request timeout after the
+// first request went out. The time counts from there: what waits in the queue of the
+// writer, or is stuck on its way out, says nothing about the router. When the
+// application gives its request up does not matter, nor does it whether it still
+// waits for the answer.
 func (s *Session) watch(c *Client) {
 	sent := c.sent
 	var late <-chan time.Time
@@ -165,8 +172,8 @@ func (s *Session) watch(c *Client) {
 			sent, late = nil, time.After(c.cfg.timeout)
 		case <-late:
 			late = nil
-			if !c.heard.Load() {
-				c.fail(fmt.Errorf("%w: no answer to any request", ErrConnectionLost))
+			if !c.answered.Load() {
+				c.fail(fmt.Errorf("%w: no valid answer to any request", ErrConnectionLost))
 			}
 		}
 	}
@@ -193,9 +200,14 @@ func (s *Session) set(c *Client, err error) bool {
 	defer s.mu.Unlock()
 	if c != nil { // also when the session has ended: Done waits for it
 		s.running++
+		s.clients = append(s.clients, c)
 		go func() {
 			defer s.goroutineEnded()
 			<-c.Done()
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.clients = slices.DeleteFunc(s.clients, func(o *Client) bool { return o == c })
+			s.stats.Total.add(c.inUse())
 		}()
 	}
 	if s.ending {
@@ -273,11 +285,25 @@ func (s *Session) isEnding() bool {
 	return s.ending
 }
 
-// Stats returns the counters. They stay readable after Close.
+// Stats returns the counters. They stay readable after Close, and change no more
+// after [Session.Done].
 func (s *Session) Stats() SessionStats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.stats
+	stats := s.stats
+	for _, c := range s.clients {
+		stats.Total.add(c.inUse())
+	}
+	return stats
+}
+
+// inUse is Stats without the handles of a connection that ended.
+func (c *Client) inUse() Stats {
+	stats := c.Stats()
+	if c.Err() != nil {
+		stats.Handles = 0
+	}
+	return stats
 }
 
 // end makes sure that nothing starts any more.
@@ -351,10 +377,24 @@ type SessionSubscription struct {
 	// What the first subscription found. The next ones have to find the same.
 	first *definition
 
-	mu     sync.Mutex
-	now    *incarnation // nil while there is none
-	closed bool         // Unsubscribe was called
-	err    error
+	mu      sync.Mutex
+	now     *incarnation // nil while there is none
+	closed  bool         // Unsubscribe was called
+	err     error
+	stats   SessionSubscriptionStats // Lost is of the subscriptions before counted
+	counted *Subscription            // the last one that was made
+}
+
+// SessionSubscriptionStats counts over all connections.
+type SessionSubscriptionStats struct {
+	Subscribed uint64 `json:"subscribed"` // times it was made at the device, the first included
+	Samples    uint64 `json:"samples"`    // given to the handler
+	Gaps       uint64 `json:"gaps"`       // given to the handler
+
+	// Lost counts the samples that were dropped by the full queue or the memory limit,
+	// also those that no [Sample] has reported. What is missing in a gap is not known,
+	// and not in it.
+	Lost uint64 `json:"lost"`
 }
 
 // incarnation is a SessionSubscription on one connection.
@@ -446,6 +486,7 @@ func (u *SessionSubscription) subscribe(ctx context.Context, c *Client) (*incarn
 		}
 		if !ended {
 			u.last = sample.Time
+			u.count(func(s *SessionSubscriptionStats) { s.Samples++ })
 			u.handler(Update{Sample: sample})
 		}
 	})
@@ -453,7 +494,20 @@ func (u *SessionSubscription) subscribe(ctx context.Context, c *Client) (*incarn
 		h.release(ctx)
 		return nil, err
 	}
+	u.count(func(s *SessionSubscriptionStats) {
+		s.Subscribed++
+		if u.counted != nil { // it has ended
+			s.Lost += u.counted.Lost()
+		}
+		u.counted = in.sub
+	})
 	return in, nil
+}
+
+func (u *SessionSubscription) count(add func(*SessionSubscriptionStats)) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	add(&u.stats)
 }
 
 // same checks that the bytes of the symbol mean what they did at first.
@@ -543,6 +597,7 @@ func (u *SessionSubscription) stopped() bool {
 
 // report gives a gap to the handler, which may fail as with a sample.
 func (u *SessionSubscription) report(g Gap) (err error) {
+	u.count(func(s *SessionSubscriptionStats) { s.Gaps++ })
 	returned := make(chan error, 1)
 	go func() { // so that runtime.Goexit does not end run
 		ok := false
@@ -622,6 +677,16 @@ func (u *SessionSubscription) Done() <-chan struct{} { return u.done }
 // Wait waits for [SessionSubscription.Done] or the end of ctx. The handler must not
 // call it: it would wait for itself.
 func (u *SessionSubscription) Wait(ctx context.Context) error { return wait(ctx, u.done) }
+
+// Stats returns the counters. They stay readable after the end, and the handler may
+// call it.
+func (u *SessionSubscription) Stats() SessionSubscriptionStats {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	stats := u.stats
+	stats.Lost += u.counted.Lost()
+	return stats
+}
 
 // Err returns why the subscription ended for good: see [Session.Subscribe], and
 // [ErrClosed] when the session was closed. It is nil until Done, and after

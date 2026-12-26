@@ -16,7 +16,9 @@ Nothing is logged or reported unless the application asks for it.
 | `logDropped` | Log records lost because the logger was slow |
 | `pending`, `subscriptions`, `handles`, `memory` | Now |
 
-`client.Session.Stats` has `connections` (made, the first included), `failedAttempts` and `subscriptions`. The counters of a `Client` begin again with each connection.
+`client.Session.Stats` has `connections` (made, the first included), `failedAttempts`, `subscriptions`, and `total`: the counters above, added up over every connection, however short. The last four and `pending` are what is in use now. The counters of a `Client` begin again with each connection.
+
+`client.SessionSubscription.Stats` has, over all connections, `subscribed` (times it was made at the device), `samples` and `gaps` (given to the handler), and `lost` (samples that were dropped by the queue or the memory limit). How many samples are missing in a gap is not known, and `lost` does not have them. `samplesLost` in `total` can be higher than the sum of all `lost`: it also has subscriptions that ended.
 
 | Server | Meaning |
 |---|---|
