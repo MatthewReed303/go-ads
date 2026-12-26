@@ -16,7 +16,7 @@ Planned, not promised. The version numbers show the order.
 | v0.10.0 | More sum commands and notifications, times and attributes |
 | v0.11.0 | Several devices behind one address, and a session that reconnects ([ADR 0008](adr/0008-router-and-reconnection.md)) |
 | v0.12.0 | Hardening: a stricter check that a connection works, and statistics of a session over all connections |
-| v0.13.0 | File access and the system service |
+| v0.13.0 | File access and the system service ([ADR 0009](adr/0009-files-and-system-service.md)), files experimental |
 | v0.14.0 | An experimental TLS transport for Secure ADS ([ADR 0005](adr/0005-secure-ads-tls.md)) |
 | v1.0.0 | A stable API, and the evidence of [automated tests](#evidence) for it |
 
