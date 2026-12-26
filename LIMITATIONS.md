@@ -87,10 +87,10 @@
 
 - No test ran against a TwinCAT runtime or a Beckhoff device, and [none is planned](docs/ROADMAP.md#evidence). So `client.Session` was not tested with a PLC that stops, starts or gets a download. What happens to handles and types in an online change was not tested either, nor whether a device lets every client read the counter of online changes.
 - Types were tested with those of the ads-interop fixtures, and with a table that another project recorded from TwinCAT 3.1.4026. Unions, bit members and subranges were not read from another implementation.
-- The route table over ADS (`Routes`, `AddRoute`, `RemoveRoute` of `client.Device`) was tested only against handlers written here. Its layout comes from two open-source implementations.
+- Of the route table over ADS, `Device.Routes` was tested with Beckhoff's package SystemServer. `AddRoute` and `RemoveRoute` were tested only against handlers written here. The layout comes from two open-source implementations.
 - Adding a route over UDP was tested against a server that checks the user but keeps no route. That shows that the messages are right, not that a TwinCAT device installs the route.
 - Search was tested on loopback, not with a broadcast on a network.
-- Files were tested with AdsLib and ads-rs as clients of the server here, and with the server of ads-rs, which has one file and ignores what is written. So no test shows what a TwinCAT device does when a disk is full, when a file is in use, or when a connection ends in the middle.
+- Files were tested with AdsLib and ads-rs as clients of the server here, and with a server of ads-interop that keeps files. That one was written by the same author from the same sources, so it says little about TwinCAT. No test shows what a TwinCAT device does when a disk is full, when a file is in use, or when a connection ends in the middle.
 - WriteControl was tested with servers that only store the state, and that ignore the data.
 - PLC4X looks up elementary types in the type table too. Without entries for them it reads and writes such symbols only as bytes.
 - The unit of the times of a notification is 100 ns, as in AdsLib and the .NET packages. Another page of Beckhoff says 1 ms, and no TwinCAT device was asked: see [docs/STANDARDS.md](docs/STANDARDS.md#observed).

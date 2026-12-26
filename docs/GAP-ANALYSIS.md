@@ -100,8 +100,8 @@ No reference server has it, so a test would only compare this module with itself
 | 0xF084 | Only the .NET client knows it; no server |
 | 0xF085, 0xF086 | Client and server of ads-rs only, and one author wrote both |
 | Sum read where one item fails | The servers of ads-async and pyads fail as a whole or do not answer. Covered by answers recorded from TwinCAT 2.11 and 3.1.4026 |
-| Files | AdsLib agrees with the server of ads-rs on open, read, write and delete. That server simulates one file and returns the same bytes whatever was written, so this says little about the content |
-| Route table over ADS | No reference server has it |
+| Files | AdsLib and ads-rs agree with the server here on open, read, write, append and delete, and AdsLib alone on rename. No reference server has files of its own: that of ads-rs simulates one and returns the same bytes whatever was written, and those of ads-interop v0.7.0 are ours |
+| Adding and removing a route over ADS | No reference server has it. The list is confirmed by Beckhoff's package SystemServer |
 | Counter of online changes | The .NET server has a constant one |
 | Secure ADS, MQTT | No open server |
 
