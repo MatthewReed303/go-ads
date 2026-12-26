@@ -650,21 +650,55 @@ func TestSessionSilent(t *testing.T) {
 // somebody still waits for it.
 func TestSessionForgedAnswers(t *testing.T) {
 	type forge = func(ams.Header, []byte) (ams.Header, []byte)
-	for name, c := range map[string]struct {
+	type answer struct {
 		forge forge
 		kept  bool
+		ask   func(context.Context, *client.Device) // State when nil
+	}
+	answers := map[string]answer{
+		"right":              {func(h ams.Header, b []byte) (ams.Header, []byte) { return h, b }, true, nil},
+		"an error":           {func(h ams.Header, b []byte) (ams.Header, []byte) { return h, []byte{4, 7, 0, 0} }, true, nil},
+		"an error, header":   {func(h ams.Header, b []byte) (ams.Header, []byte) { h.ErrorCode = 6; return h, nil }, true, nil},
+		"another invoke ID":  {func(h ams.Header, b []byte) (ams.Header, []byte) { h.InvokeID += 1000; return h, b }, false, nil},
+		"another command":    {func(h ams.Header, b []byte) (ams.Header, []byte) { h.Command = adscodec.CmdRead; return h, b }, false, nil},
+		"another source":     {func(h ams.Header, b []byte) (ams.Header, []byte) { h.Source.Port++; return h, b }, false, nil},
+		"another, header":    {func(h ams.Header, b []byte) (ams.Header, []byte) { h.Source.Port++; h.ErrorCode = 6; return h, nil }, false, nil},
+		"no return code":     {func(h ams.Header, b []byte) (ams.Header, []byte) { return h, b[:3] }, false, nil},
+		"more than asked":    {func(h ams.Header, b []byte) (ams.Header, []byte) { return h, append(b, 0) }, false, nil},
+		"for another client": {func(h ams.Header, b []byte) (ams.Header, []byte) { h.Target.Port++; return h, b }, false, nil},
+	}
+	// Each command with what comes after the return code of a success, as Beckhoff
+	// specifies it, and with less or something else.
+	for name, c := range map[string]struct {
+		ask   func(context.Context, *client.Device)
+		right []byte
+		wrong [][]byte
 	}{
-		"right":              {func(h ams.Header, b []byte) (ams.Header, []byte) { return h, b }, true},
-		"an error":           {func(h ams.Header, b []byte) (ams.Header, []byte) { return h, []byte{4, 7, 0, 0} }, true},
-		"an error, header":   {func(h ams.Header, b []byte) (ams.Header, []byte) { h.ErrorCode = 6; return h, nil }, true},
-		"another invoke ID":  {func(h ams.Header, b []byte) (ams.Header, []byte) { h.InvokeID += 1000; return h, b }, false},
-		"another command":    {func(h ams.Header, b []byte) (ams.Header, []byte) { h.Command = adscodec.CmdRead; return h, b }, false},
-		"another source":     {func(h ams.Header, b []byte) (ams.Header, []byte) { h.Source.Port++; return h, b }, false},
-		"another, header":    {func(h ams.Header, b []byte) (ams.Header, []byte) { h.Source.Port++; h.ErrorCode = 6; return h, nil }, false},
-		"no return code":     {func(h ams.Header, b []byte) (ams.Header, []byte) { return h, b[:3] }, false},
-		"more than asked":    {func(h ams.Header, b []byte) (ams.Header, []byte) { return h, append(b, 0) }, false},
-		"for another client": {func(h ams.Header, b []byte) (ams.Header, []byte) { h.Target.Port++; return h, b }, false},
+		"state": {nil, []byte{5, 0, 0, 0}, [][]byte{{}, {5, 0}, {5, 0, 0}}},
+		"info":  {func(ctx context.Context, d *client.Device) { _, _ = d.Info(ctx) }, make([]byte, 20), [][]byte{{}, make([]byte, 4), make([]byte, 19)}},
+		"read": {func(ctx context.Context, d *client.Device) { _, _ = d.Read(ctx, 1, 0, 4) }, []byte{2, 0, 0, 0, 7, 0},
+			[][]byte{{}, {0, 0, 0}, {2, 0, 0, 0}, {2, 0, 0, 0, 7}, {1, 0, 0, 0, 7, 0}, {255, 255, 255, 255, 7, 0}}},
+		"read nothing": {func(ctx context.Context, d *client.Device) { _, _ = d.Read(ctx, 1, 0, 4) }, []byte{0, 0, 0, 0}, nil},
+		"read-write":   {func(ctx context.Context, d *client.Device) { _, _ = d.ReadWrite(ctx, 1, 0, 2, nil) }, []byte{2, 0, 0, 0, 7, 0}, [][]byte{{}, {2, 0, 0, 0}, {3, 0, 0, 0, 7, 0}}},
+		"subscribe": {func(ctx context.Context, d *client.Device) {
+			_, _ = d.Subscribe(ctx, client.SubscribeRequest{Group: 1, Length: 2}, func(client.Sample) {})
+		}, []byte{9, 0, 0, 0}, [][]byte{{}, {9, 0}}},
+		"write":   {func(ctx context.Context, d *client.Device) { _ = d.Write(ctx, 1, 0, []byte{1}) }, nil, [][]byte{{0}, {0, 0, 0, 0}}},
+		"control": {func(ctx context.Context, d *client.Device) { _ = d.WriteControl(ctx, adscodec.StateRun, 0, nil) }, nil, [][]byte{{0, 0, 0, 0}}},
 	} {
+		with := func(code byte, b []byte) forge {
+			return func(h ams.Header, _ []byte) (ams.Header, []byte) { return h, append([]byte{code, 0, 0, 0}, b...) }
+		}
+		answers[name] = answer{with(0, c.right), true, c.ask}
+		answers[name+", an error"] = answer{with(1, nil), true, c.ask}
+		for i, b := range c.wrong {
+			answers[fmt.Sprintf("%s, wrong %d", name, i)] = answer{with(0, b), false, c.ask}
+		}
+	}
+	for name, c := range answers {
+		if c.ask == nil {
+			c.ask = func(ctx context.Context, d *client.Device) { _, _ = d.State(ctx) }
+		}
 		for _, when := range []string{"on time", "late", "body late"} {
 			t.Run(name+", "+when, func(t *testing.T) {
 				session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
@@ -690,7 +724,7 @@ func TestSessionForgedAnswers(t *testing.T) {
 					}
 					for range 2 { // the second one finds the reader at the right place
 						ctx, cancel := context.WithTimeout(t.Context(), limit/2)
-						_, _ = now.Device(plcAddr).State(ctx)
+						c.ask(ctx, now.Device(plcAddr))
 						cancel()
 					}
 					p.mu.Lock()

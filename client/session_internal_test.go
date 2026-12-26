@@ -5,10 +5,13 @@ package client
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"testing"
 	"testing/synctest"
+	"time"
 
+	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/internal/pipe"
 	"github.com/otfabric/go-ads/server"
@@ -59,4 +62,55 @@ func TestUnsubscribeInBetween(t *testing.T) {
 			<-router.Done()
 		})
 	}
+}
+
+// A request can hold memory before the connection knows of it, and outlive the
+// connection. The statistics of the session do not keep that.
+func TestSessionStatsAfterRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var peers []net.Conn
+		s, err := DialSession(t.Context(), "192.0.2.10", Reconnect{}, WithDialer(func(context.Context, string, string) (net.Conn, error) {
+			a, b := pipe.Conns("192.0.2.20:50000", "192.0.2.10:48898")
+			peers = append(peers, b)
+			return a, nil
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := s.Client()
+		if err != nil {
+			t.Fatal(err)
+		}
+		preparing, goOn, ended := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+		go func() {
+			_, err := c.request(t.Context(), plcAddr, adscodec.CmdWrite, payload{1000, func(b []byte) ([]byte, error) {
+				close(preparing)
+				<-goOn
+				return append(b, make([]byte, 1000)...), nil
+			}}, 0, nil)
+			ended <- err
+		}()
+		<-preparing
+		if n := s.Stats().Total.Memory; n < 1000 {
+			t.Errorf("%d bytes in use", n)
+		}
+		_ = peers[0].Close()
+		<-c.Done()
+		time.Sleep(5 * time.Second) // the next connection is there
+		if c.Stats().Memory < 1000 {
+			t.Error("the request has no memory any more")
+		}
+		if st := s.Stats(); st.Connections != 2 || st.Total != (Stats{}) {
+			t.Errorf("after the connection: %+v", st)
+		}
+		close(goOn)
+		if err := <-ended; !errors.Is(err, ErrNotSent) || !errors.Is(err, ErrConnectionLost) {
+			t.Error(err)
+		}
+		_ = s.Close()
+		<-s.Done()
+		if st := s.Stats(); st.Total != (Stats{}) || c.Stats().Memory != 0 {
+			t.Errorf("at the end: %+v, %+v", st, c.Stats())
+		}
+	})
 }

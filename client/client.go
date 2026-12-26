@@ -569,6 +569,7 @@ func (c *Client) answer(h ams.Header) error {
 	}
 	defer c.wasRead(r)
 	var res result
+	valid := true // an error is a valid answer too
 	switch {
 	case h.ErrorCode != 0: // the router or the device refused the frame itself
 		res.err = adscodec.ReturnCode(h.ErrorCode)
@@ -587,10 +588,12 @@ func (c *Client) answer(h ams.Header) error {
 			res.err = code
 		default:
 			res.data = rest
+			valid = complete(r.cmd, rest, uint32(len(rest)))
 		}
 	}
+	valid = valid && !errors.Is(res.err, ErrInvalidAnswer)
 	if !c.forget(r) {
-		if !errors.Is(res.err, ErrInvalidAnswer) {
+		if valid {
 			c.works()
 		}
 		c.count(&c.stats.unmatched, "unmatched", errors.New("answer after its request ended"))
@@ -601,7 +604,7 @@ func (c *Client) answer(h ams.Header) error {
 	}
 	if errors.Is(res.err, ErrInvalidAnswer) {
 		c.count(&c.stats.malformed, "malformed", res.err)
-	} else {
+	} else if valid { // else the caller finds out, and counts it
 		c.works()
 	}
 	c.stats.answers.Add(1)
@@ -620,15 +623,39 @@ func (c *Client) lateAnswer(h ams.Header) error {
 		return nil
 	}
 	if h.ErrorCode == 0 {
-		if h.Length < 4 || h.Length > want.maxAnswer { // it begins with a return code
+		if h.Length < 4 || h.Length > want.maxAnswer {
 			return nil
 		}
-		if _, err := io.CopyN(io.Discard, c.conn, int64(h.Length)); err != nil {
+		var b [8]byte // the return code, and the length of a counted answer
+		head := b[:min(h.Length, 8)]
+		if _, err := io.ReadFull(c.conn, head); err != nil {
 			return err
+		}
+		if _, err := io.CopyN(io.Discard, c.conn, int64(h.Length)-int64(len(head))); err != nil {
+			return err
+		}
+		if code := binary.LittleEndian.Uint32(head); code == 0 && !complete(h.Command, head[4:], h.Length-4) {
+			return nil
 		}
 	}
 	c.works()
 	return nil
+}
+
+// complete reports whether the answer to a command that succeeded has the size that
+// Beckhoff specifies for it. size is that of the data after the return code, and b
+// its beginning, at least 4 bytes if it has them.
+func complete(cmd uint16, b []byte, size uint32) bool {
+	switch cmd {
+	case adscodec.CmdReadDeviceInfo: // version, build and name
+		return size == 20
+	case adscodec.CmdReadState, adscodec.CmdAddNotification: // two states; a handle
+		return size == 4
+	case adscodec.CmdRead, adscodec.CmdReadWrite: // a length, and as many bytes
+		return size >= 4 && binary.LittleEndian.Uint32(b) == size-4
+	default: // the return code is all
+		return size == 0
+	}
 }
 
 // works notes that a valid answer came.

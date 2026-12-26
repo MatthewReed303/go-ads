@@ -83,7 +83,7 @@ type Session struct {
 	changed chan struct{} // closed when client changes
 	ending  bool          // Close or Shutdown was called
 	running int           // goroutines
-	stats   SessionStats  // Total is of the clients that ended
+	stats   SessionStats  // Total has the counters of the clients that ended, and no gauges
 	clients []*Client     // those that did not end yet: a handler can outlive its connection
 }
 
@@ -207,7 +207,7 @@ func (s *Session) set(c *Client, err error) bool {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.clients = slices.DeleteFunc(s.clients, func(o *Client) bool { return o == c })
-			s.stats.Total.add(c.inUse())
+			s.stats.Total.addCounters(c.Stats())
 		}()
 	}
 	if s.ending {
@@ -292,16 +292,9 @@ func (s *Session) Stats() SessionStats {
 	defer s.mu.Unlock()
 	stats := s.stats
 	for _, c := range s.clients {
-		stats.Total.add(c.inUse())
-	}
-	return stats
-}
-
-// inUse is Stats without the handles of a connection that ended.
-func (c *Client) inUse() Stats {
-	stats := c.Stats()
-	if c.Err() != nil {
-		stats.Handles = 0
+		now := c.Stats()
+		stats.Total.addCounters(now)
+		stats.Total.addGauges(now, c.Err() == nil)
 	}
 	return stats
 }

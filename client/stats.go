@@ -25,7 +25,8 @@ type Stats struct {
 	Memory        int64  `json:"memory"`        // bytes counted against [Limits].Memory now
 }
 
-func (s *Stats) add(o Stats) {
+// addCounters adds what only grows. It stays when a connection has ended.
+func (s *Stats) addCounters(o Stats) {
 	s.Requests += o.Requests
 	s.Answers += o.Answers
 	s.Notifications += o.Notifications
@@ -34,9 +35,15 @@ func (s *Stats) add(o Stats) {
 	s.Unmatched += o.Unmatched
 	s.Compatibility += o.Compatibility
 	s.LogDropped += o.LogDropped
+}
+
+// addGauges adds what is in use now. The handles of a connection that ended are not.
+func (s *Stats) addGauges(o Stats, connected bool) {
 	s.Pending += o.Pending
 	s.Subscriptions += o.Subscriptions
-	s.Handles += o.Handles
+	if connected {
+		s.Handles += o.Handles
+	}
 	s.Memory += o.Memory
 }
 

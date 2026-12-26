@@ -4,19 +4,20 @@ Each release gets a section here before it is made. The Release workflow publish
 
 ## v0.12.0
 
-**Status:** draft
+**Date:** 2026-12-26
 **Previous release:** v0.11.1
 
-No TwinCAT device was tested.
+Hardening of the session that reconnects. The API has additions only. No TwinCAT device was tested.
 
 ### Added
 
-- `SessionStats.Total` adds up the counters of every connection of a session, also of one that ended before the application saw it.
+- `SessionStats.Total` adds up the counters of every connection of a session, also of one that ended before the application saw it. What is in use now, such as requests that wait and memory, is that of the connections there are.
 - `SessionSubscription.Stats` has the samples, gaps and losses of a subscription over all connections, and how often it was made.
 
 ### Changed
 
-- A `Session` keeps a connection only after a valid answer to a request: invoke ID, command and source have to match, and the data has to be able to be an answer. An answer that comes after its request ended counts too. Before, any frame that was marked as an answer was enough, so a peer that sent only wrong ones kept the session from trying another connection.
+- [ROADMAP.md](docs/ROADMAP.md): file access and the system service move to v0.13.0, and Secure ADS to v0.14.0.
+- A `Session` keeps a connection only after a valid answer to a request: invoke ID, command and source have to match, and a success has to have the size that Beckhoff specifies for the answer to that command. An error of the router or the device is a valid answer. An answer that comes after its request ended counts too. Before, any frame that was marked as an answer was enough, so a peer that sent only wrong ones kept the session from trying another connection.
 
 ---
 
