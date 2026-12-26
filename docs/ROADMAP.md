@@ -34,7 +34,9 @@ go-ads against go-ads proves little on its own, because both sides can share a m
 
 **TwinCAT devices stay an unverified environment**, and every document and release note that touches on them says so. What only a device can confirm is not claimed: method calls, transactions and Secure ADS stay experimental, also in v1.0.0, and outside its promise of a stable API. Reports of tests with a device are welcome, with the exact version and a capture or a log. [GAP-ANALYSIS.md](GAP-ANALYSIS.md#6-only-a-twincat-device-can-tell) has the questions.
 
-The next round of hardening makes the client count a connection as answering only after an answer was matched to a request and checked. Today any frame that is marked as an answer is enough, so a peer that sends only answers to nothing keeps a session from trying another connection.
+Experimental does not mean less tested. Secure ADS gets the full set of tests that needs no device: verification of certificates, authentication of both sides, interoperability, and failures that must send nothing in plain ADS. What stays open is whether a TwinCAT router takes it.
+
+The next round of hardening has two parts. Sessions and their subscriptions get statistics over all their connections, which an application now has to add up itself and can miss for a short connection. And the client counts a connection as answering only after an answer was matched to a request and checked. Today any frame that is marked as an answer is enough, so a peer that sends only answers to nothing keeps a session from trying another connection.
 
 ## Apart from the releases
 
