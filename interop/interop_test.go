@@ -640,7 +640,18 @@ func testClient(t *testing.T, net string, f Fixture, target ams.Addr) {
 				return client.Update{}
 			}
 		}
-		for range 3 { // interruptions
+		// Both are interrupted each time. The structure takes more requests to come back.
+		back := func(interruptions int64) {
+			t.Helper()
+			eventually(t, "the structure is back", func() bool {
+				return structure.Err() != nil || gaps.Load() == interruptions && after.Load() > 0
+			})
+			if structure.Err() != nil {
+				t.Fatal(structure.Err())
+			}
+		}
+		for i := range int64(3) {
+			back(i)
 			for range 3 {
 				if got := next("sample"); got.Gap != nil || !bytes.Equal(got.Sample.Data, want) {
 					t.Fatalf("%+v", got)
@@ -666,10 +677,7 @@ func testClient(t *testing.T, net string, f Fixture, target ams.Addr) {
 		// This server keeps the subscriptions of the connections before. Their samples
 		// arrive on the new one, and are dropped.
 		eventually(t, "a sample of an old subscription", func() bool { return c.Stats().Unmatched > 0 })
-		eventually(t, "the structure is back", func() bool { return structure.Err() != nil || gaps.Load() >= 3 && after.Load() > 0 })
-		if structure.Err() != nil {
-			t.Error(structure.Err())
-		}
+		back(3)
 		if st := s.Stats(); st.Connections < 4 || st.Subscriptions != 2 {
 			t.Errorf("%+v", st)
 		}
