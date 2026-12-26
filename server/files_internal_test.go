@@ -4,77 +4,191 @@ package server
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/ams"
 )
 
-// What two requests at a time do to one file, and the end of a connection
-// during one of them. Over the network the moment cannot be chosen.
-func TestOpenFileStates(t *testing.T) {
+type fakeStore struct {
+	*served
+	c *conn
+	t *testing.T
+}
+
+func newFakeStore(t *testing.T) fakeStore {
+	t.Helper()
 	f, err := OpenFiles(t.TempDir(), FileOptions{Write: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = f.Close() }()
-	c := &conn{link: &link{}}
-	open := func() (uint32, *openFile) {
-		b, err := c.openFile(f, (adscodec.FileModeWrite | adscodec.FileModeBinary | adscodec.FileModePlus).WithRoot(1), Request{ReadLength: 4, Data: []byte("a")})
-		if err != nil {
-			t.Fatal(err)
-		}
-		h, _ := adscodec.ParseHandle(b)
-		return h, c.files.files[h]
-	}
-	h, o := open()
-	if err := o.begin(); err != nil {
+	t.Cleanup(func() { _ = f.Close() })
+	s, err := New(ams.Addr{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	for name, do := range map[string]func(Request) ([]byte, error){"close": c.closeFile, "read": c.readFile, "write": c.writeFile} {
-		if _, err := do(Request{Offset: h}); !errors.Is(err, adscodec.CodeBusy) {
-			t.Error(name, err)
-		}
+	if err := s.ServeFiles(f); err != nil {
+		t.Fatal(err)
 	}
-	// The connection ends: the request that uses the file closes it.
-	c.files.release()
-	if len(f.open) != 1 {
-		t.Error("closed while it is in use")
+	return fakeStore{s.servedFiles(), newConn(&link{h: s.host, ctx: t.Context()}, s), t}
+}
+
+func (f fakeStore) try(mode adscodec.FileMode) (uint32, error) {
+	b, err := f.c.openFile(f.served, (mode | adscodec.FileModeBinary).WithRoot(1), Request{ReadLength: 4, Data: []byte("a")})
+	if err != nil {
+		return 0, err
 	}
-	if err := o.begin(); !errors.Is(err, adscodec.CodeInvalidIndexOffset) {
+	return adscodec.ParseHandle(b)
+}
+
+func (f fakeStore) take() (uint32, *openFile) {
+	f.t.Helper()
+	h, err := f.try(adscodec.FileModeWrite | adscodec.FileModePlus)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return h, getHandle(f.served, f.c, filesOf, h)
+}
+
+func (f fakeStore) requests() map[string]func(Request) ([]byte, error) {
+	var held int64
+	return map[string]func(Request) ([]byte, error){
+		"close": func(r Request) ([]byte, error) { return f.c.closeFile(f.served, r) },
+		"read":  func(r Request) ([]byte, error) { return f.c.readFile(f.served, r, &held) },
+		"write": func(r Request) ([]byte, error) { return f.c.writeFile(f.served, r) },
+	}
+}
+
+// What two requests at a time do to one file, and the end of a connection or of
+// the store during one of them. Over the network the moment cannot be chosen.
+func TestOpenFileStates(t *testing.T) {
+	for name, end := range map[string]func(f fakeStore){
+		"the connection ends":    func(f fakeStore) { close(f.c.gone); f.c.releaseFiles() },
+		"the store is replaced":  func(f fakeStore) { _ = f.c.s.ServeFiles(f.Files) },
+		"the store is taken out": func(f fakeStore) { _ = f.c.s.ServeFiles(nil); f.c.releaseFiles() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeStore(t)
+			h, o := f.take()
+			if err := o.begin(); err != nil {
+				t.Fatal(err)
+			}
+			for name, do := range f.requests() {
+				if _, err := do(Request{Offset: h}); !errors.Is(err, adscodec.CodeBusy) {
+					t.Error(name, err)
+				}
+			}
+			// A number for which a file is being opened, and a listing.
+			n, ok1 := addHandle(f.served, f.c, filesOf, 9, nil)
+			_, ok2 := addHandle(f.served, f.c, searchesOf, 9, &search{})
+			if !ok1 || !ok2 {
+				t.Fatal("no handle")
+			}
+			if _, err := f.requests()["read"](Request{Offset: n}); !errors.Is(err, adscodec.CodeInvalidIndexOffset) {
+				t.Error("a handle that is not given out:", err)
+			}
+			end(f)
+			if len(f.open) != 1 {
+				t.Error("closed while it is in use")
+			}
+			if err := o.begin(); !errors.Is(err, adscodec.CodeInvalidIndexOffset) {
+				t.Error(err)
+			}
+			if err := o.append([]byte("x")); err != nil { // the request that runs
+				t.Error(err)
+			}
+			o.end()
+			o.release()
+			if len(f.open) != 0 {
+				t.Error("not closed")
+			}
+			if f.setFile(f.c, n, o) {
+				t.Error("a handle after the end")
+			}
+			dropHandle(f.served, f.c, filesOf, n)
+			// A request that comes late does not touch the file.
+			if _, err := f.try(adscodec.FileModeWrite); !errors.Is(err, adscodec.CodeNoMoreHandles) || len(f.open) != 0 {
+				t.Error(err, len(f.open))
+			}
+			if info, err := f.root.Stat("a"); err != nil || info.Size() != 1 {
+				t.Error(info, err)
+			}
+			if _, err := f.c.find(f.served, Request{ReadLength: adscodec.FileEntryLen, Offset: 1, Data: []byte("*")}); !errors.Is(err, adscodec.CodeNoMoreHandles) {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// The store ends while a file is being opened. The file is empty by then, so the
+// answer is none that says that nothing happened.
+func TestStoreEndsDuringOpen(t *testing.T) {
+	f := newFakeStore(t)
+	h, o := f.take()
+	if err := errors.Join(o.append([]byte("old")), func() error { _, err := f.requests()["close"](Request{Offset: h}); return err }()); err != nil {
+		t.Fatal(err)
+	}
+	f.Files.mu.Lock() // the request waits here, after it has its number
+	done := make(chan error)
+	go func() { _, err := f.try(adscodec.FileModeWrite); done <- err }()
+	for n := 0; n == 0; time.Sleep(time.Millisecond) {
+		f.mu.Lock()
+		n = len(f.conns[f.c].files)
+		f.mu.Unlock()
+	}
+	if err := f.c.s.ServeFiles(nil); err != nil {
 		t.Error(err)
 	}
-	o.end()
-	o.release()
-	if len(f.open) != 0 {
-		t.Error("not closed")
-	}
-	// A request that comes late gets no handle, and leaves nothing open.
-	if _, err := c.openFile(f, (adscodec.FileModeRead | adscodec.FileModeBinary).WithRoot(1), Request{ReadLength: 4, Data: []byte("a")}); !errors.Is(err, adscodec.CodeNoMoreHandles) || len(f.open) != 0 {
+	f.Files.mu.Unlock()
+	if err := <-done; !errors.Is(err, adscodec.CodeDeviceError) || len(f.open) != 0 {
 		t.Error(err, len(f.open))
 	}
+	if info, err := f.root.Stat("a"); err != nil || info.Size() != 0 {
+		t.Error("the test wants an emptied file:", info, err)
+	}
+}
 
-	// Errors of the file system reach the client.
-	c = &conn{link: &link{}}
-	h, o = open()
+// Errors of the file system reach the client.
+func TestFileErrors(t *testing.T) {
+	f := newFakeStore(t)
+	h, o := f.take()
 	_ = o.file.Close()
-	if _, err := c.readFile(Request{Offset: h, ReadLength: 1}); !errors.Is(err, adscodec.CodeDeviceError) {
+	for _, name := range []string{"read", "write", "close"} {
+		if _, err := f.requests()[name](Request{Offset: h, ReadLength: 1, Data: []byte("1")}); !errors.Is(err, adscodec.CodeDeviceError) || f.bytes != 0 {
+			t.Error(name, err, f.bytes)
+		}
+	}
+	if len(f.open) != 0 || f.c.h.memory.Load() != 0 {
+		t.Error("not released")
+	}
+	h, o = f.take()
+	_ = o.file.Close()
+	name := filepath.Join(f.root.Name(), "a")
+	if err := os.WriteFile(name, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if o.file, err = os.OpenFile(name, os.O_WRONLY, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.requests()["read"](Request{Offset: h, ReadLength: 1}); !errors.Is(err, adscodec.CodeDeviceError) {
 		t.Error(err)
 	}
-	if _, err := c.writeFile(Request{Offset: h, Data: []byte("1")}); !errors.Is(err, adscodec.CodeDeviceError) || f.bytes != 0 {
-		t.Error(err, f.bytes)
-	}
-	if _, err := c.closeFile(Request{Offset: h}); !errors.Is(err, adscodec.CodeDeviceError) || len(f.open) != 0 {
+	if _, err := f.requests()["close"](Request{Offset: h}); err != nil {
 		t.Error(err)
 	}
 }
 
 // The numbers of handles start again, and one in use is left out.
 func TestFileHandleNumbers(t *testing.T) {
-	c := &conn{link: &link{}}
-	c.lastFile.Store(lastFileHandle - firstFileHandle - 1)
-	c.files.searches = map[uint32]*search{firstFileHandle: {}}
+	f := newFakeStore(t)
+	f.c.lastFile.Store(lastFileHandle - firstFileHandle - 1)
+	f.conns[f.c] = &fileHandles{searches: map[uint32]*search{firstFileHandle: {}}}
 	for _, want := range []uint32{lastFileHandle, firstFileHandle + 1} {
-		if h, ok := addHandle(&c.files, &c.files.searches, 9, &c.lastFile, &search{}); !ok || h != want {
+		if h, ok := addHandle(f.served, f.c, searchesOf, 9, &search{}); !ok || h != want {
 			t.Errorf("%#x, want %#x", h, want)
 		}
 	}

@@ -51,8 +51,6 @@ type conn struct {
 	handleMu sync.Mutex
 	handles  map[uint32]target
 
-	files fileHandles
-
 	changed chan struct{} // capacity 1: wakes notify
 	subMu   sync.Mutex
 	subs    map[uint32]*subscription
@@ -109,7 +107,7 @@ func (c *link) close(reason error) {
 		conns := slices.Collect(maps.Values(c.conns))
 		c.h.mu.Unlock()
 		for _, d := range conns {
-			d.files.release()
+			d.releaseFiles()
 		}
 		c.h.event(Event{Kind: ConnectionClosed, ConnID: c.id, Remote: c.remote, Reason: reason.Error()})
 	})
@@ -301,7 +299,6 @@ func (c *link) device(addr ams.Addr) (*conn, adscodec.ReturnCode) {
 	d := c.conns[s]
 	if d == nil {
 		d = newConn(c, s)
-		d.files.gone = c.ctx.Err() != nil // close has released those it saw
 		c.conns[s] = d
 		c.h.goLocked(true, d.notify)
 	}
@@ -624,6 +621,13 @@ func (c *conn) noHandler(id uint32) adscodec.ReturnCode {
 // handle runs a handler for a request, or answers with none when there is no
 // handler. It returns true when the handler took over the body.
 func (c *conn) handle(h ams.Header, fn Handler, none adscodec.ReturnCode, change bool, r Request) bool {
+	held := int64(h.Length)
+	return c.handleHolding(h, &held, fn, none, change, r)
+}
+
+// handleHolding is handle for a handler that reserves memory of its own. It adds
+// that to held, which is given back after the answer is made.
+func (c *conn) handleHolding(h ams.Header, held *int64, fn Handler, none adscodec.ReturnCode, change bool, r Request) bool {
 	event := func(code adscodec.ReturnCode, reason string) {
 		if change {
 			c.changeEvent(h, r.Group, r.Offset, code, reason)
@@ -635,7 +639,7 @@ func (c *conn) handle(h ams.Header, fn Handler, none adscodec.ReturnCode, change
 		return false
 	}
 	r.ConnID, r.Remote, r.Source, r.Command = c.id, c.remote, h.Source, h.Command
-	return c.run(h, r.ReadLength, int64(h.Length), event, func(ctx context.Context) (adscodec.ReturnCode, []byte) {
+	return c.run(h, r.ReadLength, held, event, func(ctx context.Context) (adscodec.ReturnCode, []byte) {
 		out, err := fn(ctx, r)
 		if h.Command != adscodec.CmdRead && h.Command != adscodec.CmdReadWrite {
 			out = nil // the client gets a return code only
@@ -646,10 +650,10 @@ func (c *conn) handle(h ams.Header, fn Handler, none adscodec.ReturnCode, change
 
 // run calls fn, which calls the application, in one of the handler slots, and
 // answers with its result of at most limit bytes. held is the memory the
-// request has reserved, its body included. run returns true when fn took it
+// request has reserved when fn returns, its body included. run returns true when fn took it
 // over. event gets the return code of the request, and a reason when fn
 // returned after the request had ended.
-func (c *conn) run(h ams.Header, limit int, held int64, event func(adscodec.ReturnCode, string), fn func(context.Context) (adscodec.ReturnCode, []byte)) bool {
+func (c *conn) run(h ams.Header, limit int, held *int64, event func(adscodec.ReturnCode, string), fn func(context.Context) (adscodec.ReturnCode, []byte)) bool {
 	s := c.h
 	select {
 	case s.handlers <- struct{}{}:
@@ -710,7 +714,7 @@ func (c *conn) run(h ams.Header, limit int, held int64, event func(adscodec.Retu
 				s.stats.late.Add(1)
 				event(code, lateReason)
 			}
-			s.memory.Add(-held)
+			s.memory.Add(-*held)
 		}()
 		code, data = fn(ctx)
 	})

@@ -109,7 +109,7 @@ func (r *Router) Remove(addr ams.Addr) error {
 	defer func() {
 		r.mu.Unlock()
 		for _, c := range left {
-			c.files.release()
+			c.releaseFiles()
 		}
 	}()
 	s := r.devices[addr]

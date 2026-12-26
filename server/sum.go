@@ -112,7 +112,8 @@ func (c *conn) sumRequest(h ams.Header, r adscodec.ReadWriteRequest) bool {
 	}
 	item := h
 	item.Command = cmd
-	if external && c.run(h, int(length), int64(h.Length)+reserved, event, func(ctx context.Context) (adscodec.ReturnCode, []byte) {
+	held := int64(h.Length) + reserved
+	if external && c.run(h, int(length), &held, event, func(ctx context.Context) (adscodec.ReturnCode, []byte) {
 		return c.sum(ctx, r.Group, item, items, int(length))
 	}) {
 		return true

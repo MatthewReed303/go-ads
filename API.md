@@ -67,7 +67,9 @@ report, err := files.WriteFile(ctx, `C:\Recipes\7.xml`, r, client.WriteOptions{O
 
 After an error, `FileReport.Target` says what is known about the file, and `FileUnknown` means that you have to look. `FileReport.Temporary` names a file that may be left. `Acknowledged` counts bytes for which the device sent no error, which does not say that they are in the file: Beckhoff documents that a write to a full disk can fail without one.
 
-`AppendFile` changes the file itself. The file is read once more afterwards, from its beginning.
+`AppendFile` changes the file itself. It reads the file afterwards, and checks its length and what was added, but not what was there before.
+
+`ReadFile` compares size and time before and after. That finds most changes, and does not make it a snapshot.
 
 Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEntries`. [ADR 0009](docs/adr/0009-files-and-system-service.md) has the reasons.
 
@@ -88,7 +90,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `Stats`, `WithEvents`, `Event`, `EventKind` | See [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `WithInfo`, `WithLimits`, `WithHandlerTimeout`, `WithFrameTimeout`, `WithMinCycle` | Options (`Option`, `Limits`) |
 | `WithCompatibility`, `Compatibility`, `DotNetAddNotification` | Accept a known deviation |
-| `Server.ServeFiles`, `OpenFiles`, `Files`, `FileOptions` | **Experimental.** Gives clients the files of a directory. Reading, `Write` and `Delete` are separate permissions, and there are limits. `Files.Close` ends it |
+| `Server.ServeFiles`, `OpenFiles`, `Files`, `FileOptions` | **Experimental.** Gives clients the files of a directory. Reading, `Write` and `Delete` are separate permissions, and there are limits. A new call of `ServeFiles` closes what clients have open. `Files.Close` ends it |
 | `ErrClosed`, `ErrDevice`, `ErrSymbol`, `ErrType` | See [ERRORS.md](ERRORS.md) |
 
 ## Package `discovery`

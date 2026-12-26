@@ -323,7 +323,9 @@ func (f *Files) content(ctx context.Context, path string, w io.Writer, limit int
 // bytes that w took. After an error w can have a part of the file.
 //
 // It compares the size and the time of the last change before and after, and
-// returns [ErrFileChanged] when they differ: w then has a mixture of two states.
+// returns [ErrFileChanged] when they differ: w can then have a mixture of two
+// states. Without an error it is still no snapshot: a change that leaves size and
+// time as they were, or that the device shows later, is not noticed.
 func (f *Files) ReadFile(ctx context.Context, path string, w io.Writer, opts ReadOptions) (int64, error) {
 	fail := func(n int64, err error) (int64, error) { return n, fmt.Errorf("read file %q: %w", path, err) }
 	if err := checkPath(path, false); err != nil {
@@ -588,8 +590,10 @@ func (f *Files) WriteFile(ctx context.Context, path string, r io.Reader, opts Wr
 
 // AppendFile adds the content of r to the end of a file, and creates the file when
 // there is none. It changes the file directly: after an error, a part of the
-// content can be in it. Then it reads the whole file, and compares what follows
-// the old end. When something else writes to the file as well, that fails.
+// content can be in it. Then it reads the whole file, and compares its length and
+// what follows the old end with what was sent. It does not compare what was in
+// the file before: a change there by something else, at the same time, is not
+// noticed when the length stays the same.
 //
 // The error is a [*FileError] with the same report.
 func (f *Files) AppendFile(ctx context.Context, path string, r io.Reader, opts AppendOptions) (FileReport, error) {

@@ -24,7 +24,7 @@ The files in [tmc/testdata](tmc/testdata/README.md) are `.tmc` files of public p
 
 `TestMethodCodec` compares inputs and results with [adscodec/testdata/methods](adscodec/testdata/methods/README.md), the output of an encoder that shares no code with this module.
 
-`TestFileFaults` takes every operation that changes a file, and lets each of its requests fail in turn: lost before it is sent, carried out without an answer, refused, cut and so on. It compares what the error says with the files on the disk. `TestFileMemory` moves 64 MiB with a small budget of memory. Other tests let the device report a success and store less, or something else.
+`TestFileFaults` takes every operation that changes a file, and lets each of its requests fail in turn: lost before it is sent, carried out without an answer, refused, cut and so on. It compares what the error says with the files on the disk. `TestFileMemory` moves 64 MiB with a small budget of memory. Other tests let the device report a success and store less, or something else. `TestFileHandlesReserved` has eight requests at a time for the last free handle, and looks whether the refused ones left their files alone.
 
 `internal/transaction/model` has model-based tests, a pattern for other protocols with states. They test the model in Go, not a PLC:
 

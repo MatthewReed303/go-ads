@@ -44,11 +44,11 @@
 - **Files are experimental.** The numbers and modes are published by Beckhoff, and most of the bytes are not: they come from the source of AdsLib and ads-rs. No TwinCAT device was tried.
 - `Files.WriteFile` is no atomic replacement, and does not show that the content survives a loss of power. The device could use a temporary name that another program made at the same time: no request is known that creates a file only when there is none. The name has 128 random bits.
 - A temporary file stays when it is not certain whose it is, or when it can be the only copy of the content. `FileReport.Temporary` has its path. Nothing cleans up later.
-- `Files.AppendFile` has no safe form: it changes the file, and reads all of it to check the end. When something else writes to the file in the same time, the check fails.
+- `Files.AppendFile` has no safe form: it changes the file, and reads all of it to check the end. The check covers the length and what was added, and not what was in the file before. So a change by something else at the same time makes it fail only if it touches one of these.
 - Paths are printable ASCII, 255 bytes at most. A listing also shows names that cannot be sent back. One directory at a time.
-- Reading compares size and time before and after. It does not notice a change that leaves both as they were.
+- `Files.ReadFile` gives no snapshot of a file. It compares size and time before and after, and does not notice a change that leaves both as they were.
 - An operation on a file belongs to one connection. After a loss the device may keep the file open, and no published page says for how long.
-- `server.Files` renames without `Overwrite` through a hard link, so that it cannot replace anything. On a file system without hard links it refuses. Its limits do not count what other programs add. It answers with an error when a write is not complete, where TwinCAT is documented to report a success.
+- `server.Files` renames without `Overwrite` through a hard link, so that it cannot replace anything. On a file system without hard links it refuses. Its limits do not count what other programs add. A file with more than one name (hard links) can only be read. On Windows this was compiled and not run. It answers with an error when a write is not complete, where TwinCAT is documented to report a success.
 - **There are no transactions.** A set of values that the PLC program applies as a whole or not at all is being developed in `internal/transaction`, which programs outside this module cannot import. It becomes an API after it was validated with a TwinCAT device: see [docs/TRANSACTIONS.md](docs/TRANSACTIONS.md).
 - A method that a function block inherits is found only if the device lists it for that type. Whether TwinCAT does was not tested.
 - An open method costs up to 17 requests for each call, 16 of them to check the revision, and more when goroutines see a change at the same time.

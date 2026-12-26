@@ -121,7 +121,7 @@ func (f files) names(pattern string) []string {
 // that the test has.
 func (f files) client() *client.Files { return f.c.SystemService(plc.NetID).Files() }
 
-func withFiles(t *testing.T, opts server.FileOptions, test func(t *testing.T, b *bench, f files)) {
+func withFiles(t *testing.T, opts server.FileOptions, test func(t *testing.T, b *bench, f files), more ...server.Option) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
@@ -133,8 +133,8 @@ func withFiles(t *testing.T, opts server.FileOptions, test func(t *testing.T, b 
 			t.Fatal(err)
 		}
 		b := &bench{ln: pipe.Listen("192.0.2.10:48898")}
-		b.Server, err = server.New(service, server.WithRoute(clientID, clientIP),
-			server.WithEvents(func(e server.Event) { b.mu.Lock(); b.events = append(b.events, e); b.mu.Unlock() }))
+		b.Server, err = server.New(service, append(more, server.WithRoute(clientID, clientIP),
+			server.WithEvents(func(e server.Event) { b.mu.Lock(); b.events = append(b.events, e); b.mu.Unlock() }))...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -381,12 +381,22 @@ func TestFilesInUse(t *testing.T) {
 		h := f.open(modeRead, "a")
 		busy("open to read", true)
 		_ = f.close(h)
+		// A file with two names cannot be opened to write. One that is open can get
+		// a second name from another program.
+		same := filepath.Join(f.dir, "same")
+		if err := os.Remove(same); err != nil {
+			t.Fatal(err)
+		}
 		h = f.open(modeAppend, "a")
+		if err := os.Link(filepath.Join(f.dir, "a"), same); err != nil {
+			t.Fatal(err)
+		}
 		busy("open to write", false)
 		code(t, "a handle of another connection", other.close(h), adscodec.CodeInvalidIndexOffset)
 		// The connection ends, and with it what it has open.
 		_ = f.c.Close()
 		<-f.c.Done()
+		_ = os.Remove(same)
 		waitFor(t, func() bool { h, err := other.tryOpen(modeWrite, "a"); _ = other.close(h); return err == nil })
 		f.has("a", "")
 	})

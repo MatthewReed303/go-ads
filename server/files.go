@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
@@ -52,6 +51,10 @@ type FileOptions struct {
 // [adscodec.CodeBusy]. That holds for clients of all servers with the same
 // Files, but not for other programs. Files that those add or remove are not
 // counted against the limits.
+//
+// The limits count files by name. A file with more than one name (hard links)
+// can be read only: clients cannot write to it, delete it, rename it or put
+// another one in its place, and get [adscodec.CodeInvalidAccess].
 type Files struct {
 	root *os.Root
 	opts FileOptions
@@ -105,17 +108,29 @@ func (f *Files) Close() error { return f.root.Close() }
 // ServeFiles gives clients the files in f, or takes them away with nil. TwinCAT
 // has them at AMS port [adscodec.PortSystemService].
 //
+// Files and listings that clients have open are closed, also when f is the same
+// as before: their handles are not valid any more. A request that already runs is
+// carried out with the files from before.
+//
 // This is experimental: the bytes of the requests come from the source of other
 // implementations.
 func (s *Server) ServeFiles(f *Files) error {
 	s.deviceMu.Lock()
-	defer s.deviceMu.Unlock()
 	for id := range s.groups {
 		if f != nil && fileGroup(id) {
+			s.deviceMu.Unlock()
 			return fmt.Errorf("ads: index group %d has a handler", id)
 		}
 	}
-	s.files = f
+	old := s.files
+	s.files = nil
+	if f != nil {
+		s.files = &served{Files: f, conns: map[*conn]*fileHandles{}}
+	}
+	s.deviceMu.Unlock()
+	if old != nil {
+		old.end()
+	}
 	return nil
 }
 
@@ -200,67 +215,145 @@ func (s *search) release() {
 	}
 }
 
-// fileHandles are the files and searches of one connection to one device.
+// served is a store from one call of ServeFiles to the next. The files and
+// searches that clients have open belong to it, and end with it.
+type served struct {
+	*Files
+	mu    sync.Mutex
+	ended bool
+	conns map[*conn]*fileHandles
+}
+
+// fileHandles are the files and searches of one connection to one device. A file
+// is nil while it is being opened.
 type fileHandles struct {
-	mu       sync.Mutex
-	gone     bool
 	files    map[uint32]*openFile
 	searches map[uint32]*search
 }
 
-// release closes everything, when the connection ends or the device leaves its
-// router.
+func filesOf(h *fileHandles) map[uint32]*openFile  { return h.files }
+func searchesOf(h *fileHandles) map[uint32]*search { return h.searches }
+
 func (h *fileHandles) release() {
-	h.mu.Lock()
-	h.gone = true
-	files, searches := h.files, h.searches
-	h.files, h.searches = nil, nil
-	h.mu.Unlock()
-	for _, o := range files {
-		o.release()
+	for _, o := range h.files {
+		if o != nil {
+			o.release()
+		}
 	}
-	for _, s := range searches {
+	for _, s := range h.searches {
 		s.release()
 	}
 }
+
+// end closes everything that clients have open. A request that runs goes on
+// with its file, which is closed after it.
+func (s *served) end() {
+	s.mu.Lock()
+	s.ended = true
+	conns := s.conns
+	s.conns = nil
+	s.mu.Unlock()
+	for _, h := range conns {
+		h.release()
+	}
+}
+
+// releaseFiles closes what the client has open, when the connection has ended
+// or the device has left its router. finished has to say so already.
+func (c *conn) releaseFiles() {
+	s := c.s.servedFiles()
+	if s == nil {
+		return // ServeFiles has closed everything
+	}
+	s.mu.Lock()
+	h := s.conns[c]
+	delete(s.conns, c)
+	s.mu.Unlock()
+	if h != nil {
+		h.release()
+	}
+}
+
+func (c *conn) finished() bool { return c.left() || c.ctx.Err() != nil }
 
 // The handle of a file is a UINT in the library of TwinCAT, so it has 16 bits.
 // The lowest numbers are roots in a search.
 const firstFileHandle, lastFileHandle = 0x100, math.MaxUint16
 
-func addHandle[T any](h *fileHandles, to *map[uint32]T, limit int, last *atomic.Uint32, v T) (uint32, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.gone || len(*to) >= min(limit, lastFileHandle-firstFileHandle) {
+// addHandle gives v a number. A file gets one before it is opened, with nil for
+// v: a client that is told that there is no handle can rely on it that nothing
+// happened.
+func addHandle[T any](s *served, c *conn, of func(*fileHandles) map[uint32]*T, limit int, v *T) (uint32, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended || c.finished() {
 		return 0, false
 	}
-	if *to == nil {
-		*to = map[uint32]T{}
+	h := s.conns[c]
+	if h == nil {
+		h = &fileHandles{map[uint32]*openFile{}, map[uint32]*search{}}
+		s.conns[c] = h
+	}
+	m := of(h)
+	if len(m) >= min(limit, lastFileHandle-firstFileHandle) {
+		return 0, false
 	}
 	for {
-		n := firstFileHandle + last.Add(1)%(lastFileHandle-firstFileHandle+1)
-		if _, taken := (*to)[n]; !taken {
-			(*to)[n] = v
+		n := firstFileHandle + c.lastFile.Add(1)%(lastFileHandle-firstFileHandle+1)
+		if _, taken := m[n]; !taken {
+			m[n] = v
 			return n, true
 		}
 	}
 }
 
+// setFile gives a number its file. It returns false when everything of the client
+// was released since.
+func (s *served) setFile(c *conn, handle uint32, o *openFile) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.conns[c]
+	if h != nil {
+		h.files[handle] = o
+	}
+	return h != nil
+}
+
+// getHandle returns nil for a number that is not in use.
+func getHandle[T any](s *served, c *conn, of func(*fileHandles) map[uint32]*T, handle uint32) *T {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h := s.conns[c]; h != nil {
+		return of(h)[handle]
+	}
+	return nil
+}
+
+func dropHandle[T any](s *served, c *conn, of func(*fileHandles) map[uint32]*T, handle uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h := s.conns[c]; h != nil {
+		delete(of(h), handle)
+	}
+}
+
 // fileRequest answers a request to an index group of files. It returns true
 // when a handler took over the body.
-func (c *conn) fileRequest(h ams.Header, f *Files, r adscodec.ReadWriteRequest) bool {
+func (c *conn) fileRequest(h ams.Header, f *served, r adscodec.ReadWriteRequest) bool {
 	var do func(Request) ([]byte, error)
 	change := false
+	held := int64(h.Length) // a read adds its buffer
 	switch mode := adscodec.FileMode(r.Offset); r.Group {
 	case adscodec.GroupFileOpen:
 		change = mode&(adscodec.FileModeWrite|adscodec.FileModeAppend|adscodec.FileModePlus) != 0
 		do = func(r Request) ([]byte, error) { return c.openFile(f, mode, r) }
 	case adscodec.GroupFileClose:
-		do = c.closeFile
+		do = func(r Request) ([]byte, error) { return c.closeFile(f, r) }
 	case adscodec.GroupFileRead:
-		do = c.readFile
+		do = func(r Request) ([]byte, error) { return c.readFile(f, r, &held) }
 	case adscodec.GroupFileWrite:
-		change, do = true, c.writeFile
+		change = true
+		do = func(r Request) ([]byte, error) { return c.writeFile(f, r) }
 	case adscodec.GroupFileDelete:
 		change = true
 		do = func(r Request) ([]byte, error) { return nil, f.delete(mode, r.Data) }
@@ -274,27 +367,27 @@ func (c *conn) fileRequest(h ams.Header, f *Files, r adscodec.ReadWriteRequest) 
 	if do != nil {
 		handler = func(_ context.Context, r Request) ([]byte, error) { return do(r) }
 	}
-	return c.handle(h, handler, adscodec.CodeServiceNotSupported, change, Request{Group: r.Group, Offset: r.Offset, ReadLength: c.readLength(r.ReadLength), Data: r.Data})
+	return c.handleHolding(h, &held, handler, adscodec.CodeServiceNotSupported, change, Request{Group: r.Group, Offset: r.Offset, ReadLength: c.readLength(r.ReadLength), Data: r.Data})
 }
 
-func (c *conn) openFile(f *Files, mode adscodec.FileMode, r Request) ([]byte, error) {
+func (c *conn) openFile(f *served, mode adscodec.FileMode, r Request) ([]byte, error) {
 	if r.ReadLength < 4 {
 		return nil, adscodec.CodeInvalidSize
 	}
-	c.files.mu.Lock()
-	full := len(c.files.files) >= f.opts.Open
-	c.files.mu.Unlock()
-	if full { // before a file is emptied or created
+	handle, ok := addHandle(f, c, filesOf, f.opts.Open, nil)
+	if !ok {
 		return nil, adscodec.CodeNoMoreHandles
 	}
 	o, err := f.openFile(mode, r.Data)
 	if err != nil {
+		dropHandle(f, c, filesOf, handle)
 		return nil, err
 	}
-	handle, ok := addHandle(&c.files, &c.files.files, f.opts.Open, &c.lastFile, o)
-	if !ok {
+	if !f.setFile(c, handle, o) {
 		o.release()
-		return nil, adscodec.CodeNoMoreHandles
+		// The file can be empty or new by now, so this is no code that a client may
+		// take for a request that was not carried out.
+		return nil, adscodec.CodeDeviceError
 	}
 	return adscodec.AppendHandle(nil, handle), nil
 }
@@ -411,11 +504,15 @@ func (f *Files) openFile(mode adscodec.FileMode, p []byte) (*openFile, error) {
 	if err == nil { // it can be another one than a moment ago
 		o.info, err = onlyRegular(o.file.Stat())
 	}
+	if err == nil && o.write {
+		err = f.oneName(name, o.info)
+	}
 	if err == nil {
 		o.size = o.info.Size()
 		if mode&adscodec.FileModeWrite != 0 {
-			err = o.file.Truncate(0)
-			f.bytes, o.size = max(0, f.bytes-o.size), 0
+			if err = o.file.Truncate(0); err == nil {
+				f.bytes, o.size = max(0, f.bytes-o.size), 0
+			}
 		}
 	}
 	if err != nil {
@@ -430,24 +527,20 @@ func (f *Files) openFile(mode adscodec.FileMode, p []byte) (*openFile, error) {
 }
 
 // takeFile returns the open file with a handle, taken for one request.
-func (c *conn) takeFile(handle uint32) (*openFile, error) {
-	c.files.mu.Lock()
-	o := c.files.files[handle]
-	c.files.mu.Unlock()
+func (c *conn) takeFile(f *served, handle uint32) (*openFile, error) {
+	o := getHandle(f, c, filesOf, handle)
 	if o == nil {
 		return nil, adscodec.CodeInvalidIndexOffset
 	}
 	return o, o.begin()
 }
 
-func (c *conn) closeFile(r Request) ([]byte, error) {
-	o, err := c.takeFile(r.Offset)
+func (c *conn) closeFile(f *served, r Request) ([]byte, error) {
+	o, err := c.takeFile(f, r.Offset)
 	if err != nil {
 		return nil, err
 	}
-	c.files.mu.Lock()
-	delete(c.files.files, r.Offset)
-	c.files.mu.Unlock()
+	dropHandle(f, c, filesOf, r.Offset)
 	o.mu.Lock()
 	o.closed = true // nobody finds it any more
 	o.mu.Unlock()
@@ -458,8 +551,10 @@ func (c *conn) closeFile(r Request) ([]byte, error) {
 // expect a short answer.
 const maxFileRead = 1 << 20
 
-func (c *conn) readFile(r Request) ([]byte, error) {
-	o, err := c.takeFile(r.Offset)
+// readFile adds the memory of its buffer to held, which is given back when the
+// answer is made.
+func (c *conn) readFile(f *served, r Request, held *int64) ([]byte, error) {
+	o, err := c.takeFile(f, r.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -468,12 +563,16 @@ func (c *conn) readFile(r Request) ([]byte, error) {
 		return nil, adscodec.CodeInvalidAccess
 	}
 	info, err := o.file.Stat() // another program can make it longer
-	var b []byte
-	var n int
-	if err == nil {
-		b = make([]byte, max(0, min(int64(r.ReadLength), maxFileRead, info.Size()-o.at)))
-		n, err = o.file.ReadAt(b, o.at)
+	if err != nil {
+		return nil, fileCode(err)
 	}
+	size := max(0, min(int64(r.ReadLength), maxFileRead, info.Size()-o.at))
+	if !c.h.reserve(size) {
+		return nil, adscodec.CodeNoMemory
+	}
+	*held += size
+	b := make([]byte, size)
+	n, err := o.file.ReadAt(b, o.at)
 	o.at += int64(n)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, fileCode(err)
@@ -481,8 +580,8 @@ func (c *conn) readFile(r Request) ([]byte, error) {
 	return b[:n], nil
 }
 
-func (c *conn) writeFile(r Request) ([]byte, error) {
-	o, err := c.takeFile(r.Offset)
+func (c *conn) writeFile(f *served, r Request) ([]byte, error) {
+	o, err := c.takeFile(f, r.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -554,14 +653,28 @@ func (f *Files) delete(mode adscodec.FileMode, p []byte) error {
 	return fileCode(err)
 }
 
-// free returns the entry of a file that no client has open, or nil when nothing
-// has the name. f.mu is held.
+// free returns the entry of a file that no client has open and that has one
+// name, or nil when nothing has the name. f.mu is held.
 func (f *Files) free(name string) (os.FileInfo, error) {
 	info, err := f.regular(name)
-	if err == nil && info != nil && f.inUse(info, false) {
-		err = adscodec.CodeBusy
+	if err != nil || info == nil {
+		return nil, err
 	}
-	return info, err
+	if f.inUse(info, false) {
+		return nil, adscodec.CodeBusy
+	}
+	return info, f.oneName(name, info)
+}
+
+// oneName refuses a file with more than one name, which clients can only read.
+// The limits count files by name: taking one name away would give back room that
+// the other still needs.
+func (f *Files) oneName(name string, info os.FileInfo) error {
+	n, err := links(f.root, name, info)
+	if err == nil && n > 1 {
+		err = adscodec.CodeInvalidAccess
+	}
+	return err
 }
 
 // forget takes a file that is gone out of the count. f.mu is held.
@@ -621,7 +734,7 @@ func (f *Files) rename(mode adscodec.FileMode, p []byte) error {
 	return nil
 }
 
-func (c *conn) find(f *Files, r Request) ([]byte, error) {
+func (c *conn) find(f *served, r Request) ([]byte, error) {
 	if r.ReadLength < adscodec.FileEntryLen-2 { // AdsLib asks without the padding
 		return nil, adscodec.CodeInvalidSize
 	}
@@ -633,23 +746,16 @@ func (c *conn) find(f *Files, r Request) ([]byte, error) {
 			return nil, err
 		}
 		var ok bool
-		if handle, ok = addHandle(&c.files, &c.files.searches, f.opts.Searches, &c.lastFile, s); !ok {
+		if handle, ok = addHandle(f, c, searchesOf, f.opts.Searches, s); !ok {
 			s.release()
 			return nil, adscodec.CodeNoMoreHandles
 		}
-	} else {
-		c.files.mu.Lock()
-		s = c.files.searches[handle]
-		c.files.mu.Unlock()
-		if s == nil {
-			return nil, adscodec.CodeInvalidIndexOffset
-		}
+	} else if s = getHandle(f, c, searchesOf, handle); s == nil {
+		return nil, adscodec.CodeInvalidIndexOffset
 	}
-	b, err := s.next(f, handle)
+	b, err := s.next(f.Files, handle)
 	if err != nil { // also at the end
-		c.files.mu.Lock()
-		delete(c.files.searches, handle)
-		c.files.mu.Unlock()
+		dropHandle(f, c, searchesOf, handle)
 		s.release()
 		return nil, fileCode(err)
 	}

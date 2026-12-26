@@ -205,7 +205,8 @@ func (c *conn) call(h ams.Header, r adscodec.ReadWriteRequest, to *callee) bool 
 		return refuse(adscodec.CodeNoMemory)
 	}
 	call := Call{Symbol: to.instance.Name, Method: to.method, Request: Request{ConnID: c.id, Remote: c.remote, Source: h.Source, Command: h.Command, Group: r.Group, Offset: r.Offset, ReadLength: c.readLength(r.ReadLength), Data: r.Data}}
-	taken := c.run(h, call.Request.ReadLength, int64(h.Length)+memory, event, func(ctx context.Context) (adscodec.ReturnCode, []byte) {
+	held := int64(h.Length) + memory
+	taken := c.run(h, call.Request.ReadLength, &held, event, func(ctx context.Context) (adscodec.ReturnCode, []byte) {
 		code, data, why := m.call(ctx, call)
 		if why != "" {
 			reason.Store(why)

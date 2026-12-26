@@ -36,7 +36,7 @@ type Server struct {
 	deviceMu sync.Mutex
 	groups   map[uint32]group
 	control  Handler
-	files    *Files
+	files    *served
 
 	table table
 }
@@ -112,7 +112,7 @@ func (s *Server) group(id uint32) group {
 	return s.groups[id]
 }
 
-func (s *Server) servedFiles() *Files {
+func (s *Server) servedFiles() *served {
 	s.deviceMu.Lock()
 	defer s.deviceMu.Unlock()
 	return s.files
