@@ -55,6 +55,7 @@ type plant struct {
 	forge func(h ams.Header, body []byte) (ams.Header, []byte)
 	split time.Duration // between the header of such an answer and its body
 	cutIn bool          // the connection ends there
+	first int           // bytes of the body that come before that
 }
 
 // answers is a peer for one connection that uses forge.
@@ -72,13 +73,14 @@ func (p *plant) answers(conn net.Conn, forge func(ams.Header, []byte) (ams.Heade
 		frame := binary.LittleEndian.AppendUint32([]byte{0, 0}, ams.HeaderLen+h.Length)
 		_, _ = conn.Write(h.Append(frame))
 		p.mu.Lock()
-		split, cutIn := p.split, p.cutIn
+		split, cutIn, first := p.split, p.cutIn, p.first
 		p.mu.Unlock()
+		_, _ = conn.Write(body[:first])
 		time.Sleep(split)
 		if cutIn {
 			_ = conn.Close()
 		}
-		_, _ = conn.Write(body)
+		_, _ = conn.Write(body[first:])
 	}
 }
 
@@ -743,30 +745,32 @@ func TestSessionForgedAnswers(t *testing.T) {
 
 // A late answer that breaks off says nothing, and ends the connection as any other.
 func TestSessionLateAnswerCut(t *testing.T) {
-	session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
-		p.mu.Lock()
-		p.forge = func(h ams.Header, b []byte) (ams.Header, []byte) { return h, b }
-		p.split, p.cutIn = time.Second, true // the client has read the header by then
-		p.mu.Unlock()
-		p.cut(nil)
-		time.Sleep(time.Second)
-		c, err := s.WaitClient(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		p.delay.Store(int64(2 * time.Second))
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		if _, err := c.Device(plcAddr).State(ctx); !errors.Is(err, client.ErrTimeout) {
-			t.Error(err)
-		}
-		p.set(errRefused, false)
-		time.Sleep(2500 * time.Millisecond)
-		if !errors.Is(c.Err(), io.ErrUnexpectedEOF) {
-			t.Error(c.Err())
-		}
-		p.delay.Store(0)
-	})
+	for _, first := range []int{0, 5, 12} { // of the 24 bytes
+		session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+			p.mu.Lock()
+			p.forge = func(h ams.Header, b []byte) (ams.Header, []byte) { return h, make([]byte, 24) }
+			p.split, p.cutIn, p.first = time.Second, true, first // the client has read the header by then
+			p.mu.Unlock()
+			p.cut(nil)
+			time.Sleep(time.Second)
+			c, err := s.WaitClient(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.delay.Store(int64(2 * time.Second))
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if _, err := c.Device(plcAddr).Info(ctx); !errors.Is(err, client.ErrTimeout) {
+				t.Error(err)
+			}
+			p.set(errRefused, false)
+			time.Sleep(2500 * time.Millisecond)
+			if !errors.Is(c.Err(), io.ErrUnexpectedEOF) {
+				t.Errorf("after %d bytes: %v", first, c.Err())
+			}
+			p.delay.Store(0)
+		})
+	}
 }
 
 // An answer in the very moment in which the request ends is its result or is late,
