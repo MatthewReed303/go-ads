@@ -120,7 +120,7 @@ The project has no device, so these stay open and are documented as unverified. 
 | D7 | Sum commands: a failing item, the limit of 500, 0xF084 to 0xF086 | G6, G7, G19 |
 | D8 | Adding and removing routes, and which address is stored | Recommendation for production |
 | D9 | WriteControl: states and data that a runtime takes | `adsctl control` |
-| D10 | Files, 0xF011, notifications of 0xF008, in context | G8 to G11 |
+| D10 | Files ([ADR 0009](adr/0009-files-and-system-service.md)), 0xF011, notifications of 0xF008, in context | G8 to G11 |
 | D11 | Secure ADS | G13 |
 | D12 | How a program registers with a local TwinCAT router. Beckhoff specifies no wire format for it ([ADR 0008](adr/0008-router-and-reconnection.md)) | The rest of G17 |
 
