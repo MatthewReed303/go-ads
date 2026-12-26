@@ -25,6 +25,9 @@ type Limits struct {
 	TypeDepth     int // of types in types; 64, see [adscodec.TypeLimits]
 	TypeValues    int // parts of one structured value; 1,000,000
 	SumItems      int // items of a sum command; 500, the most Beckhoff specifies
+	FileBlock     int // bytes of a file in one request; 64 KiB
+	FileBytes     int // bytes of a file that is read, written or added to another one; 1 GiB
+	FileEntries   int // entries of a listing of files; 100,000
 	Memory        int // bytes in requests, their answers, notification frames and queues together; 64 MiB
 }
 
@@ -36,7 +39,8 @@ func (l Limits) withDefaults() (Limits, error) {
 	}{
 		{"FrameData", &l.FrameData, 16 << 20}, {"Requests", &l.Requests, 256}, {"Subscriptions", &l.Subscriptions, 1024},
 		{"Handles", &l.Handles, 4096}, {"Symbols", &l.Symbols, 1_000_000}, {"Types", &l.Types, 1_000_000}, {"TypeDepth", &l.TypeDepth, 64}, {"TypeValues", &l.TypeValues, 1_000_000},
-		{"SumItems", &l.SumItems, 500}, {"Memory", &l.Memory, 64 << 20},
+		{"SumItems", &l.SumItems, 500}, {"FileBlock", &l.FileBlock, 64 << 10}, {"FileBytes", &l.FileBytes, 1 << 30}, {"FileEntries", &l.FileEntries, 100_000},
+		{"Memory", &l.Memory, 64 << 20},
 	} {
 		if *f.v == 0 {
 			*f.v = f.def

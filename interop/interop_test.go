@@ -156,6 +156,7 @@ func TestInterop(t *testing.T) {
 	t.Run("methods", func(t *testing.T) { t.Parallel(); testMethods(t, net) })
 	t.Run("declarations", func(t *testing.T) { t.Parallel(); testDeclarations(t, net) })
 	t.Run("types", func(t *testing.T) { t.Parallel(); testTypes(t, net) })
+	t.Run("files", func(t *testing.T) { t.Parallel(); testFiles(t, net, f, target, raw) })
 	t.Run("transactions", func(t *testing.T) { t.Parallel(); testTransactions(t, net) })
 }
 

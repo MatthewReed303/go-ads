@@ -62,6 +62,16 @@ The package `internal/transaction`, which is [not supported for use](docs/TRANSA
 
 The server of ads-rs is the device that the tests of that crate run against.
 
+## Files
+
+Experimental. The files are on AMS port 10000. The test looks at the directory of our server itself, and not only at the answers.
+
+| Client | Server | Result |
+|---|---|---|
+| AdsLib, ads (Rust) | here | Work: read a file of 3 MB, write 5000 bytes with every value, write something shorter, list a directory, delete; a missing file gives 0x70C |
+| ads-async | here | It cannot send the name of a file, whatever the server is |
+| here | ads (Rust) | Reads its one file. An upload is refused before anything is sent that can change a file, because this server has no listing |
+
 ## Discovery and routes over UDP
 
 These tests show that the messages agree, not that a TwinCAT device installs a route: the server of ads-rs builds its answers with the message type of that crate, checks the user and keeps no route.

@@ -36,6 +36,7 @@ type Server struct {
 	deviceMu sync.Mutex
 	groups   map[uint32]group
 	control  Handler
+	files    *Files
 
 	table table
 }
@@ -87,6 +88,9 @@ func (s *Server) setGroup(id uint32, set func(*group)) error {
 	}
 	s.deviceMu.Lock()
 	defer s.deviceMu.Unlock()
+	if s.files != nil && fileGroup(id) {
+		return fmt.Errorf("ads: index group %d is one of the files", id)
+	}
 	g := s.groups[id]
 	set(&g)
 	s.groups[id] = g
@@ -106,4 +110,10 @@ func (s *Server) group(id uint32) group {
 	s.deviceMu.Lock()
 	defer s.deviceMu.Unlock()
 	return s.groups[id]
+}
+
+func (s *Server) servedFiles() *Files {
+	s.deviceMu.Lock()
+	defer s.deviceMu.Unlock()
+	return s.files
 }

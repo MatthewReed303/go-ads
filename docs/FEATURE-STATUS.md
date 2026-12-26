@@ -36,4 +36,10 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Search by broadcast (UDP) | tested on loopback | tested on loopback |
 | Adding a route with a password (UDP) | independently verified, refusal too | independently verified, refusal too |
 | Route table over ADS: list, add, remove | tested | with handlers of the application only |
+| Files, experimental: open, read, close | independently verified, with one file that never changes | independently verified, also what is on the disk |
+| Files, experimental: write a whole file, append, delete | tested | independently verified for write and delete, also what is on the disk |
+| Files, experimental: rename | tested | tested |
+| Files, experimental: list a directory | tested | independently verified |
+| State of the system service (index group 240), target description (700) | tested | with handlers of the application only |
+| Position in a file, directories, time of the device | not implemented | not implemented |
 | ADS over MQTT, Secure ADS | not implemented | not implemented |

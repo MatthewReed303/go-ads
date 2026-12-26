@@ -24,6 +24,8 @@ The files in [tmc/testdata](tmc/testdata/README.md) are `.tmc` files of public p
 
 `TestMethodCodec` compares inputs and results with [adscodec/testdata/methods](adscodec/testdata/methods/README.md), the output of an encoder that shares no code with this module.
 
+`TestFileFaults` takes every operation that changes a file, and lets each of its requests fail in turn: lost before it is sent, carried out without an answer, refused, cut and so on. It compares what the error says with the files on the disk. `TestFileMemory` moves 64 MiB with a small budget of memory. Other tests let the device report a success and store less, or something else.
+
 `internal/transaction/model` has model-based tests, a pattern for other protocols with states. They test the model in Go, not a PLC:
 
 - A sequence of steps is a string of bytes, one byte for each step and its argument. Steps are requests, repeated and lost messages, late answers, cycles, online changes, crashes, restarts and changes of the generation.

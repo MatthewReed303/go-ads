@@ -8,7 +8,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,7 +38,7 @@ type link struct {
 	// The numbers of the last symbol and notification handle. They go on when a
 	// device leaves and another one comes, so what a client kept from the first
 	// one is not a handle of the second.
-	lastHandle, lastSub atomic.Uint32
+	lastHandle, lastSub, lastFile atomic.Uint32
 }
 
 // conn is what one device keeps for one connection. notify looks after its
@@ -48,6 +50,8 @@ type conn struct {
 
 	handleMu sync.Mutex
 	handles  map[uint32]target
+
+	files fileHandles
 
 	changed chan struct{} // capacity 1: wakes notify
 	subMu   sync.Mutex
@@ -102,7 +106,11 @@ func (c *link) close(reason error) {
 		_ = c.t.Close()
 		c.h.mu.Lock()
 		delete(c.h.links, c)
+		conns := slices.Collect(maps.Values(c.conns))
 		c.h.mu.Unlock()
+		for _, d := range conns {
+			d.files.release()
+		}
 		c.h.event(Event{Kind: ConnectionClosed, ConnID: c.id, Remote: c.remote, Reason: reason.Error()})
 	})
 }
@@ -293,6 +301,7 @@ func (c *link) device(addr ams.Addr) (*conn, adscodec.ReturnCode) {
 	d := c.conns[s]
 	if d == nil {
 		d = newConn(c, s)
+		d.files.gone = c.ctx.Err() != nil // close has released those it saw
 		c.conns[s] = d
 		c.h.goLocked(true, d.notify)
 	}
@@ -515,6 +524,9 @@ func (c *conn) readWriteRequest(h ams.Header, r adscodec.ReadWriteRequest) bool 
 		if to != nil {
 			return c.call(h, r, to)
 		}
+	}
+	if f := c.s.servedFiles(); f != nil && fileGroup(r.Group) {
+		return c.fileRequest(h, f, r)
 	}
 	if o, ok := c.readWriteOwn(r); ok {
 		c.reply(h, o, r.ReadLength)

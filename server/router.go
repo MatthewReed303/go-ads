@@ -105,7 +105,13 @@ func (s *Server) join(frame int) error {
 // The server can be added again, here or elsewhere. It keeps its symbols.
 func (r *Router) Remove(addr ams.Addr) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	var left []*conn
+	defer func() {
+		r.mu.Unlock()
+		for _, c := range left {
+			c.files.release()
+		}
+	}()
 	s := r.devices[addr]
 	if s == nil {
 		return fmt.Errorf("%w %s: the router does not have it", ErrDevice, addr)
@@ -115,6 +121,7 @@ func (r *Router) Remove(addr ams.Addr) error {
 		if c := l.conns[s]; c != nil {
 			delete(l.conns, s)
 			close(c.gone)
+			left = append(left, c)
 		}
 	}
 	s.mu.Lock()

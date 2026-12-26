@@ -13,7 +13,8 @@
 - Removing a route over UDP, and route requests with an encrypted password ([docs/STANDARDS.md](docs/STANDARDS.md#discovery-and-routes)). Over ADS, `client.Device.RemoveRoute` removes a route.
 - Registration with the AMS router of a local TwinCAT. Beckhoff does not specify it on the wire, see [ADR 0008](docs/adr/0008-router-and-reconnection.md).
 - In `server.Router`: forwarding to devices on other machines, the services of a router on AMS port 1, and the assignment of ports.
-- File access, ADS over MQTT and Secure ADS. See [docs/ROADMAP.md](docs/ROADMAP.md).
+- Files: a position in a file, text mode, directories (making and removing them), copy, status and hash. There is no convenience function for the time of the device, the registry or starting a program, on purpose: see [ADR 0009](docs/adr/0009-files-and-system-service.md).
+- ADS over MQTT and Secure ADS. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Behaviour to know about
 
@@ -40,6 +41,14 @@
 - **A method call is no transaction.** Beckhoff documents that a method runs after the PLC program, in the computing time left in the cycle. That does not make it atomic, does not keep other tasks from the same variables, and a long one can exceed the cycle time.
 - An online change between the check before a call and the call can go unnoticed, as for a write. The device can then run the method with wrong inputs and answer with a success: Beckhoff's .NET server was seen to do that. On a device without a counter of online changes, `OpenMethod` therefore needs `AllowUndetectedOnlineChange`.
 - A method call is never repeated. After `ErrOutcomeUnknown` nothing tells whether it ran, unless the program has a way to ask. A method that starts something should take an identifier from the caller.
+- **Files are experimental.** The numbers and modes are published by Beckhoff, and most of the bytes are not: they come from the source of AdsLib and ads-rs. No TwinCAT device was tried.
+- `Files.WriteFile` is no atomic replacement, and does not show that the content survives a loss of power. The device could use a temporary name that another program made at the same time: no request is known that creates a file only when there is none. The name has 128 random bits.
+- A temporary file stays when it is not certain whose it is, or when it can be the only copy of the content. `FileReport.Temporary` has its path. Nothing cleans up later.
+- `Files.AppendFile` has no safe form: it changes the file, and reads all of it to check the end. When something else writes to the file in the same time, the check fails.
+- Paths are printable ASCII, 255 bytes at most. A listing also shows names that cannot be sent back. One directory at a time.
+- Reading compares size and time before and after. It does not notice a change that leaves both as they were.
+- An operation on a file belongs to one connection. After a loss the device may keep the file open, and no published page says for how long.
+- `server.Files` renames without `Overwrite` through a hard link, so that it cannot replace anything. On a file system without hard links it refuses. Its limits do not count what other programs add. It answers with an error when a write is not complete, where TwinCAT is documented to report a success.
 - **There are no transactions.** A set of values that the PLC program applies as a whole or not at all is being developed in `internal/transaction`, which programs outside this module cannot import. It becomes an API after it was validated with a TwinCAT device: see [docs/TRANSACTIONS.md](docs/TRANSACTIONS.md).
 - A method that a function block inherits is found only if the device lists it for that type. Whether TwinCAT does was not tested.
 - An open method costs up to 17 requests for each call, 16 of them to check the revision, and more when goroutines see a change at the same time.
@@ -81,6 +90,7 @@
 - The route table over ADS (`Routes`, `AddRoute`, `RemoveRoute` of `client.Device`) was tested only against handlers written here. Its layout comes from two open-source implementations.
 - Adding a route over UDP was tested against a server that checks the user but keeps no route. That shows that the messages are right, not that a TwinCAT device installs the route.
 - Search was tested on loopback, not with a broadcast on a network.
+- Files were tested with AdsLib and ads-rs as clients of the server here, and with the server of ads-rs, which has one file and ignores what is written. So no test shows what a TwinCAT device does when a disk is full, when a file is in use, or when a connection ends in the middle.
 - WriteControl was tested with servers that only store the state, and that ignore the data.
 - PLC4X looks up elementary types in the type table too. Without entries for them it reads and writes such symbols only as bytes.
 - The unit of the times of a notification is 100 ns, as in AdsLib and the .NET packages. Another page of Beckhoff says 1 ms, and no TwinCAT device was asked: see [docs/STANDARDS.md](docs/STANDARDS.md#observed).

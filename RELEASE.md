@@ -2,6 +2,28 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.13.0
+
+**Status:** draft
+**Previous release:** v0.12.0
+
+Files of a TwinCAT device, and its system service. Files are **experimental**: Beckhoff publishes what these functions do and most of the numbers, but not the bytes, which come from the source of AdsLib and ads-rs. No TwinCAT device was tested. The API has additions only.
+
+### Added
+
+- `Client.SystemService` with the state of the system service (`State`), the target description (`TargetDescription`), and the files of the device (`Files`, `BootFiles`).
+- `Files.ReadFile`, `WriteFile`, `AppendFile`, `DeleteFile`, `RenameFile`, `List` and `Stat`.
+  - `WriteFile` writes a temporary file, reads it back, compares the SHA-256, and then renames it. The old file is not opened for writing and never deleted first. It is a verified upload in steps, not an atomic replacement.
+  - Nothing is replaced without `Overwrite`, and a directory is never deleted. No option turns these checks off. `VerifySizeOnly` and `AllowGrowing` are weaker, and have to be chosen.
+  - `FileReport` keeps apart what was sent, acknowledged and verified. After an error, `FileError.Report.Target` is unchanged, changed or unknown. An ADS error alone does not prove that a file is unchanged. Nothing is repeated.
+- `Server.ServeFiles` gives clients the files of a directory, with separate permissions to write and to delete, and limits for open files, listings and bytes. No path leads out of the directory. A rename without the flag to overwrite cannot replace a file.
+- `adscodec` has the requests and answers of these services, and `CodeExists` (0x70F).
+- `client.Limits` has `FileBlock`, `FileBytes` and `FileEntries`.
+
+Seek, text mode, directories, the time of the device, the registry and starting programs are not included, see [ADR 0009](docs/adr/0009-files-and-system-service.md).
+
+---
+
 ## v0.12.0
 
 **Date:** 2026-12-26

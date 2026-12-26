@@ -40,7 +40,7 @@ The seven references together provide 130 of 162 in a client and 94 in a server.
 | G10 | Value by name in one request (0xF004), one type by name (0xF011) in the client | Fewer round trips on slow links; devices with large type tables | ads-client, .NET | | S | P2 | v0.10.0 |
 | G11 | Files: open, read, write, seek, close, delete, find | Recipes, logs, boot files | AdsLib, ads-rs, ads-async | A device, as the one test server simulates a single file | M | P2 | v0.13.0 |
 | G12 | System service: time, router and target information, state of the system | Asset inventory, diagnostics | AdsLib, .NET, ads-client, each a part | Several AMS ports for the server; a device | M | P3 | v0.13.0 |
-| G13 | Secure ADS | Plants that forbid plain text on the network | .NET | [ADR 0005](adr/0005-secure-ads-tls.md); a device | L | P1 for production use | v0.14.0 |
+| G13 | Secure ADS | Plants that forbid plain text on the network | .NET, AdsLib after v113.0.33 | [ADR 0005](adr/0005-secure-ads-tls.md); a device | L | P1 for production use | v0.14.0 |
 | G14 | ADS over MQTT | Machines behind NAT, central brokers | None of the seven | A module of its own; a device | L | P3 | after v1.0.0 |
 | G15 | CoE, SoE, EtherCAT master, NC | Drives and terminals | AdsLib for the master | Raw requests carry them today | M each | P3 | on demand |
 | G16 | Process image: clear, exchange, sizes; JSON by ADS; address by handle | Commissioning | None | A device | S each | P3 | on demand |
