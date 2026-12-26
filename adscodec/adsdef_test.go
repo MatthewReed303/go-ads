@@ -59,6 +59,15 @@ var headerNames = map[string]struct {
 	"GroupSumReadEx":     {adscodec.GroupSumReadEx, "ADSIGRP_SUMUP_READEX"},
 	"GroupSumReadEx2":    {adscodec.GroupSumReadEx2, "ADSIGRP_SUMUP_READEX2"},
 
+	"GroupFileOpen":    {adscodec.GroupFileOpen, "SYSTEMSERVICE_FOPEN"},
+	"GroupFileClose":   {adscodec.GroupFileClose, "SYSTEMSERVICE_FCLOSE"},
+	"GroupFileRead":    {adscodec.GroupFileRead, "SYSTEMSERVICE_FREAD"},
+	"GroupFileWrite":   {adscodec.GroupFileWrite, "SYSTEMSERVICE_FWRITE"},
+	"GroupFileDelete":  {adscodec.GroupFileDelete, "SYSTEMSERVICE_FDELETE"},
+	"GroupFileRename":  {adscodec.GroupFileRename, "SYSTEMSERVICE_FRENAME"},
+	"GroupFileFind":    {adscodec.GroupFileFind, "SYSTEMSERVICE_FFILEFIND"},
+	"GroupSystemState": {adscodec.GroupSystemState, "SYSTEMSERVICE_SYSSERV_STATE"},
+
 	"StateInvalid":      {adscodec.StateInvalid, "ADSSTATE_INVALID"},
 	"StateIdle":         {adscodec.StateIdle, "ADSSTATE_IDLE"},
 	"StateReset":        {adscodec.StateReset, "ADSSTATE_RESET"},
@@ -100,6 +109,7 @@ var headerNames = map[string]struct {
 	"CodeNoMemory":               {adscodec.CodeNoMemory, "ADSERR_DEVICE_NOMEMORY"},
 	"CodeInvalidParameter":       {adscodec.CodeInvalidParameter, "ADSERR_DEVICE_INVALIDPARM"},
 	"CodeNotFound":               {adscodec.CodeNotFound, "ADSERR_DEVICE_NOTFOUND"},
+	"CodeExists":                 {adscodec.CodeExists, "ADSERR_DEVICE_EXISTS"},
 	"CodeSymbolNotFound":         {adscodec.CodeSymbolNotFound, "ADSERR_DEVICE_SYMBOLNOTFOUND"},
 	"CodeSymbolVersionInvalid":   {adscodec.CodeSymbolVersionInvalid, "ADSERR_DEVICE_SYMBOLVERSIONINVALID"},
 	"CodeInvalidState":           {adscodec.CodeInvalidState, "ADSERR_DEVICE_INVALIDSTATE"},
@@ -121,7 +131,7 @@ var headerNames = map[string]struct {
 
 // notInHeader matches the constants of the wire format that AdsDef.h does not
 // have. docs/STANDARDS.md names their sources.
-var notInHeader = regexp.MustCompile(`^(Flag(Response|Command)|GroupTypeByName|Group(Add|Remove)Route|GroupListRoutes|Service\w+|Tag\w+|Status\w+|TypeFlag\w+|SymbolFlagAttributes)$`)
+var notInHeader = regexp.MustCompile(`^(Flag(Response|Command)|GroupTypeByName|Group(Add|Remove)Route|GroupListRoutes|Service\w+|Tag\w+|Status\w+|TypeFlag\w+|SymbolFlagAttributes|GroupTargetDescription|FileMode\w+|FileRoot\w+)$`)
 
 // TestAdsDef compares the constants with the header of Beckhoff. A new constant
 // has to be in one of the lists above.

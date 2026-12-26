@@ -29,4 +29,11 @@ Discovery and routes over UDP (package `discovery`):
 - An answer proves nothing about its sender. A random invoke ID only keeps out those who have not seen the request.
 - `Responder` listens on loopback unless it gets another address, and refuses every route without a handler. Its answers can be larger than a request, so do not offer it to an untrusted network.
 
+Files (`client.Files`, `server.Files`):
+
+- A file in the boot directory of a TwinCAT device can become the program that runs after the next start. Only the routes of the device protect it.
+- The client does not confine a path: the device resolves `..` and variables such as `%TC_INSTALLPATH%`. Check a path that comes from outside before you use it. A name in a listing that has a separator is an error, as it could lead somewhere else on the machine of the client.
+- A server has no files until the application calls `ServeFiles`. The directory is opened with `os.Root`: neither `..` nor a symbolic link leads out of it, and only regular files are used. Writing and deleting have to be permitted one by one.
+- Another program that may write to the same directory of the device can change a temporary file between its check and its rename.
+
 Bytes from the network are untrusted input. Lengths are checked against limits before memory is allocated, wrong framing ends the connection, and every decoder, the request path of the server and the responder have a fuzz target. The limits of connections, handlers and memory are for the whole client or server; a client with a route can still use them up.

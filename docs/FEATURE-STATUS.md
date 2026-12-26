@@ -35,5 +35,12 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Identification (UDP) | independently verified | independently verified |
 | Search by broadcast (UDP) | tested on loopback | tested on loopback |
 | Adding a route with a password (UDP) | independently verified, refusal too | independently verified, refusal too |
-| Route table over ADS: list, add, remove | tested | with handlers of the application only |
+| Route table over ADS: list, add, remove | the list independently verified, with Beckhoff's package SystemServer; add and remove tested | with handlers of the application only |
+| Files, experimental: open, read, close | independently verified, with one file that never changes | independently verified, also what is on the disk |
+| Files, experimental: write a whole file, append, delete | tested, with the file server of ads-interop, whose files are our own code; AdsLib reads the content back | independently verified, also what is on the disk |
+| Files, experimental: rename, with and without replacing | the same | independently verified with AdsLib, also what is on the disk |
+| Files, experimental: list a directory | tested, with the same server | independently verified |
+| State of the system service (index group 240) | tested, with the same server | with handlers of the application; read by Beckhoff .NET |
+| Target description (700) | independently verified, with Beckhoff's package SystemServer | with handlers of the application only |
+| Position in a file, directories, time of the device | not implemented | not implemented |
 | ADS over MQTT, Secure ADS | not implemented | not implemented |

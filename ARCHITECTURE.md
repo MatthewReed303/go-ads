@@ -96,4 +96,4 @@ A call of `discovery` opens a socket, sends, reads until its time limit and clos
 
 Lengths are checked against the limits before anything is allocated. Requests, answers, notifications, queued samples and subscriptions are counted against one limit for each client or server, `Limits.Memory`, before their buffers are allocated. Samples are decoded one by one from the frame. A client without room for a notification reads over it and counts its samples as lost.
 
-Not counted are fixed parts, such as the queues of answers without data (32 for each connection of a server), and what a call returns to the application, such as a decoded symbol table (bounded by `Limits.Symbols`) or type table (`Limits.Types`).
+Not counted are fixed parts, such as the queues of answers without data (32 for each connection of a server) and up to 64 names for each open listing of files, and what a call returns to the application, such as a decoded symbol table (bounded by `Limits.Symbols`) or type table (`Limits.Types`).

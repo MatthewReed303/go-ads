@@ -15,6 +15,9 @@ Every wire field is taken from a published Beckhoff page, or marked here as obse
 | Sum commands 0xF080, 0xF081, 0xF082; at most 500 items | [Specification of the ADS system services](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/117463563.html), `AdsDef.h` | Implemented in `adscodec`; see [Sum commands](#sum-commands) |
 | Discovery, and a route with a password (UDP 48899) | The code of Beckhoff's [AdsLib v113.0.33](https://github.com/Beckhoff/ADS/blob/77953d58f2690436e82db9954e2e55878c5edaa4/AdsLib/AdsLib.cpp); no page describes the layout. The port and the broadcast search are in [Secure ADS](https://infosys.beckhoff.com/content/1033/secure_ads/6917981195.html) | Implemented in `adscodec` and `discovery`; see [Discovery and routes](#discovery-and-routes) |
 | Route table over ADS (AMS port 10000, index groups 801 to 803) | Observed in open-source implementations. Beckhoff documents function blocks for it ([FB_EnumRouteEntry](https://infosys.beckhoff.com/content/1033/tcplclib_tc2_utilities/34984075.html), [FB_AddRouteEntry](https://infosys.beckhoff.com/content/1033/tcplclib_tc2_utilities/34973323.html), [FB_RemoveRouteEntry](https://infosys.beckhoff.com/content/1033/tcplclib_tc2_utilities/35020939.html)), not the layout | Implemented in `adscodec` and `client`; see [Discovery and routes](#discovery-and-routes) |
+| Files (AMS port 10000, index groups 120 to 123, 131 to 133) | The numbers are published ([constants of Tc2_System](https://infosys.beckhoff.com/content/1033/tcplclib_tc2_system/31084171.html), 133 in `AdsDef.h`), and so are the modes, what they do and three return codes ([FB_FileOpen](https://infosys.beckhoff.com/content/1033/tcplclib_tc2_system/30977547.html), [FB_FileRead](https://infosys.beckhoff.com/content/1033/tcplclib_tc2_system/30980619.html)). The bytes are not: see [Files](#files) | Implemented in `adscodec`, experimental |
+| State of the system service (index group 240) | The number is in `AdsDef.h`. The 16 bytes are those of [AdsLib](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLib/SysServAccess.cpp), of the .NET packages and of ads-client | Implemented in `adscodec` |
+| Target description (index group 700, offset 1) | Observed: the server of Beckhoff's .NET package SystemServer, and ads-rs | Read as text |
 | ADS over MQTT | [ADS-over-MQTT manual](https://download.beckhoff.com/download/document/automation/twincat3/ADS-over-MQTT_en.pdf) | Planned |
 | Secure ADS | [Secure ADS manual](https://download.beckhoff.com/download/document/automation/twincat3/Secure_ADS_EN.pdf) | Planned |
 
@@ -120,6 +123,20 @@ A datagram has the magic number 0x71146603, an invoke ID, a service, an AMS addr
 | A route request with an encrypted password | [Advisory 2017-002](https://download.beckhoff.com/download/document/product-security/Advisories/advisory-2017-002.pdf): the key is fixed | Not implemented: it protects nothing |
 | Index groups 801 (add), 802 (remove by name) and 803 (list, the index offset is the position); the route entry | Observed: ads-rs, and [TwincatMCP](https://github.com/janwillner/TwincatMCP/tree/a7208894930fd6af91f7358ff3b004ff78fb28f0), which names a Beckhoff SDK header as its source | Implemented |
 | The end of the list | Observed: 0x716 (ads-rs), 0x70C (TwincatMCP) | Both end it |
+
+## Files
+
+| Element | Source | Here |
+|---|---|---|
+| Every request is a ReadWrite. The handle is in the index offset, the content in the data | [AdsLib](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLib/AdsFile.cpp), ads-rs | The same |
+| The root of a path in the upper half of the mode | FB_FileOpen publishes the numbers. AdsLib sends 1 with a rename and 0 with open and delete; 0 is in no list | 1 or 4 is sent. The server takes 0 for 1 |
+| A rename: the old and the new path, each with a null | AdsLib | The same |
+| An entry of a listing: a handle, and WIN32_FIND_DATA of Windows, 322 bytes and 2 of padding | AdsLib asks for 322, ads-rs for 324 | 324 are asked for, 322 are enough |
+| The end of a listing | 0x70C (AdsLib, ads-rs) | The same |
+| Flag 0x40, which AdsLib calls `ENSURE_DIR` and both always send | Not published | Never sent. The server accepts it and makes no directory |
+| Flag 0x80, which both send with a delete | Not published | Sent with delete and rename |
+| Flag 0x100 of a rename: replace the target | Not published. AdsLib, whose test script for a TwinCAT device expects that a rename fails without it when the target exists | Sent with `Overwrite` only |
+| A write that is not complete | [FB_FileWrite](https://infosys.beckhoff.com/content/1033/tcplclib_tc2_system/30986763.html): a success with fewer bytes, for example on a full disk | The client reads back; the server sends an error |
 
 ## Observed
 

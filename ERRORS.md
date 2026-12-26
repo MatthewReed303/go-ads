@@ -56,6 +56,27 @@ After the last two, look at the state of the machine before you call again. `Dev
 
 `Device.OpenMethod` calls nothing. It also returns `adscodec.ErrNoMethod`, `adscodec.ErrUnsupportedType` for a method that cannot be called safely, and `adscodec.ErrMalformed` for a name with `#` or two methods with the same name. All come with `client.ErrNotSent`.
 
+### Files
+
+An error of `Files.WriteFile`, `AppendFile`, `DeleteFile` and `RenameFile` is a `*client.FileError`. Its `Report.Target` is about the file that you named, and more than one request can stand behind it:
+
+| Target | What is known |
+|---|---|
+| `client.FileUnchanged` | No request was sent that can change the file, or the device refused it with a code that is published to mean that it was not carried out |
+| `client.FileChanged` | The file was changed, by this operation or at the same time |
+| `client.FileUnknown` | A request that can change the file was sent, and its effect is not known. **An ADS error does not prove that nothing happened** |
+
+So go by `Report.Target` here, and not by `client.ErrNotSent`: that is about the last request only. Nothing is repeated. After `FileUnknown`, look at the file before you try again.
+
+| Error | Returned when |
+|---|---|
+| `client.ErrFileContent` | What the device gives back is not what was sent |
+| `client.ErrFileChanged` | The size or the time of the file changed while it was read. What was written to the `io.Writer` can be a mixture of two states |
+| `client.ErrFileExists` | The new name exists, and `Overwrite` was not set |
+| `client.ErrDirectory` | The path is a directory |
+| `client.ErrSearchOpen` | A listing ended before its last entry. The device may keep it open: no request that ends it is known |
+| `client.ErrFileOpen` | Opening or closing a file was not confirmed, so the device may keep it open |
+
 ## Discovery
 
 The errors of package `discovery` have the same meaning as those of the client with the same name: `ErrNotSent`, `ErrOutcomeUnknown`, `ErrTimeout`, `ErrInvalidAnswer`, `ErrLimit`. They are values of their own.

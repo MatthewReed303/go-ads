@@ -38,6 +38,11 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Subscription.Unsubscribe`, `Done`, `Wait`, `Err`, `Lost` | The end of a subscription, and how many samples its queue dropped |
 | `Client.Shutdown` | Removes the subscriptions at the device, then ends the connection. For the orderly end of a program |
 | `Client.Close`, `Disconnected`, `Done`, `Wait`, `Err` | The end of a connection. `Close` ends it at once and tells the device nothing about subscriptions |
+| `Client.SystemService`, `SystemService` | The system service of a device, on AMS port 10000: `State`, `TargetDescription`, `Files`, `BootFiles`, and `Device` for its route table |
+| `Files` | **Experimental.** Files of the device: `ReadFile`, `WriteFile`, `AppendFile`, `DeleteFile`, `RenameFile`, `List`, `Stat`. See [Files](#files) |
+| `ReadOptions`, `WriteOptions`, `AppendOptions`, `RenameOptions` | What a caller permits: a file that grows, replacing a file, checking the size only |
+| `FileReport`, `FileState`, `FileUnchanged`, `FileChanged`, `FileUnknown`, `Verification`, `VerificationNone`, `VerificationSize`, `VerificationSHA256` | What was sent, acknowledged and verified, and what is known about the file |
+| `FileError`, `ErrFileContent`, `ErrFileChanged`, `ErrFileExists`, `ErrDirectory`, `ErrSearchOpen`, `ErrFileOpen` | See [ERRORS.md](ERRORS.md#files) |
 | `Client.Stats` | Counters, see [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `WithLocalAddr`, `WithRequestTimeout`, `WithFrameTimeout`, `WithLimits`, `WithLogger`, `WithDialer` | Options (`Option`, `Limits`) |
 | `WithCompatibility`, `Compatibility`, `DotNetNotificationLength` | Accept a known deviation |
@@ -50,6 +55,23 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `SessionSubscription.Stats`, `SessionSubscriptionStats` | What a subscription got and lost over all connections |
 
 A client does not reconnect, and neither a client nor a session repeats a request. `Close` and `Unsubscribe` do not wait for a notification handler; `Done` and `Wait` do.
+
+### Files
+
+```go
+files := c.SystemService(netID).Files()
+report, err := files.WriteFile(ctx, `C:\Recipes\7.xml`, r, client.WriteOptions{Overwrite: true})
+```
+
+`WriteFile` writes a temporary file in the same directory, reads it back, compares its SHA-256 with that of the bytes that were sent, and then renames it. The old file is never opened for writing, and never deleted to make the rename succeed. This is a verified upload in steps, and **not an atomic replacement**: what the device does inside the rename is not published.
+
+After an error, `FileReport.Target` says what is known about the file, and `FileUnknown` means that you have to look. `FileReport.Temporary` names a file that may be left. `Acknowledged` counts bytes for which the device sent no error, which does not say that they are in the file: Beckhoff documents that a write to a full disk can fail without one.
+
+`AppendFile` changes the file itself. It reads the file afterwards, and checks its length and what was added, but not what was there before.
+
+`ReadFile` compares size and time before and after. That finds most changes, and does not make it a snapshot.
+
+Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEntries`. [ADR 0009](docs/adr/0009-files-and-system-service.md) has the reasons.
 
 ## Package `server`
 
@@ -68,6 +90,7 @@ A client does not reconnect, and neither a client nor a session repeats a reques
 | `Stats`, `WithEvents`, `Event`, `EventKind` | See [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `WithInfo`, `WithLimits`, `WithHandlerTimeout`, `WithFrameTimeout`, `WithMinCycle` | Options (`Option`, `Limits`) |
 | `WithCompatibility`, `Compatibility`, `DotNetAddNotification` | Accept a known deviation |
+| `Server.ServeFiles`, `OpenFiles`, `Files`, `FileOptions` | **Experimental.** Gives clients the files of a directory. Reading, `Write` and `Delete` are separate permissions, and there are limits. A new call of `ServeFiles` closes what clients have open. `Files.Close` ends it |
 | `ErrClosed`, `ErrDevice`, `ErrSymbol`, `ErrType` | See [ERRORS.md](ERRORS.md) |
 
 ## Package `discovery`
@@ -113,6 +136,11 @@ The data of the ADS commands. It does no I/O.
 | `ServiceTag`, `ServiceTag.Text`, `TextTag`, `TagID`, `OSVersion`, `ParseOSVersion` | Their tags; the IDs are the `Tag` constants |
 | `RouteEntry`, `RouteEntry.Append`, `ParseRouteEntry`, `AppendRouteName`, `RouteTransportTCP`, `RouteFlagTemporary` | An entry of the route table |
 | `GroupAddRoute`, `GroupRemoveRoute`, `GroupListRoutes`, `PortSystemService` | Where the route table is |
+| `GroupFileOpen`, `GroupFileClose`, `GroupFileRead`, `GroupFileWrite`, `GroupFileDelete`, `GroupFileRename`, `GroupFileFind` | Index groups of files |
+| `FileMode`, `FileMode.WithRoot`, `FileMode.Root`, `FileModeRead`, `FileModeWrite`, `FileModeAppend`, `FileModePlus`, `FileModeBinary`, `FileModeText`, `FileModeEnsureDir`, `FileModeEnableDir`, `FileModeOverwrite` | The index offset of a request for a file |
+| `FileRoot`, `FileRootGeneric`, `FileRootBoot`, `CheckFilePath`, `MaxFilePath` | Where a path starts, and which paths can be sent |
+| `AppendFileRename`, `ParseFileRename`, `FileEntry`, `FileEntry.IsDir`, `FileEntry.Append`, `ParseFileEntry`, `FileEntryLen`, `FileAttributes` | The data of a rename and of a listing |
+| `GroupSystemState`, `SystemState`, `SystemState.Append`, `ParseSystemState`, `SystemStateLen`, `GroupTargetDescription` | State and description of the system |
 | `GUID`, `GUID.String` | Names a type, in `DataType.GUID` and `Symbol.TypeGUID` |
 | `DataType`, `DataType.Append`, `Attribute`, `Dimension`, `EnumValue`, `OffsetNone`, `ParseDataType`, `ParseDataTypes` | Type tables |
 | `TypeFlagDataType`, `TypeFlagDataItem`, `TypeFlagBitValues`, `TypeFlagProperty`, `TypeFlagGUID`, `TypeFlagCopyMask`, `TypeFlagMethods`, `TypeFlagAttributes`, `TypeFlagEnum`, `TypeFlagStatic` | Flags of a type or a member |

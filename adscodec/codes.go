@@ -112,6 +112,7 @@ const (
 	CodeNoMemory               ReturnCode = 0x70A
 	CodeInvalidParameter       ReturnCode = 0x70B
 	CodeNotFound               ReturnCode = 0x70C
+	CodeExists                 ReturnCode = 0x70F
 	CodeSymbolNotFound         ReturnCode = 0x710
 	CodeSymbolVersionInvalid   ReturnCode = 0x711
 	CodeInvalidState           ReturnCode = 0x712
@@ -140,6 +141,7 @@ var codeTexts = map[ReturnCode]string{
 	CodeNoMemory:               "out of memory",
 	CodeInvalidParameter:       "invalid parameter",
 	CodeNotFound:               "not found",
+	CodeExists:                 "object already exists",
 	CodeSymbolNotFound:         "symbol not found",
 	CodeSymbolVersionInvalid:   "symbol version invalid",
 	CodeInvalidState:           "device is in an invalid state",

@@ -2,12 +2,12 @@
 
 `make interop` tests this module against the reference implementations of [ads-interop](https://github.com/otfabric/ads-interop).
 
-**Evidence:** the Interop workflow runs on linux/amd64 and linux/arm64 for every pull request that changes code, and every night. It uses the images of ads-interop v0.6.0, pinned by digest in [interop/interop_test.go](interop/interop_test.go).
+**Evidence:** the Interop workflow runs on linux/amd64 and linux/arm64 for every pull request that changes code, and every night. It uses the images of ads-interop v0.7.0, pinned by digest in [interop/interop_test.go](interop/interop_test.go).
 
 | Implementation | Version |
 |---|---|
 | Beckhoff.TwinCAT.Ads (.NET packages) | 8.0.123 |
-| Beckhoff/ADS (AdsLib) | v113.0.33 |
+| Beckhoff/ADS (AdsLib) | commit 86429369, 125 after v113.0.33 |
 | ads (Rust) | 0.4.4 |
 | ads-client (Node.js) | 2.2.0 |
 | ads-async (Python) | 0.3.1 |
@@ -62,6 +62,22 @@ The package `internal/transaction`, which is [not supported for use](docs/TRANSA
 
 The server of ads-rs is the device that the tests of that crate run against.
 
+## Files
+
+Experimental. The files are on AMS port 10000. The test looks at the directory of our server itself, and not only at the answers.
+
+| Client | Server | Result |
+|---|---|---|
+| AdsLib, ads (Rust) | here | Work: read a file of 3 MB, write 5000 bytes with every value, write something shorter, append, list a directory, delete; a missing file gives 0x70C |
+| AdsLib | here | Renames, with and without replacing. Without, the file that exists stays as it is |
+| Beckhoff .NET | here | Reads the state of the system service |
+| ads-async | here | It cannot send the name of a file, whatever the server is |
+| here | ads (Rust) | Reads its one file. An upload is refused before anything is sent that can change a file, because this server has no listing |
+| here | Beckhoff .NET with files | Works: upload with SHA-256, replacing, append, rename, list, delete, the boot directory. AdsLib reads the content after each step |
+| here | Beckhoff .NET | Target description and list of routes, both answered by Beckhoff's package SystemServer itself |
+
+**The files of that .NET server are not Beckhoff's.** Its package passes the requests on, and the adapter of ads-interop keeps the files in memory and gives the state. It was written from the same sources as this module, by the same author. So it shows that our client does its steps in the right order and that AdsLib understands the same bytes, and not how TwinCAT behaves. See [its documentation](https://github.com/otfabric/ads-interop/blob/v0.7.0/docs/FILES.md).
+
 ## Discovery and routes over UDP
 
 These tests show that the messages agree, not that a TwinCAT device installs a route: the server of ads-rs builds its answers with the message type of that crate, checks the user and keeps no route.
@@ -73,7 +89,7 @@ These tests show that the messages agree, not that a TwinCAT device installs a r
 | | ads (Rust) | Works | Works | Refused with 0x704 |
 | | ads-async | Works | Works | It does not understand the answer and reports a timeout, see [LIMITATIONS.md](LIMITATIONS.md) |
 
-The route table over ADS was not tested against another implementation.
+Of the route table over ADS, the list was read from Beckhoff's package SystemServer. Adding and removing were not tested against another implementation.
 
 ## Other clients against our server
 

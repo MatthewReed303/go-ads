@@ -6,7 +6,8 @@
 // that a WriteControl asks for. A method answers the calls that the fixture lists, and any
 // other with 0x706. There is a second device
 // on the next port, behind the same [server.Router]. With -udp it also identifies itself and answers route
-// requests: it accepts the user Administrator with the password 1.
+// requests: it accepts the user Administrator with the password 1. With -files it has
+// a system service for the files in a directory.
 package main
 
 import (
@@ -54,6 +55,7 @@ func run() error {
 	})
 	declared := flag.Bool("declarations", false, "add symbols whose value depends on more than their type")
 	udp := flag.String("udp", "", "UDP address")
+	files := flag.String("files", "", "directory for the file service")
 	flag.Parse()
 	b, err := os.ReadFile(*fixture)
 	if err != nil {
@@ -112,7 +114,27 @@ func run() error {
 		}
 		go func() { fmt.Fprintln(os.Stderr, "testserver:", r.ListenAndServe(*udp)) }()
 	}
+	if *files != "" {
+		if err := addFiles(router, addr.NetID, *files); err != nil {
+			return err
+		}
+	}
 	return router.ListenAndServe(*listen)
+}
+
+// addFiles adds a system service.
+func addFiles(r *server.Router, id ams.NetID, dir string) error {
+	s, err := server.New(ams.Addr{NetID: id, Port: adscodec.PortSystemService})
+	if err != nil {
+		return err
+	}
+	f, err := server.OpenFiles(dir, server.FileOptions{Write: true, Delete: true})
+	if err != nil {
+		return err
+	}
+	return errors.Join(s.ServeFiles(f), r.Add(s), s.HandleRead(adscodec.GroupSystemState, func(context.Context, server.Request) ([]byte, error) {
+		return adscodec.SystemState{DeviceState: s.State(), RestartIndex: 7, Version: 3, Revision: 1, Build: 4026}.Append(nil), nil
+	}))
 }
 
 // addSecond adds a device with the same NetID on the next port. It has another
