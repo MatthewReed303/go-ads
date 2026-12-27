@@ -106,7 +106,7 @@ What no reference has. It can start earlier where it shares code with a gap, and
 | Does it work with the software of others? | ads-interop, for each feature and direction |
 | Was it seen with a device? | Recordings and reports. Reports of users answer it over time |
 
-Until v1.0.0 they keep the mark "experimental", because their API may still change.
+Until v1.0.0 they keep the mark "experimental", because their API may still change. For the services of the system, v1.0.0 alone does not end it: each needs evidence from others first ([ADR 0013](adr/0013-services-of-the-system.md), point 3).
 
 ## References to add
 

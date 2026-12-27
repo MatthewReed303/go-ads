@@ -1,6 +1,6 @@
 # ADR 0013: Services of the system, and which of them can stop a machine
 
-- Status: Proposed
+- Status: Accepted (maintainer, 2026-12-27, with four amendments: what decides maturity, state-changing operations, the slaves of EtherCAT, and the server). Replaces point 3 of [ADR 0009](0009-files-and-system-service.md)
 - Date: 2026-12-27
 
 ## Context
@@ -50,15 +50,15 @@ No layout is known for these, and nothing is sent for them:
 
 1. Each service is a type of its own, bound to its AMS port, as `client.SystemService` is: `Realtime`, `Task`, `RouterService`, `Licenses`, `Log`, `IO`, `EtherCATMaster` and `EtherCATSlave`. The registry, the computer and the hardware diagnosis hang on `SystemService`. A request can so never reach the wrong port by mistake.
 2. The wire formats are in `adscodec`, for both directions. The server uses the same ones.
-3. All of them are **experimental** until v1.0.0. The documentation of each says what its evidence is, in the words of the table above.
+3. All of them begin as **experimental**, and evidence ends that, not a version number. A service stays experimental in v1.0.0 and later when nothing but go-ads itself has confirmed it. The mark goes, for each service on its own, when an independent implementation exchanged it with go-ads, or when the answers of a device were recorded and are decoded as they should be. The documentation of each says what its evidence is, in the words of the table above.
 4. An answer is checked before it is used: its length, and every count in it against the bytes that are there. A count never decides how much memory is taken (ADR 0004).
 5. Answers may be longer than what is known, because TwinCAT adds fields. Shorter ones are an error. The exceptions are the router status, which has two forms of 32 and 40 bytes, told apart by their length, and every answer that is a list, which has to end with a whole entry.
 
 ### Three classes
 
 6. **Reads** follow the rules of every read: never repeated by the library, `client.Session` may be used.
-7. **Changes that can be taken back**: a registry value, a line in the log, resetting a counter or the latency, an SDO or SoE value, the state of a slave. They are sent once. When no answer arrives, the error is `ErrOutcomeUnknown`, as for a write to the PLC.
-8. **Changes that can stop a machine**: starting a program, shutting down or restarting the computer, the number of shared cores, the state of an EtherCAT master, deleting a registry key, and a raw EtherCAT command that writes. For them also holds:
+7. **State-changing operations**: a registry value, a line in the log, resetting a counter or the latency, an SDO or SoE value, the state of a slave. Nothing says that they can be undone, or that they are harmless: a counter that was reset is gone, the old value of a registry entry is lost unless the caller read it, and an SDO can configure a drive that moves. The documentation of each says what it changes. They are sent once. When no answer arrives, the error is `ErrOutcomeUnknown`, as for a write to the PLC.
+8. **State-changing operations with consent**, because they can stop a machine or take away more than one value: starting a program, shutting down or restarting the computer, the number of shared cores, the state of an EtherCAT master, deleting a registry key, and a raw EtherCAT command that writes. For them also holds:
    - Each needs a value in its arguments that says so, and whose zero is refused: `client.ShutDown{Confirm: true, After: ...}`. Neither a zero value nor a request built from a loop can do it by accident.
    - None is reachable through `client.Session`. A session connects again by itself, and must not be able to carry such a request to the device after a restart.
    - A shut down or a restart is **sent**, not done: the device may answer and wait, or not answer because it is going down. Both are reported as what they are. The library does not wait for the device to return; `Restart` of ADR 0012 is for TwinCAT and not for the computer.
@@ -93,7 +93,7 @@ No layout is known for these, and nothing is sent for them:
 ### EtherCAT
 
 24. States and link status are types with names. The bits for errors are kept apart from the state.
-25. The master sends addresses and states in the same order. They are two requests, so the number of slaves is read before and after. When it changed, the client gets an error and no list, because a state could then belong to another slave.
+25. The master sends addresses and states in the same order, in answers of their own. The same number of slaves does not mean the same slaves. So the client reads the addresses and the identity of each slave (vendor, product, revision and serial number) before the states and after them, and compares both lists in order. When anything differs, it gets an error and no list, because a state could then belong to another slave. An identity that the master refuses to give is compared as such, and shown as not known. Even so the list is a best-effort observation and not an atomic snapshot: a slave can be exchanged and put back in between, two slaves without a serial number look alike, and the states are from a moment that has passed. The documentation says so.
 26. CoE takes index and subindex, with complete access as an option. SoE takes drive, number and element. An abort code of the slave comes as the ADS error that the master makes of it. We do not know more, and say so.
 27. A raw EtherCAT command goes to the bus while the machine runs. Only reading commands (APRD, FPRD, BRD, LRD) are in the plain function. Every other needs the class of point 8.
 
@@ -103,8 +103,8 @@ No layout is known for these, and nothing is sent for them:
 
 ### Server
 
-29. A server answers a service only when the application gives it data for it. Without it, the answer stays as before: the port is not there, or the index group is not supported.
-30. The three classes hold there as well. For a change, the application gives a function, and gets the decoded request. go-ads itself never starts a program, touches the registry of its own computer, or shuts it down.
+29. A server answers a service only when the application enables it, and gives it data for it. Without it, the answer stays as before: the port is not there, or the index group is not supported.
+30. The three classes hold there as well. Enabling the reads of a service does not enable its changes: each administrative or state-changing one needs a function of the application, which gets the decoded request, and is refused without it. By default nothing reaches the operating system of the computer that the server runs on: go-ads has no function that starts a program, touches the registry, reads the network adapters or shuts down, and none that an application could switch on by mistake.
 31. The registry of a server is a tree in memory with a limit for keys, values and bytes, and read-only unless the application says otherwise.
 
 ## Consequences
