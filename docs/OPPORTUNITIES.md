@@ -1,0 +1,54 @@
+# Opportunities
+
+What makes go-ads worth choosing, beyond having everything the others have ([GAP-ANALYSIS.md](GAP-ANALYSIS.md)). A small part of this work brings most of the value, and it comes first.
+
+## What users of the others run into
+
+From the issues, readmes and code of the implementations that were read:
+
+- **Getting connected.** Route, NetID, user and password, NAT, containers. The first hour of nearly everyone.
+- **Staying connected.** A restart of the PLC ends subscriptions without an error, and leftover ones go on in the device.
+- **Many values at once.** The sums are there, and the user has to build and split them.
+- **Values.** Layouts written by hand (pyads, AdsLib), text (RuneRoven), or `any` (go-ads and most in Go). None of the five other Go libraries maps to structs.
+- **Testing without a PLC.** SoftBeckhoff, a virtual PLC, has over 100 stars and was last changed in 2022.
+
+Few ask for more ADS services. This is why the types and the connection come before the services.
+
+## Ranking
+
+From 1 to 5, where 5 is best: for effort and upkeep it means little of it. Judgement, not measurement.
+
+| # | Opportunity | Value for users | Ahead of others | Adoption | Effort | Upkeep | Sum | Release |
+|---|---|:-:|:-:|:-:|:-:|:-:|:-:|---|
+| O1 | **Go types**: `client.Read[Motor](ctx, plc, "MAIN.motor")`, structs with tags, checked against the device | 5 | 5 | 5 | 2 | 4 | **21** | v0.17.0 |
+| O3 | **Connect with an address**, and `adsctl doctor`, which tries each step and says what is wrong and who can repair it | 5 | 4 | 5 | 3 | 4 | **21** | v0.18.0 |
+| O2 | **Go code from a `.tmc` file**: structs, enumerations and names, checked by the compiler. No generator for Go, Rust or TypeScript was found | 5 | 5 | 4 | 3 | 4 | **21** | v0.17.0 |
+| O8 | **Guides** for those who come from pyads, AdsLib and .NET, and a cookbook, all as code that CI runs | 4 | 3 | 5 | 4 | 4 | **20** | v0.22.0, a page with each release |
+| O4 | **A simulator from a `.tmc` file**, as a container for the CI of others | 4 | 5 | 4 | 3 | 3 | **19** | v0.21.0 |
+| O5 | **Groups of values**: a list of names with a rate each, from which sums and subscriptions are planned, within the limits of the device | 5 | 4 | 4 | 2 | 3 | **18** | v0.19.0, on G7 |
+| O6 | **Long runs**: restart, silence and leftovers noticed, one place that tells the health of a connection | 5 | 3 | 4 | 3 | 3 | **18** | v0.18.0 |
+| O7 | **Record and replay**: a pcap becomes a server that gives the same answers each time | 3 | 5 | 3 | 3 | 4 | **18** | v0.21.0 |
+| O13 | **Published benchmarks** against AdsLib, ads-rs and pyads, with the code | 3 | 3 | 4 | 4 | 3 | **17** | v0.22.0 |
+| O14 | **OT Fabric**: go-otfp recognises ADS devices with it, the values go to the other stacks of OT Fabric | 3 | 4 | 3 | 4 | 3 | **17** | Any time |
+| O9 | **OpenTelemetry**, in a module of its own | 3 | 3 | 3 | 4 | 3 | **16** | Beside |
+| O11 | **Gateway and plugins**: Telegraf (written in Go, no ADS plugin was found), Redpanda Connect, OPC UA | 4 | 3 | 4 | 2 | 2 | **15** | After v1.0.0 |
+| O12 | **One connection for many programs**: a router that forwards to devices. Three separate tools exist for this | 3 | 4 | 3 | 2 | 3 | **15** | After v1.0.0 |
+| O10 | **ADS over MQTT** (G14) | 3 | 5 | 3 | 1 | 2 | **14** | Beside |
+
+## The first five
+
+O1, O2 and O3 change what the first day with go-ads is like, and nobody in Go has them. O4 makes it useful to those who write for ADS in any language. O5 is what gateways and historians need, and most of the traffic of a plant.
+
+They fit into the releases that close gaps: O1 and O2 are G43, O3 is G31, and O5 needs G7. So the union does not get later through them.
+
+O8 has a high sum because it is cheap. A guide for an API that still changes is work done twice, so the large ones wait for v0.22.0.
+
+## Already there, and to be kept
+
+No dependencies and no cgo, so one binary for every platform. A server as complete as the client. A typed write that is refused after a change of the program. Outcomes that tell a refused write from an unknown one. Limits for every size that a peer can send. These cost effort with each feature, and are the reason to trust the rest.
+
+## Not worth it now
+
+- A graphical tool: TwinCAT has one, and adsctl covers the rest.
+- A layer that hides that the device is ADS. OT Fabric has a library for each protocol on purpose.
+- An assistant interface over MCP: over 30 projects exist, and any of them can call adsctl.

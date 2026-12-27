@@ -50,7 +50,7 @@
 - `Files.ReadFile` gives no snapshot of a file. It compares size and time before and after, and does not notice a change that leaves both as they were.
 - An operation on a file belongs to one connection. After a loss the device may keep the file open, and no published page says for how long.
 - `server.Files` renames without `Overwrite` through a hard link, so that it cannot replace anything. On a file system without hard links it refuses. Its limits do not count what other programs add. A file with more than one name (hard links) can only be read. On Windows this was compiled and not run. It answers with an error when a write is not complete, where TwinCAT is documented to report a success.
-- **There are no transactions.** A set of values that the PLC program applies as a whole or not at all is being developed in `internal/transaction`, which programs outside this module cannot import. It becomes an API after it was validated with a TwinCAT device: see [docs/TRANSACTIONS.md](docs/TRANSACTIONS.md).
+- **There are no transactions.** A set of values that the PLC program applies as a whole or not at all is being developed in `internal/transaction`, which programs outside this module cannot import. No release is planned for it: see [docs/TRANSACTIONS.md](docs/TRANSACTIONS.md).
 - A method that a function block inherits is found only if the device lists it for that type. Whether TwinCAT does was not tested.
 - An open method costs up to 17 requests for each call, 16 of them to check the revision, and more when goroutines see a change at the same time.
 - The order of members and the bytes between them come from the device, not from alignment rules here.
