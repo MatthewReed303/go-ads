@@ -37,6 +37,7 @@ func TestCorpusExtended(t *testing.T) {
 		"tshark: answer to a ReadWrite not decoded":                   6,
 		"tshark: answer to a Read with less than 2 bytes not decoded": 19,
 		"ads-async: result of a ReadState not decoded":                2,
+		tripSame: 902, tripOneWay: 2, tripRefused: 43,
 	})
 }
 
@@ -66,6 +67,6 @@ func aoe(t *testing.T) (string, capture.Manifest) {
 // TCP: the codecs do not depend on the transport.
 func TestAoEExtended(t *testing.T) {
 	dir, m := aoe(t)
-	checkCorpus(t, dir, m, tally{"Write request": 4, "Write response": 2})
+	checkCorpus(t, dir, m, tally{"Write request": 4, "Write response": 2, tripSame: 6})
 	checkExchanges(t, dir, m, [3]int{2, 0, 2})
 }

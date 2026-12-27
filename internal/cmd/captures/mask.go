@@ -7,7 +7,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"iter"
+	"maps"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/otfabric/go-ads/internal/capture"
@@ -26,23 +29,49 @@ import (
 type masker struct {
 	names map[string]string
 	macs  map[[6]byte][6]byte
+	// passwords are those that were in a request.
+	passwords map[string]bool
 }
 
 func newMasker() *masker {
-	return &masker{names: map[string]string{}, macs: map[[6]byte][6]byte{}}
+	return &masker{names: map[string]string{}, macs: map[[6]byte][6]byte{}, passwords: map[string]bool{}}
 }
 
+// capture works on whole messages, since a TCP segment can have a part of one or
+// several, and writes what it changed to every place where the bytes are, also
+// when they were sent again. It fails for a capture that it cannot read to the
+// end: there could be something in it that is not masked.
 func (k *masker) capture(packets []capture.Packet) ([]byte, error) {
-	var kept []capture.Packet
-	for i, p := range packets {
-		data, err := k.packet(bytes.Clone(p.Data))
+	packets = slices.Clone(packets)
+	for i := range packets {
+		packets[i].Data = bytes.Clone(packets[i].Data)
+	}
+	f, err := capture.Read(bytes.NewReader(pcap(packets)))
+	if err != nil {
+		return nil, err
+	}
+	if f.Gaps+f.Conflicts+f.Incomplete+f.Other["damaged"]+f.Other["IP fragment"] > 0 {
+		return nil, fmt.Errorf("not all of it can be read: %d gaps, %d conflicts, %d incomplete, %v", f.Gaps, f.Conflicts, f.Incomplete, f.Other)
+	}
+	for _, m := range f.Messages {
+		data := bytes.Clone(m.Data)
+		if m.UDP {
+			err = k.service(data)
+		} else {
+			err = k.ams(data)
+		}
 		if err != nil {
-			return nil, fmt.Errorf("packet %d: %w", i+1, err)
+			return nil, fmt.Errorf("packet %d: %w", m.Frame, err)
 		}
-		if data == nil {
-			continue
+		for _, p := range m.Parts {
+			copy(packets[p.Frame-1].Data[p.Offset:], data[p.At:p.At+p.Len])
 		}
-		kept = append(kept, capture.Packet{Time: p.Time, Data: data})
+	}
+	var kept []capture.Packet
+	for _, p := range packets {
+		if k.packet(p.Data) {
+			kept = append(kept, p)
+		}
 	}
 	return pcap(kept), nil
 }
@@ -60,45 +89,40 @@ func pcap(packets []capture.Packet) []byte {
 	return out
 }
 
-// packet returns a frame that is not of the ADS ports as nil.
-func (k *masker) packet(d []byte) ([]byte, error) {
+// packet masks what is around the messages in a frame, and makes its checksums
+// right again. It returns false for one that is not of the ADS ports.
+func (k *masker) packet(d []byte) bool {
 	const ethernet, tcp, udp = 14, 6, 17
-	if len(d) >= ethernet && binary.BigEndian.Uint16(d[12:]) == 0x88A4 { // of the ADS Monitor
-		return d, k.ams(append(make([]byte, 6), d[ethernet+2:]...))
+	if len(d) >= ethernet && binary.BigEndian.Uint16(d[12:]) == 0x88A4 { // of the ADS Monitor, with no addresses
+		return true
 	}
 	if len(d) < ethernet+20 || binary.BigEndian.Uint16(d[12:]) != 0x0800 {
-		return nil, nil
+		return false
 	}
 	ip := d[ethernet:]
 	head, total := int(ip[0]&0xF)*4, int(binary.BigEndian.Uint16(ip[2:]))
-	if total > len(ip) || head+8 > total {
-		return nil, errors.New("a damaged IP packet")
-	}
 	segment := ip[head:total]
+	if len(segment) < 8 {
+		return false
+	}
 	has := func(port uint16) bool {
 		return binary.BigEndian.Uint16(segment) == port || binary.BigEndian.Uint16(segment[2:]) == port
 	}
-	var err error
 	sum := 0
 	switch protocol := ip[9]; {
 	case protocol == tcp && has(capture.PortTCP):
 		sum = 16
-		err = k.ams(segment[int(segment[12]>>4)*4:])
 	case protocol == udp && has(capture.PortUDP):
 		sum = 6
-		err = k.service(segment[8:])
 	default:
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
+		return false
 	}
 	k.mac(d[0:6])
 	k.mac(d[6:12])
 	checksum(ip, segment, sum)
 	// What is behind the IP packet is padding.
 	clear(d[ethernet+total:])
-	return d, nil
+	return true
 }
 
 func (k *masker) mac(b []byte) {
@@ -144,6 +168,9 @@ func (k *masker) service(d []byte) error {
 		id, n := binary.LittleEndian.Uint16(tags), int(binary.LittleEndian.Uint16(tags[2:]))
 		switch data := tags[4 : 4+n]; id {
 		case password:
+			if text, _, _ := bytes.Cut(data, []byte{0}); len(text) > 0 {
+				k.passwords[string(text)] = true
+			}
 			for i := range max(0, n-1) {
 				data[i] = 'x'
 			}
@@ -172,6 +199,43 @@ func (k *masker) ams(d []byte) error {
 	for ; len(list) > 0; list = list[entry:] {
 		if name := list[text:end]; !bytes.HasPrefix(name, []byte("Device ")) { // of the I/O configuration
 			k.name(name)
+		}
+	}
+	return nil
+}
+
+// check looks in a file that capture made for everything that was replaced in any
+// of them, at every place and also as UTF-16. A value of less than four bytes is
+// also there by chance, and is not looked for.
+func (k *masker) check(file []byte) error {
+	const shortest = 4
+	packets, err := capture.Packets(bytes.NewReader(file))
+	if err != nil {
+		return err
+	}
+	var secrets [][]byte
+	for _, all := range []iter.Seq[string]{maps.Keys(k.names), maps.Keys(k.passwords)} {
+		for s := range all {
+			if len(s) < shortest || strings.Trim(s, "x") == "" || strings.HasPrefix(s, "HOST") {
+				continue
+			}
+			wide := make([]byte, 0, 2*len(s))
+			for _, c := range []byte(s) {
+				wide = append(wide, c, 0)
+			}
+			secrets = append(secrets, []byte(s), wide)
+		}
+	}
+	for a := range maps.Keys(k.macs) {
+		if a != [6]byte{} {
+			secrets = append(secrets, a[:])
+		}
+	}
+	for i, p := range packets {
+		for _, s := range secrets {
+			if bytes.Contains(p.Data, s) {
+				return fmt.Errorf("packet %d still has something of %d bytes that was replaced elsewhere", i+1, len(s)) // not what
+			}
 		}
 	}
 	return nil

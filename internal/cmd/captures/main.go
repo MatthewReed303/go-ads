@@ -4,8 +4,13 @@
 // recordings:
 //
 //	captures fetch <dir>      downloads the originals and checks their SHA-256
-//	captures generate <dir>   writes the captures, the results of tshark and the manifest
+//	captures generate <dir>   makes the captures, the results of the other decoders and the
+//	                          manifest. When something that is there would change, it writes
+//	                          nothing and says what: a change can be an error of the reader
+//	captures accept <dir>     same, and writes the changes too
 //	captures verify <dir>     makes the captures again and compares them
+//	captures raw <dir>        compares the messages with those that Wireshark finds in the
+//	                          files as they are, also in those of the repository
 //	captures extended <dir>   downloads the captures of extended.json, which are not in the
 //	                          repository, and makes the results of the other decoders there
 //	captures count <dir>      writes the numbers of packets and messages in extended.json
@@ -29,6 +34,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,9 +45,13 @@ import (
 
 const captures = "testdata/captures"
 
+// wireshark is the version of tshark that the results are from, and the only one
+// that is used. wireshark.sh builds it.
+const wireshark = "5.0.1"
+
 func main() {
 	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: captures fetch|generate|verify|extended|count <directory of the originals>")
+		fmt.Fprintln(os.Stderr, "usage: captures fetch|generate|accept|verify|extended|raw|count <directory of the originals>")
 		os.Exit(2)
 	}
 	if err := run(os.Args[1], os.Args[2]); err != nil {
@@ -51,6 +61,18 @@ func main() {
 }
 
 func run(command, dir string) error {
+	if err := capture.Distinct(captures); err != nil {
+		return err
+	}
+	switch command {
+	case "generate", "accept", "extended", "raw":
+		if err := checkVersion(); err != nil {
+			return err
+		}
+	}
+	if command == "raw" {
+		return errors.Join(runList(command, "manifest.json", captures), runList(command, "extended.json", dir), runList(command, "aoe.json", dir))
+	}
 	if command == "extended" || command == "count" {
 		return errors.Join(runList(command, "extended.json", dir), runList(command, "aoe.json", dir))
 	}
@@ -78,9 +100,11 @@ func runList(command, list, dir string) error {
 		if err := each(m, dir, func(c *capture.Capture, f *capture.File) error { count(c, f); return nil }); err != nil {
 			return err
 		}
-		return write(m, list)
-	case "generate":
-		return generate(&m, dir)
+		return write(m, filepath.Join(captures, list))
+	case "raw":
+		return raw(m, dir)
+	case "generate", "accept":
+		return generate(&m, dir, captures, command == "accept")
 	case "verify":
 		files, _, err := mask(m, dir)
 		if err != nil {
@@ -125,6 +149,8 @@ func extended(m capture.Manifest, dir string, tshark decoder) error {
 		b, err := download(client, c.Original.URL, c.Original.Bytes)
 		switch {
 		case err != nil:
+		case c.Original.Archive != "" && capture.Sum(b) != c.Original.Archive:
+			err = fmt.Errorf("it has the SHA-256 %s, want %s", capture.Sum(b), c.Original.Archive)
 		case c.Original.Member != "":
 			b, err = member(b, c.Original.Member)
 		case path.Ext(c.Original.URL) == ".gz":
@@ -250,23 +276,31 @@ func mask(m capture.Manifest, dir string) (files [][]byte, packets []int, err er
 		}
 		files, packets = append(files, out), append(packets, len(p))
 	}
+	for i, c := range m.Captures {
+		if err := k.check(files[i]); err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", c.File, err)
+		}
+	}
 	return files, packets, nil
 }
 
-func generate(m *capture.Manifest, dir string) error {
+// generate makes everything in a new directory first, and compares it with what
+// is in to.
+func generate(m *capture.Manifest, dir, to string, accept bool) error {
 	files, packets, err := mask(*m, dir)
 	if err != nil {
 		return err
 	}
-	version, err := exec.Command("tshark", "--version").Output()
+	temp, err := os.MkdirTemp("", "captures")
 	if err != nil {
 		return err
 	}
-	m.Tshark = strings.Fields(string(version))[2]
+	defer func() { _ = os.RemoveAll(temp) }()
+	m.Tshark = wireshark
 	var sums []string
 	for i := range m.Captures {
 		c := &m.Captures[i]
-		name := filepath.Join(captures, filepath.FromSlash(c.File))
+		name := filepath.Join(temp, filepath.FromSlash(c.File))
 		if err := errors.Join(os.MkdirAll(filepath.Dir(name), 0o755), os.WriteFile(name, files[i], 0o644)); err != nil {
 			return err
 		}
@@ -274,7 +308,7 @@ func generate(m *capture.Manifest, dir string) error {
 		if err != nil {
 			return err
 		}
-		names, err := references(captures, c.File, f, tshark)
+		names, err := references(temp, c.File, f, tshark)
 		if err != nil {
 			return err
 		}
@@ -284,7 +318,74 @@ func generate(m *capture.Manifest, dir string) error {
 		sums = append(sums, c.SHA256+"  "+c.File+"\n")
 	}
 	slices.SortFunc(sums, func(a, b string) int { return strings.Compare(a[64:], b[64:]) })
-	return errors.Join(write(*m, "manifest.json"), os.WriteFile(filepath.Join(captures, "SHA256SUMS"), []byte(strings.Join(sums, "")), 0o644))
+	if err := errors.Join(write(*m, filepath.Join(temp, "manifest.json")), os.WriteFile(filepath.Join(temp, "SHA256SUMS"), []byte(strings.Join(sums, "")), 0o644)); err != nil {
+		return err
+	}
+	return replace(temp, to, accept)
+}
+
+// replace copies the files in from to another directory. Unless it may, it
+// changes no capture and no result that is there: it reports them, and copies
+// nothing. The manifest and the checksums change with a new capture, so for these
+// only the entries that are there count.
+func replace(from, to string, accept bool) error {
+	names, err := filepath.Glob(filepath.Join(from, "*", "*"))
+	if err != nil {
+		return err
+	}
+	if !accept {
+		var changed []error
+		for _, name := range names {
+			rel, _ := filepath.Rel(from, name)
+			old, err := os.ReadFile(filepath.Join(to, rel))
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			now, err2 := os.ReadFile(name)
+			if err := errors.Join(err, err2); err != nil {
+				return err
+			}
+			if !bytes.Equal(old, now) {
+				changed = append(changed, fmt.Errorf("%s would change", filepath.ToSlash(rel)))
+			}
+		}
+		was, err := manifest(to)
+		if err != nil {
+			return err
+		}
+		now, err := manifest(from)
+		if err != nil {
+			return err
+		}
+		for _, c := range was.Captures {
+			i := slices.IndexFunc(now.Captures, func(n capture.Capture) bool { return n.File == c.File })
+			if c.SHA256 != "" && (i < 0 || !reflect.DeepEqual(c, now.Captures[i])) {
+				changed = append(changed, fmt.Errorf("the numbers of %s would change", c.File))
+			}
+		}
+		if len(changed) > 0 {
+			return fmt.Errorf("nothing is written: look at the changes, and use accept when they are right:\n%w", errors.Join(changed...))
+		}
+	}
+	for _, name := range append(names, filepath.Join(from, "manifest.json"), filepath.Join(from, "SHA256SUMS")) {
+		rel, _ := filepath.Rel(from, name)
+		b, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(to, rel)), 0o755), os.WriteFile(filepath.Join(to, rel), b, 0o644)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func manifest(dir string) (m capture.Manifest, err error) {
+	b, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return m, err
+	}
+	return m, json.Unmarshal(b, &m)
 }
 
 func write(m capture.Manifest, name string) error {
@@ -292,7 +393,7 @@ func write(m capture.Manifest, name string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(captures, name), append(b, '\n'), 0o644)
+	return os.WriteFile(name, append(b, '\n'), 0o644)
 }
 
 // decoder returns what another program makes of a file.
@@ -352,9 +453,9 @@ func failed(ams []byte) bool {
 // writes without a value.
 var derived = []string{"response_in", "response_to", "response_time", "ads_data"}
 
-// wholeMessages gives tshark every message in a packet of its own. Versions 4.2
-// and 4.6, which Ubuntu has, do not put a message together that is in several
-// TCP segments, as 5.0 does. What tshark says about TCP is not checked so.
+// wholeMessages gives tshark every message in a packet of its own, for the
+// fields: what it makes of them does not depend on how it puts TCP segments
+// together. It does not show that the messages are right or all there: raw does.
 func wholeMessages(name string, f *capture.File) ([]byte, error) {
 	if path.Ext(name) == ".cap" { // no TCP
 		return tshark(name, f)
@@ -430,24 +531,12 @@ func mailboxes(name string, f *capture.File) ([]byte, error) {
 // goes by the invoke ID, and TwinCAT 2 uses one again for the next request.
 func tshark(name string, _ *capture.File) ([]byte, error) {
 	if path.Ext(name) == ".cap" { // it refuses the times in the files of the ADS Monitor
-		f, err := os.Open(name)
+		converted, remove, err := convert(name)
 		if err != nil {
 			return nil, err
 		}
-		defer func() { _ = f.Close() }()
-		packets, err := capture.Packets(f)
-		if err != nil {
-			return nil, err
-		}
-		dir, err := os.MkdirTemp("", "captures")
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = os.RemoveAll(dir) }()
-		name = filepath.Join(dir, "converted.pcap")
-		if err := os.WriteFile(name, pcap(packets), 0o600); err != nil {
-			return nil, err
-		}
+		defer remove()
+		name = converted
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

@@ -2,7 +2,7 @@
 
 Traffic of Beckhoff devices and TwinCAT installations that others recorded and published, and what the tests do with it. **This is recorded traffic, replayed. It is no test against a live device, and no claim of conformance**: a recording shows what one version of one device did with the requests that it got, and nothing about any other request.
 
-[manifest.json](manifest.json) has for each file its source with the pinned revision, the SHA-256 of the original and of the file here, the licence, the device, the date, and what was changed. [SHA256SUMS](SHA256SUMS) has the checksums of all files.
+[manifest.json](manifest.json) has for each file its source with the pinned revision, the SHA-256 of the original and of the file here, the licence, the device, the date, and what was changed. [SHA256SUMS](SHA256SUMS) has the checksums of all files, also of the results of the other decoders. The tests check them, and that no two recordings in any list have the same content.
 
 ## Sources and terms
 
@@ -14,7 +14,7 @@ Traffic of Beckhoff devices and TwinCAT installations that others recorded and p
 
 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) has the notices.
 
-The files are not the originals. Of those of ITI and PLC4X, only the packets of TCP port 48898 and UDP port 48899 are here, and passwords, names of client computers and hardware addresses of clients were replaced by others of the same length. The checksums of IP and TCP were computed again. Nothing in an AMS message was changed otherwise, except in the requests for routes that have the password and the name. Those of `dsian/` were converted from the format of Microsoft Network Monitor.
+The files are not the originals. Of those of ITI and PLC4X, only the packets of TCP port 48898 and UDP port 48899 are here, and passwords, names of client computers and hardware addresses of clients were replaced by others of the same length, in whole messages and in every packet that has a part of one. The tool looks for each replaced value in all files that it made, except for those of less than four bytes. The checksums of IP and TCP were computed again. Nothing in an AMS message was changed otherwise, except in the requests for routes that have the password and the name. Those of `dsian/` were converted from the format of Microsoft Network Monitor.
 
 ## Evidence
 
@@ -43,7 +43,7 @@ Together 8,962 packets, 5,495 AMS messages and 32 discovery datagrams. The origi
 
 ## Not in the repository
 
-[extended.json](extended.json) lists recordings whose terms are not stated, most of them attachments of issues, whose terms are not those of the repository, and one with the name of a computer in it. `make captures-extended` downloads them into a directory outside the repository, checks their SHA-256, and runs the same tests with them. It fails when one is missing. tshark gets each message in a packet of its own there: versions 4.2 and 4.6 do not put a message together that is in several TCP segments, as 5.0 does. The Nightly workflow runs it; `make test` does not need them.
+[extended.json](extended.json) lists recordings whose terms are not stated, most of them attachments of issues, whose terms are not those of the repository, and one with the name of a computer in it. `make captures-extended` downloads them into a directory outside the repository, checks their SHA-256, and runs the same tests with them. It fails when one is missing. For the fields, tshark gets each message in a packet of its own there; for the messages it gets the files as they are. The Nightly workflow runs it with Wireshark 5.0.1, which it builds from the source with a checksum; `make test` does not need them.
 
 | File there | Class | Device | Packets | AMS messages | Has |
 |---|:-:|---|--:|--:|---|
@@ -82,14 +82,45 @@ Together 5,658 packets and 947 AMS messages.
 ## What the tests do
 
 - `internal/capture` reads the files with a parser of its own, which does not use the codecs under test: pcap, pcapng and Network Monitor files, TCP streams with segments that were cut, repeated or out of order, and the frames of the ADS Monitor. Every length is checked, and `FuzzRead` gives it damaged files.
-- `TestCorpus` decodes every AMS message with the codecs, encodes it again and compares the bytes. It compares every field with what tshark 5.0.1 and ads-async 0.3.1 make of it. Their results are next to each file (`.tshark.jsonl.gz`, `.ads-async.jsonl.gz`), so the tests need neither.
-- `TestValues` compares the values of 23 types with those that the PLC program has in the source of PLC4X, and `TestTables` checks the symbol and type tables of the PLCs.
-- `TestCaptureClient` gives the recorded answers to the client, whole and in pieces of 7 bytes. The client has to send the recorded requests, byte for byte, once each, and return the recorded values and errors. `TestCaptureCut` ends the connection inside of an answer.
+- `TestCorpus` decodes every AMS message with the codecs and encodes it again, see [below](#encoded-again). It compares every field with what tshark 5.0.1 and ads-async 0.3.1 make of it. Their results are next to each file (`.tshark.jsonl.gz`, `.ads-async.jsonl.gz`), so the tests need neither.
+- `TestValues` compares the values of 23 types with those that the PLC program has in the source of PLC4X. `TestTables` reads the symbol and type tables of the PLCs, which are descriptions and no values.
+- `TestCaptureClient` gives the recorded answers to the client, whole and in pieces of 7 bytes. The client has to send the recorded requests, once each, and return the recorded values, errors and samples. An answer belongs to a request by the connection, both AMS addresses, the command and the whole invoke ID, and a sample to a subscription by the address of the device and the handle. `TestCaptureReplay` has made up messages where taking any less finds the wrong one. `TestCaptureCut` ends the connection inside of an answer.
 - `TestCaptureServer`, `TestCapturePLC` and `TestCaptureTwinCAT3` send the recorded requests to the server and compare its answers.
 - `discovery` does both with the datagrams.
 - The messages are seeds of the fuzz tests of the codecs and the server.
+- `captures raw`, every night, lets Wireshark 5.0.1 read all 38 files as they are, and wants the same messages in the same frames with the same headers. That is what shows that no message is missing: the results for `TestCorpus` in the extended set are made from messages that the reader here took out of TCP. Two exceptions are in the lists with their reason: Wireshark refuses three files of the Network Monitor, and gets their packets from the reader here, and it counts two messages of an EtherCAT recording twice.
 
 Each test counts what it did, and fails when a number differs. So a file or a message that is left out does not go unnoticed. Everything runs in memory: nothing is sent to a network, and **recorded requests must never be sent to an installation**, as some of them stop a PLC.
+
+### What each kind of test shows
+
+| Test | Shows | Does not show |
+|---|---|---|
+| Decoding a recorded message | go-ads reads what was sent | That it gives the data the right meaning, except where values are known |
+| Encoding it again | The encoder writes the same format | |
+| The client with recorded answers | The client sends a request like the recorded one, and takes the answer | What the device does with any other request |
+| The server with recorded requests | The server reads the requests, and frames and dispatches its answers like the device | That it means the same as the device: most of the answers were given to it for the test |
+| Stateful operations with an [implementation written by others](../../INTEROPERABILITY.md) | Interoperability of the behaviour | That a TwinCAT device does the same |
+
+The client is replayed with its functions for single requests, such as `ReadWrite`. A recorded sum command goes through as the bytes of a `ReadWrite`. That does not show that `SumRead` makes the same request, or reads its answer right.
+
+### Encoded again
+
+| Messages | In the repository | Not in the repository | EtherCAT |
+|---|--:|--:|--:|
+| The same bytes | 5,487 | 902 | 6 |
+| The same, but for the reserved bytes of a request for a notification or those behind the name of a device, where go-ads writes zeros | 8 | 0 | 0 |
+| Decoded, and not encoded: a refused ReadState with the length of a Read, a form that go-ads does not send | 0 | 2 | 0 |
+| Refused: 2 notifications with four bytes too many, 41 ReadWrite requests that are longer than they say | 0 | 43 | 0 |
+
+| Entries of symbol and type tables | In the repository | Not in the repository |
+|---|--:|--:|
+| The same bytes | 19 | 419 |
+| The same, but for zeros up to a multiple of 8 at the end | 72 | 2,725 |
+| Other bytes, listed one by one with the fields and the reason in [differences.tsv](differences.tsv) | 2 | 239 |
+| Not encoded, since they have a copy mask, listed there too | 0 | 2 |
+
+All 2,630 symbol entries are read, counting a table each time that a PLC sent it. For 2,614 the declared size is that of the type. The other 16 are pointers to types that the PLC does not list, so there is nothing to compare. No value of these symbols was converted, except those of `TestValues`.
 
 What is different on purpose, and counted:
 
@@ -100,9 +131,10 @@ What is different on purpose, and counted:
 | The reserved bytes of a request for a notification | A client of Beckhoff leaves what was in its memory there. go-ads sends zeros and ignores them |
 | Bytes behind the zero of a device name, and behind the text of a STRING or WSTRING | Left from what was there before. go-ads sends zeros |
 | Symbol and type entries filled with zeros up to a multiple of 8 bytes, by TwinCAT 3 | A reader goes by the length of the entry. go-ads does not add them |
-| Number of a member in its type entry | Newer devices have it, others 0. go-ads writes it |
-| Types with a copy mask are not encoded again | A `DataType` does not keep the mask. The test compares it with the members |
-| The attribute `TcImplements` behind the last one that an entry counts | It is outside of what the count announces. go-ads ignores it |
+| Number of a member in its type entry | Some devices have it, others 0. go-ads writes it |
+| Types with a copy mask are not encoded again | A `DataType` does not keep the mask. The test wants it at its place in the entry, with the bytes that follow from the members |
+| Attributes behind the last one that an entry counts, such as `TcImplements` | They are outside of what the count announces. go-ads ignores them |
+| Values in the entries of properties, and the GUID of methods and their parameters | A `DataType` does not keep them |
 
 ## What was not taken
 
@@ -115,4 +147,4 @@ What is different on purpose, and counted:
 
 ## Make them again
 
-`make captures-verify` runs the tests above, without a network. `make captures-generate` downloads the originals, checks them, and writes the files, the results of the other decoders and the manifest. It needs tshark, and Docker for ads-async. Everything runs on a decoded copy: Docker gets no network.
+`make captures-verify` runs the tests above, without a network. `make captures-generate` downloads the originals, checks them, and makes the files, the results of the other decoders and the manifest. When something that is here would change, it writes nothing and lists it, since the reason can be an error of the reader: `go run ./internal/cmd/captures accept <directory>` takes the changes, after they were looked at. It needs tshark 5.0.1, no other version, and Docker for ads-async, whose image is pinned. `internal/cmd/captures/wireshark.sh` builds that tshark on Linux. Everything runs on a decoded copy: Docker gets no network.

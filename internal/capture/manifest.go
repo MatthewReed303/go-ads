@@ -37,15 +37,31 @@ type Capture struct {
 	Unanswered   int `json:"unanswered"`   // requests without an answer in the file
 	Unrequested  int `json:"unrequested"`  // answers without a request in the file
 	DeviceErrors int `json:"deviceErrors"` // answers with an AMS or ADS error
+
+	// Wireshark is there when it does not make the same messages of the file as
+	// this package.
+	Wireshark *Exception `json:"wireshark,omitempty"`
+}
+
+// Exception is a known difference between Wireshark and this package.
+type Exception struct {
+	// Refused: Wireshark does not read the file.
+	Refused bool `json:"refused,omitempty"`
+	// Messages is how many it has, when it has some of them twice.
+	Messages int    `json:"messages,omitempty"`
+	Reason   string `json:"reason"`
 }
 
 // Original is the file as it was published.
 type Original struct {
-	URL      string `json:"url"`
-	Member   string `json:"member,omitempty"` // of the ZIP file at URL
-	Licence  string `json:"licence"`
-	SHA256   string `json:"sha256"`
-	Bytes    int64  `json:"bytes"`
+	URL     string `json:"url"`
+	Member  string `json:"member,omitempty"` // of the ZIP file at URL
+	Licence string `json:"licence"`
+	SHA256  string `json:"sha256"`
+	// Archive is the SHA-256 of what is at URL, when that is a ZIP or gzip file:
+	// SHA256 is that of the capture in it.
+	Archive  string `json:"archiveSha256,omitempty"`
+	Bytes    int64  `json:"bytes"` // at URL
 	Packets  int    `json:"packets"`
 	Modified string `json:"modified"` // what is different in File
 }
@@ -64,7 +80,8 @@ func LoadAoE(dir, originals string) (Manifest, error) {
 }
 
 // Load reads the manifest in dir, and checks it against the files there: each
-// has its checksum, and there is no other file in the directories there.
+// has its checksum, also the results of the other decoders, which have theirs in
+// SHA256SUMS, and there is no other file in the directories there.
 func Load(dir string) (Manifest, error) {
 	m, err := load(filepath.Join(dir, "manifest.json"), dir)
 	if err != nil {
@@ -73,6 +90,9 @@ func Load(dir string) (Manifest, error) {
 	var known []string
 	for _, c := range m.Captures {
 		known = append(known, c.File, ReferenceName(c.File, Tshark), ReferenceName(c.File, AdsAsync))
+	}
+	if err := checkSums(dir, known); err != nil {
+		return m, err
 	}
 	files, err := filepath.Glob(filepath.Join(dir, "*", "*"))
 	if err != nil {
@@ -87,8 +107,56 @@ func Load(dir string) (Manifest, error) {
 	return m, nil
 }
 
-// load reads a list, and checks the files in a directory against it.
-func load(list, dir string) (Manifest, error) {
+// checkSums checks that SHA256SUMS has the files, and no others, with their
+// checksums.
+func checkSums(dir string, files []string) error {
+	b, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	if err != nil {
+		return err
+	}
+	sums := map[string]string{}
+	for line := range strings.Lines(string(b)) {
+		sum, name, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "  ")
+		if sums[name] != "" || !slices.Contains(files, name) {
+			return fmt.Errorf("capture: SHA256SUMS has %q, which is twice there or not in the manifest", name)
+		}
+		sums[name] = sum
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(dir, f))
+		if err != nil {
+			return err
+		}
+		if got := Sum(b); got != sums[f] {
+			return fmt.Errorf("capture: %s has the SHA-256 %s, SHA256SUMS has %q", f, got, sums[f])
+		}
+	}
+	return nil
+}
+
+// Distinct checks that no two captures in the three lists in dir have the same
+// content, under whatever name. It does not read the captures.
+func Distinct(dir string) error {
+	seen := map[string]string{}
+	for _, list := range []string{"manifest.json", "extended.json", "aoe.json"} {
+		m, err := read(filepath.Join(dir, list))
+		if err != nil {
+			return err
+		}
+		for _, c := range m.Captures {
+			// The file can be what was published.
+			for _, sum := range slices.Compact([]string{c.SHA256, c.Original.SHA256}) {
+				if other := seen[sum]; other != "" {
+					return fmt.Errorf("capture: %s is the same as %s", c.File, other)
+				}
+				seen[sum] = c.File
+			}
+		}
+	}
+	return nil
+}
+
+func read(list string) (Manifest, error) {
 	var m Manifest
 	b, err := os.ReadFile(list)
 	if err != nil {
@@ -99,6 +167,15 @@ func load(list, dir string) (Manifest, error) {
 	}
 	if len(m.Captures) == 0 {
 		return m, errors.New("capture: the manifest has no captures")
+	}
+	return m, nil
+}
+
+// load reads a list, and checks the files in a directory against it.
+func load(list, dir string) (Manifest, error) {
+	m, err := read(list)
+	if err != nil {
+		return m, err
 	}
 	seen := map[string]bool{}
 	for _, c := range m.Captures {

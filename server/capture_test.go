@@ -166,7 +166,11 @@ func replay(t *testing.T, name string, all []capture.Exchange, total map[string]
 	served := make(chan error, 1)
 	go func() { served <- router.Serve(ln) }()
 	conns := map[int]net.Conn{}
-	handles := map[uint32]uint32{} // of the device, to those of the server
+	type handle struct {
+		device capture.Addr
+		number uint32
+	}
+	handles := map[handle]uint32{} // of the device, to those of the server
 	for _, x := range all {
 		if x.Request == nil {
 			continue
@@ -181,7 +185,7 @@ func replay(t *testing.T, name string, all []capture.Exchange, total map[string]
 		request := bytes.Clone(x.Request.Data)
 		command := binary.LittleEndian.Uint16(request[22:])
 		if command == adscodec.CmdDeleteNotification {
-			h, ok := handles[binary.LittleEndian.Uint32(request[capture.HeaderLen:])]
+			h, ok := handles[handle{x.Request.Target(), binary.LittleEndian.Uint32(request[capture.HeaderLen:])}]
 			if !ok {
 				t.Fatalf("%s: frame %d deletes an unknown handle", name, x.Request.Frame)
 			}
@@ -216,7 +220,7 @@ func replay(t *testing.T, name string, all []capture.Exchange, total map[string]
 		case command == adscodec.CmdAddNotification && len(got) == len(want):
 			// The server chooses its own handles.
 			const at = capture.HeaderLen + 4
-			handles[binary.LittleEndian.Uint32(want[at:])] = binary.LittleEndian.Uint32(got[at:])
+			handles[handle{x.Request.Target(), binary.LittleEndian.Uint32(want[at:])}] = binary.LittleEndian.Uint32(got[at:])
 			copy(want[at:], got[at:])
 			kind = "notification handle"
 		case bytes.HasSuffix(want, []byte("I/O Server\x00\x00COM%")):

@@ -1,5 +1,5 @@
 {
-  "tshark": "",
+  "tshark": "5.0.1",
   "captures": [
     {
       "file": "plc4x-1433/plc4x_cx8190_sum-write.pcapng",
@@ -13,6 +13,7 @@
         "member": "plc4x_0_12_0_ads_multiple_writes.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "5306a0f8f02f3c0b4653d8eaad3418540bc03cc55088b721471f8560fdc06b19",
+        "archiveSha256": "4affc54c90006e3c83733ccd3d1d2dab2d92ff9712e99e34f1029c65c0336b6c",
         "bytes": 11285,
         "packets": 0,
         "modified": ""
@@ -36,6 +37,7 @@
         "member": "ads-driver-multi-item-write-error.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "25774260094a39cb8fc3c021a531e6b7c0910f7af772d11662fcdb50e737e08e",
+        "archiveSha256": "bfb0ea3f563bdba39647645e01971bba9acd590ec93c6b07a4ed6a0b3a3b3dbf",
         "bytes": 23435,
         "packets": 0,
         "modified": ""
@@ -59,6 +61,7 @@
         "member": "pc4x_11.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "37dec485bbec72dc942775b8b6c86716b67c605d129ea783f36aaa688f05e018",
+        "archiveSha256": "89d62727ec3ef71333bbf3e068484a335af2845ee255501bbf68d386d1078575",
         "bytes": 14108,
         "packets": 0,
         "modified": ""
@@ -82,6 +85,7 @@
         "member": "ads-invalid-write-list-of-struct.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "af2245a8aba1f2283b499183907bb41fae4cff3995bc482226311e48349eb189",
+        "archiveSha256": "2e71b08f6ea56fe3c893f10d99bfe9aef2303526d35a7feb2b84829607374a16",
         "bytes": 816043,
         "packets": 0,
         "modified": ""
@@ -135,7 +139,11 @@
       "datagrams": 0,
       "unanswered": 0,
       "unrequested": 0,
-      "deviceErrors": 0
+      "deviceErrors": 0,
+      "wireshark": {
+        "refused": true,
+        "reason": "Wireshark refuses Network Monitor files with these times. It gets the packets as a pcap file, which the reader of this repository makes"
+      }
     },
     {
       "file": "plc4x-66/unknown_twincat_handle.cap",
@@ -157,7 +165,11 @@
       "datagrams": 0,
       "unanswered": 0,
       "unrequested": 0,
-      "deviceErrors": 0
+      "deviceErrors": 0,
+      "wireshark": {
+        "refused": true,
+        "reason": "Wireshark refuses Network Monitor files with these times. It gets the packets as a pcap file, which the reader of this repository makes"
+      }
     },
     {
       "file": "beckhoff-ads-50/adslib_twincat2_malformed-notification.pcap",
@@ -171,6 +183,7 @@
         "member": "pyads_tc2_rberror.pcap",
         "licence": "none stated: an attachment of an issue",
         "sha256": "9a981f5adf4f2fbea343ba1fe0706fafab168ebe1dede196afae81b8bd1a7a69",
+        "archiveSha256": "86a2ecda0b8d61377b736fab4d038439b9a6915004f2f8d2fa80f11a47d68039",
         "bytes": 975,
         "packets": 0,
         "modified": ""
@@ -194,6 +207,7 @@
         "member": "linux.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "a46fb2e4baf5b21d09d551724638d08c32bfdb8321d855757f1fa4a8aac5bbd1",
+        "archiveSha256": "1c607a0d62b54ccb807113f2147919a18d8fc94250d086607b6f3b24433043b1",
         "bytes": 1446,
         "packets": 0,
         "modified": ""
@@ -217,6 +231,7 @@
         "member": "windows.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "aa47303aaa0d4059a38a7e25b678d4930039c9724f706e897cd451f25af9fbce",
+        "archiveSha256": "1c607a0d62b54ccb807113f2147919a18d8fc94250d086607b6f3b24433043b1",
         "bytes": 1446,
         "packets": 0,
         "modified": ""
@@ -240,6 +255,7 @@
         "member": "ws_export_adsconnection.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "c22ed3fc8348e4d45f529db06aca00573ebbf984f932ee8798b10d2f788407a2",
+        "archiveSha256": "6915b1d4cb60c9b90ab48204329c9197b36f198142cc2ce6ca2c4bc22be67f6f",
         "bytes": 1796,
         "packets": 0,
         "modified": ""
@@ -263,6 +279,7 @@
         "member": "ws_export_error1827.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "d7a6fe20a4e76efde89f6cbd0036655339d91b0bcb29812bc0efce32a34045f4",
+        "archiveSha256": "ec057a41316fd530b43f6a7a88afeaa1830cb1f949d51e46cdb21822ace3ebac",
         "bytes": 2375,
         "packets": 0,
         "modified": ""
@@ -286,6 +303,7 @@
         "member": "ws_export_error1827_2.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "b3f15aaebd73343c3a26d8c0173db7d514204e821b329f179f81d19919e4c16c",
+        "archiveSha256": "f6e0955e75efcb79bee277a10d1f07338ae87ff5e0bfecc1e56a624f50139828",
         "bytes": 2622,
         "packets": 0,
         "modified": ""
@@ -309,6 +327,7 @@
         "member": "capture-w-ads-route.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "f52927e931cb624e07aeef9ce69a73fcb576b4a5c106b68fea7132c02422d497",
+        "archiveSha256": "0256d2c8c309149b3a05365e84d8f09b0779976a52874dd722710c47782c7cdf",
         "bytes": 1381,
         "packets": 0,
         "modified": ""
@@ -332,6 +351,7 @@
         "member": "capture-wo-ads-route.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "c93da66cefdd92732553f68b33290fe944cfe2d57967a5968afaba1ac196e60a",
+        "archiveSha256": "0256d2c8c309149b3a05365e84d8f09b0779976a52874dd722710c47782c7cdf",
         "bytes": 1381,
         "packets": 0,
         "modified": ""
@@ -363,7 +383,11 @@
       "datagrams": 0,
       "unanswered": 0,
       "unrequested": 0,
-      "deviceErrors": 0
+      "deviceErrors": 0,
+      "wireshark": {
+        "refused": true,
+        "reason": "Wireshark refuses Network Monitor files with these times. It gets the packets as a pcap file, which the reader of this repository makes"
+      }
     },
     {
       "file": "plc4x-1626/plc4x_twincat3_large-tables.pcapng",
@@ -376,6 +400,7 @@
         "url": "https://github.com/user-attachments/files/17168875/1626-fdupont.pcapng.gz",
         "licence": "none stated: an attachment of an issue",
         "sha256": "2a52973875c453bbfad171f9ddf617ebf2d255cdffad8068255d65b3d979d359",
+        "archiveSha256": "43a23507e59b560876346e370830b32362b45561a7b806ad99f989290ad88e5a",
         "bytes": 95554,
         "packets": 0,
         "modified": ""
@@ -399,6 +424,7 @@
         "member": "wireshark_ads_working.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "3d938a89a212104a4ad5c23e3b01a965cd56fd769beefec3e574e5e3d7a27294",
+        "archiveSha256": "284325585cf14f6e857621c6def6c0b03e62809f32fccc4f9c6cf43153b38a26",
         "bytes": 2951,
         "packets": 0,
         "modified": ""
@@ -422,6 +448,7 @@
         "member": "wireshark_ads_not-working.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "9f923dac27604e3f3a8cde02f37fef755f4652f4c7372d9889cd73fc8fea2594",
+        "archiveSha256": "284325585cf14f6e857621c6def6c0b03e62809f32fccc4f9c6cf43153b38a26",
         "bytes": 2951,
         "packets": 0,
         "modified": ""
@@ -445,6 +472,7 @@
         "member": "27002_fail_beckhoff.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "0ad281f90258d929d8f93e80d8ee2c084f2d6d4b2332bcefbac79a3fe2122427",
+        "archiveSha256": "a2485e9a9861ed0ccd5ace1c9dcb6f395512d5cf45d1ef1c8910fe9ca898e50c",
         "bytes": 1641,
         "packets": 0,
         "modified": ""

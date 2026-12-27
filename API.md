@@ -145,7 +145,7 @@ The data of the ADS commands. It does no I/O.
 | `DataType`, `DataType.Append`, `Attribute`, `Dimension`, `EnumValue`, `OffsetNone`, `ParseDataType`, `ParseDataTypes` | Type tables |
 | `TypeFlagDataType`, `TypeFlagDataItem`, `TypeFlagBitValues`, `TypeFlagProperty`, `TypeFlagGUID`, `TypeFlagCopyMask`, `TypeFlagMethods`, `TypeFlagAttributes`, `TypeFlagEnum`, `TypeFlagStatic` | Flags of a type or a member |
 | `NewTypes`, `Types`, `TypeLimits` | A table that converts values |
-| `Types.Decode`, `Types.DecodeSymbol`, `Types.Encode`, `Types.EncodeSymbol`, `Types.Declaration`, `Types.EnumName`, `Types.SizeOf`, `Types.TypeOf`, `Types.Lookup`, `Types.Composed`, `Types.AddressFlags`, `Types.CheckElementary`, `Types.List` | Its methods. Use `EncodeSymbol` for a value that is written to a symbol: the type alone does not tell that a member is an address |
+| `Types.Decode`, `Types.DecodeSymbol`, `Types.Encode`, `Types.EncodeSymbol`, `Types.Declaration`, `Types.EnumName`, `Types.SizeOf`, `Types.TypeOf`, `Types.Lookup`, `Types.Composed`, `Types.AddressFlags`, `Types.CheckElementary`, `Types.List` | Its methods. Use `EncodeSymbol` for a value that is written to a symbol: the type alone does not tell that a member is an address. For a symbol of TwinCAT 2, set its type to the result of `TypeOf` first: `client` does that itself |
 | `Method`, `Parameter`, `DataType.Methods` | The methods that a type lists |
 | `MethodFlagPLCCall`, `MethodFlagCallUnlocked`, `MethodFlagNotCallable`, `MethodFlagAttributes` | `Method.Flags` |
 | `ParameterFlagIn`, `ParameterFlagOut`, `ParameterFlagReference`, `ParameterFlagAttributes` | `Parameter.Flags` |

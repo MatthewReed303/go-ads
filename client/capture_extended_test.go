@@ -19,7 +19,7 @@ func TestCaptureClientExtended(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkClient(t, dir, m, replayed{requests: 426, answers: 423, cancelled: 3, unknown: 82, samples: 17, malformed: 2})
+	checkClient(t, dir, m, replayed{requests: 445, answers: 423, cancelled: 22, unknown: 63, samples: 17, malformed: 2})
 }
 
 // TestAoEExtended has the request that TwinCAT sent to an EtherCAT device. The

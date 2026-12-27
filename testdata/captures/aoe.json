@@ -1,5 +1,5 @@
 {
-  "tshark": "",
+  "tshark": "5.0.1",
   "captures": [
     {
       "file": "soem-572/twincat_el6224_aoe-init.pcapng",
@@ -13,6 +13,7 @@
         "member": "TwinCat.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "156ab7e82164d0001cdd1ecfe9719982231a2a3dbbebbe5f830f24081676a1c8",
+        "archiveSha256": "3a8112fd6cd5a3aa57f07abd0b35bf76fe94a512be890e7f4db41b2cdf5544c4",
         "bytes": 73888,
         "packets": 0,
         "modified": ""
@@ -22,7 +23,11 @@
       "datagrams": 0,
       "unanswered": 0,
       "unrequested": 0,
-      "deviceErrors": 0
+      "deviceErrors": 0,
+      "wireshark": {
+        "messages": 6,
+        "reason": "The recorder has each EtherCAT frame twice, before and after the devices. Wireshark counts a message in both, and go-ads once"
+      }
     },
     {
       "file": "soem-572/soem_el6224_aoe-init.pcapng",
@@ -36,6 +41,7 @@
         "member": "SOEM.pcapng",
         "licence": "none stated: an attachment of an issue",
         "sha256": "55b331503a1a98cd9056ad297fddd0ede0232b2c5f3da2a01c077a7e9750ffec",
+        "archiveSha256": "3a8112fd6cd5a3aa57f07abd0b35bf76fe94a512be890e7f4db41b2cdf5544c4",
         "bytes": 73888,
         "packets": 0,
         "modified": ""

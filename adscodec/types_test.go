@@ -47,6 +47,12 @@ func TestRecordedTwinCAT2(t *testing.T) {
 		offsets[s.Name] = s.Offset
 		value := make([]byte, s.Size)
 		value[0] = 1
+		if s.Type == "INT16" {
+			if _, err := types.DecodeSymbol(s, value); !errors.Is(err, ErrUnsupportedType) {
+				t.Errorf("%s without TypeOf: %v", s.Name, err)
+			}
+		}
+		s.Type = types.TypeOf(s)
 		v, err := types.DecodeSymbol(s, value)
 		if err != nil {
 			t.Errorf("%s: %v", s.Name, err)
@@ -87,7 +93,7 @@ func TestTypeOf(t *testing.T) {
 		s     Symbol
 		want  string
 	}{
-		"no table": {nil, s, "INT"}, "no entry": {table(t), s, "INT"}, "an entry": {own, s, "Int16"},
+		"no table": {nil, s, "Int16"}, "an empty table": {new(Types), s, "INT"}, "no entry": {table(t), s, "INT"}, "an entry": {own, s, "Int16"},
 		"another ID": {nil, float, "Int16"}, "another size": {nil, wide, "Int16"}, "another name": {nil, Symbol{Type: "T_X", DataType: 2, Size: 2}, "T_X"},
 	} {
 		if got := c.types.TypeOf(c.s); got != c.want {

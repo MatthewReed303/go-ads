@@ -347,7 +347,7 @@ func (t *Types) EncodeSymbol(s Symbol, v any) ([]byte, error) {
 	if s.Flags&symbolFlagsAddress != 0 {
 		return nil, unsupported("%s is flagged as an address: %#x", s.Name, s.Flags&symbolFlagsAddress)
 	}
-	b, err := t.encode(t.TypeOf(s), s.encoding(), v)
+	b, err := t.encode(s.Type, s.encoding(), v)
 	if err == nil && uint64(len(b)) != uint64(s.Size) {
 		return nil, unsupported("%s has %d bytes, its type %s has %d", s.Name, s.Size, s.Type, len(b))
 	}

@@ -174,10 +174,11 @@ What the [recorded traffic](../testdata/captures/README.md) and the [recorded ta
 | A ReadState that is refused has eight bytes too, with a length of 0 where the states are | CX with TwinCAT/BSD, 0x723 | The client gives the error, and no state |
 | A client without a route gets no answer, and no error | CX1020 | `client` reports a timeout. The server closes the connection |
 | Name in the answer to ReadDeviceInfo: 16 bytes, where those behind the first zero can be anything | CX1020 | The name ends at the zero |
-| The symbol entries of `INT` variables have the type `INT16`, with the ID 2. The type table has no such type, and no elementary types | TwinCAT CE 2.11.2623 | `adscodec.Types.TypeOf` takes it for `INT`, when the size and the ID agree and the device has no type with that name |
+| The symbol entries of `INT` variables have the type `INT16`, with the ID 2. The type table has no such type, and no elementary types | TwinCAT CE 2.11.2623 | `adscodec.Types.TypeOf` takes it for `INT`, when the size and the ID agree and the type table does not have the name. Without the table, `client` asks the device whether it has such a type, and does not write when it gets no answer to that |
 | Symbol and type entries are filled with zeros up to a multiple of 8 bytes | TwinCAT 3.1, not TwinCAT 2.11 | Read over. The server does not add them |
 | The third number of a type entry is the place of a member in newer versions, and 0 in others. TwinCAT 2.11 has something else in the entry of the type itself | TwinCAT 3.1.4024 and another; 0 from a CX8190 | Read over. The server sends the place |
-| A type entry can have more behind the attributes that it counts: `TcImplements` with the name of an interface | TwinCAT 3.1.4024 | Read over |
+| A type entry can have more attributes than it counts, behind the others, such as `TcImplements` with the name of an interface | Controller with TwinCAT 3 | Read over |
+| The entry of a member that is a property has values in the bytes 8 to 15, where other members have their number or 0. Methods have a GUID in the bytes 24 to 39 | Controller with TwinCAT 3.1, PLC runtime 3.1.1926 | Read over, and not encoded |
 | A sum read (0xF080) of more bytes than a variable has is a success. What is behind the value is what was in the buffer of the device, and nothing tells how long the value is | Controller with TwinCAT 3 | The client asks for the size of the symbol. The server sends zeros |
 | A STRING or WSTRING can have the rest of a longer text behind its zero | the same | Read over |
 | A sum write whose data is shorter than its items announce is refused as a whole, with 0x705 | CX8190, and another controller with TwinCAT 3.1 | The same |

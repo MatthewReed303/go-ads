@@ -74,8 +74,10 @@ func (d *Device) bind(ctx context.Context, types *Types, name string) (*TypedHan
 	if h.symbol, err = d.Symbol(ctx, name); err != nil {
 		h.symbol.Name = name
 		err = types.seen(err)
-	} else if err = types.describes(h.symbol); err == nil {
-		t.declared, err = types.declared(ctx, h.symbol, name)
+	} else if t.declared, err = types.identify(ctx, h.symbol); err != nil {
+		err = types.seen(err)
+	} else if err = types.describes(t.declared); err == nil {
+		t.declared, err = types.declared(ctx, t.declared, name)
 		err = types.seen(err)
 	}
 	if err != nil {

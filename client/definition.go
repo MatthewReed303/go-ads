@@ -55,7 +55,7 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 	}
 	def.types = map[string]adscodec.DataType{}
 	lookup := d.Type
-	for todo := []adscodec.DataType{{Type: s.Type, DataType: s.DataType}}; len(todo) > 0 && def.gap == ""; {
+	for todo := []adscodec.DataType{{Type: s.Type, DataType: s.DataType, Size: s.Size}}; len(todo) > 0 && def.gap == ""; {
 		use := todo[0]
 		todo = todo[1:]
 		key := strings.ToUpper(use.Type)
@@ -82,8 +82,8 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 				todo = append(todo, use)
 				continue
 			case adscodec.CodeSymbolNotFound:
-				if (*adscodec.Types)(nil).TypeOf(adscodec.Symbol{Type: use.Type, DataType: use.DataType, Size: 2}) == "INT" {
-					continue // as TwinCAT 2 names it
+				if whole := new(adscodec.Types); whole.TypeOf(adscodec.Symbol{Type: use.Type, DataType: use.DataType, Size: elementSize(use)}) != use.Type {
+					continue // INT, as TwinCAT 2 names it
 				}
 				// The data type ID says how a value is stored, not what it means: the
 				// names of an enumeration can have changed.
@@ -107,6 +107,19 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 		return def, fmt.Errorf("type %s: %w: it had %v, and has %v", s.Type, ErrProgramChanged, before, after)
 	}
 	return def, nil
+}
+
+// elementSize returns the size of what the type of an entry names: one element of
+// an array, or all of it. It is 0 when the size does not fit the dimensions.
+func elementSize(e adscodec.DataType) uint32 {
+	size := e.Size
+	for _, d := range e.Dimensions {
+		if d.Length == 0 || size%d.Length != 0 {
+			return 0
+		}
+		size /= d.Length
+	}
+	return size
 }
 
 // elementary reports whether the name alone says what the bytes are. No type at all

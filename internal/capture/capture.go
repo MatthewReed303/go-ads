@@ -13,6 +13,7 @@ package capture
 
 import (
 	"cmp"
+	"container/heap"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -38,7 +39,9 @@ var ErrFormat = errors.New("capture: not a pcap, pcapng or Network Monitor file,
 // Message is an AMS/TCP frame, with its header of six bytes, or the content of
 // a UDP datagram.
 type Message struct {
-	Frame    int // number of the packet that completed it, from 1
+	// Frame is the number of the packet, from 1, with which the message was there:
+	// with all its bytes, and all that TCP gives to a program before them.
+	Frame    int
 	Time     time.Time
 	UDP      bool
 	Stream   int // number of the TCP connection in the file, from 0
@@ -49,6 +52,17 @@ type Message struct {
 	// there are no IP addresses.
 	Monitor bool
 	Data    []byte
+	// Parts are the places of Data in the packets, for all copies of a byte that
+	// was sent more than once. The header that a Monitor message gets is in none.
+	Parts []Part
+}
+
+// Part is a place of bytes of a message in [Packet].Data.
+type Part struct {
+	Frame  int // number of the packet, from 1
+	Offset int // in the packet
+	At     int // in Message.Data
+	Len    int
 }
 
 // File is what a capture has of ADS.
@@ -318,6 +332,8 @@ type segment struct {
 	frame int
 	time  time.Time
 	data  []byte
+	// offset is the place of data in the packet.
+	offset int
 }
 
 type direction struct {
@@ -370,9 +386,9 @@ func (a *assembler) packet(n int, p Packet) {
 	const tcp, udp = 6, 17
 	switch protocol := d[9]; protocol {
 	case tcp:
-		a.tcp(n, p.Time, src, dst, d[head:total])
+		a.tcp(n, p.Time, src, dst, d[head:total], 14+head)
 	case udp:
-		a.udp(n, p.Time, src, dst, d[head:total])
+		a.udp(n, p.Time, src, dst, d[head:total], 14+head)
 	default:
 		a.other(fmt.Sprintf("IP protocol %d", protocol))
 	}
@@ -390,10 +406,10 @@ func (a *assembler) etherCAT(n int, at time.Time, d []byte) {
 	const head, typeDatagrams, typeAMS = 2, 1, 2
 	switch {
 	case len(d) >= head && d[1]>>4 == typeAMS:
-		if !a.ams(n, at, d[head:]) {
+		if !a.ams(n, at, d[head:], 14+head) {
 			a.other("damaged")
 		}
-	case len(d) >= head && d[1]>>4 == typeDatagrams && a.mailboxes(n, at, d[head:]):
+	case len(d) >= head && d[1]>>4 == typeDatagrams && a.mailboxes(n, at, d[head:], 14+head):
 	default:
 		a.other("EtherCAT without AMS")
 	}
@@ -404,7 +420,8 @@ func (a *assembler) etherCAT(n int, at time.Time, d []byte) {
 // way to the devices and back. A write is taken from the first and a read from
 // the second: the working counter, behind the data, is 0 until a device has
 // done what the datagram says.
-func (a *assembler) mailboxes(n int, at time.Time, d []byte) (found bool) {
+func (a *assembler) mailboxes(n int, at time.Time, d []byte, offset int) (found bool) {
+	end := offset + len(d)
 	const head, counter, mailbox, typeAoE = 10, 2, 6, 1
 	for more := true; more && len(d) >= head+counter; {
 		size := int(binary.LittleEndian.Uint16(d[6:]) & 0x7FF)
@@ -412,6 +429,7 @@ func (a *assembler) mailboxes(n int, at time.Time, d []byte) (found bool) {
 			break
 		}
 		more = d[7]&0x80 != 0
+		place := end - len(d) + head + mailbox
 		data, done := d[head:head+size], binary.LittleEndian.Uint16(d[head+size:]) != 0
 		var taken bool
 		switch d[0] {
@@ -424,31 +442,32 @@ func (a *assembler) mailboxes(n int, at time.Time, d []byte) (found bool) {
 		if !taken || len(data) < mailbox || data[5]&0xF != typeAoE {
 			continue
 		}
-		if size := int(binary.LittleEndian.Uint16(data)); size <= len(data)-mailbox && a.ams(n, at, data[mailbox:mailbox+size]) {
+		if size := int(binary.LittleEndian.Uint16(data)); size <= len(data)-mailbox && a.ams(n, at, data[mailbox:mailbox+size], place) {
 			found = true
 		}
 	}
 	return found
 }
 
-// ams takes a message without the header of AMS/TCP. It returns false when d is
-// not one.
-func (a *assembler) ams(n int, at time.Time, d []byte) bool {
+// ams takes a message without the header of AMS/TCP, and its place in the packet.
+// It returns false when d is not one.
+func (a *assembler) ams(n int, at time.Time, d []byte, offset int) bool {
 	const ams = HeaderLen - 6
 	if len(d) < ams || uint64(binary.LittleEndian.Uint32(d[20:])) != uint64(len(d)-ams) {
 		return false
 	}
 	frame := binary.LittleEndian.AppendUint32(make([]byte, 2, 6+len(d)), uint32(len(d)))
-	a.f.Messages = append(a.f.Messages, Message{Frame: n, Time: at, Stream: -1, Data: append(frame, d...), Monitor: true})
+	a.f.Messages = append(a.f.Messages, Message{Frame: n, Time: at, Stream: -1, Data: append(frame, d...), Monitor: true, Parts: []Part{{n, offset, 6, len(d)}}})
 	return true
 }
 
-func (a *assembler) udp(n int, at time.Time, src, dst netip.Addr, d []byte) {
+// udp and tcp get the place of d in the packet.
+func (a *assembler) udp(n int, at time.Time, src, dst netip.Addr, d []byte, offset int) {
 	if len(d) < 8 || int(binary.BigEndian.Uint16(d[4:])) != len(d) {
 		a.other("damaged")
 		return
 	}
-	m := Message{Frame: n, Time: at, UDP: true, Src: netip.AddrPortFrom(src, binary.BigEndian.Uint16(d)), Dst: netip.AddrPortFrom(dst, binary.BigEndian.Uint16(d[2:])), Data: d[8:]}
+	m := Message{Frame: n, Time: at, UDP: true, Src: netip.AddrPortFrom(src, binary.BigEndian.Uint16(d)), Dst: netip.AddrPortFrom(dst, binary.BigEndian.Uint16(d[2:])), Data: d[8:], Parts: []Part{{n, offset + 8, 0, len(d) - 8}}}
 	if m.Src.Port() != PortUDP && m.Dst.Port() != PortUDP {
 		a.other("other UDP port")
 		return
@@ -456,7 +475,7 @@ func (a *assembler) udp(n int, at time.Time, src, dst netip.Addr, d []byte) {
 	a.f.Messages = append(a.f.Messages, m)
 }
 
-func (a *assembler) tcp(n int, at time.Time, src, dst netip.Addr, d []byte) {
+func (a *assembler) tcp(n int, at time.Time, src, dst netip.Addr, d []byte, offset int) {
 	if len(d) < 20 || int(d[12]>>4)*4 < 20 || int(d[12]>>4)*4 > len(d) {
 		a.other("damaged")
 		return
@@ -488,10 +507,52 @@ func (a *assembler) tcp(n int, at time.Time, src, dst netip.Addr, d []byte) {
 	}
 	a.f.Segments++
 	a.f.Bytes += len(data)
-	dir.segments = append(dir.segments, segment{seq, n, at, data})
+	dir.segments = append(dir.segments, segment{seq, n, at, data, offset + len(d) - len(data)})
 }
 
-// messages cuts one direction into messages.
+// span is a range of a stream.
+type span struct {
+	start, end int64
+	segment    segment
+}
+
+// early is a heap of the spans that arrived before what is in front of them.
+type early []span
+
+func (e early) Len() int           { return len(e) }
+func (e early) Less(i, j int) bool { return e[i].start < e[j].start }
+func (e early) Swap(i, j int)      { e[i], e[j] = e[j], e[i] }
+func (e *early) Push(x any)        { *e = append(*e, x.(span)) }
+func (e *early) Pop() any {
+	last := (*e)[len(*e)-1]
+	*e = (*e)[:len(*e)-1]
+	return last
+}
+
+// arrivals returns the segments, in the order of the file, that made the stream
+// longer without a gap, each with the end of the stream then. That can be behind
+// its own end, when what follows it was there before. A segment that only has bytes
+// that were there is not in it.
+func arrivals(spans []span) (all []span) {
+	var waiting early
+	end := int64(0)
+	for _, s := range spans {
+		heap.Push(&waiting, s)
+		before := end
+		for len(waiting) > 0 && waiting[0].start <= end {
+			end = max(end, heap.Pop(&waiting).(span).end)
+		}
+		if end > before {
+			all = append(all, span{before, end, s.segment})
+		}
+	}
+	return all
+}
+
+// messages cuts one direction into messages. The frame and the time of a message
+// are those of the segment with which its bytes, and all in front of them in the
+// stream, were there: only then TCP gives them to a program. Segments that were
+// sent again later do not change that.
 func (a *assembler) messages(d *direction) {
 	// Differences as signed numbers: a sequence number can wrap around.
 	offset := func(s segment) int64 { return int64(int32(s.seq - d.first)) }
@@ -500,28 +561,33 @@ func (a *assembler) messages(d *direction) {
 	for _, s := range d.segments {
 		low = min(low, offset(s))
 	}
-	slices.SortStableFunc(d.segments, func(x, y segment) int { return cmp.Compare(offset(x), offset(y)) })
-	var (
-		stream []byte
-		last   []segment // of what is in stream, with the seq as the end
-	)
-	for _, s := range d.segments {
+	spans := make([]span, len(d.segments))
+	for i, s := range d.segments {
 		at := offset(s) - low
-		if at > int64(len(stream)) {
+		spans[i] = span{at, at + int64(len(s.data)), s}
+	}
+	arrived := arrivals(spans)
+	slices.SortStableFunc(spans, func(x, y span) int { return cmp.Compare(x.start, y.start) })
+	var stream []byte
+	for i, s := range spans {
+		data := s.segment.data
+		if s.start > int64(len(stream)) {
 			a.f.Gaps++
+			spans = spans[:i]
 			break
 		}
-		old := min(int64(len(stream))-at, int64(len(s.data)))
-		if string(stream[at:at+old]) != string(s.data[:old]) {
+		old := min(int64(len(stream))-s.start, int64(len(data)))
+		if string(stream[s.start:s.start+old]) != string(data[:old]) {
 			a.f.Conflicts++
+			spans = spans[:i]
 			break
 		}
 		a.f.Repeated += int(old)
-		stream = append(stream, s.data[old:]...)
-		last = append(last, segment{frame: s.frame, time: s.time, seq: uint32(len(stream))})
+		stream = append(stream, data[old:]...)
 	}
 	const header, max = 6, 16 << 20
-	done := 0
+	first, done := len(a.f.Messages), 0
+	defer func() { locate(a.f.Messages[first:], spans) }()
 	for done < len(stream) {
 		rest := stream[done:]
 		if len(rest) >= 2 && (rest[0] != 0 || rest[1] != 0) || len(rest) >= header && binary.LittleEndian.Uint32(rest[2:]) > max {
@@ -535,9 +601,28 @@ func (a *assembler) messages(d *direction) {
 		}
 		n := header + int(binary.LittleEndian.Uint32(rest[2:]))
 		done += n
-		for int(last[0].seq) < done {
-			last = last[1:]
+		for arrived[0].end < int64(done) {
+			arrived = arrived[1:]
 		}
-		a.f.Messages = append(a.f.Messages, Message{Frame: last[0].frame, Time: last[0].time, Stream: d.stream, Src: d.src, Dst: d.dst, Data: rest[:n:n]})
+		last := arrived[0].segment
+		a.f.Messages = append(a.f.Messages, Message{Frame: last.frame, Time: last.time, Stream: d.stream, Src: d.src, Dst: d.dst, Data: rest[:n:n]})
+	}
+}
+
+// locate fills the Parts of the messages of one direction, which follow each
+// other from the start of the stream.
+func locate(messages []Message, spans []span) {
+	ends, end := make([]int64, len(messages)), int64(0)
+	for i, m := range messages {
+		end += int64(len(m.Data))
+		ends[i] = end
+	}
+	for _, s := range spans {
+		i, _ := slices.BinarySearch(ends, s.start+1)
+		for ; i < len(messages) && ends[i]-int64(len(messages[i].Data)) < s.end; i++ {
+			start := ends[i] - int64(len(messages[i].Data))
+			from, to := max(start, s.start), min(ends[i], s.end)
+			messages[i].Parts = append(messages[i].Parts, Part{Frame: s.segment.frame, Offset: s.segment.offset + int(from-s.start), At: int(from - start), Len: int(to - from)})
+		}
 	}
 }

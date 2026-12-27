@@ -25,10 +25,13 @@ type Types struct {
 	revision Revision
 	program  *programState
 	state    uint64 // of the program when the table was read
+	// partial: the table is not that of the device. A type that it does not have
+	// can be there.
+	partial bool
 }
 
 func newTypes(table *adscodec.Types, d *Device, r Revision, state uint64) *Types {
-	return &Types{table, *d, r, d.program(), state}
+	return &Types{table: table, d: *d, revision: r, program: d.program(), state: state}
 }
 
 // codec returns the table; a nil *Types has none.
@@ -134,7 +137,9 @@ func (d *Device) Types(ctx context.Context) (*Types, error) {
 
 // ElementaryTypes returns a table with the elementary types and strings only,
 // for [Device.OpenTyped]. It reads the revision of the program and no type table,
-// so it is fast. [Types.List] is empty then.
+// so it is fast. [Types.List] is empty then. For a symbol of the type INT16, which
+// is INT in TwinCAT 2, opening it asks the device whether the program has a type
+// with that name.
 func (d *Device) ElementaryTypes(ctx context.Context) (*Types, error) {
 	revision, state, err := d.observe(ctx)
 	if err != nil {
@@ -144,7 +149,9 @@ func (d *Device) ElementaryTypes(ctx context.Context) (*Types, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newTypes(table, d, revision, state), nil
+	t := newTypes(table, d, revision, state)
+	t.partial = true
+	return t, nil
 }
 
 func (d *Device) typeLimits() adscodec.TypeLimits {
@@ -262,9 +269,52 @@ func (t *Types) from(d *Device, symbol string) error {
 	return nil
 }
 
+// identify gives a symbol the name of its type that the codec takes; see
+// [adscodec.Types.TypeOf]. A table that is not the whole one cannot tell a type of
+// the program from a name of TwinCAT 2, so the device is asked. When it does not
+// tell either, the symbol keeps its name, or there is an error: nothing is
+// assumed.
+func (t *Types) identify(ctx context.Context, s adscodec.Symbol) (adscodec.Symbol, error) {
+	name := t.table.TypeOf(s)
+	if name == s.Type {
+		return s, nil
+	}
+	if t.partial {
+		absent, err := t.d.absent(ctx, s.Type)
+		if err != nil {
+			return s, fmt.Errorf("symbol %q: %w: whether the program has a type %s is not known: %w", s.Name, ErrNotSent, s.Type, err)
+		}
+		if !absent {
+			return s, nil
+		}
+	}
+	s.Type = name
+	return s, nil
+}
+
+// absent reports whether the device has no type of that name. It is an error when
+// it does not say.
+func (d *Device) absent(ctx context.Context, name string) (bool, error) {
+	_, err := d.Type(ctx, name)
+	switch {
+	case err == nil:
+		return false, nil
+	case errors.Is(err, adscodec.CodeSymbolNotFound):
+		return true, nil
+	case !errors.Is(err, adscodec.CodeServiceNotSupported) && !errors.Is(err, adscodec.CodeInvalidIndexGroup):
+		return false, err
+	}
+	table, err := d.typeTable(ctx) // no single types
+	if err != nil {
+		return false, err
+	}
+	_, ok := table.Lookup(name)
+	return !ok, nil
+}
+
 // describes checks that the table has the type of the symbol, with its size.
 func (t *Types) describes(s adscodec.Symbol) error {
-	n, err := t.table.SizeOf(t.table.TypeOf(s))
+	n, err := t.table.SizeOf(s.Type)
 	if err != nil {
 		return fmt.Errorf("symbol %q: %w: %w", s.Name, ErrNotSent, err)
 	}

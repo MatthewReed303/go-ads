@@ -100,6 +100,7 @@ captures-verify: ## Recorded traffic: checksums, decoding and replay (offline, p
 
 captures-extended: ## Same for the captures that are not in the repository (network, tshark, Docker)
 	@go run ./internal/cmd/captures extended "$(CAPTURES_DIR)/extended"
+	@go run ./internal/cmd/captures raw "$(CAPTURES_DIR)/extended"
 	@ADS_CAPTURES="$(CAPTURES_DIR)/extended" go test -count=1 -tags captures -run 'Extended$$' ./client ./internal/capture ./server
 
 captures-generate: ## Make testdata/captures again from the originals (network, tshark, Docker)

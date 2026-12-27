@@ -40,7 +40,7 @@ The seven references together provide 130 of 162 in a client and 94 in a server.
 | G10 | Value by name in one request (0xF004), one type by name (0xF011) in the client | Fewer round trips on slow links; devices with large type tables | ads-client, .NET | | S | P2 | v0.10.0 |
 | G11 | Files: open, read, write, seek, close, delete, find | Recipes, logs, boot files | AdsLib, ads-rs, ads-async | A device, as the one test server simulates a single file | M | P2 | v0.13.0 |
 | G12 | System service: time, router and target information, state of the system | Asset inventory, diagnostics | AdsLib, .NET, ads-client, each a part | Several AMS ports for the server; a device | M | P3 | v0.13.0 |
-| G13 | Secure ADS | Plants that forbid plain text on the network | .NET, AdsLib after v113.0.33 | [ADR 0005](adr/0005-secure-ads-tls.md); a device | L | P1 for production use | v0.14.0 |
+| G13 | Secure ADS | Plants that forbid plain text on the network | .NET, AdsLib after v113.0.33 | [ADR 0005](adr/0005-secure-ads-tls.md); a device | L | P1 for production use | v0.15.0 |
 | G14 | ADS over MQTT | Machines behind NAT, central brokers | None of the seven | A module of its own; a device | L | P3 | after v1.0.0 |
 | G15 | CoE, SoE, EtherCAT master, NC | Drives and terminals | AdsLib for the master | Raw requests carry them today | M each | P3 | on demand |
 | G24 | What the engineering tool of TwinCAT asks and nobody publishes: the version of the system service (group 700, offset 3), its registry (200), the log (port 100), the connections of the router (port 1, group 3) | Asset inventory, diagnostics | None. [Recorded](FEATURE-STATUS.md#recorded-devices) | A published layout, or several versions of a device. Raw requests carry them today | S each | P3 | on demand |
@@ -152,7 +152,8 @@ Version numbers give the order. Compatibility is no argument before v1.0.0.
 | v0.11.0 | **Router and reconnection**: G17, G18 | |
 | v0.12.0 | **Hardening**: which answers show that a connection works, and statistics over all connections of a session | |
 | v0.13.0 | Files and the system service: G11, G12 | |
-| v0.14.0 | An experimental TLS transport for Secure ADS: G13 | The claim to support Secure ADS, until D11 |
+| v0.14.0 | Traffic recorded from devices in the tests, and `INT` of TwinCAT 2, which that found | |
+| v0.15.0 | An experimental TLS transport for Secure ADS: G13 | The claim to support Secure ADS, until D11 |
 | v1.0.0 | T1 to T7 are closed, and the API is frozen, without what is experimental | D1 to D12, which stay documented as unverified |
 | Later | MQTT (G14), G15, G16, G22, G24 | |
 

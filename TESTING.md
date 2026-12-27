@@ -10,8 +10,8 @@
 | `make cross` | Compiles for the supported platforms, 32-bit ARM included | Yes |
 | `make interop` | Against other implementations, in Docker | Yes, on amd64 and arm64; also every night |
 | `make captures-verify` | Traffic recorded from devices: checksums, decoding and replay, without a network; part of `make test` | Yes, on amd64 and arm64 |
-| `make captures-extended` | The same with recordings that are not in the repository. Needs the network, tshark and Docker | Every night |
-| `make captures-generate` | Makes `testdata/captures` again from the originals. Needs the same | No |
+| `make captures-extended` | The same with recordings that are not in the repository. Needs the network, tshark 5.0.1 and Docker. Wireshark also reads all recordings as they are, and has to find the same messages | Every night |
+| `make captures-generate` | Makes `testdata/captures` again from the originals, and refuses to change what is there. Needs the same | No |
 
 No test needs hardware.
 
@@ -50,7 +50,7 @@ The type tables in [adscodec/testdata/types](adscodec/testdata/types/README.md) 
 
 [testdata/captures](testdata/captures/README.md) has 16 recordings with 5,495 AMS messages and 32 discovery datagrams, among them all of a Beckhoff CX1020. The README there says where they are from, what was changed, what each test compares, and which differences are expected. The tests replay them in memory, against the client and the server.
 
-They show how go-ads reads what a device sent, and that it sends what a tool of Beckhoff sent. They do not show what a device does with a request that nobody recorded. That is no test with a device.
+They show how go-ads reads what a device sent, and that it sends what a tool of Beckhoff sent. They do not show what a device does with a request that nobody recorded, nor that the server means the same as a device: most of its answers in the replay are given to it. That is no test with a device. The README has [what each kind of test shows](testdata/captures/README.md#what-each-kind-of-test-shows), and how many messages are the same bytes when they are encoded again.
 
 To add a recording: check its terms, take out what is personal or secret, and add it to `manifest.json`, or to `extended.json` when it cannot be distributed. The tests then fail until their numbers have it.
 

@@ -7,6 +7,46 @@ import "encoding/binary"
 // HeaderLen is the length of the AMS/TCP and AMS headers in front of the data.
 const HeaderLen = 6 + 32
 
+// Addr is an AMS address as it is in a message: the NetID and the port.
+type Addr [8]byte
+
+// Key is what a request and its answer have in common.
+type Key struct {
+	Stream int
+	// Device is the address that the request is for, and Client the one it is from.
+	Device, Client Addr
+	Command        uint16
+	Invoke         uint32
+}
+
+// Target returns the address that a message is for. Like the methods below, it
+// needs a message with a whole AMS header.
+func (m *Message) Target() Addr { return Addr(m.Data[6:]) }
+
+// Source returns the address that a message is from.
+func (m *Message) Source() Addr { return Addr(m.Data[14:]) }
+
+// Response reports whether a message is an answer.
+func (m *Message) Response() bool {
+	const response = 1
+	return binary.LittleEndian.Uint16(m.Data[24:])&response != 0
+}
+
+// Notification reports whether a message has samples. It has no answer.
+func (m *Message) Notification() bool {
+	const notification = 8
+	return binary.LittleEndian.Uint16(m.Data[22:]) == notification
+}
+
+// Key returns the key of a request or an answer.
+func (m *Message) Key() Key {
+	k := Key{Stream: m.Stream, Device: m.Target(), Client: m.Source(), Command: binary.LittleEndian.Uint16(m.Data[22:]), Invoke: binary.LittleEndian.Uint32(m.Data[34:])}
+	if m.Response() {
+		k.Device, k.Client = k.Client, k.Device
+	}
+	return k
+}
+
 // Exchange is a request with its answer. One of them can be missing.
 type Exchange struct {
 	Request, Response *Message
@@ -21,13 +61,7 @@ type Exchange struct {
 // Messages without a whole AMS header are not in it; the second result counts
 // them.
 func (f *File) Exchanges() (all []Exchange, short int) {
-	type key struct {
-		stream  int
-		addrs   [16]byte // of the device, then of the client
-		command uint16
-		invoke  uint32
-	}
-	waiting := map[key][]int{} // places in all
+	waiting := map[Key][]int{} // places in all
 	for i := range f.Messages {
 		m := &f.Messages[i]
 		if m.UDP {
@@ -37,20 +71,15 @@ func (f *File) Exchanges() (all []Exchange, short int) {
 			short++
 			continue
 		}
-		h := m.Data[6:]
-		k := key{stream: m.Stream, command: binary.LittleEndian.Uint16(h[16:]), invoke: binary.LittleEndian.Uint32(h[28:])}
-		const response, notification = 1, 8
-		if k.command == notification {
+		if m.Notification() {
 			continue
 		}
-		if binary.LittleEndian.Uint16(h[18:])&response == 0 {
-			copy(k.addrs[:], h[:16])
+		k := m.Key()
+		if !m.Response() {
 			waiting[k] = append(waiting[k], len(all))
 			all = append(all, Exchange{Request: m})
 			continue
 		}
-		copy(k.addrs[:8], h[8:16])
-		copy(k.addrs[8:], h[:8])
 		if w := waiting[k]; len(w) > 0 {
 			all[w[0]].Response = m
 			waiting[k] = w[1:]

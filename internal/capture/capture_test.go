@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -303,6 +304,9 @@ func frameData(t *testing.T, frame []byte) (*capture.File, string) {
 	t.Helper()
 	f, text := read(t, monitored(1, frame)), ""
 	for _, m := range f.Messages {
+		if len(m.Parts) != 1 || !bytes.Equal(frame[m.Parts[0].Offset:][:m.Parts[0].Len], m.Data[6:]) {
+			t.Errorf("%+v", m.Parts)
+		}
 		text += string(m.Data[capture.HeaderLen:])
 	}
 	return f, text
@@ -336,6 +340,43 @@ func TestStreams(t *testing.T) {
 		if texts(f) != c.want || f.Repeated != c.file.Repeated || f.Conflicts != c.file.Conflicts || f.Gaps != c.file.Gaps || f.Incomplete != c.file.Incomplete || f.Rest != c.file.Rest {
 			t.Errorf("%s: %q, %+v", name, texts(f), f)
 		}
+	}
+	for name, c := range map[string]struct {
+		packets [][]byte
+		want    []int // the frame of each message
+	}{
+		"out of order":                    {[][]byte{up(5, syn, ""), up(9, 0, one[3:]), up(6, 0, one[:3])}, []int{3}},
+		"three parts, the middle is last": {[][]byte{up(6, 0, one[:3]), up(12, 0, one[6:]), up(9, 0, one[3:6])}, []int{3}},
+		"sent again later":                {[][]byte{up(6, 0, one), up(6, 0, one), up(8, 0, one[2:])}, []int{1}},
+		"all of it sent again":            {[][]byte{up(6, 0, both[:5]), up(11, 0, both[5:]), up(6, 0, both)}, []int{2, 2}},
+		"one part sent again before":      {[][]byte{up(6, 0, one[:3]), up(6, 0, one[:3]), up(9, 0, one[3:])}, []int{3}},
+		"several with one segment":        {[][]byte{up(15, 0, two), up(27, 0, one), up(6, 0, one)}, []int{3, 3, 3}},
+		"the first waits for no other":    {[][]byte{up(6, 0, one), up(18, 0, two[3:]), up(15, 0, two[:3])}, []int{1, 3}},
+		"gap":                             {[][]byte{up(20, 0, two), up(6, 0, one)}, []int{2}},
+	} {
+		f := read(t, file(c.packets...))
+		var got []int
+		for i, m := range f.Messages {
+			got = append(got, m.Frame)
+			if want := time.Unix(1000, int64(m.Frame)*1000); !m.Time.Equal(want) {
+				t.Errorf("%s: message %d at %v, want %v", name, i, m.Time, want)
+			}
+			// The parts are in the packets, and are the whole message.
+			again := make([]byte, len(m.Data))
+			for _, p := range m.Parts {
+				copy(again[p.At:], c.packets[p.Frame-1][p.Offset:p.Offset+p.Len])
+			}
+			if !bytes.Equal(again, m.Data) {
+				t.Errorf("%s: %+v have %q, want %q", name, m.Parts, again, m.Data)
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: frames %v, want %v", name, got, c.want)
+		}
+	}
+	// Every copy of a byte has a place.
+	if p := read(t, file(up(6, 0, both), up(8, 0, both[2:11]))).Messages; len(p) != 2 || !slices.Equal(p[0].Parts, []capture.Part{{1, 54, 0, 9}, {2, 54, 2, 7}}) || !slices.Equal(p[1].Parts, []capture.Part{{1, 63, 0, 12}, {2, 61, 0, 2}}) {
+		t.Errorf("%+v", p)
 	}
 	// Both directions have one number, and a new connection between the same ports
 	// another one. A repeated SYN does not start one.
@@ -392,25 +433,39 @@ func TestLoad(t *testing.T) {
 		return b
 	}
 	reference := func(d string) string { return capture.ReferenceName("a/x.pcap", d) }
+	good, raw := pack(`{"frame":1,"fields":{"a":"b"}}`), []byte("no gzip")
+	sums := func(extra string) []byte {
+		return []byte(capture.Sum(data) + "  a/x.pcap\n" + capture.Sum(good) + "  " + reference(capture.Tshark) + "\n" + capture.Sum(raw) + "  " + reference(capture.AdsAsync) + "\n" + extra)
+	}
+	remove := []byte("no file")
 	for name, c := range map[string]struct {
 		files map[string][]byte
 		want  string // in the error
 	}{
-		"good":        {map[string][]byte{"manifest.json": manifest("a/x.pcap")}, ""},
-		"no manifest": {nil, "manifest.json"},
-		"no JSON":     {map[string][]byte{"manifest.json": []byte("{")}, "JSON"},
-		"none":        {map[string][]byte{"manifest.json": manifest()}, "has no captures"},
-		"missing":     {map[string][]byte{"manifest.json": manifest("a/x.pcap", "a/y.pcap")}, "y.pcap"},
-		"twice":       {map[string][]byte{"manifest.json": manifest("a/x.pcap", "a/x.pcap")}, "twice"},
-		"unknown":     {map[string][]byte{"manifest.json": manifest("a/x.pcap"), "a/z.pcap": data}, "a/z.pcap is not in"},
-		"changed":     {map[string][]byte{"manifest.json": manifest("a/x.pcap"), "a/x.pcap": data[1:]}, "SHA-256"},
+		"good":                  {map[string][]byte{"manifest.json": manifest("a/x.pcap")}, ""},
+		"no manifest":           {nil, "manifest.json"},
+		"no JSON":               {map[string][]byte{"manifest.json": []byte("{")}, "JSON"},
+		"none":                  {map[string][]byte{"manifest.json": manifest()}, "has no captures"},
+		"missing":               {map[string][]byte{"manifest.json": manifest("a/x.pcap", "a/y.pcap")}, "y.pcap"},
+		"twice":                 {map[string][]byte{"manifest.json": manifest("a/x.pcap", "a/x.pcap")}, "twice"},
+		"unknown":               {map[string][]byte{"manifest.json": manifest("a/x.pcap"), "a/z.pcap": data}, "a/z.pcap is not in"},
+		"changed":               {map[string][]byte{"manifest.json": manifest("a/x.pcap"), "a/x.pcap": data[1:]}, "SHA-256"},
+		"no sums":               {map[string][]byte{"manifest.json": manifest("a/x.pcap"), "SHA256SUMS": nil}, "SHA256SUMS has"},
+		"a changed reference":   {map[string][]byte{"manifest.json": manifest("a/x.pcap"), reference(capture.Tshark): raw}, "x.pcap.tshark.jsonl.gz has the SHA-256"},
+		"a sum too many":        {map[string][]byte{"manifest.json": manifest("a/x.pcap"), "SHA256SUMS": sums("00  a/y.pcap\n")}, "a/y.pcap"},
+		"a sum twice":           {map[string][]byte{"manifest.json": manifest("a/x.pcap"), "SHA256SUMS": sums("00  a/x.pcap\n")}, "twice there"},
+		"no file with the sums": {map[string][]byte{"manifest.json": manifest("a/x.pcap"), "SHA256SUMS": remove}, "SHA256SUMS"},
+		"no reference":          {map[string][]byte{"manifest.json": manifest("a/x.pcap"), reference(capture.AdsAsync): remove}, "ads-async"},
 	} {
 		dir := t.TempDir()
-		all := map[string][]byte{"a/x.pcap": data, reference(capture.Tshark): pack(`{"frame":1,"fields":{"a":"b"}}`), reference(capture.AdsAsync): []byte("no gzip")}
+		all := map[string][]byte{"a/x.pcap": data, reference(capture.Tshark): good, reference(capture.AdsAsync): raw, "SHA256SUMS": sums("")}
 		for k, v := range c.files {
 			all[k] = v
 		}
 		for k, v := range all {
+			if string(v) == string(remove) {
+				continue
+			}
 			p := filepath.Join(dir, filepath.FromSlash(k))
 			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, v, 0o600)); err != nil {
 				t.Fatal(err)
@@ -467,6 +522,36 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+// The same capture under another name, in another list or before it was masked is
+// found.
+func TestDistinct(t *testing.T) {
+	if err := capture.Distinct(corpus); err != nil {
+		t.Error(err)
+	}
+	one := func(file, sum, original string) capture.Manifest {
+		return capture.Manifest{Captures: []capture.Capture{{File: file, SHA256: sum, Original: capture.Original{SHA256: original}}}}
+	}
+	for want, lists := range map[string][]capture.Manifest{
+		"":                   {one("a", "1", "2"), one("b", "3", "3"), one("c", "4", "4")},
+		"b is the same as a": {one("a", "1", "2"), one("b", "2", "2"), one("c", "4", "4")},
+		"c is the same as b": {one("a", "1", "2"), one("b", "3", "3"), one("c", "3", "3")},
+		"extended.json":      {one("a", "1", "2")},
+		"has no captures":    {one("a", "1", "2"), {}},
+		"aoe.json":           {one("a", "1", "2"), one("b", "3", "3")},
+	} {
+		dir := t.TempDir()
+		for i, m := range lists {
+			b, _ := json.Marshal(m)
+			if err := os.WriteFile(filepath.Join(dir, []string{"manifest.json", "extended.json", "aoe.json"}[i]), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := capture.Distinct(dir); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%v, want %q", err, want)
+		}
+	}
+}
+
 func TestSeeds(t *testing.T) {
 	seeds, err := capture.Seeds(corpus)
 	if err != nil || len(seeds) != 75 {
@@ -478,6 +563,16 @@ func TestSeeds(t *testing.T) {
 	dir := t.TempDir()
 	list, _ := json.Marshal(capture.Manifest{Captures: []capture.Capture{{File: "x", SHA256: capture.Sum([]byte("no capture"))}}})
 	if err := errors.Join(os.WriteFile(filepath.Join(dir, "x"), []byte("no capture"), 0o600), os.WriteFile(filepath.Join(dir, "manifest.json"), list, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	sums := ""
+	for name, text := range map[string]string{"x": "no capture", capture.ReferenceName("x", capture.Tshark): "", capture.ReferenceName("x", capture.AdsAsync): ""} {
+		sums += capture.Sum([]byte(text)) + "  " + name + "\n"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(sums), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := capture.Seeds(dir); !errors.Is(err, capture.ErrFormat) {
@@ -503,8 +598,14 @@ func FuzzRead(f *testing.F) {
 			return
 		}
 		n := 0
+		packets, _ := capture.Packets(bytes.NewReader(b))
 		for _, m := range r.Messages {
 			n += len(m.Data)
+			for _, p := range m.Parts {
+				if !bytes.Equal(packets[p.Frame-1].Data[p.Offset:p.Offset+p.Len], m.Data[p.At:p.At+p.Len]) {
+					t.Errorf("%+v is not in the message", p)
+				}
+			}
 			if m.Frame < 1 || m.Frame > r.Packets {
 				t.Errorf("frame %d of %d", m.Frame, r.Packets)
 			}

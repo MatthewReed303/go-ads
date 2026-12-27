@@ -45,6 +45,7 @@ func TestCorpus(t *testing.T) {
 		"ads-async: result of a ReadState not decoded":                1220,
 		"ads-async: nothing to decode, AMS error":                     12,
 		"ads-async: WriteControl not decoded":                         4,
+		tripSame:                                                      5487, tripNormalised: 8,
 	})
 }
 
@@ -92,6 +93,7 @@ func checkCorpus(t *testing.T, dir string, m capture.Manifest, want tally) {
 					t.Errorf("frame %d: %s: %x", x.Frame, kind, x.Data)
 				}
 				total[kind]++
+				total[got.trip]++
 				for decoder, all := range references {
 					if all[i].Frame != x.Frame {
 						t.Fatalf("%s has frame %d, want %d", decoder, all[i].Frame, x.Frame)
@@ -140,10 +142,19 @@ type decoded struct {
 	result bool // there is a return code
 	// reserved are the last bytes of a request for a notification.
 	reserved []byte
+	trip     string // what became of the bytes, when they were encoded again
 }
 
-// decode decodes a message with go-ads, and checks that it encodes to the same
-// bytes.
+// What becomes of a message that is decoded and encoded again.
+const (
+	tripSame       = "round trip: the same bytes"
+	tripNormalised = "round trip: the same but for reserved bytes or those behind a name"
+	tripOneWay     = "round trip: decoded, and not encoded"
+	tripRefused    = "round trip: refused"
+)
+
+// decode decodes a message with go-ads, and checks what it is when it is encoded
+// again.
 func decode(t *testing.T, x capture.Message) (decoded, string) {
 	t.Helper()
 	fail := func(err error) {
@@ -158,7 +169,7 @@ func decode(t *testing.T, x capture.Message) (decoded, string) {
 	if int(h.Length) != len(data) {
 		t.Fatalf("frame %d: %d bytes of data, the header says %d", x.Frame, len(data), h.Length)
 	}
-	d := decoded{header: h, fields: map[string]uint64{}}
+	d := decoded{header: h, fields: map[string]uint64{}, trip: tripSame}
 	response := h.StateFlags&adscodec.FlagResponse != 0
 	name := map[uint16]string{
 		adscodec.CmdReadDeviceInfo: "ReadDeviceInfo", adscodec.CmdRead: "Read", adscodec.CmdReadState: "ReadState",
@@ -188,6 +199,7 @@ func decode(t *testing.T, x capture.Message) (decoded, string) {
 			d.fields = map[string]uint64{"ads_indexgroup": uint64(binary.LittleEndian.Uint32(data)), "ads_indexoffset": uint64(binary.LittleEndian.Uint32(data[4:])), "ads_cbreadlength": uint64(binary.LittleEndian.Uint32(data[8:])), "ads_cbwritelength": uint64(binary.LittleEndian.Uint32(data[12:]))}
 			if err != nil {
 				d.data = data[16 : 16+min(int(d.fields["ads_cbwritelength"]), len(data)-16)]
+				d.trip = tripRefused
 				return d, longReadWrite
 			}
 			if len(r.Data) != int(d.fields["ads_cbwritelength"]) {
@@ -206,6 +218,9 @@ func decode(t *testing.T, x capture.Message) (decoded, string) {
 			// Beckhoff's own client leaves what was in its memory in the reserved
 			// bytes. go-ads ignores them, and sends zeros.
 			d.reserved = data[24:]
+			if len(bytes.Trim(d.reserved, "\x00")) > 0 {
+				d.trip = tripNormalised
+			}
 			copy(again[len(again)-len(d.reserved):], d.reserved)
 		case adscodec.CmdWrite:
 			r, err := adscodec.ParseWriteRequest(data)
@@ -225,6 +240,7 @@ func decode(t *testing.T, x capture.Message) (decoded, string) {
 			n, err := adscodec.ParseNotification(data, false)
 			d.fields = map[string]uint64{"ads_cblength": uint64(binary.LittleEndian.Uint32(data)), "ads_noteblocksstamps": uint64(binary.LittleEndian.Uint32(data[4:]))}
 			if err != nil {
+				d.trip = tripRefused
 				return d, malformedNotification
 			}
 			again, err = adscodec.AppendNotification(again, slices.Collect(n.Samples()))
@@ -247,7 +263,7 @@ func decode(t *testing.T, x capture.Message) (decoded, string) {
 				if !bytes.Equal(rest, make([]byte, 4)) {
 					t.Errorf("frame %d: %x", x.Frame, x.Data)
 				}
-				d.fields["ads_state"], d.fields["ads_devicestate"] = 0, 0
+				d.fields["ads_state"], d.fields["ads_devicestate"], d.trip = 0, 0, tripOneWay
 				return d, kind
 			}
 		}
@@ -284,6 +300,7 @@ func decode(t *testing.T, x capture.Message) (decoded, string) {
 					t.Errorf("frame %d: %x", x.Frame, x.Data)
 				}
 				again = append(again[:len(again)-len(garbage)], garbage...)
+				d.trip = tripNormalised
 			}
 		}
 	}

@@ -47,7 +47,7 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 
 ## Recorded devices
 
-What the [recorded traffic](../testdata/captures/README.md) of Beckhoff devices and TwinCAT installations has. A recording was replayed and is no test against a device, so it changes no level above.
+What the [recorded traffic](../testdata/captures/README.md) of Beckhoff devices and TwinCAT installations has. A recording was replayed and is no test against a device, so it changes no level above. That the server gives the same answer means that it frames and dispatches like the device: most of the answers were given to it for the test. The sum read went through the client as a `ReadWrite`, and not through `SumRead`.
 
 **Request and answer, replayed with the client and the server:**
 
