@@ -43,7 +43,7 @@ Together 8,962 packets, 5,495 AMS messages and 32 discovery datagrams. The origi
 
 ## Not in the repository
 
-[extended.json](extended.json) lists recordings whose terms are not stated, most of them attachments of issues, and one with the name of a computer in it. `make captures-extended` downloads them into a directory outside the repository, checks their SHA-256, and runs the same tests with them. It fails when one is missing. The Nightly workflow runs it; `make test` does not need them.
+[extended.json](extended.json) lists recordings whose terms are not stated, most of them attachments of issues, and one with the name of a computer in it. `make captures-extended` downloads them into a directory outside the repository, checks their SHA-256, and runs the same tests with them. It fails when one is missing. tshark gets each message in a packet of its own there: versions 4.2 and 4.6 do not put a message together that is in several TCP segments, as 5.0 does. The Nightly workflow runs it; `make test` does not need them.
 
 | File there | Class | Device | Packets | AMS messages | Has |
 |---|:-:|---|--:|--:|---|

@@ -131,7 +131,7 @@ func extended(m capture.Manifest, dir string) error {
 		}
 	}
 	return each(m, dir, func(c *capture.Capture, f *capture.File) error {
-		_, err := references(dir, c.File, f)
+		_, err := references(dir, c.File, f, wholeMessages)
 		return err
 	})
 }
@@ -187,16 +187,30 @@ func fetch(m capture.Manifest, dir string) error {
 	return nil
 }
 
-func download(client *http.Client, url string, size int64) ([]byte, error) {
+// download tries again when the server is busy or the connection fails. What
+// it returns is checked by its SHA-256.
+func download(client *http.Client, url string, size int64) (b []byte, err error) {
+	for wait := time.Second; ; wait *= 3 {
+		var again bool
+		if b, again, err = get(client, url, size); err == nil || !again || wait > 27*time.Second {
+			return b, err
+		}
+		fmt.Fprintf(os.Stderr, "captures: %s: %v, again in %v\n", url, err, wait)
+		time.Sleep(wait)
+	}
+}
+
+func get(client *http.Client, url string, size int64) (b []byte, again bool, err error) {
 	resp, err := client.Get(url)
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, errors.New(resp.Status)
+	if code := resp.StatusCode; code != http.StatusOK {
+		return nil, code >= 500 || code == http.StatusTooManyRequests, errors.New(resp.Status)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, size+1))
+	b, err = io.ReadAll(io.LimitReader(resp.Body, size+1))
+	return b, true, err
 }
 
 // mask returns the captures for the manifest, and the number of packets of the
@@ -242,7 +256,7 @@ func generate(m *capture.Manifest, dir string) error {
 		if err != nil {
 			return err
 		}
-		names, err := references(captures, c.File, f)
+		names, err := references(captures, c.File, f, tshark)
 		if err != nil {
 			return err
 		}
@@ -263,18 +277,21 @@ func write(m capture.Manifest, name string) error {
 	return os.WriteFile(filepath.Join(captures, name), append(b, '\n'), 0o644)
 }
 
+// decoder returns what another program makes of a file.
+type decoder func(name string, f *capture.File) ([]byte, error)
+
 // references writes what the other decoders make of a capture next to it, and
 // returns the checksums of these files.
-func references(dir, file string, f *capture.File) (sums []string, err error) {
-	for decoder, decode := range map[string]func(string, *capture.File) ([]byte, error){capture.Tshark: tshark, capture.AdsAsync: adsAsync} {
+func references(dir, file string, f *capture.File, tshark decoder) (sums []string, err error) {
+	for name, decode := range map[string]decoder{capture.Tshark: tshark, capture.AdsAsync: adsAsync} {
 		b, err := decode(filepath.Join(dir, filepath.FromSlash(file)), f)
 		if err == nil {
 			b, err = compress(b)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s: %s: %w", file, decoder, err)
+			return nil, fmt.Errorf("%s: %s: %w", file, name, err)
 		}
-		name := capture.ReferenceName(file, decoder)
+		name := capture.ReferenceName(file, name)
 		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), b, 0o644); err != nil {
 			return nil, err
 		}
@@ -316,6 +333,55 @@ func failed(ams []byte) bool {
 // derived are fields that tshark takes from other packets, and one that it
 // writes without a value.
 var derived = []string{"response_in", "response_to", "response_time", "ads_data"}
+
+// wholeMessages gives tshark every message in a packet of its own. Versions 4.2
+// and 4.6, which Ubuntu has, do not put a message together that is in several
+// TCP segments, as 5.0 does. What tshark says about TCP is not checked so.
+func wholeMessages(name string, f *capture.File) ([]byte, error) {
+	if path.Ext(name) == ".cap" { // no TCP
+		return tshark(name, f)
+	}
+	var packets []capture.Packet
+	var frames []int
+	for i, m := range f.Messages {
+		if m.UDP {
+			continue
+		}
+		ip := binary.BigEndian.AppendUint16([]byte{0x45, 0}, uint16(40+len(m.Data)))
+		ip = append(ip, 0, 0, 0, 0, 64, 6, 0, 0, 192, 0, 2, 1, 192, 0, 2, 2)
+		tcp := binary.BigEndian.AppendUint16(nil, uint16(49152+i)) // a connection for each; tshark goes by the lower port
+		tcp = binary.BigEndian.AppendUint16(tcp, capture.PortTCP)
+		tcp = append(tcp, 0, 0, 0, 1, 0, 0, 0, 1, 0x50, 0x18, 0xFF, 0xFF, 0, 0, 0, 0)
+		packets = append(packets, capture.Packet{Time: m.Time, Data: slices.Concat(make([]byte, 12), []byte{8, 0}, ip, tcp, m.Data)})
+		frames = append(frames, m.Frame)
+	}
+	dir, err := os.MkdirTemp("", "captures")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	name = filepath.Join(dir, "whole.pcap")
+	if err := os.WriteFile(name, pcap(packets), 0o600); err != nil {
+		return nil, err
+	}
+	b, err := tshark(name, f)
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	for line := range bytes.Lines(b) {
+		var r capture.Reference
+		if err := json.Unmarshal(line, &r); err != nil {
+			return nil, err
+		}
+		r.Frame = frames[r.Frame-1]
+		if line, err = json.Marshal(r); err != nil {
+			return nil, err
+		}
+		out.Write(append(line, '\n'))
+	}
+	return out.Bytes(), nil
+}
 
 // tshark returns what tshark makes of the AMS/TCP frames of a file, as lines of
 // JSON. Which answer it gives to a request is not used: it

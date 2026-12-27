@@ -69,7 +69,7 @@ jobs:
   # needs the network and other sites, so it is no part of the pull request gate.
   captures:
     name: Recorded traffic from elsewhere
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # its tshark is 4.2.2
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
