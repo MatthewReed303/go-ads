@@ -44,6 +44,7 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `FileReport`, `FileState`, `FileUnchanged`, `FileChanged`, `FileUnknown`, `Verification`, `VerificationNone`, `VerificationSize`, `VerificationSHA256` | What was sent, acknowledged and verified, and what is known about the file |
 | `FileError`, `ErrFileContent`, `ErrFileChanged`, `ErrFileExists`, `ErrDirectory`, `ErrSearchOpen`, `ErrFileOpen` | See [ERRORS.md](ERRORS.md#files) |
 | `Client.Stats` | Counters, see [OBSERVABILITY.md](OBSERVABILITY.md) |
+| `WithTLS`, `DefaultSecurePort`, `Client.Secure` | **Experimental.** Secure ADS, and what is known about the router at the other end. See [Package `secure`](#package-secure) |
 | `WithLocalAddr`, `WithRequestTimeout`, `WithFrameTimeout`, `WithLimits`, `WithLogger`, `WithDialer` | Options (`Option`, `Limits`) |
 | `WithCompatibility`, `Compatibility`, `DotNetNotificationLength` | Accept a known deviation |
 | `ErrNotSent`, `ErrOutcomeUnknown`, `ErrTimeout`, `ErrClosed`, `ErrConnectionLost`, `ErrLimit`, `ErrInvalidAnswer`, `ErrOverflow`, `ErrHandler`, `ErrNoHandle`, `ErrHandleClosed`, `ErrStaleTypes`, `ErrProgramChanged`, `ErrInvalidated`, `ErrNoOnlineChangeDetection`, `ErrMethodResultUnavailable` | See [ERRORS.md](ERRORS.md) |
@@ -87,11 +88,24 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `ListenAndServe`, `Serve`, `Close`, `Done`, `Wait` | Lifecycle; `DefaultAddress` is on loopback |
 | `NewRouter`, `Router` | Several devices behind one address. It has the routes, limits and events, and the lifecycle of a `Server` |
 | `Router.Add`, `Remove`, `Devices` | Its devices, each a `Server` with an address of its own |
+| `WithTLS`, `DefaultSecureAddress` | **Experimental.** Secure ADS, on loopback without another address. See [Package `secure`](#package-secure) |
 | `Stats`, `WithEvents`, `Event`, `EventKind` | See [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `WithInfo`, `WithLimits`, `WithHandlerTimeout`, `WithFrameTimeout`, `WithMinCycle` | Options (`Option`, `Limits`) |
 | `WithCompatibility`, `Compatibility`, `DotNetAddNotification` | Accept a known deviation |
 | `Server.ServeFiles`, `OpenFiles`, `Files`, `FileOptions` | **Experimental.** Gives clients the files of a directory. Reading, `Write` and `Delete` are separate permissions, and there are limits. A new call of `ServeFiles` closes what clients have open. `Files.Close` ends it |
 | `ErrClosed`, `ErrDevice`, `ErrSymbol`, `ErrType` | See [ERRORS.md](ERRORS.md) |
+
+## Package `secure`
+
+**Experimental.** Who is trusted with Secure ADS. See [SECURITY.md](SECURITY.md#secure-ads).
+
+| Identifier | Purpose |
+|---|---|
+| `Client` | For `client.WithTLS`: the own certificate, and the router that is trusted, by `Fingerprints` or by `Roots` and `Name` |
+| `Server`, `Peer` | For `server.WithTLS`: the own certificate and NetID, and the routers that may connect, each a NetID with fingerprints or a name |
+| `Fingerprint`, `FingerprintOf`, `ParseFingerprint` | The SHA-256 of a certificate |
+| `Connection` | What `Client.Secure` returns: the NetID and name that the router gave, the fingerprint of its certificate, and the version and cipher suite of TLS |
+| `Refusal`, `ErrConfig`, `ErrUntrusted`, `ErrNoCommonTLS`, `ErrMalformed`, `ErrRefused` | See [ERRORS.md](ERRORS.md#secure-ads) |
 
 ## Package `discovery`
 

@@ -45,6 +45,8 @@ Nothing is logged or reported unless the application asks for it.
 
 ## Events of the server
 
+With Secure ADS, a failed handshake is a `ConnectionRefused` event with the reason, and counts in `Refused`. The reason can hold the NetID and the names that an unknown client sent.
+
 `server.WithEvents` takes a function that gets the security-relevant facts, in order: `ConnectionAccepted`, `ConnectionRefused`, `ConnectionClosed`, `ChangeDone` and `ChangeRefused`. A `server.Router` has the counters and events for all its devices. An event names the connection, the addresses of the client and the device, the command, the index group and offset, and the return code. It never has the data. A method call is a change, also one without inputs; it has the index group 0xF005 and the handle as offset. When its handler returned something that does not fit, the event has a reason. A sum command gives one event for each item that changes something, or one with the index group of the command when it is refused or fails as a whole. A change that a handler finishes after `Close` is reported too: wait for `Done` of the server or router to have every event.
 
 The logger and the event function run on goroutines of their own behind a bounded queue. A slow one loses records and delays nothing else.

@@ -150,7 +150,7 @@ Handles from `OpenTyped` look for such a change before each read and write, and 
 
 Plain ADS has **no encryption and no authentication**. A route is a table entry, not a login. Whoever reaches the device with a NetID and IP address that it knows can read and write, and a write can move a machine. Keep ADS on a protected network, never on the internet, and try things out on the server of this module first.
 
-Beckhoff also has Secure ADS, over TLS. This module does not implement it yet.
+Beckhoff also has Secure ADS, over TLS. Both sides have a certificate then. This module has it as an experiment: [LIMITATIONS.md](LIMITATIONS.md#secure-ads) says what a TwinCAT router needs for it, and [SECURITY.md](SECURITY.md#secure-ads) what it protects.
 
 ## Words
 

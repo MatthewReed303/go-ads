@@ -2,6 +2,33 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.15.0
+
+**Status:** draft
+**Date:** 2026-12-27
+**Previous release:** v0.14.0
+
+Secure ADS: ADS over TLS, with certificates on both sides. It is **experimental**. It was tested with Beckhoff's .NET router and AdsLib, and with no TwinCAT router, and is not ready for production. The API has additions only.
+
+**A TwinCAT 3.1.4026 router with its default settings cannot be reached.** It offers TLS 1.2 with cipher suites that Go does not have. Set it to TLS 1.3, as [LIMITATIONS.md](LIMITATIONS.md#secure-ads) shows.
+
+### Added
+
+- `client.WithTLS` and `server.WithTLS`, and the package `secure` with their settings. Each side verifies the other one by the fingerprint of its certificate or by a CA. Nothing turns that off, and nothing falls back to plain ADS. [SECURITY.md](SECURITY.md#secure-ads) says what it protects.
+- `Client.Secure`: what is known about the router at the other end.
+- A server ties each AMS NetID to a certificate, and still needs a route for it. `server.Limits.Handshakes` bounds the handshakes at the same time.
+- Everything else works over TLS as it does without it: symbols, types, notifications, sessions, method calls and files.
+
+### Fixed
+
+- `client.Dial` takes an IPv6 address in brackets without a port, such as `[2001:db8::1]`.
+
+### Not included
+
+- Pre-shared keys, a login, and the request for a route in the handshake.
+
+---
+
 ## v0.14.0
 
 **Date:** 2026-12-27

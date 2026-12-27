@@ -49,9 +49,9 @@ func (f Fixture) symbol(t *testing.T, name string) Symbol {
 }
 
 // dial connects to a server in a container from the host.
-func dial(t *testing.T, id string, local ams.NetID, opts ...client.Option) *client.Client {
+func dial(t *testing.T, net lan, id string, local ams.NetID, opts ...client.Option) *client.Client {
 	t.Helper()
-	c, err := client.Dial(t.Context(), docker(t, "port", id, "48898/tcp"), append(opts, client.WithLocalAddr(ams.Addr{NetID: local, Port: 33000}))...)
+	c, err := client.Dial(t.Context(), net.address(t, id), net.options(append(opts, client.WithLocalAddr(ams.Addr{NetID: local, Port: 33000}))...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func healthy(t *testing.T, id string) {
 
 // testTypes reads and writes every elementary type at its limits, in both
 // directions.
-func testTypes(t *testing.T, net string) {
+func testTypes(t *testing.T, net lan) {
 	f, raw := fixture(t, "types")
 	target, err := f.Addr()
 	if err != nil {
@@ -76,14 +76,12 @@ func testTypes(t *testing.T, net string) {
 	t.Run("server", func(t *testing.T) { t.Parallel(); testTypesServer(t, net, f, raw, target) })
 }
 
-func testTypesClient(t *testing.T, net string, f Fixture, target ams.Addr) {
+func testTypesClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 	local := ams.NetID{192, 0, 2, 34, 1, 1}
-	id := container(t, "--network", net, "--ip", subnet+"15", "-p", "127.0.0.1::48898", image("beckhoff-dotnet"),
-		"server", "--fixture", "types", "--route", local.String()+"="+subnet+"1")
-	healthy(t, id)
+	id := net.serve(t, net.subnet+"15", "beckhoff-dotnet", "--fixture", "types", "--route", local.String()+"="+net.subnet+"1")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	c := dial(t, id, local, client.WithCompatibility(client.DotNetNotificationLength))
+	c := dial(t, net, id, local, client.WithCompatibility(client.DotNetNotificationLength))
 	d := c.Device(target)
 	types, err := d.Types(ctx)
 	if err != nil {
@@ -193,22 +191,27 @@ type peer struct {
 	id      string
 	command []string
 	target  []string
+	tls     []string
 }
 
-func newPeer(t *testing.T, net, adapter string, ip int, local, host string, f Fixture) peer {
+func newPeer(t *testing.T, net lan, adapter string, ip int, local, host string, f Fixture) peer {
 	t.Helper()
-	p := peer{target: []string{"--host", host, "--target-netid", f.NetID, "--target-port", fmt.Sprint(f.Port), "--local-netid", local}}
+	p := peer{tls: net.clientFlags(), target: []string{"--host", host, "--target-netid", f.NetID, "--target-port", fmt.Sprint(f.Port), "--local-netid", local}}
 	if err := json.Unmarshal([]byte(docker(t, "inspect", "-f", "{{json .Config.Entrypoint}}", image(adapter))), &p.command); err != nil {
 		t.Fatal(err)
 	}
-	p.id = container(t, "--init", "--network", net, "--ip", fmt.Sprintf("%s%d", subnet, ip), "--entrypoint", "sleep", image(adapter), "infinity")
+	p.id = container(t, slices.Concat([]string{"--init"}, net.at(fmt.Sprint(net.subnet, ip)), []string{"--entrypoint", "sleep", image(adapter), "infinity"})...)
 	return p
 }
 
 func (p peer) run(t *testing.T, op string, flags ...string) answer {
 	t.Helper()
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(t.Context(), "docker", slices.Concat([]string{"exec", p.id}, p.command, []string{"client", op}, p.target, flags)...)
+	tls := p.tls
+	if op == "identify" || op == "add-route" { // on UDP, which has no TLS
+		tls = nil
+	}
+	cmd := exec.CommandContext(t.Context(), "docker", slices.Concat([]string{"exec", p.id}, p.command, []string{"client", op}, p.target, tls, flags)...)
 	cmd.Stderr = &stderr
 	out, _ := cmd.Output()
 	var a answer
@@ -368,10 +371,10 @@ func TestDifferences(t *testing.T) {
 // testTypesServer has every reference client read and write the types on package
 // server, and use the other operations. Package client reads the bytes that
 // arrived.
-func testTypesServer(t *testing.T, net string, f Fixture, raw []byte, target ams.Addr) {
+func testTypesServer(t *testing.T, net lan, f Fixture, raw []byte, target ams.Addr) {
 	args := serverArgs(t, net, raw)
 	host := ams.NetID{192, 0, 2, 35, 1, 1}
-	for i, adapter := range references {
+	for i, adapter := range net.only(references, secureClients) {
 		t.Run(adapter, func(t *testing.T) {
 			t.Parallel()
 			r := &report{adapter: adapter, seen: map[string]bool{}}
@@ -381,9 +384,9 @@ func testTypesServer(t *testing.T, net string, f Fixture, raw []byte, target ams
 					t.Run(fmt.Sprint(part), func(t *testing.T) {
 						t.Parallel()
 						n := i*parts + part
-						address, local := fmt.Sprintf("%s%d", subnet, 190+n), fmt.Sprintf("192.0.2.%d.1.1", 220+n)
-						flags := append([]string{"--ip", address, "-p", "127.0.0.1::48898"}, args...)
-						flags = append(flags, "-udp", ":48899", "-route", fmt.Sprintf("%s=%s%d", local, subnet, 220+n), "-route", host.String()+"="+subnet+"1")
+						address, local := fmt.Sprintf("%s%d", net.subnet, 190+n), fmt.Sprintf("192.0.2.%d.1.1", 220+n)
+						flags := append([]string{"--ip", address, "-p", "127.0.0.1::" + net.port()}, args...)
+						flags = append(flags, "-udp", ":48899", "-route", fmt.Sprintf("%s=%s%d", local, net.subnet, 220+n), "-route", host.String()+"="+net.subnet+"1")
 						if adapter == "beckhoff-dotnet" {
 							flags = append(flags, "-dotnet")
 						}
@@ -391,12 +394,12 @@ func testTypesServer(t *testing.T, net string, f Fixture, raw []byte, target ams
 						eventually(t, "the server runs", func() bool { return docker(t, "inspect", "-f", "{{.State.Running}}", id) == "true" })
 						// Docker accepts connections before the server listens, and ends them.
 						eventually(t, "the server answers", func() bool {
-							c := dial(t, id, host)
+							c := dial(t, net, id, host)
 							defer func() { _ = c.Close() }()
 							_, err := c.Device(target).State(t.Context())
 							return err == nil
 						})
-						d, p := dial(t, id, host).Device(target), newPeer(t, net, adapter, 220+n, local, address, f)
+						d, p := dial(t, net, id, host).Device(target), newPeer(t, net, adapter, 220+n, local, address, f)
 						if part == 0 {
 							testOperations(t, r, p, can, d, f)
 						}

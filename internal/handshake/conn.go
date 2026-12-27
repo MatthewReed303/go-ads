@@ -75,7 +75,7 @@ func (c *Conn) Close() error {
 func (c *Conn) within(ctx context.Context, limit time.Duration, fn func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	stop := context.AfterFunc(ctx, func() { _ = c.Conn.SetDeadline(time.Unix(1, 0)) })
+	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Unix(1, 0)) })
 	err := fn(ctx)
 	if !stop() && ctx.Err() != nil { // the connection is of no use any more
 		err = fmt.Errorf("ads: secure: %w", ctx.Err())

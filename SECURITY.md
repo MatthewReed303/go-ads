@@ -22,6 +22,21 @@ What the server does about it:
 - A symbol is read-only unless it was added as `Writable`, by whichever command a client tries to write it, sum commands included. Index groups and WriteControl need a handler.
 - `WithEvents` reports connections and changes, without their data.
 
+### Secure ADS
+
+`client.WithTLS` and `server.WithTLS` encrypt the connection, and both sides prove who they are. This is experimental, and was not tested with a TwinCAT router: do not rely on it in production ([LIMITATIONS.md](LIMITATIONS.md#secure-ads)). The cryptography is that of the Go standard library.
+
+- TLS 1.2 and 1.3, or 1.3 only with `TLS13Only`. TLS 1.3 is the recommended setting.
+- Each side verifies the certificate of the other one, by its SHA-256 fingerprint or by a CA that you name. The CAs of the operating system are not used. Both ways check the dates. With a CA, the certificate also has to have the expected name and purpose. No option turns this off, and no certificate is trusted because it is the first.
+- Get a fingerprint over a channel that you trust. One in an answer over UDP proves nothing.
+- Nothing falls back to plain ADS. A server with TLS answers nothing without it.
+- The server ties each NetID to a certificate (`Peers`), and ends a connection with a request from another NetID. Who has a certificate still needs a route, and each write the permission it needed before.
+- Beside the certificate there is no authorization: every peer can do what a client with a route can do.
+- `Limits.Handshakes` and `WithFrameTimeout` bound what an unknown client can hold.
+- AdsLib does not compare the name in a certificate when it trusts a CA. For such a client, everyone with a certificate of that CA can be the device. Use a CA for this purpose only, or fingerprints.
+
+### Others
+
 Discovery and routes over UDP (package `discovery`):
 
 - A request for a route carries the user name and password of the device in clear. `AddRoute` sends nothing without `InsecureSendPasswordInClear`, whatever the password is. It never sends to a broadcast, multicast or network address, and sends one datagram only.

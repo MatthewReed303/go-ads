@@ -43,7 +43,10 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | State of the system service (index group 240) | tested, with the same server | with handlers of the application; read by Beckhoff .NET |
 | Target description (700) | independently verified, with Beckhoff's package SystemServer | with handlers of the application only |
 | Position in a file, directories, time of the device | not implemented | not implemented |
-| ADS over MQTT, Secure ADS | not implemented | not implemented |
+| Secure ADS, experimental: shared CA | independently verified, with Beckhoff's .NET router | independently verified, with Beckhoff's .NET router and AdsLib |
+| Secure ADS, experimental: fingerprint | independently verified as far as the test target of AdsLib goes: the handshake, the identification and the state | independently verified, with Beckhoff's .NET router and AdsLib |
+| Secure ADS: pre-shared key, login | not implemented | not implemented |
+| ADS over MQTT | not implemented | not implemented |
 
 ## Recorded devices
 

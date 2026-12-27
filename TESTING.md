@@ -60,11 +60,11 @@ To add a recording: check its terms, take out what is personal or secret, and ad
 
 ## Time and goroutines
 
-Tests of `client`, `server` and `internal/transport` run in a `testing/synctest` bubble on `internal/pipe`, a network in memory. Time limits are exact and take no real time, and a goroutine left at the end fails the test. `e2e` runs on real TCP and `discovery` on real UDP, both on loopback; they use `internal/leakcheck`.
+Tests of `client`, `server` and `internal/transport` run in a `testing/synctest` bubble on `internal/pipe`, a network in memory. Time limits are exact and take no real time, and a goroutine left at the end fails the test. The certificates of their tests come from `internal/testcert` and are valid from 1986 on, because a bubble starts in the year 2000. `e2e` runs on real TCP and `discovery` on real UDP, both on loopback; they use `internal/leakcheck`.
 
 ## Coverage policy
 
-Coverage counts every package except `e2e`, `interop`, `internal/pipe`, `internal/leakcheck` and `internal/cmd`, which are test code and tools for it. `internal/capture`, which reads the recorded traffic, counts.
+Coverage counts every package except `e2e`, `interop`, `internal/pipe`, `internal/leakcheck`, `internal/testcert` and `internal/cmd`, which are test code and tools for it. `internal/capture`, which reads the recorded traffic, counts.
 
 ## Contract test matrix
 

@@ -15,12 +15,13 @@ A Go implementation of ADS (Automation Device Specification) and AMS, the protoc
 - `client`: a session that reconnects, device information and state, reads and writes by address or symbol name, several of them in one command, symbol table, structures and arrays, notifications, the route table, calls of PLC methods (experimental), and files of the device (experimental)
 - `discovery`: finds devices over UDP and adds routes to them
 - `server`: one or several devices with symbols, handlers for index groups and methods, files of a directory, notifications, and an allow list of clients
+- `secure`: who is trusted with Secure ADS (experimental), for the client and the server
 - `tmc`: reads the types and symbols of a TwinCAT project from its `.tmc` file
 - `adscodec` and `ams`: the wire format, without I/O
 
 New to ADS? Start with [PROTOCOL.md](PROTOCOL.md).
 
-ADS has no encryption and no authentication. Use it on a protected network, and read [SECURITY.md](SECURITY.md).
+ADS has no encryption and no authentication. Use it on a protected network, and read [SECURITY.md](SECURITY.md). Secure ADS, which is ADS over TLS, is experimental here, and **a TwinCAT router with its default settings cannot be reached with it**: see [LIMITATIONS.md](LIMITATIONS.md#secure-ads).
 
 ## Install
 
