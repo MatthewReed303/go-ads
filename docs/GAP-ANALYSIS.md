@@ -1,167 +1,170 @@
 # Gap analysis, December 2026
 
-What go-ads and adsctl lack, what lacks evidence, and in which order to work on it before v1.0.0. The [decisions](#decisions) of the maintainer are at the end, and [ROADMAP.md](ROADMAP.md) follows them.
+What the known ADS implementations can do and go-ads cannot, with what is needed to close each gap. [ROADMAP.md](ROADMAP.md) has the releases, and [OPPORTUNITIES.md](OPPORTUNITIES.md) what goes beyond the others.
 
-**Second edition**, for go-ads v0.15.0 and adsctl v0.12.0. The first was for v0.8.0. The numbers of its items stay, because other documents use them; new ones go on from there.
+**Third edition.** The goal changed: go-ads is to have everything that any reference implementation has, not only what they share. The numbers of the items go on from the editions before.
 
-**Basis:** the [functionality matrix](https://github.com/otfabric/ads-interop/blob/main/docs/FUNCTIONALITY.md) of ads-interop, with 167 features and seven reference implementations, each read in the source of its pinned version. **No TwinCAT runtime was tested**, so nothing here says how a device behaves.
+**Basis:** a reading of the sources of seven references: AdsLib, the .NET packages of Beckhoff, ads-rs, ads-client, ads-async, pyads and PLC4X. Not only their API: also constants, internal code, examples, tests and documentation. About twenty other open projects were looked at too, among them aioads, tcads-rs, tc-otel and RuneRoven/go-ads. The [functionality matrix](https://github.com/otfabric/ads-interop/blob/main/docs/FUNCTIONALITY.md) of ads-interop has the result for each feature and implementation, and [compares go-ads with all references together](https://github.com/otfabric/ads-interop/blob/main/docs/FUNCTIONALITY.md#against-all-references-together). That list is generated, and is the measure for this document.
 
-| | Provides, of the features that apply | Behaviour confirmed by another implementation | Only a part of it | Only that a request is answered |
-|---|---|---|---|---|
-| go-ads client | 111 of 162 (first edition: 91) | 65 (52) | 8 | 4 |
-| go-ads server | 99 of 156 (84) | 64 (50) | 6 | 5 |
-| adsctl client | 96 of 162 (86) | 46 (40) | 8 | 4 |
-| adsctl server | 70 of 156 (63) | 20 (20) | 4 | 2 |
+| go-ads v0.15.0, of 209 features | Like all references together | More than any reference | Only a part | Missing | No reference has it either |
+|---|--:|--:|--:|--:|--:|
+| Client | 89 | 10 | 18 | 51 | 41 |
+| Server, of 190 that apply | 58 | 36 | 5 | 11 | 80 |
 
-The most that one reference provides is 106 in a client and 70 in a server, both by Beckhoff's .NET packages. All seven together provide 130 and 96. The rest of the confirmed column is not failed: it was not compared with others, most often because no reference has it.
+The comparison is one of parts, not of whole features: when one reference describes a property and another reads it, the union has both, and a library that only describes it has a part.
 
-**Size**: S under 200 lines with tests, M under 800, L more. **Priority**: P1 before v1.0.0, P2 useful before v1.0.0, P3 later or on demand.
+The most that one reference provides is 125 in a client and 72 in a server, both by the .NET packages. go-ads has 117 and 99. All seven together provide 161 and 98.
+
+Support means that a library has it. **What a TwinCAT device does was not tested**, by this project for any of it.
 
 ## Summary
 
-1. **One gap can give wrong text without an error: G25.** A PLC project can make every `STRING` UTF-8, and the device says so. go-ads does not look, and reads and writes such text as Latin-1. It comes first.
-2. **Little else is missing that many programs need.** What the references have and go-ads has not is mostly registration with a local router (G17), sums of notifications (G7) and services of the system. The first two wait for a published layout or a device.
-3. **Evidence is worth more now than features.** Section 4 has what the references of today can still confirm: batches, unions, bit members, and the server under several requests of a client that others wrote.
-4. **The questions for a device are one campaign**: [DEVICE-VALIDATION.md](DEVICE-VALIDATION.md). It holds up no release ([decision 2](#decisions)).
-5. **The API has to be read as a whole once before it is frozen** (A1).
+1. **A third of what is missing is services of the system**: the log, the registry, load, licences, EtherCAT. Each is small, and the bytes are known.
+2. **Two gaps cost the most users**: values come as `any` and `map[string]any` instead of Go types (G43), and a program beside a TwinCAT router cannot use it (G17).
+3. **The recordings answer more than was noticed.** They have requests to the log, the registry, the real-time system, the tasks and the router with the answers of devices. This settles the layout where the sources only suggest it.
+4. **Few things cannot be done from public evidence.** Section 3 names what is missing for each.
 
-## 1. Missing from go-ads
+## 1. Missing, and to be closed
 
-| # | Gap | Who needs it | References | Size | Priority | Milestone |
-|---|---|---|---|---|---|---|
-| G25 | **The code page and the flags in the answer to 0xF00F are not read.** One flag says that all `STRING` data is UTF-8. It follows the setting "UTF8 Encoding for STRING" of a PLC project and is used from TwinCAT 3.1.4026 on ([Beckhoff.TwinCAT.Ads](https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads/8.0.123), `SymbolUploadFlags`). Without it, `ä` is read as `Ã¤`, and a written `ä` is not valid text in the PLC. The code page is that of names and comments | Everyone with texts that are not ASCII, on current versions of TwinCAT | The .NET client reads both, ads-client uses the code page | M | **P1** | v0.16.0 |
-| G26 | A subscription to the ADS state (group 0xF100, offset 0, [documented](https://infosys.beckhoff.com/content/1033/tcadsdll2/12470795403.html)) works in raw form only, and the server refuses it | Programs that have to notice a stopped PLC without asking for it again and again | .NET, ads-client | S | P2 | v0.16.0 |
-| G7 | Sum add and delete notification: 0xF085, 0xF086. The descriptions contradict each other | Hundreds of tags subscribed at start. Today each takes a request, several at a time | (ads-rs), .NET client | M | P2 | after D7 |
-| G17 | Registration with a local TwinCAT router. Several devices behind one address are done | Software on the TwinCAT PC itself | .NET, ads-rs, ads-client | M | P2 | after D12 |
-| G22 | Method calls with arrays and `VAR_IN_OUT` | PLC libraries with buffers | .NET, in part | M | P2 | after D4 |
-| G13 | Secure ADS: pre-shared keys, a login. Certificates are done, as experimental | Plants with routes of that kind | AdsLib, .NET | M | P3 | on demand, after D11 |
-| G14 | ADS over MQTT | Machines behind NAT, central brokers | None | L | P3 | after v1.0.0 |
-| G15, G16, G24 | CoE, SoE, EtherCAT master, NC; process image, JSON; what only the engineering tool asks | Each a few programs | Few or none | S to M each | P3 | on demand. Raw requests carry them today |
+**Size**: S under 200 lines with tests, M under 800, L more. **Bytes known from** has the evidence for the wire format: B a page or manual of Beckhoff, H code or packages that Beckhoff publishes, O other implementations, and how many agree. **Recorded** says whether [traffic of a device](../testdata/captures/README.md) shows it. Client and server get each wire format together, unless the row says otherwise.
 
-**Not proposed**, so that the number of features is no goal in itself: the registry, licences, starting programs, shared cores, router statistics and the event logger, which one reference each has; 0x4090 and 0x4091, which only a header names; a sum write in parts (G19), which can succeed in part; and what others do and go-ads refuses on purpose: guessing an encoding, one error for a whole sum, and a type by its size alone.
+### Values and access
 
-### Closed since the first edition
+| # | What is missing | Who has it | Bytes known from | Recorded | ads-interop needs | adsctl | Size, after | Release |
+|---|---|---|---|---|---|---|---|---|
+| G43 | **Go types**: a structure of the PLC as a Go struct, an elementary value as its Go type (`type.native-struct`). Client only | .NET, pyads and AdsLib in part, tcads-rs | No new bytes | – | Nothing: the fixture `types` has structures for both directions | – | L | v0.17.0 |
+| G44 | Many symbols by name in one call, an error for each, split at the limit (`sum.split`); some members of a structure without the others (`symbol.write-partial`), as a sum of members and not as read, change and write; a range of an array (`symbol.array-range`); a decoded value by subscription on a plain `Client` (`notification.by-symbol`) | .NET, pyads, ads-client, PLC4X, each some | No new bytes | Sum reads, yes | Cases for a range and for members | `read` with many names, `MAIN.a[1..4]` | M, G43 | v0.17.0 |
+| G25 | Texts of a project with "UTF8 Encoding for STRING" (`type-table.string-encoding`), and names in the code page of the device | .NET, ads-client | B, H, O | The flags and the code page, both without UTF-8 | The .NET adapter has to ask for the encoding first: otherwise its first symbol loader ignores the flag | `info`, and right texts everywhere | M | v0.16.0 |
+| G41 | A text for each return code (`command.error-texts`): 26 have one | .NET, ads-rs, ads-client, pyads | B | – | – | Better messages | S | v0.16.0 |
+| G39 | Search by pattern (`symbol.pattern-search`), and the tables in parts (`symbol.upload-chunked`) | .NET; RuneRoven for parts | Parts: O, one source | No | A table over the frame limit | `symbols 'MAIN.*.speed'` | S | v0.17.0 |
 
-| | |
-|---|---|
-| v0.9.0 | G1 to G5. What stays open of them needs a device: D2, D6 |
-| v0.10.0 | G6, G8 to G10, G19 (reads), G20, G21, G23. The modes "in context" wait for D10, and bit fields of more than one bit for D6 |
-| v0.11.0 | G18, and the router of G17 |
-| v0.13.0 | G11, G12 for the state and the description of the system. Experimental: D10 |
-| v0.15.0 | G13 with certificates. Experimental: D11 |
+### Connections and routes
 
-## 2. The API before v1.0.0
+| # | What is missing | Who has it | Bytes known from | Recorded | ads-interop needs | adsctl | Size, after | Release |
+|---|---|---|---|---|---|---|---|---|
+| G17 | **The router of a local TwinCAT**: ask for a port, give it back, note its state (`transport.local-router`, `transport.router-note`), several programs on it (`transport.own-router`). In the server: let local programs register | .NET on both sides, ads-client, ads-rs, pyads | O: ads-rs, ads-client and ads-async agree. The .NET documentation names the messages | A router that asks a registered program, not the registration | The router of the .NET adapter for programs that register. Clients of ads-rs and ads-client against the router here | `--local-router` | M | v0.18.0 |
+| G27 | The same over a Unix socket (`transport.unix-socket`), for programs on the controller | .NET, tcads-rs | H for the path, the messages of G17 | No | The .NET router with a socket in a shared volume | `--local-router` finds it | S, G17 | v0.18.0 |
+| G13 | Secure ADS: a user and a password make the target add the route (`transport.secure-ads-login`) | AdsLib, .NET | H: source of AdsLib. The .NET documentation agrees | No | A login in the .NET router, and AdsLib as the client | `--tls-user` | M | v0.18.0 |
+| G28 | Notice a restart of TwinCAT (`service.restart-detection`), restart it and wait (`service.restart-wait`), delete notifications left from an earlier connection (`notification.prune-unknown`) as an option, notice a device that went silent | AdsLib, .NET, ads-client; ads-async for the third | H and O. They use two different counters: the restart index, or bits of the flags. Both are read | The state of the system service, 51 times, with 4 as the restart index and 0 as the flags. A sample of an earlier connection | A server that raises the counters, and one that sends samples nobody asked for | `control restart --wait`, `watch` | M | v0.18.0 |
+| G31 | Connect with an IP address only: ask for the NetID, check the route, add it when the caller agreed (`discovery.connect-by-address`) | RuneRoven | No new bytes | Yes, all three steps | – | `adsctl doctor` | S | v0.18.0 |
+| G30 | Description and full host name in the discovery (`discovery.host-details`), names for the flags of a route and of a redundant controller (`service.redundancy-state`) | .NET, ads-rs in part | H and O | Discovery without these tags | Tags in the answers of the server here, read by .NET | `discover`, `route list` | S | v0.18.0 |
 
-| # | What | Size | Priority |
-|---|---|---|---|
-| A1 | Read every exported identifier once: names, errors, defaults, what a caller may keep, and what is there twice. After v1.0.0 only additions are possible | M | P1 |
-| A2 | Say for each identifier whether it is stable or experimental, in its comment and in [API.md](../API.md): method calls, files and Secure ADS stay outside the promise. Decide whether they stay where they are, as `client.WithTLS` and `MethodHandle` do, or need a package of their own to be left out | S | P1 |
-| A3 | Runs of hours: many connections, reconnections and subscriptions, with the memory, goroutines and handles counted at the end | M | P1 |
+### Symbols and types
 
-## 3. In go-ads, missing from adsctl
+| # | What is missing | Who has it | Bytes known from | Recorded | ads-interop needs | adsctl | Size, after | Release |
+|---|---|---|---|---|---|---|---|---|
+| G7 | Sums of notifications (`sum.add-notification`, `sum.delete-notification`), and 0xF080 without results in the server (`sum.without-results`) | .NET, ads-rs, tcads-rs, RuneRoven | Four implementations. The header of Beckhoff can be read in two ways for 0xF085, and names data for 0xF086 that nobody sends | No | Client operations for .NET and ads-rs against the server here | `watch` with many names | M | v0.19.0 |
+| G26 | The state of the device by notification (`notification.device-state`), and by index group (`command.device-state-by-index`) | .NET, ads-client | B | No | A case for it with .NET and ads-client | `watch --state` | S | v0.16.0 |
+| G32 | Handle, size and type in one request (`symbol.handle-get-ex`) | ads-client | H and O agree | No | ads-client against the server here | – | S | v0.17.0 |
+| G33 | The end of the entries: more flags (`symbol.extended-flags`), the task (`symbol.context`), comments of enumeration values, the type behind a pointer, earlier names (`type-table.enum-comments`, `deref-item`, `refactor-info`) | ads-client, .NET | O: ads-client decodes all but the last. H for the flags | Type tables, without these flags | Entries with them in the server here, read by ads-client | `symbols`, `methods` | M | v0.19.0 |
+| G34 | Older devices: the elementary types that the table of TwinCAT 2 leaves out (`type-table.base-types-tc2`), 0xF00C when 0xF00F is refused (`symbol.upload-info`), 0xF007 when 0xF009 is (`symbol.info-by-name`), an error answer without a length | ads-client | O | Tables of 2.11 | – | Nothing new: the functions for symbols use them | S | v0.19.0 |
+| G35 | Bits, unions, function blocks, pointers and references as values, read and written (`type.bit-member`, `type.union`, `type.pointer`, `type.reference`, `symbol.bit`, `symbol.dereference`, `type.function-block`, `type.interface`), and properties read by their handle (`type.property`). The write of an address or of a whole instance is a call of its own, and no accident of a typed write | ads-client, .NET, ads-rs, pyads | H and O | Members of one bit | Fixtures with each of them for the .NET server | Values instead of refusals | M | v0.19.0 |
+| G36 | `VARIANT` (`type.variant`) | .NET | H, in part: widths of four fields are not published | No | The .NET client and server show the bytes | `read` | M | v0.19.0 |
+| G37 | Oversampling arrays, and arrays whose length another variable has (`type.oversampling-array`, `type.any-size-array`) | .NET | H for the flags, B for the PLC side | No | A fixture | – | S | v0.19.0 |
+| G22 | Method calls with arrays and `VAR_IN_OUT` (`rpc.array`, `rpc.in-out`) | .NET, in part | O: what the .NET packages send | No | Two methods in the fixture `methods` | `call` | M | v0.19.0 |
+| G38 | Areas of the memory and the process image: retain, data, sizes, bits by address, to clear and exchange the image, a watchdog for the outputs (`symbol.static-address`, `retain-data-area`, `image-size`, `bit-by-address`, `image-clear`, `image-exchange`, `image-watchdog`) | AdsLib, pyads, ads-async, .NET | B, H | Reads and writes of 0x4030 and 0x4040 | Cases with a `%M` address | Names such as `%MW10` | S | v0.19.0 |
+| G54 | **Without the sum commands**: single reads in place of a sum that the device refuses (`sum.fallback`), and writes one after the other. Both only when the caller asks for it: an option, or a function of its own. Each item has its outcome, nothing is atomic, and a write that may have been carried out is not repeated | .NET | No new bytes | – | A server without sums | `read --no-sum` | S | v0.19.0 |
+| G40 | JSON: read, write and list symbols, call methods; one document in the device (`symbol.json`, `symbol.json-dom`) | None provides it. .NET documents the second | B for the first, H for the second | No | No reference has it. Only our own tests | – | M | v0.19.0 |
 
-| # | Gap | Use | Size | Priority |
-|---|---|---|---|---|
-| C2 | Raw ReadWrite, with `--yes` | Diagnosis of any service, and several steps of the [device campaign](DEVICE-VALIDATION.md) | S | P1 |
-| C3 | The type table: `adsctl types` | Tag import, support, the campaign | S | P1 |
-| C9 | The code page and flags of G25 in `info`, and texts right in `read`, `write` and `watch` | Everyone with G25 | S | P1 |
-| C4 | `.tmc` files in `serve`, and types from one for `read` and `write` | Simulation of a machine without its PLC | S | P2 |
-| C5 | Handles taken in one sum in `sum read` | Long tag lists | S | P2 |
-| C6 | Methods, a counter of online changes, a route table and files in `serve` | Tests of clients | S each | P3 |
-| C7 | Transactions | Recipes | M | wait for D5 |
+### Only in the server
 
-Closed: C1. `serve` refuses new routes on purpose.
+| # | What is missing | Who has it | Bytes known from | Recorded | ads-interop needs | adsctl | Size, after | Release |
+|---|---|---|---|---|---|---|---|---|
+| G53 | What a program has to answer with a handler of its own today: routes over ADS (`discovery.add-route-ads`, `remove-route-ads`, `list-routes-ads`), the target description (`service.target-info`), the state of the system (`service.system-state-info`), the counter of online changes (`symbol.online-change`), types that extend others (`type-table.inheritance`), subscriptions in a task (`notification.in-context`), and samples that were left out (`notification.loss`). Subscriptions to an index group of the application (`command.add-notification`), the process image (`symbol.static-address`), one bit (`type.bit-member`), and the symbols of a `.tmc` file (`type-table.tmc`) | .NET has routes, the description, inheritance and index groups; ads-async the symbols of a file; the rest nobody | The client has all of them | State and description, yes | .NET, ads-client and AdsLib as clients | `serve` | M | v0.21.0 |
 
-## 4. Implemented, insufficiently tested
+### Services of the system
 
-These can be closed with the references of today, or with one more fixture.
+All of them are free of state for a client, so they go into one package with a server side for tests and simulation.
 
-| # | What | Missing test | Size | Priority |
-|---|---|---|---|---|
-| T5 | Unions, bit members and subranges | A fixture for the .NET server | M | P1 |
-| T7 | Batches and the maximum delay | The clients of .NET, AdsLib and pyads against batches of the server here, and the client here against those of .NET | S | P1 |
-| T8 | The server under several requests and several subscriptions of one client, and after that client is gone | The clients of .NET, AdsLib and ads-client do all of that | S | P1 |
-| T9 | G25 in both directions | The .NET client reads UTF-8 text from the server here, which sets the flag. Its server cannot set it | S | P1, with G25 |
-| T3 | Handles in sums, as one operation of the client | No reference server has all that it needs. Its requests were tested one by one | | stays open |
+| # | What is missing | Who has it | Bytes known from | Recorded | ads-interop needs | adsctl | Size, after | Release |
+|---|---|---|---|---|---|---|---|---|
+| G45 | **Log of TwinCAT**: live messages (`service.system-log`), and a line of one's own (`service.system-log-write`) | ads-async, tcads-rs | O: two agree on reading, one has writing | The subscription, 12 times, no message | ads-async against the server here | `adsctl log` | M | v0.20.0 |
+| G46 | **Load**: of the real-time system, its latency, the tasks with their exceed counter (`service.rt-info`, `service.cpu-load`, `service.task-data`), shared cores (`service.shared-cores`) | AdsLib in part; RuneRoven, tc-otel | H for settings and latency, O for the rest | Load of the processor 1148 times, a task 58 times | AdsLib against the server here | `system load` | M | v0.20.0 |
+| G47 | Router: name, memory, ports (`service.router-info`) | None whole. .NET has the structures | B, H in part | Two requests, 8 times | – | `system router` | S | v0.20.0 |
+| G48 | Registry (`service.registry`) | AdsLib | H, in full | Reads of single values, 44 times, also of missing ones. AdsLib never sends that form | AdsLib against the server here | `registry`, writes with `--yes` | M | v0.20.0 |
+| G49 | Licences (`service.license`), versions and project of the target, network settings (`service.target-project`, `service.product-version`, `service.net-info`) | AdsLib, ads-rs | H and O for the first two | Three kinds of requests, 9 times | AdsLib against the server here | `system license`, `info` | S | v0.20.0 |
+| G50 | Start a program, shut down or restart the computer (`service.start-process`, `service.host-shutdown`) | AdsLib; tcads-rs | H; O, one source | No | AdsLib against the server here, which only records it | With `--yes`, never repeated | S | v0.20.0 |
+| G51 | Time of the device, read and set (`service.time`, `service.time-set`) | None. Beckhoff's PLC library | B for the function block, not for the bytes: section 3 | No | No reference has it | – | S | v0.20.0, if the bytes can be found |
+| G52 | Files: a position in a file, directories, copy, attributes of one file (`service.file-seek`, `file-manage`, `file-stat`) | ads-async for the last | H for the numbers, O for one layout | No | – | `file` | S | v0.20.0, what has a layout |
+| G15 | CoE and SoE, EtherCAT master with its slaves, clocks and raw commands, I/O devices, PCI search, diagnosis of an industrial PC (`service.coe`, `soe`, `ethercat-master`, `ethercat-dc-diagnosis`, `ethercat-command`, `io-devices`, `pci-scan`, `ipc-diagnostics`), and NetIDs relative to the system (`transport.relative-net-id`) | AdsLib, .NET in part | B for CoE, SoE and most of the master, H for the rest | CoE over EtherCAT, in two recordings of the extended list | AdsLib against the server here | `ethercat`, `coe` | L | v0.20.0 |
+| G24 | Axes of the NC (`service.nc`), persistent data (`service.persistent-data`) | None | B: tables of index groups | No | No reference has it | – | M | After v1.0.0 |
 
-Closed: T1 for the client, T2 for the client, T4. T6 is a matter of adsctl.
+### Another transport
 
-## 5. Cannot be independently verified today
+| # | What is missing | Who has it | Bytes known from | Recorded | ads-interop needs | adsctl | Size, after | Release |
+|---|---|---|---|---|---|---|---|---|
+| G14 | ADS over MQTT, with TLS and discovery (`transport.mqtt`, `mqtt-tls`, `discovery.mqtt`, `enable-route`) | A separate package of Beckhoff for .NET; aioads and tc-otel | B for topics and discovery. O for the payload: both have the AMS header without the six bytes of AMS/TCP. They contradict each other on the topic of an answer | No | **First step: broker, server and client of Beckhoff in containers**, from its published example. Its traffic answers the open question. Then aioads as a client | `--mqtt` | L | v0.21.0, a module of its own |
+| G16 | AMS over a serial line (`transport.ams-serial`) | None. PLC4X describes the frame | B | No | No reference has it | – | M | On demand |
 
-No reference server has it, so a test would only compare this module with itself.
+## 2. Not taken over
 
-| What | Why |
-|---|---|
-| 0xF084 in the client | Only clients know it, and the server here |
-| 0xF085, 0xF086 | Client and server of ads-rs only, and one author wrote both |
-| 0xF080 where one item fails | The servers of ads-async and pyads fail as a whole or do not answer. Covered by answers recorded from TwinCAT 2.11 and 3.1.4026 |
-| Files in the client | The server of ads-rs simulates one file and returns the same bytes whatever was written; that of ads-interop is ours. AdsLib and ads-rs confirm the server here |
-| Adding and removing a route over ADS | No reference server has it. The list is confirmed by Beckhoff's package SystemServer |
-| Counter of online changes | The .NET server has a constant one |
-| Secure ADS in the client | One server that others wrote, Beckhoff's .NET router, and with a CA only. The test target of AdsLib has the state and refuses nobody |
-| MQTT | No open server |
+The goal is the same functionality, not the same functions. What a reference can do is not left out because this module would offer it in another way.
 
-## 6. Only a TwinCAT device can tell
-
-[Recorded traffic](../testdata/captures/README.md) was searched for answers in December 2026. It settles none of D1 to D13 and narrows some, as the last column says.
-
-**[DEVICE-VALIDATION.md](DEVICE-VALIDATION.md) has the steps that answer them**, on one page for each kind of device. The project has no device, so these stay open and are documented as unverified. They are no condition for a release. Answers from others are welcome. The order is by the damage a wrong assumption can do.
-
-| # | Question | Decides | In recordings |
-|---|---|---|---|
-| D1 | Unit of the cycle time and the maximum delay: 1 ms or 100 ns. Two pages of Beckhoff disagree, and so do the clients | Whether every subscription is 10,000 times too slow or too fast | Subscriptions with cycles of 0, 100, 1000 and 4000000, none with two samples |
-| D2 | Handles, types and the counters across an online change and a download | The safety of typed writes | Nothing |
-| D3 | What happens to subscriptions when a connection ends | G1 | A sample came for a handle that the connection had not asked for. So a PLC can keep a subscription of another connection from the same AMS address, and for how long is not known |
-| D4 | Layout of method calls | RPC leaves experimental | Nothing |
-| D5 | The transaction contract | Version 1 of it | Nothing |
-| D6 | Type table: base types, `TcEncoding`, unions, bit fields, packing. Whether `LDATE` and `LDT` are signed | G2, G4, T5 | Tables of TwinCAT 3 programs and one of TwinCAT 2.11 decode as a whole. One has `TcEncoding` with UTF-8 at a member, as read here, two have members of a single bit, and in one type of Beckhoff members share their place, as in a union. None has a base type, or a bit field of more than one bit |
-| D7 | Sum commands: a failing item, the limit of 500, 0xF084 to 0xF086 | G6, G7, G19 | A sum write with too little data is refused as a whole. No failing item |
-| D8 | Adding and removing routes, and which address is stored | Recommendation for production | A CX1020 accepts a route and answers only after that. No list of routes |
-| D9 | WriteControl: states and data that a runtime takes | `adsctl control` | State 6 and 15 for the ports 200 and 300 of TwinCAT 3.1.4024 are accepted, without data |
-| D10 | Files ([ADR 0009](adr/0009-files-and-system-service.md)), 0xF011, notifications of 0xF008, in context | G8 to G11 | 0xF008 has a first sample. No files |
-| D11 | Secure ADS | G13 | Nothing |
-| D12 | How a program registers with a local TwinCAT router. Beckhoff specifies no wire format for it ([ADR 0008](adr/0008-router-and-reconnection.md)) | The rest of G17 | Requests from a router to a registered program, not the registration |
-| D13 | Whether a device sets the UTF-8 flag of 0xF00F with the setting of the project, and what an older version with the same setting says | G25: whether the flag is enough, or a caller has to be able to say it | A TwinCAT 3 answer of 64 bytes has the code page 1252 and the flags 3: 64 bits, and elementary types in the table. Others have 24 bytes only |
-
-## 7. Only in OT Fabric
-
-None of the seven references has these. They have no peer to test against, so their evidence is their own tests and, for transactions, a second implementation by the same maintainer.
-
-| What | Value | Risk |
+| What | Who has it | Why |
 |---|---|---|
-| A typed write is refused when the program changed | No value lands in another variable after a download | D2 |
-| Outcomes: not sent, refused, unknown; no silent repetition | Safe automation | |
-| Transactions applied by the PLC program, with receipts | Recipes as a whole or not at all | D5; experimental, version 0 |
-| `--yes` for every change, and a separate consent for a password in clear text | Operators | |
-| Types from `.tmc` files in a client | Work without a type table | The size and layout compared with a device: D6 |
-| Limits for memory, frames, handles and subscriptions in client and server | Hostile or broken peers | |
+| Functions of their own for 0xF007 and 0xF00C | ads-rs; three for the second | 0xF009 and 0xF00F give the same and more. What the old ones can do is taken over: the functions for symbols use them where a device has nothing else (G34) |
+| Defects of a reference: guessing the encoding of a text, one error for a whole sum, a type by its size alone | Some | A wrong value without an error |
+| A pre-shared key for Secure ADS | No reference; one Kotlin library | The TLS of Go has no such mode, and this module has neither cryptography of its own nor OpenSSL |
 
-## Order of work
+`service.start-process`, the shutdown and raw EtherCAT commands can do damage. They come with an API that names the danger, are never repeated, and need `--yes` in adsctl.
 
-| Release | Content |
+## 3. What the evidence does not allow
+
+What is missing for each. Reports and recordings that fill a line are welcome, see [CONTRIBUTING.md](../CONTRIBUTING.md#recordings-and-reports).
+
+| What | Missing |
 |---|---|
-| go-ads v0.16.0 | **Text and evidence**: G25 with T9, G26, T5, T7, T8 |
-| adsctl v0.13.0 | C9, C2, C3. After it, the device campaign needs only one program of its own |
-| go-ads v0.17.0 | **The API as it will stay**: A1 and A2, breaking changes included, and A3 |
-| go-ads v1.0.0 | v0.17.0, when nothing had to change. Without what is experimental |
-| Later | G7, G17, G22 when a device or a specification answers; G14, G15, G16, G24 on demand |
+| Routes with another NetID on the far side, routes behind a route, a largest fragment (`discovery.nat-route`, `sub-route`, `route-fragment`) | The order of the fields is published, the values of the flags are not, but for one that ads-rs shows |
+| User and password of a route request encrypted (`discovery.encrypted-credentials`) | Key, initial value and padding. TLS with a login (G13) does the same job |
+| Routes with TLS over ADS, routes in one direction, the test of a route, the fingerprint of a remote system (`discovery.add-secure-route`, `transport.unidirectional-route`, `discovery.test-route`, `discovery.remote-fingerprint`) | Values of flags for the first two, the bytes for the others. The fingerprint in the discovery is there, which is all that AdsLib and ads-rs have |
+| Removing and reading routes over UDP (`discovery.remove-route-udp`, `list-routes-udp`) | The answer of the first, the request of the second |
+| The sums 0x4090 and 0x4091 of the PLC runtime (`sum.plc-specific`) | Whether a PLC answers them, and how. .NET sends them, and Beckhoff's documentation calls that experimental and not verified with a PLC. They come as soon as an answer is known |
+| Levels of software protection (`type-table.protection-levels`) | The layout. .NET has names in an internal class. The entry is skipped until then |
+| Event logger, port 110 (`service.event-logger`) | Any request. Every implementation has the number of the port at most |
+| Time of the device (`service.time`) | The index groups behind the function blocks of Beckhoff's PLC library |
+| Bit fields of more than one bit | How TwinCAT places them |
+| The address of a handle, a value with a mask (`symbol.address-by-handle`, `value-by-handle-masked`), pointer support, forwarded access, symbols by download, XAF objects, FoE, the sums of CoE | Names and numbers only, in .NET and PLC4X |
+| ADS over UDP | Framing |
 
-v1.0.0 needs:
+## 4. Assumptions
 
-1. Nothing open with priority P1 in sections 1, 2 and 4.
-2. Every feature that is not experimental confirmed by an implementation that others wrote, or listed in section 5 with the reason.
-3. The interoperability suite without a failed or skipped test on amd64 and arm64, for ADS and Secure ADS.
-4. The API unchanged since the release before.
-5. D1 to D13 answered or documented as unverified. [Decision 2](#decisions) stays: they are no condition. A result of the campaign that contradicts go-ads is a defect, and is repaired first.
+Where the sources differ or are silent, go-ads follows one of them. **None of this was verified with a TwinCAT device.** It holds up no release. What contradicts it is a defect, and is repaired first.
 
-**An independent milestone, tied to none of these:** the transaction contract is validated with TwinCAT (D5) when somebody with a device does so, then finalized, then published as an API.
+| # | Question | What go-ads does | Why |
+|---|---|---|---|
+| D1 | Unit of the times of a subscription | 100 ns | AdsLib, .NET, ads-client. A page of Beckhoff, ads-rs and PLC4X say 1 ms |
+| D2 | Handles, types and counters across an online change | Compares the version and the counter before each typed write | The documentation. Another project reports that a handle can mean another variable after a restart, without an error |
+| D3 | How long a device keeps subscriptions | Removes them itself, and drops samples it does not know | A recorded sample belonged to an earlier connection. PLC4X reports the same for TwinCAT 3 |
+| D4 | Layout of method calls | What .NET and ads-client do | They agree |
+| D5 | Transactions of the PLC program | Nothing: the package is internal | No program for a PLC exists ([TRANSACTIONS.md](TRANSACTIONS.md)) |
+| D6 | Base types, attributes, bits, and the sign of `LDATE` | Reads what the table says, refuses what it does not explain | Recorded tables of 2.11 and 3.1.4026 decode as a whole |
+| D7 | A failed item in a sum, and more than 500 items | Each item has its error, one request has 500 at most | Recorded answers for the first, documentation for the second |
+| D8 | Which address a device stores for a route | Sends the one it is told | A recorded CX1020 took it |
+| D9 | States that WriteControl accepts | Sends any | Two are recorded |
+| D10 | Files | The numbers of Beckhoff, the bytes of AdsLib and ads-rs | They agree |
+| D11 | Whether a TwinCAT router takes this Secure ADS | As AdsLib does | Works with AdsLib and .NET |
+| D12 | Registration with a TwinCAT router | Open until G17 | Three implementations agree |
+| D13 | When a device sets the UTF-8 flag | Follows the flag; an option sets it by hand | The .NET client does so |
 
-## Decisions
+## 5. In go-ads, missing from adsctl
 
-By the maintainer, December 2026.
+What the tables above name for adsctl comes in the release after the library has it. From before:
 
-1. **Releases go on while transactions are held.** Skipping v0.9.0 would not be enough, as v0.10.0 would publish the package too. So `transaction` is an internal package until D5 ([TRANSACTIONS.md](TRANSACTIONS.md)). Nothing outside this repository imported it, its tests keep running, and there is no second module to version.
-2. **No release needs a test with a TwinCAT device.** This replaces the decision that v1.0.0 needs one for D1 to D4 and D6 to D9. The project has none, and relies on [automated tests that anyone can repeat](ROADMAP.md#evidence). What was not verified is documented as such.
-3. **Secure ADS stays an experimental TLS transport**, also in v1.0.0, until a runtime confirms it (D11).
-4. **Correctness comes before features.**
-5. **Compatibility is not kept before v1.0.0**, where the API gets better without it.
+| # | What | Release |
+|---|---|---|
+| C2, C3 | Raw ReadWrite with `--yes`; the type table, `adsctl types` | v0.13.0 |
+| C5, C8 | Handles in one sum, the other sum commands | v0.14.0 |
+| C4, C6 | A server from a `.tmc` file, with methods, files, routes and a counter of online changes | v0.17.0 |
+
+## 6. Evidence that is thin
+
+| # | What | Test to add | Release |
+|---|---|---|---|
+| T5 | Unions, bits and subranges | A fixture for the .NET server | v0.19.0, with G35 |
+| T7 | Several samples in a frame, and the maximum delay | Clients of .NET, AdsLib and pyads against the server here | v0.16.0 |
+| T8 | A client with many requests and subscriptions, and after it is gone | Clients of .NET, AdsLib and ads-client | v0.16.0 |
+| T9 | Texts in UTF-8 | .NET and ads-client in both directions | v0.16.0 |
+| T10 | Requests to the log, the registry, the tasks and the router | Replay of the recordings against client and server | v0.20.0 |
+| T11 | Independent servers: none has a sum with a failed item, 0xF084 to 0xF086, files or unions | No open project was found that has them. Recordings and strict comparison of requests stay the evidence | – |
+
+Four more projects are worth an adapter in ads-interop, because their code is independent: Beckhoff's pair for MQTT, aioads, tcads-rs with the most functions of an open client, and kevinherron/beckhoff-secure-ads.

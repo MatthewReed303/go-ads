@@ -1,49 +1,130 @@
 # Roadmap
 
-Planned, not promised. The version numbers show the order.
+go-ads is to be the reference for ADS in the open: everything that any other implementation can do, in client and server, with evidence, and easier to use than any of them.
 
-| Release | Content |
+Planned, not promised. The numbers show the order. [GAP-ANALYSIS.md](GAP-ANALYSIS.md) has the content of each gap (G, T), and [OPPORTUNITIES.md](OPPORTUNITIES.md) why some work comes early that closes no gap (O).
+
+## Every release
+
+A release is ready when all of this holds. The lists below only add to it.
+
+1. `make check` and the interoperability suite pass on amd64 and arm64, without a skipped test.
+2. Every changed line that can run is covered, and the thresholds are not lowered.
+3. Each new wire format has its source in [STANDARDS.md](STANDARDS.md), a decoder with a fuzz target and limits, and a client and a server side.
+4. Each new feature was tested with an independent implementation in every direction that one offers. Where none has it, the documentation says so.
+5. The matrix of ads-interop is up to date, and "Lacks" in its [comparison](https://github.com/otfabric/ads-interop/blob/main/docs/FUNCTIONALITY.md#against-all-references-together) is shorter by what the release closed.
+6. No refusal turned into a guess, no repetition that the caller did not ask for.
+
+adsctl follows each release of the library with the commands for it. ads-interop comes before, when a release needs a new operation or fixture.
+
+## Before v1.0.0
+
+The API may still change in each of these, where that makes it simpler.
+
+### v0.16.0: texts and states
+
+| | |
 |---|---|
-| v0.1.0 | AMS/TCP, the ADS commands, client and server, notifications, reading and writing symbols |
-| v0.2.0 | Sum commands, discovery and routes |
-| v0.3.0 | Complex data types: type descriptions, structures, arrays and enumerations |
-| v0.4.0 | Sum commands by symbol handle, types from `.tmc` files |
-| v0.5.0 | Symbols opened with the handle first |
-| v0.6.0 | Online changes noticed through the counters of TwinCAT 3 |
-| v0.7.0 | A symbol and its types opened together, tied to one revision of the program; typed access only that way |
-| v0.8.0 | Remote method calls ([ADR 0006](adr/0006-remote-method-calls.md)), experimental |
-| v0.9.0 | Correct values and an orderly end: subscriptions removed when a client closes, the encoding of strings, subranges, inherited types, and program changes that can be missed today |
-| v0.10.0 | More sum commands and notifications, times and attributes |
-| v0.11.0 | Several devices behind one address, and a session that reconnects ([ADR 0008](adr/0008-router-and-reconnection.md)) |
-| v0.12.0 | Hardening: a stricter check that a connection works, and statistics of a session over all connections |
-| v0.13.0 | File access and the system service ([ADR 0009](adr/0009-files-and-system-service.md)), files experimental |
-| v0.14.0 | [Traffic recorded from devices](../testdata/captures/README.md) in the tests, and `INT` of TwinCAT 2 |
-| v0.15.0 | An experimental TLS transport for Secure ADS ([ADR 0010](adr/0010-secure-ads-transport.md)) |
-| v0.16.0 | Texts of projects where every `STRING` is UTF-8, the state of a device by notification, and more tests with other implementations |
-| v0.17.0 | The API as it will stay: a review of all of it, and runs of hours |
-| v1.0.0 | That API as stable, without what is experimental, and the evidence of [automated tests](#evidence) for it |
+| Deliverables | G25 with names in the code page of the device, G26, G41, T7, T8 |
+| Done when | Text is never written in an encoding that is not known, nor in one of an earlier program. `€` in a name arrives in both directions with .NET. A subscriber sees Run, Stop and Run. Every code in Beckhoff's list has a text |
+| After it | T9: the .NET adapter of ads-interop asks for the encoding before it loads symbols. Then `STRING` in UTF-8 and the state are tested with .NET and ads-client |
 
-[GAP-ANALYSIS.md](GAP-ANALYSIS.md) has the content of each release in detail, and why in this order.
+### v0.17.0: values as Go types, and access to symbols
+
+| | |
+|---|---|
+| Deliverables | G43: values and structures of the PLC as Go types, checked against the type table before the first use. G44: many names in one call, members, ranges, decoded subscriptions. G32, G39 |
+| Needs | v0.16.0. An ADR for the mapping first |
+| Done when | The structures of all fixtures are read and written as Go structs with .NET. A struct that does not fit is refused by name, size and type of the member before a byte is sent. 1000 names are read with one call. A decode into a struct allocates less than one into a map, shown by a benchmark |
+
+### v0.18.0: routes and connections
+
+| | |
+|---|---|
+| Deliverables | G17, G27, G13, G28, G30, G31 |
+| Needs | ads-interop: programs that register with the .NET router, over TCP and a socket, and a login over TLS |
+| Done when | A program here and one of .NET run on the same router, in both roles. A login with AdsLib and .NET adds a route, and a wrong password does not. A session notices a restart that left the TCP connection open. A connection to a server without a route succeeds with one call when the caller agreed, and changes nothing when not |
+
+O3 and O6 are the same code seen from the user, and come with it.
+
+### v0.19.0: symbols, types, calls, sums and notifications complete
+
+| | |
+|---|---|
+| Deliverables | G7, G22, G33 to G38, G40, G54, T5 |
+| Needs | v0.17.0 for how values look. ads-interop: fixtures with a property, bits, a union, `VARIANT`, a method with an array |
+| Done when | The comparison lists nothing of the client as lacking or in part in these categories, but for section 2 and 3 of the gap analysis. 1000 subscriptions are made and removed with ten requests or fewer each. A device without sums is read only when the caller asked for single requests, and a write whose outcome is unknown is sent once |
+
+### v0.20.0: services of the system
+
+| | |
+|---|---|
+| Deliverables | G45 to G52, G15, T10: system, files, EtherCAT and diagnosis, with a client and a server side |
+| Needs | ads-interop: AdsLib and ads-async as clients for them |
+| Done when | AdsLib reads the registry, licences, load, I/O devices and EtherCAT slaves from the server here. The recorded requests to these services are answered byte for byte where the content is the same. The comparison lists nothing of the client as lacking but for ADS over MQTT, and section 2 and 3 of the gap analysis |
+
+### v0.21.0: the union
+
+| | |
+|---|---|
+| Deliverables | G53, what the server still lacks. G14, **ADS over MQTT**, as a Go module of its own, so that the core has no dependency. An audit of the union |
+| Needs | ads-interop: Beckhoff's broker, server and client for MQTT, and a recording of what they send. Then an ADR |
+| Done when | ADS over MQTT works with Beckhoff's pair and aioads, in each direction. The audit has read the sources of all references again, in their newest version, and the comparison lists only what sections 2 and 3 of the gap analysis name, for client and server |
+
+This is the release where go-ads has the union. Neither the server nor MQTT is left out of that claim.
+
+### v0.22.0 and later: ahead of the others
+
+What no reference has. It can start earlier where it shares code with a gap, and holds up none.
+
+| | |
+|---|---|
+| Deliverables | O2: Go code from a `.tmc` file. O4: a server from such a file, with values that change, methods, errors and restarts on demand, as a container. O7: recording and replay. O5: groups of values. O9: measurements, in a module of its own. O8: guides for those who come from pyads, AdsLib and .NET. O13: published benchmarks |
+| Needs | v0.21.0 |
+| Done when | Generated code compiles and is the same each time, for every `.tmc` file in the tests. Every client in ads-interop reads and subscribes to symbols of a server that was made from a `.tmc` file. A recording gives the same result in each of 100 replays. Each guide is code that CI runs |
+
+### v1.0.0: the API as it stays
+
+| Condition | Measured by |
+|---|---|
+| go-ads has the union of the references | The audit of v0.21.0, repeated |
+| The API is the one to keep | Every exported name was read once, and what is there twice is gone. At least one release before in which nothing had to change |
+| It is confirmed by others | Every feature that at least one reference has in the other role is tested with one |
+| It holds for long | A run of eight hours with 100 connections, forced losses and 10,000 subscriptions ends with the goroutines, memory and handles that it had after the first ten minutes |
+| What is known about each feature is said | The four answers below, in [FEATURE-STATUS.md](FEATURE-STATUS.md) |
+
+**Method calls, files and Secure ADS get a stable API with it**, like everything else that is mature. That no TwinCAT device was used is a fact beside the API, and no reason to call it experimental. Four questions, which have nothing to do with each other:
+
+| Question | Answered by |
+|---|---|
+| Will the API stay? | The version: from v1.0.0 on, yes |
+| Is the implementation mature? | Tests, limits, fuzzing, the outcomes of failures |
+| Does it work with the software of others? | ads-interop, for each feature and direction |
+| Was it seen with a device? | Recordings and reports. Reports of users answer it over time |
+
+Until v1.0.0 they keep the mark "experimental", because their API may still change.
+
+## References to add
+
+tcads-rs, aioads and kevinherron/beckhoff-secure-ads, each with an adapter in ads-interop and its results in the matrix. aioads comes with v0.21.0.
+
+## After v1.0.0
+
+NC axes, persistent data and AMS over a serial line (G24, G16), on demand. A gateway to MQTT and OPC UA, and plugins for Telegraf or Redpanda Connect (O11).
 
 ## Evidence
 
-No release waits for a test with a TwinCAT device. The project has none, and does not plan on one. What a release needs can be repeated by anyone, in CI on amd64 and arm64:
+What a release needs can be repeated by anyone, in CI on amd64 and arm64:
 
-- interoperability with implementations written by others: Beckhoff's .NET server and AdsLib, and the open clients and servers of [ads-interop](https://github.com/otfabric/ads-interop)
-- [traffic](../testdata/captures/README.md) and tables that others recorded from TwinCAT 2 and TwinCAT 3 devices, replayed against the client and the server. A recording shows what a device once did, and is no test with one
+- interoperability with implementations written by others: Beckhoff's .NET packages and AdsLib, and the open clients and servers of [ads-interop](https://github.com/otfabric/ads-interop)
+- [traffic](../testdata/captures/README.md) and tables that others recorded from TwinCAT 2 and TwinCAT 3 devices, replayed against the client and the server
 - tests in virtual time, which give the same result every time
 - injected faults: cut and silent connections, refused, late and malformed answers, changes of the program
 
 go-ads against go-ads proves little on its own, because both sides can share a mistake.
 
-**TwinCAT devices stay an unverified environment**, and every document and release note that touches on them says so. What only a device can confirm is not claimed: method calls, transactions and Secure ADS stay experimental, also in v1.0.0, and outside its promise of a stable API. Reports of tests with a device are welcome, with the exact version and a capture or a log. [DEVICE-VALIDATION.md](DEVICE-VALIDATION.md) has the steps, and [GAP-ANALYSIS.md](GAP-ANALYSIS.md#6-only-a-twincat-device-can-tell) the questions.
+**No TwinCAT device was used**, and no release waits for one. A recording shows what a device once did, and is no test with one. The documentation says for each feature what was verified and with what. [Recordings and reports](../CONTRIBUTING.md#recordings-and-reports) of devices are welcome, and become tests that stay.
 
-Experimental does not mean less tested. Secure ADS gets the full set of tests that needs no device: verification of certificates, authentication of both sides, interoperability, and failures that must send nothing in plain ADS. What stays open is whether a TwinCAT router takes it.
+## Out of scope
 
-## Apart from the releases
-
-**Transactions** that the PLC program applies ([ADR 0007](adr/0007-plc-side-transactions.md)) are a milestone of their own and hold up no release. The contract stays experimental with version 0. Until experiments with a TwinCAT device are done, the client is internal: a release has its source and neither exposes nor supports it ([TRANSACTIONS.md](TRANSACTIONS.md)). After them the contract is frozen, the client becomes public, and code for the PLC is published.
-
-ADS over MQTT comes after v1.0.0, in a module of its own.
-
-Out of scope: EtherCAT, TwinCAT engineering, and changes to licences or boot projects.
+Engineering of TwinCAT projects, changes to licences or boot projects, and EtherCAT as a transport. **Transactions** that the PLC program applies ([ADR 0007](adr/0007-plc-side-transactions.md)) stay internal, with version 0 of the contract. No release is planned for them.

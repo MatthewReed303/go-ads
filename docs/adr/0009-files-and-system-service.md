@@ -61,7 +61,7 @@ The test script that Beckhoff has for AdsLib runs against a target with TwinCAT.
 2. Seek, tell, directories and the time are not in it, and the documentation says so. We send no request whose bytes we would have to guess.
 3. **Left out on purpose:** starting a process, the registry, e-mail, changing the NetID, the number of CPU cores, and shutting down the operating system. They do not belong in a file API and get no convenience function.
 4. The functions belong to a type of their own, `client.SystemService`, made with `Client.SystemService(netID)`. It always uses port 10000, so a file request never goes to a PLC by mistake.
-5. Files are **experimental** in v0.13.0: the bytes come from code, and no TwinCAT device was tested. A test with a device is what ends that, and no condition for v0.13.0.
+5. Files are **experimental** in v0.13.0: the bytes come from code, and no TwinCAT device was tested. A test with a device is what ends that, and no condition for v0.13.0. Amended by the maintainer on 2026-12-27: v1.0.0 ends it, with a stable API and the evidence said beside it.
 
 ### Opening and handles
 
@@ -162,7 +162,7 @@ The test script that Beckhoff has for AdsLib runs against a target with TwinCAT.
 
 ## Questions for a TwinCAT device
 
-The answers end the experimental status. The questions go to D10 of [GAP-ANALYSIS.md](../GAP-ANALYSIS.md) and hold up no release: whether a write returns its number of bytes, whether path type 0 and 1 are the same, the meaning of 0x40, 0x80 and 0x200, whether a file can be created only if there is none, delete with 0x80 on a directory, the encoding of paths, open files after a lost connection, rename over a file that is open, and how to abort a search.
+The questions go to D10 of [GAP-ANALYSIS.md](../GAP-ANALYSIS.md) and hold up no release: whether a write returns its number of bytes, whether path type 0 and 1 are the same, the meaning of 0x40, 0x80 and 0x200, whether a file can be created only if there is none, delete with 0x80 on a directory, the encoding of paths, open files after a lost connection, rename over a file that is open, and how to abort a search.
 
 ## Alternatives
 

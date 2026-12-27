@@ -14,4 +14,14 @@ You need Go 1.26 or later, [golangci-lint](https://golangci-lint.run/) and [govu
 - Every decoder of untrusted input has a fuzz target.
 - Update the document that owns the topic in the same change.
 
+## Recordings and reports
+
+The project has no TwinCAT device. What yours does is worth a lot, also when it only confirms something:
+
+- **A recording** (pcap, pcapng, or a `.cap` of the TwinCAT ADS Monitor) of anything that is in none of [ours](testdata/captures/README.md): it becomes a test. Say which device and version it is from, and that the project may publish it. It can hold names, addresses, texts and passwords of your network: record a test setup, and look through it first.
+- **A report** that something works or does not, with the output of `adsctl info`, the version, and what you did. [What is assumed](docs/GAP-ANALYSIS.md#4-assumptions) has the questions that a device answers.
+- **A test** for behaviour that you saw.
+
+Only use devices that are yours to test, and none that controls something.
+
 Contributions are licensed under the [MIT License](LICENSE).
