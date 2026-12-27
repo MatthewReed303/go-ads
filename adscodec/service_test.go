@@ -126,6 +126,9 @@ func FuzzParseService(f *testing.F) {
 	for _, s := range []string{identifyAnswer, addRouteRequest, addRouteAnswer} {
 		f.Add(unhex(f, s))
 	}
+	for _, b := range seeds(f, true, 0, false) {
+		f.Add(b)
+	}
 	r, _ := RouteEntry{Name: "a", Address: "b"}.Append(nil)
 	f.Add(r)
 	f.Fuzz(func(t *testing.T, b []byte) {

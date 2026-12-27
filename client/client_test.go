@@ -326,11 +326,19 @@ func TestReturnCodes(t *testing.T) {
 			h = answerTo(h)
 			h.ErrorCode = 7
 			d.send(h, nil)
+			// TwinCAT/BSD refuses a ReadState with eight bytes: a length of 0 where the
+			// states are.
+			h, _ = d.next()
+			d.send(answerTo(h), []byte{0x23, 0x07, 0, 0, 0, 0, 0, 0})
 		}()
 		for _, code := range []adscodec.ReturnCode{adscodec.CodeBusy, adscodec.CodeTargetMachineNotFound} {
 			err := c.Device(plcAddr).WriteControl(t.Context(), adscodec.StateStop, 0, nil)
 			want(t, err, code)
 			wantNot(t, err, ErrOutcomeUnknown)
+		}
+		state, err := c.Device(plcAddr).State(t.Context())
+		if want(t, err, adscodec.CodeAccessDenied); state != (adscodec.DeviceState{}) {
+			t.Errorf("%+v", state)
 		}
 	})
 }
@@ -495,6 +503,26 @@ func TestNotificationLength(t *testing.T) {
 		d.notifyRaw(short)
 		if s := <-got; s.Data[0] != 5 || c.Stats().Compatibility != 1 {
 			t.Errorf("%+v %+v", s, c.Stats())
+		}
+	})
+}
+
+// A TwinCAT 2 sent samples with four bytes too many in front, and what an earlier
+// message had left behind them (see extended.json in testdata/captures). There
+// is no way to tell where the sample starts, so go-ads does not take it.
+func TestNotificationOfTwinCAT2(t *testing.T) {
+	run(t, nil, func(t *testing.T, c *Client, d *device) {
+		got := make(chan Sample, 1)
+		subscribe(t, c, d, SubscribeRequest{}, func(s Sample) { got <- s })
+		sample, _ := adscodec.AppendNotification(nil, []adscodec.Sample{{Handle: 7, Data: []byte{5}}})
+		d.notifyRaw(append(append(make([]byte, 4), sample...), 1, 0, 0, 0, 5, 0xF0, 0, 0))
+		synctest.Wait()
+		if s := c.Stats(); len(got) != 0 || s.Malformed != 1 || c.Err() != nil {
+			t.Errorf("%d samples, %+v, %v", len(got), s, c.Err())
+		}
+		d.notify(6)
+		if s := <-got; s.Data[0] != 6 {
+			t.Errorf("%+v", s)
 		}
 	})
 }

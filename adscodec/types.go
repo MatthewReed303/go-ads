@@ -133,6 +133,25 @@ func (t *Types) SizeOf(typ string) (int, error) {
 	return int(t.list[i].Size), nil
 }
 
+// TypeOf returns the name of the type of a symbol, as [Types.Decode] takes it.
+// That is the name in the symbol, except for INT in TwinCAT 2: the symbols of a
+// TwinCAT 2.11 have the name INT16 for it, and its type table has no such type.
+//
+// t has to be the whole type table of the device. A program can have a type INT16
+// of its own, and only a whole table shows that it has none. So a nil t gives the
+// name in the symbol. [Types.DecodeSymbol] and [Types.EncodeSymbol] take that name
+// too: set Type to the result of TypeOf for them.
+func (t *Types) TypeOf(s Symbol) string {
+	const integer = 2 // the ADS data type ID of INT
+	if t == nil {
+		return s.Type
+	}
+	if _, ok := t.find(s.Type); !ok && s.Size == 2 && s.DataType == integer && strings.EqualFold(s.Type, "INT16") {
+		return "INT"
+	}
+	return s.Type
+}
+
 const (
 	maxSize      = 1 << 30 // fits an int on every platform
 	defaultBytes = 16 << 20

@@ -176,6 +176,6 @@ Beckhoff also has Secure ADS, over TLS. This module does not implement it yet.
 | [e2e/example_test.go](e2e/example_test.go) | A complete program that needs no device |
 | [adsctl](https://github.com/otfabric/adsctl) | Trying ADS on the command line, also with a simulated device |
 | [API.md](API.md) | What the packages offer |
-| [LIMITATIONS.md](LIMITATIONS.md) | What is missing or unverified. No TwinCAT device was tested yet |
+| [LIMITATIONS.md](LIMITATIONS.md) | What is missing or unverified. No TwinCAT device was tested yet, only recordings of some |
 | [docs/STANDARDS.md](docs/STANDARDS.md) | The wire format and its sources |
 | [Beckhoff: ADS Basics](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/index.html) | The manual |

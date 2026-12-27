@@ -115,6 +115,14 @@ func TestDefinition(t *testing.T) {
 		a.Dimensions = []adscodec.Dimension{{Length: length}}
 		return typed{types: append(outer(typeEntry("a", "ARRAY", bigType, 4)), a)}
 	}
+	// int16s has a member INT16, or an array of it, and no entry for the type.
+	int16s := func(size uint32, lengths ...uint32) typed {
+		a := typeEntry("a", "INT16", 2, size)
+		for _, n := range lengths {
+			a.Dimensions = append(a.Dimensions, adscodec.Dimension{Length: n})
+		}
+		return typed{types: outer(a)}
+	}
 	commented := typeEntry("T_Number", "DINT", 3, 4)
 	commented.Comment = "only words"
 	for name, c := range map[string]struct {
@@ -136,6 +144,15 @@ func TestDefinition(t *testing.T) {
 		"a structure without an entry":             {typed{types: outer(typeEntry("a", "ST_Y", bigType, 4))}, typed{types: outer(typeEntry("a", "ST_Y", bigType, 4))}, false},
 		"the same, from a whole table":             {typed{types: outer(typeEntry("a", "ST_Y", bigType, 4)), noSingle: adscodec.CodeServiceNotSupported}, base, false},
 		"a structure without members":              {typed{types: outer()}, typed{types: outer()}, false},
+		"INT as TwinCAT 2 names it":                {int16s(2), int16s(2), true},
+		"the same, from a whole table, INT16":      {typed{types: int16s(2).types, noSingle: adscodec.CodeServiceNotSupported}, int16s(2), true},
+		"an INT16 of four bytes":                   {int16s(4), int16s(4), false},
+		"an array of them":                         {int16s(4, 2), int16s(4, 2), true},
+		"an array that does not fit":               {int16s(4, 3), int16s(4, 3), false},
+		"an array of nothing":                      {int16s(4, 0), int16s(4, 0), false},
+		"a type INT16 appears":                     {int16s(2), typed{types: append(int16s(2).types, typeEntry("INT16", "UINT", 18, 2))}, false},
+		"a type INT16 disappears":                  {typed{types: append(int16s(2).types, typeEntry("INT16", "UINT", 18, 2))}, int16s(2), false},
+		"a type with that name":                    {typed{types: outer(typeEntry("a", "INT16", bigType, 4))}, typed{types: outer(typeEntry("a", "INT16", bigType, 4))}, false},
 		"what a pointer points to":                 {typed{types: outer(typeEntry("a", "POINTER TO ST_Y", bigType, 4))}, typed{types: outer(typeEntry("a", "POINTER TO ST_Y", bigType, 4))}, true},
 		"a pointer to something else":              {typed{types: outer(typeEntry("a", "POINTER TO ST_Y", bigType, 4))}, typed{types: outer(typeEntry("a", "POINTER TO ST_Z", bigType, 4))}, false},
 	} {

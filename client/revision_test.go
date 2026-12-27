@@ -24,6 +24,8 @@ type program struct {
 	around  map[string]adscodec.Symbol     // the entries of other names; the one of x for all when nil
 	entries map[string]adscodec.ReturnCode // the answers to requests for an entry
 	types   []byte
+	single  adscodec.ReturnCode // the answer to a request for one type, if not 0
+	noTable bool
 	version byte
 
 	names   []string         // the name of each handle, from 1
@@ -71,6 +73,9 @@ func (p *program) run(t *testing.T, d *device, before func(n int)) {
 				p.reads = append(p.reads, "version")
 				answer = counted(p.version)
 			case adscodec.GroupUploadInfo2:
+				if p.noTable {
+					break
+				}
 				count := uint32(0)
 				for rest := p.types; len(rest) >= 4; count++ {
 					rest = rest[min(len(rest), max(4, int(binary.LittleEndian.Uint32(rest)))):]
@@ -95,6 +100,24 @@ func (p *program) run(t *testing.T, d *device, before func(n int)) {
 				break
 			}
 			name := string(bytes.TrimSuffix(r.Data, []byte{0}))
+			if r.Group == adscodec.GroupTypeByName {
+				if answer = codeOnly(adscodec.CodeSymbolNotFound); p.single != 0 {
+					answer = codeOnly(p.single)
+					break
+				}
+				for rest := p.types; len(rest) > 0; {
+					e, tail, err := adscodec.ParseDataType(rest)
+					if err != nil {
+						t.Error(err)
+						break
+					}
+					if e.Name == name {
+						answer = counted(rest[:len(rest)-len(tail)]...)
+					}
+					rest = tail
+				}
+				break
+			}
 			if r.Group == adscodec.GroupInfoByNameEx {
 				symbol, ok := p.around[name]
 				if p.around == nil {
@@ -370,5 +393,77 @@ func TestOnlineChangeWhileReadingTypes(t *testing.T) {
 	}
 	if (*Types)(nil).Revision() != (Revision{}) {
 		t.Error("no table has a revision")
+	}
+}
+
+// A TwinCAT 2 has the name INT16 for the type of an INT, and does not describe it.
+// A program can have a type with that name, which can be a reference. The device
+// has to say which it is before anything is written.
+func TestIntOfTwinCAT2(t *testing.T) {
+	const reference = 1 << 2 // the type is a reference
+	own := adscodec.DataType{Name: "INT16", Type: "INT", DataType: 2, Size: 2, Flags: adscodec.TypeFlagDataType | reference}
+	alias := adscodec.DataType{Name: "INT16", Type: "UINT", DataType: 18, Size: 2, Flags: adscodec.TypeFlagDataType}
+	for name, c := range map[string]struct {
+		types    []adscodec.DataType
+		single   adscodec.ReturnCode // the answer to a question for one type, if not 0
+		noTable  bool
+		elements error // what access without the table gives; nil when it works
+		whole    error
+	}{
+		"no such type":                           {nil, 0, false, nil, nil},
+		"no single types":                        {nil, adscodec.CodeInvalidIndexGroup, false, nil, nil},
+		"service not supported":                  {nil, adscodec.CodeServiceNotSupported, false, nil, nil},
+		"a reference":                            {[]adscodec.DataType{own}, 0, false, adscodec.ErrUnsupportedType, adscodec.ErrUnsupportedType},
+		"a reference, no single types":           {[]adscodec.DataType{own}, adscodec.CodeInvalidIndexGroup, false, adscodec.ErrUnsupportedType, adscodec.ErrUnsupportedType},
+		"another type":                           {[]adscodec.DataType{alias}, 0, false, adscodec.ErrUnsupportedType, nil},
+		"the device does not say":                {nil, adscodec.CodeInvalidIndexGroup, true, adscodec.CodeInvalidIndexGroup, adscodec.CodeInvalidIndexGroup},
+		"the device refuses, for another reason": {nil, adscodec.CodeAccessDenied, false, adscodec.CodeAccessDenied, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run(t, nil, func(t *testing.T, cl *Client, d *device) {
+				p := newProgram(t)
+				p.entry = adscodec.Symbol{Name: "x", Type: "INT16", DataType: 2, Size: 2}
+				p.vars["x"] = []byte{5, 0}
+				p.types, p.single, p.noTable = typeTable(t, c.types...), c.single, c.noTable
+				go p.run(t, d, nil)
+				dev := cl.Device(plcAddr)
+				check := func(how string, write func() error, want error) {
+					t.Helper()
+					p.written = nil
+					err := write()
+					if want == nil && (err != nil || len(p.written) != 1 || !bytes.Equal(p.written[0], []byte{7, 0})) {
+						t.Errorf("%s: %x, %v", how, p.written, err)
+					}
+					if want != nil && (!errors.Is(err, want) || !errors.Is(err, ErrNotSent) || len(p.written) != 0) {
+						t.Errorf("%s: %x, %v, want %v", how, p.written, err, want)
+					}
+				}
+				check("without the table", func() error { return dev.WriteValue(t.Context(), "x", 7) }, c.elements)
+				if v, err := dev.ReadValue(t.Context(), "x"); !errors.Is(err, c.elements) || err == nil && v != int64(5) {
+					t.Errorf("%v, %v", v, err)
+				}
+				types, err := dev.Types(t.Context())
+				if c.noTable {
+					if !errors.Is(err, c.whole) {
+						t.Errorf("%v, want %v", err, c.whole)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				check("with the table", func() error { return dev.WriteTyped(t.Context(), types, "x", 7) }, c.whole)
+				h, err := dev.OpenTyped(t.Context(), types, "x")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := h.Symbol().Type; got != "INT16" {
+					t.Errorf("the entry has the type %s", got)
+				}
+				if err := h.Close(t.Context()); err != nil || p.open != 0 {
+					t.Errorf("%d handles open, %v", p.open, err)
+				}
+			})
+		})
 	}
 }

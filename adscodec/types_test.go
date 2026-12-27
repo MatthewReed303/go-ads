@@ -21,6 +21,90 @@ const (
 	methods = "testdata/types/beckhoff-dotnet_symbolic-server-8.0.123_methods_type-upload.bin"
 )
 
+const (
+	twincat2        = "testdata/types/plc4x_twincat-2.11.2623_type-upload.bin"
+	twincat2Symbols = "testdata/types/plc4x_twincat-2.11.2623_symbol-upload.bin"
+)
+
+// The tables of a TwinCAT 2.11 for Windows CE. The offsets are those that the
+// tests of PLC4X expect, whose authors have the device.
+func TestRecordedTwinCAT2(t *testing.T) {
+	types := recorded(t, twincat2, 12)
+	b, err := os.ReadFile(twincat2Symbols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	symbols, err := ParseSymbols(b, 26)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var again []byte
+	offsets := map[string]uint32{}
+	for _, s := range symbols {
+		if again, err = s.Append(again); err != nil {
+			t.Fatal(err)
+		}
+		offsets[s.Name] = s.Offset
+		value := make([]byte, s.Size)
+		value[0] = 1
+		if s.Type == "INT16" {
+			if _, err := types.DecodeSymbol(s, value); !errors.Is(err, ErrUnsupportedType) {
+				t.Errorf("%s without TypeOf: %v", s.Name, err)
+			}
+		}
+		s.Type = types.TypeOf(s)
+		v, err := types.DecodeSymbol(s, value)
+		if err != nil {
+			t.Errorf("%s: %v", s.Name, err)
+			continue
+		}
+		if out, err := types.EncodeSymbol(s, v); err != nil || !bytes.Equal(out, value) {
+			t.Errorf("%s: %v is %x, want %x, %v", s.Name, v, out, value, err)
+		}
+	}
+	if !bytes.Equal(again, b) {
+		t.Errorf("encoded again it is\n%x, want\n%x", again, b)
+	}
+	for name, want := range map[string]uint32{".BBOOL7001": 0x3C, ".ISAYAC": 0x3E, ".RSAYAC": 0x40, ".INDEX7001": 0x18, ".CURRENTCLIENTID": 0x1C4, ".CURRENTUSERNAME": 0xBF, ".CURRENTPASSWORDS": 0x116, "MAIN.TN_SAYAC": 0} {
+		if offsets[name] != want {
+			t.Errorf("%s: offset %#x, want %#x", name, offsets[name], want)
+		}
+	}
+	ton, _ := types.Lookup("ton")
+	for _, m := range ton.Members {
+		if want, ok := map[string]uint32{"Q": 0x10, "PT": 0x0C, "ET": 0x14}[m.Name]; ok && m.Offset != want {
+			t.Errorf("TON.%s: offset %#x, want %#x", m.Name, m.Offset, want)
+		}
+	}
+	// It has the elementary types in no table.
+	if _, ok := types.Lookup("BOOL"); ok || len(ton.Members) != 6 {
+		t.Errorf("BOOL is there: %v, %+v", ok, ton)
+	}
+}
+
+// TwinCAT 2 has the name INT16 for INT. A program can have a type with that name.
+func TestTypeOf(t *testing.T) {
+	own := table(t, DataType{Name: "INT16", DataType: 65, Size: 2, Members: []DataType{{Name: "a", Type: "INT", DataType: 2, Size: 2}}})
+	s := Symbol{Name: "x", Type: "Int16", DataType: 2, Size: 2}
+	float, wide := s, s
+	float.DataType, wide.Size = 4, 4
+	for name, c := range map[string]struct {
+		types *Types
+		s     Symbol
+		want  string
+	}{
+		"no table": {nil, s, "Int16"}, "an empty table": {new(Types), s, "INT"}, "no entry": {table(t), s, "INT"}, "an entry": {own, s, "Int16"},
+		"another ID": {nil, float, "Int16"}, "another size": {nil, wide, "Int16"}, "another name": {nil, Symbol{Type: "T_X", DataType: 2, Size: 2}, "T_X"},
+	} {
+		if got := c.types.TypeOf(c.s); got != c.want {
+			t.Errorf("%s: %s, want %s", name, got, c.want)
+		}
+	}
+	if v, err := own.DecodeSymbol(s, []byte{5, 0}); err != nil || !reflect.DeepEqual(v, map[string]any{"a": int64(5)}) {
+		t.Errorf("%v, %v", v, err)
+	}
+}
+
 func recorded(t testing.TB, file string, count uint32) *Types {
 	t.Helper()
 	b, err := os.ReadFile(file)
@@ -699,6 +783,9 @@ func FuzzDataTypes(f *testing.F) {
 			f.Fatal(err)
 		}
 		f.Add(b, n, []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
+	}
+	for _, b := range seeds(f, false, CmdRead, true) {
+		f.Add(b[min(8, len(b)):], uint32(65), []byte{1, 2, 3}) // the types of a PLC, and others
 	}
 	f.Fuzz(func(t *testing.T, b []byte, count uint32, data []byte) {
 		list, err := ParseDataTypes(b, count)

@@ -1,6 +1,6 @@
 # Sources of the wire format
 
-Every wire field is taken from a published Beckhoff page, or marked here as observed, with its source.
+Every wire field is taken from a published Beckhoff page, or marked here as observed or recorded, with its source.
 
 | Element | Source | Status |
 |---|---|---|
@@ -114,7 +114,7 @@ A datagram has the magic number 0x71146603, an invoke ID, a service, an AMS addr
 | Element | Source | Here |
 |---|---|---|
 | Magic number; services 1 (identify) and 6 (add route); 0x80000000 set in an answer; tags 1 (status), 2 (password), 5 (host), 7 (NetID), 12 (route name), 13 (user name) | AdsLib v113.0.33 | Implemented |
-| Tags 3 (TwinCAT version), 4 (OS version), 18 (fingerprint) | Observed: [ads-rs](https://github.com/birkenfeld/ads-rs/blob/98cfd02fd935b51778fbc4b576d7e4aeca885297/src/udp.rs), and datagrams that [PLC4X](https://github.com/apache/plc4x/blob/bc5a0093a9a1b38bb4a3bdda570899aa814c66b8/protocols/ads/src/test/resources/protocols/ads/AdsDiscoverySerializerTest.xml) recorded | Implemented |
+| Tags 3 (TwinCAT version), 4 (OS version), 18 (fingerprint) | Recorded from a CX1020 (3 and 4). Observed: [ads-rs](https://github.com/birkenfeld/ads-rs/blob/98cfd02fd935b51778fbc4b576d7e4aeca885297/src/udp.rs), and datagrams that [PLC4X](https://github.com/apache/plc4x/blob/bc5a0093a9a1b38bb4a3bdda570899aa814c66b8/protocols/ads/src/test/resources/protocols/ads/AdsDiscoverySerializerTest.xml) recorded | Implemented |
 | Tag 9 (options), where 1 asks for a temporary route | Observed: ads-rs only | Sent only for `Route.Temporary` |
 | Encoding of texts | Not published | ASCII is sent, anything else refused |
 | Invoke ID | AdsLib and ads-rs send 0 and want 0 back | Random, and an answer has to repeat it. [go-ads of RuneRoven](https://github.com/RuneRoven/go-ads/blob/ee6f3a5741a1d0be88e6045dc3a90f2f2612356d/docs/PROTOCOL.md) reports devices that do not repeat it: their answers are ignored |
@@ -162,3 +162,36 @@ Behaviour that differs from the published pages or is not in them, seen in runs 
 | The entry of a symbol has a blank after each string, where a null belongs | The server of pyads 3.6.0 | Refused as malformed |
 | It subscribes to the version of the symbol table (0xF008) when it connects | PLC4X 1.0.0 | The server has them. The number of a new version is a sample |
 | A sample that arrives right behind the answer to its subscription can be lost, because the handle is stored after the answer was handled | AdsLib v113.0.33 (`AmsRouter::AddNotification`). In 20 subscriptions for each pause it lost 4 first samples without a pause, and none with 1, 5, 20 or 50 ms, some of them with 5 % of a CPU. Beckhoff.TwinCAT.Ads 8.0.123 lost none of 5 without a pause | The server sends the first sample 20 ms after it wrote the answer, or one cycle if that is shorter. That makes the loss unlikely; see [LIMITATIONS.md](../LIMITATIONS.md#behaviour-to-know-about) |
+
+## Recorded from devices
+
+What the [recorded traffic](../testdata/captures/README.md) and the [recorded tables](../adscodec/testdata/types/README.md) show, and no published page says. Each row holds for the version named, and for what was asked there.
+
+| Behaviour | Seen with | Here |
+|---|---|---|
+| A request to a port that nobody has is answered with 0x6 in the AMS header and no data at all | CX1020, TwinCAT 2.11.2228 | The same, in both directions |
+| A Read or ReadWrite that is refused has eight bytes: the result, and a length of 0 | CX1020, CX9000 (2.11.2286), CX8190 (3.1.4024.11) | The same |
+| A ReadState that is refused has eight bytes too, with a length of 0 where the states are | CX with TwinCAT/BSD, 0x723 | The client gives the error, and no state |
+| A client without a route gets no answer, and no error | CX1020 | `client` reports a timeout. The server closes the connection |
+| Name in the answer to ReadDeviceInfo: 16 bytes, where those behind the first zero can be anything | CX1020 | The name ends at the zero |
+| The symbol entries of `INT` variables have the type `INT16`, with the ID 2. The type table has no such type, and no elementary types | TwinCAT CE 2.11.2623 | `adscodec.Types.TypeOf` takes it for `INT`, when the size and the ID agree and the type table does not have the name. Without the table, `client` asks the device whether it has such a type, and does not write when it gets no answer to that |
+| Symbol and type entries are filled with zeros up to a multiple of 8 bytes | TwinCAT 3.1, not TwinCAT 2.11 | Read over. The server does not add them |
+| The third number of a type entry is the place of a member in newer versions, and 0 in others. TwinCAT 2.11 has something else in the entry of the type itself | TwinCAT 3.1.4024 and another; 0 from a CX8190 | Read over. The server sends the place |
+| A type entry can have more attributes than it counts, behind the others, such as `TcImplements` with the name of an interface | Controller with TwinCAT 3 | Read over |
+| The entry of a member that is a property has values in the bytes 8 to 15, where other members have their number or 0. Methods have a GUID in the bytes 24 to 39 | Controller with TwinCAT 3.1, PLC runtime 3.1.1926 | Read over, and not encoded |
+| A sum read (0xF080) of more bytes than a variable has is a success. What is behind the value is what was in the buffer of the device, and nothing tells how long the value is | Controller with TwinCAT 3 | The client asks for the size of the symbol. The server sends zeros |
+| A STRING or WSTRING can have the rest of a longer text behind its zero | the same | Read over |
+| A sum write whose data is shorter than its items announce is refused as a whole, with 0x705 | CX8190, and another controller with TwinCAT 3.1 | The same |
+| A read of 0xF00F for one byte is refused with 0x705 | CX9000, 2.11.2286 | The same |
+| A type entry with a copy mask (flag 0x200) has a byte for each byte of the type: 0xFF where a member is, and 0 for padding and for the hidden address at the start of a function block | A PLC with TwinCAT 3.1.4020 | Read over. A type with one is not encoded |
+| The type table lists no elementary types, and not every type that a member or a symbol names: `POINTER TO ST_Name`, or an empty structure | the same | Elementary types are known here. A pointer is refused |
+| A sample for a handle that the connection did not ask for came together with two that it did. An earlier or another connection from the same AMS address had asked for it | A PLC with TwinCAT 3, AMS port 851 | Dropped, and counted as unmatched. The other samples of the frame are delivered |
+| The router of a TwinCAT PC sends a request to a program there with the target 127.0.0.1.1.1. The program, with Beckhoff.TwinCAT.Ads 6.1.260, answers with the NetID of the PC as the source | TwinCAT 3.1.4024.32 | `client` takes an answer only from the address that it asked. Whether the router changes the source before a client gets it is in no recording |
+| ADS over EtherCAT: an AMS header and its data in a mailbox of the type 1, without the header of AMS/TCP. The master gives the device its NetID with a Write to group 1, offset 3 | TwinCAT with an EL6224 | No transport for it. The codecs read the messages |
+| A ReadWrite request can have more bytes than its write length. The device goes by the length | TwinCAT 3.1.4024, from its own engineering tool to the PLC | Refused with 0x705: every client that was seen elsewhere sends the exact length |
+| Samples with four bytes too many in front, and the rest of an earlier message behind | TwinCAT 2, port 811 | Refused, counted as malformed. Nothing tells where such a sample starts |
+| A request can come back as it was, with the target and the source as sent and without the bit of an answer | A device with a wrong route | No answer: counted as unmatched, and the request runs into its timeout |
+| The version of the system service: index group 700, offset 3 gives the version resource of the program for Windows | TwinCAT 3.1.4024.11 | Not implemented |
+| One invoke ID for request after request | The engineering tool of TwinCAT 2 | The server takes it |
+
+**Still open:** the unit of the cycle time. The recorded subscriptions ask for a cycle of 0, 100, 1000 or 4000000, and no recording has a second sample of one of them.

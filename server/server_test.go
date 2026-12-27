@@ -23,6 +23,7 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/internal/capture"
 	"github.com/otfabric/go-ads/internal/pipe"
 	"github.com/otfabric/go-ads/internal/transport"
 	"github.com/otfabric/go-ads/server"
@@ -944,6 +945,15 @@ func FuzzServer(f *testing.F) {
 	f.Add(uint16(9), append(adscodec.ReadRequest{Group: server.SymbolGroup, Length: 1}.Append(write), 1))
 	f.Add(uint16(9), adscodec.ReadRequest{Group: 0xF005, Offset: 1, Length: 9}.Append(append(adscodec.ReadRequest{Group: 0xF080, Offset: 1, Length: 13}.Append(nil), 12, 0, 0, 0)))
 	f.Add(uint16(9), append(binary.LittleEndian.AppendUint32(nil, 0xF003), 0, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 'a', '#', 'b', 0))
+	seeds, err := capture.Seeds(captures)
+	if err != nil {
+		f.Fatal(err)
+	}
+	for _, m := range seeds {
+		if !m.UDP && m.Data[24]&1 == 0 {
+			f.Add(binary.LittleEndian.Uint16(m.Data[22:]), m.Data[capture.HeaderLen:])
+		}
+	}
 	f.Fuzz(func(t *testing.T, cmd uint16, data []byte) {
 		if len(data) > 1<<16 {
 			return

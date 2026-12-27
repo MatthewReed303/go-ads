@@ -40,9 +40,10 @@ The seven references together provide 130 of 162 in a client and 94 in a server.
 | G10 | Value by name in one request (0xF004), one type by name (0xF011) in the client | Fewer round trips on slow links; devices with large type tables | ads-client, .NET | | S | P2 | v0.10.0 |
 | G11 | Files: open, read, write, seek, close, delete, find | Recipes, logs, boot files | AdsLib, ads-rs, ads-async | A device, as the one test server simulates a single file | M | P2 | v0.13.0 |
 | G12 | System service: time, router and target information, state of the system | Asset inventory, diagnostics | AdsLib, .NET, ads-client, each a part | Several AMS ports for the server; a device | M | P3 | v0.13.0 |
-| G13 | Secure ADS | Plants that forbid plain text on the network | .NET, AdsLib after v113.0.33 | [ADR 0005](adr/0005-secure-ads-tls.md); a device | L | P1 for production use | v0.14.0 |
+| G13 | Secure ADS | Plants that forbid plain text on the network | .NET, AdsLib after v113.0.33 | [ADR 0005](adr/0005-secure-ads-tls.md); a device | L | P1 for production use | v0.15.0 |
 | G14 | ADS over MQTT | Machines behind NAT, central brokers | None of the seven | A module of its own; a device | L | P3 | after v1.0.0 |
 | G15 | CoE, SoE, EtherCAT master, NC | Drives and terminals | AdsLib for the master | Raw requests carry them today | M each | P3 | on demand |
+| G24 | What the engineering tool of TwinCAT asks and nobody publishes: the version of the system service (group 700, offset 3), its registry (200), the log (port 100), the connections of the router (port 1, group 3) | Asset inventory, diagnostics | None. [Recorded](FEATURE-STATUS.md#recorded-devices) | A published layout, or several versions of a device. Raw requests carry them today | S each | P3 | on demand |
 | G16 | Process image: clear, exchange, sizes; JSON by ADS; address by handle | Commissioning | None | A device | S each | P3 | on demand |
 
 ## 2. In other implementations, missing from go-ads
@@ -107,22 +108,24 @@ No reference server has it, so a test would only compare this module with itself
 
 ## 6. Only a TwinCAT device can tell
 
+[Recorded traffic](../testdata/captures/README.md) was searched for answers in December 2026. It settles none of D1 to D12 and narrows some, as the last column says.
+
 The project has no device, so these stay open and are documented as unverified. They are no condition for a release. Answers from others are welcome. The order is by the damage a wrong assumption can do.
 
-| # | Question | Decides |
-|---|---|---|
-| D1 | Unit of the cycle time and the maximum delay: 1 ms or 100 ns. Two pages of Beckhoff disagree, and so do the clients | Whether every subscription is 10,000 times too slow or too fast |
-| D2 | Handles, types and the counters across an online change and a download | The safety of typed writes |
-| D3 | What happens to subscriptions when a connection ends | G1 |
-| D4 | Layout of method calls | RPC leaves experimental |
-| D5 | The transaction contract | Version 1 of it |
-| D6 | Type table: base types, `TcEncoding`, unions, bit fields, packing. Whether `LDATE` and `LDT` are signed | G2, G4, T5 |
-| D7 | Sum commands: a failing item, the limit of 500, 0xF084 to 0xF086 | G6, G7, G19 |
-| D8 | Adding and removing routes, and which address is stored | Recommendation for production |
-| D9 | WriteControl: states and data that a runtime takes | `adsctl control` |
-| D10 | Files ([ADR 0009](adr/0009-files-and-system-service.md)), 0xF011, notifications of 0xF008, in context | G8 to G11 |
-| D11 | Secure ADS | G13 |
-| D12 | How a program registers with a local TwinCAT router. Beckhoff specifies no wire format for it ([ADR 0008](adr/0008-router-and-reconnection.md)) | The rest of G17 |
+| # | Question | Decides | In recordings |
+|---|---|---|---|
+| D1 | Unit of the cycle time and the maximum delay: 1 ms or 100 ns. Two pages of Beckhoff disagree, and so do the clients | Whether every subscription is 10,000 times too slow or too fast | Subscriptions with cycles of 0, 100, 1000 and 4000000, none with two samples |
+| D2 | Handles, types and the counters across an online change and a download | The safety of typed writes | Nothing |
+| D3 | What happens to subscriptions when a connection ends | G1 | A sample came for a handle that the connection had not asked for. So a PLC can keep a subscription of another connection from the same AMS address, and for how long is not known |
+| D4 | Layout of method calls | RPC leaves experimental | Nothing |
+| D5 | The transaction contract | Version 1 of it | Nothing |
+| D6 | Type table: base types, `TcEncoding`, unions, bit fields, packing. Whether `LDATE` and `LDT` are signed | G2, G4, T5 | Tables of TwinCAT 3 programs and one of TwinCAT 2.11 decode as a whole. One has `TcEncoding` with UTF-8 at a member, as read here, two have members of a single bit, and in one type of Beckhoff members share their place, as in a union. None has a base type, or a bit field of more than one bit |
+| D7 | Sum commands: a failing item, the limit of 500, 0xF084 to 0xF086 | G6, G7, G19 | A sum write with too little data is refused as a whole. No failing item |
+| D8 | Adding and removing routes, and which address is stored | Recommendation for production | A CX1020 accepts a route and answers only after that. No list of routes |
+| D9 | WriteControl: states and data that a runtime takes | `adsctl control` | State 6 and 15 for the ports 200 and 300 of TwinCAT 3.1.4024 are accepted, without data |
+| D10 | Files ([ADR 0009](adr/0009-files-and-system-service.md)), 0xF011, notifications of 0xF008, in context | G8 to G11 | 0xF008 has a first sample. No files |
+| D11 | Secure ADS | G13 | Nothing |
+| D12 | How a program registers with a local TwinCAT router. Beckhoff specifies no wire format for it ([ADR 0008](adr/0008-router-and-reconnection.md)) | The rest of G17 | Requests from a router to a registered program, not the registration |
 
 ## 7. Only in OT Fabric
 
@@ -149,9 +152,10 @@ Version numbers give the order. Compatibility is no argument before v1.0.0.
 | v0.11.0 | **Router and reconnection**: G17, G18 | |
 | v0.12.0 | **Hardening**: which answers show that a connection works, and statistics over all connections of a session | |
 | v0.13.0 | Files and the system service: G11, G12 | |
-| v0.14.0 | An experimental TLS transport for Secure ADS: G13 | The claim to support Secure ADS, until D11 |
+| v0.14.0 | Traffic recorded from devices in the tests, and `INT` of TwinCAT 2, which that found | |
+| v0.15.0 | An experimental TLS transport for Secure ADS: G13 | The claim to support Secure ADS, until D11 |
 | v1.0.0 | T1 to T7 are closed, and the API is frozen, without what is experimental | D1 to D12, which stay documented as unverified |
-| Later | MQTT (G14), G15, G16, G22 | |
+| Later | MQTT (G14), G15, G16, G22, G24 | |
 
 **An independent milestone, tied to none of these:** the transaction contract is validated with TwinCAT (D5) when somebody with a device does so, then finalized, then published as an API.
 

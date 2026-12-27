@@ -364,6 +364,9 @@ func TestValuesRefused(t *testing.T) {
 func FuzzParseNotification(f *testing.F) {
 	f.Add(unhex(f, "1a000000"+oneSample), false)
 	f.Add(unhex(f, "16000000"+oneSample), true)
+	for _, b := range seeds(f, false, CmdNotification, false) {
+		f.Add(b, false)
+	}
 	f.Fuzz(func(t *testing.T, b []byte, short bool) {
 		samples, length, err := parseAll(b, short)
 		if err != nil {
@@ -382,6 +385,9 @@ func FuzzParseNotification(f *testing.F) {
 func FuzzParseSymbols(f *testing.F) {
 	b, _ := Symbol{Name: "Main.a", Type: "INT"}.Append(nil)
 	f.Add(b, uint32(1))
+	for _, b := range seeds(f, false, CmdRead, true) {
+		f.Add(b[min(8, len(b)):], uint32(28)) // the symbols of a PLC, and others
+	}
 	f.Fuzz(func(t *testing.T, b []byte, n uint32) {
 		if out, err := ParseSymbols(b, n); err == nil && len(out) != int(n) {
 			t.Fatalf("%d symbols, want %d", len(out), n)
@@ -392,6 +398,11 @@ func FuzzParseSymbols(f *testing.F) {
 func FuzzParseRequests(f *testing.F) {
 	f.Add([]byte{1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0})
 	f.Add(make([]byte, 40))
+	for _, command := range []uint16{CmdRead, CmdWriteControl, CmdAddNotification, CmdReadWrite} {
+		for _, b := range seeds(f, false, command, false) {
+			f.Add(b)
+		}
+	}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if r, err := ParseWriteRequest(b); err == nil {
 			if again, err := r.Append(nil); err != nil || !bytes.Equal(again, b) {

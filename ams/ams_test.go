@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"errors"
 	"testing"
+
+	"github.com/otfabric/go-ads/internal/capture"
 )
 
 func TestParseAddr(t *testing.T) {
@@ -64,6 +66,15 @@ func TestParseHeaderShort(t *testing.T) {
 func FuzzParseHeader(f *testing.F) {
 	f.Add(make([]byte, HeaderLen))
 	f.Add(make([]byte, HeaderLen-1))
+	seeds, err := capture.Seeds("../testdata/captures")
+	if err != nil {
+		f.Fatal(err)
+	}
+	for _, m := range seeds {
+		if !m.UDP {
+			f.Add(m.Data[6:])
+		}
+	}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		h, err := ParseHeader(b)
 		if (err != nil) != (len(b) < HeaderLen) {

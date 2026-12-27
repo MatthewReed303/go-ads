@@ -64,3 +64,29 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make adsdef-upstream
+
+  # The captures whose terms do not allow to keep them in the repository. This
+  # needs the network and other sites, so it is no part of the pull request gate.
+  captures:
+    name: Recorded traffic from elsewhere
+    runs-on: ubuntu-24.04 # the build of tshark is kept for it
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # The tshark of the distribution is older, and does not put a message
+      # together that is in several TCP segments. This is one version, built from
+      # its source with a checksum.
+      - uses: actions/cache@v6
+        id: wireshark
+        with:
+          path: ~/wireshark
+          key: wireshark-ubuntu-24.04-${{ hashFiles('internal/cmd/captures/wireshark.sh') }}
+      - run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          cmake ninja-build flex libglib2.0-dev libgcrypt20-dev libc-ares-dev libpcap-dev libspeexdsp-dev libxml2-dev
+      - if: steps.wireshark.outputs.cache-hit != 'true'
+        run: sh internal/cmd/captures/wireshark.sh "$HOME/wireshark"
+      - run: PATH="$HOME/wireshark/bin:$PATH" make captures-extended

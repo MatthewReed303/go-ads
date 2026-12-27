@@ -16,6 +16,8 @@
 
 No TwinCAT runtime and no Beckhoff device was tested.
 
+Apart from these runs, the client and the server are tested with [traffic that others recorded](testdata/captures/README.md) from a CX1020 with TwinCAT 2.11, controllers with TwinCAT 3 and other TwinCAT installations. That is evidence for the format of the messages, and not for how a live device behaves with go-ads: [docs/FEATURE-STATUS.md](docs/FEATURE-STATUS.md#recorded-devices) keeps the two apart.
+
 ## Our client against the .NET server
 
 | Operation | Result |

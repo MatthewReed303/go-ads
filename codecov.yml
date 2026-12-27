@@ -12,5 +12,6 @@ coverage:
 ignore:
   - "e2e/**"
   - "interop/**"
+  - "internal/cmd/**"
   - "internal/pipe/**"
   - "internal/leakcheck/**"

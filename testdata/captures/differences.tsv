@@ -1,0 +1,256 @@
+# What go-ads writes differently when it encodes a recorded entry of a type table
+# again: the capture, the number of the table in it, the number of the entry from
+# 0, and the fields by reason. The tests need exactly these; the zeros up to a
+# multiple of 8 at the end of an entry are not listed. The reasons:
+#
+#   member-number  bytes 8-11 of a member are 0, and go-ads writes the number of the
+#                  member there, as other devices do
+#   property       bytes 8-15 of a member that is a property, which go-ads does not keep
+#   method         the reserved bytes and the GUID of a method or a parameter, which
+#                  go-ads does not keep
+#   uncounted      attributes behind the last one that the entry counts, which go-ads
+#                  does not read
+#   copy-mask      go-ads does not keep the mask, and refuses to encode the entry
+dsian/unknown_twincat3_symbols.pcap	1	0	member-number: members 1 to 2
+dsian/unknown_twincat3_symbols.pcap	1	3	member-number: members 1 to 1
+plc4x-1156/plc4x_cx8190_write.pcapng	1	0	member-number: members 1 to 2
+plc4x-1156/plc4x_cx8190_write.pcapng	1	2	member-number: members 1 to 27
+plc4x-1156/plc4x_cx8190_write.pcapng	1	3	member-number: members 1 to 1
+plc4x-1156/plc4x_cx8190_write.pcapng	1	15	member-number: members 1 to 3
+plc4x-1156/plc4x_cx8190_write.pcapng	1	29	member-number: members 1 to 16
+plc4x-1156/plc4x_cx8190_write.pcapng	1	30	member-number: members 1 to 11
+plc4x-1156/plc4x_cx8190_write.pcapng	1	51	member-number: members 1 to 10
+plc4x-1156/plc4x_cx8190_write.pcapng	1	52	member-number: members 1 to 5
+plc4x-1156/plc4x_cx8190_write.pcapng	1	58	member-number: members 1 to 2
+plc4x-1156/plc4x_cx8190_write.pcapng	1	59	member-number: members 1 to 5
+plc4x-1156/plc4x_cx8190_write.pcapng	1	64	member-number: members 1 to 3
+plc4x-1156/plc4x_cx8190_write.pcapng	2	0	member-number: members 1 to 2
+plc4x-1156/plc4x_cx8190_write.pcapng	2	2	member-number: members 1 to 27
+plc4x-1156/plc4x_cx8190_write.pcapng	2	3	member-number: members 1 to 1
+plc4x-1156/plc4x_cx8190_write.pcapng	2	15	member-number: members 1 to 3
+plc4x-1156/plc4x_cx8190_write.pcapng	2	29	member-number: members 1 to 16
+plc4x-1156/plc4x_cx8190_write.pcapng	2	30	member-number: members 1 to 11
+plc4x-1156/plc4x_cx8190_write.pcapng	2	51	member-number: members 1 to 10
+plc4x-1156/plc4x_cx8190_write.pcapng	2	52	member-number: members 1 to 5
+plc4x-1156/plc4x_cx8190_write.pcapng	2	58	member-number: members 1 to 2
+plc4x-1156/plc4x_cx8190_write.pcapng	2	59	member-number: members 1 to 5
+plc4x-1156/plc4x_cx8190_write.pcapng	2	64	member-number: members 1 to 3
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	1	0	member-number: members 1 to 2
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	1	2	member-number: members 1 to 27
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	1	3	member-number: members 1 to 1
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	1	15	member-number: members 1 to 3
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	1	29	member-number: members 1 to 16
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	1	30	member-number: members 1 to 11
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	1	51	member-number: members 1 to 10
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	1	52	member-number: members 1 to 5
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	1	58	member-number: members 1 to 2
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	1	59	member-number: members 1 to 5
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	1	64	member-number: members 1 to 3
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	2	0	member-number: members 1 to 2
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	2	2	member-number: members 1 to 27
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	2	3	member-number: members 1 to 1
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	2	15	member-number: members 1 to 3
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	2	29	member-number: members 1 to 16
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	2	30	member-number: members 1 to 11
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	2	51	member-number: members 1 to 10
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	2	52	member-number: members 1 to 5
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	2	58	member-number: members 1 to 2
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	2	59	member-number: members 1 to 5
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	2	64	member-number: members 1 to 3
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	3	0	member-number: members 1 to 2
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	3	2	member-number: members 1 to 27
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	3	3	member-number: members 1 to 1
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	3	15	member-number: members 1 to 3
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	3	29	member-number: members 1 to 16
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	3	30	member-number: members 1 to 11
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	3	51	member-number: members 1 to 10
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	3	52	member-number: members 1 to 5
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	3	58	member-number: members 1 to 2
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	3	59	member-number: members 1 to 5
+plc4x-1433/plc4x_cx8190_sum-write.pcapng	3	64	member-number: members 1 to 3
+plc4x-1433/plc4x_twincat3_sum-write.pcapng	1	0	member-number: members 1 to 2
+plc4x-1433/plc4x_twincat3_sum-write.pcapng	1	3	member-number: members 1 to 1
+plc4x-1433/plc4x_twincat3_sum-write.pcapng	1	26	property: member 8 bytes 8-11, member 9 bytes 8-11, member 10 bytes 8-11, member 11 bytes 8-11; method: method 0 bytes 20-39, method 1 bytes 20-39, method 2 bytes 20-39, method 3 bytes 20-39
+plc4x-1433/plc4x_twincat3_sum-write.pcapng	1	65	member-number: members 1 to 2
+plc4x-1433/plc4x_twincat3_sum-write.pcapng	1	84	member-number: members 1 to 2
+plc4x-1433/plc4x_twincat3_sum-write.pcapng	1	85	member-number: members 1 to 1
+plc4x-1433/plc4x_twincat3_sum-write.pcapng	1	91	property: member 0 bytes 8-11, member 0 bytes 12-15, member 1 bytes 8-11, member 1 bytes 12-15; method: method 0 bytes 20-39, method 1 parameter 0 bytes 20-39, method 2 bytes 20-39, method 3 parameter 0 bytes 20-39
+plc4x-1433/plc4x_twincat3_sum-write.pcapng	1	92	property: member 1 bytes 8-11; method: method 0 bytes 20-39, method 1 bytes 20-39
+plc4x-1433/plc4x_twincat3_sum-write.pcapng	1	93	member-number: members 1 to 2
+plc4x-1433/plc4x_twincat3_sum-write.pcapng	1	95	member-number: members 1 to 2
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	0	member-number: members 1 to 2
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	2	member-number: members 1 to 27
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	3	member-number: members 1 to 1
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	34	member-number: members 1 to 3
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	48	member-number: members 1 to 17
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	50	member-number: members 1 to 16
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	51	member-number: members 1 to 2
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	52	member-number: members 1 to 11
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	64	member-number: members 1 to 4
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	65	member-number: members 1 to 14
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	67	member-number: members 1 to 5
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	77	member-number: members 1 to 22
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	78	member-number: members 1 to 6
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	79	member-number: members 1 to 2
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	82	member-number: members 1 to 1
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	83	member-number: members 1 to 1
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	84	member-number: members 1 to 4
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	85	member-number: members 1 to 12
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	86	member-number: members 1 to 37
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	87	member-number: members 1 to 2
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	88	member-number: members 1 to 5
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	93	member-number: members 1 to 7
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	94	member-number: members 1 to 15
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	95	member-number: members 1 to 5
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	96	member-number: members 1 to 3
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	97	member-number: members 1 to 6
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	98	member-number: members 1 to 2
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	99	member-number: members 1 to 1
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	100	member-number: members 1 to 1
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	101	member-number: members 1 to 7
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	102	member-number: members 1 to 2
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	110	member-number: members 1 to 3
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	111	member-number: members 1 to 1; uncounted: attribute, attribute, attribute, attribute, attribute
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	112	member-number: members 1 to 1; uncounted: attribute, attribute, attribute
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	114	uncounted: attribute
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	115	member-number: members 1 to 1; uncounted: attribute
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	116	member-number: members 1 to 7; uncounted: attribute
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	117	uncounted: attribute
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	118	member-number: members 1 to 1; uncounted: attribute, attribute
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	123	member-number: members 1 to 10
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	124	member-number: members 1 to 10
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	126	member-number: members 1 to 1
+plc4x-1509/plc4x_twincat3_structures.pcapng	1	127	member-number: members 1 to 2
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	0	member-number: members 1 to 2
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	2	member-number: members 1 to 27
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	3	member-number: members 1 to 7
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	4	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	36	member-number: members 1 to 10
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	37	member-number: members 1 to 11
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	38	member-number: members 1 to 33
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	39	member-number: members 1 to 11
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	40	member-number: members 1 to 14
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	41	member-number: members 1 to 14
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	42	member-number: members 1 to 17
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	43	member-number: members 1 to 17
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	44	member-number: members 1 to 14
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	45	member-number: members 1 to 14
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	46	member-number: members 1 to 11
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	47	member-number: members 1 to 4
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	48	member-number: members 1 to 7
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	49	member-number: members 1 to 8
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	50	member-number: members 1 to 4
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	51	member-number: members 1 to 15
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	52	member-number: members 1 to 6
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	53	member-number: members 1 to 12
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	54	member-number: members 1 to 4
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	55	member-number: members 1 to 5
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	56	member-number: members 1 to 35
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	57	member-number: members 1 to 15
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	58	member-number: members 1 to 6
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	59	member-number: members 1 to 3
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	61	member-number: members 1 to 38
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	62	member-number: members 1 to 4
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	63	member-number: members 1 to 16
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	64	member-number: members 1 to 30
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	65	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	67	member-number: members 1 to 17
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	68	member-number: members 1 to 6
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	69	member-number: members 1 to 15
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	70	member-number: members 1 to 2
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	71	member-number: members 1 to 11
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	91	member-number: members 1 to 10
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	92	member-number: members 1 to 3
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	93	member-number: members 1 to 11
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	94	copy-mask: not encoded
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	95	member-number: members 1 to 30
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	96	member-number: members 1 to 22
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	97	member-number: members 1 to 4
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	98	member-number: members 1 to 3
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	99	member-number: members 1 to 3
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	100	member-number: members 1 to 2
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	101	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	102	member-number: members 1 to 10
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	103	member-number: members 1 to 10
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	108	member-number: members 1 to 49
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	109	member-number: members 1 to 23
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	110	member-number: members 1 to 23
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	111	member-number: members 1 to 3
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	112	member-number: members 1 to 2
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	113	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	114	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	115	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	116	member-number: members 1 to 53
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	117	member-number: members 1 to 46
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	118	member-number: members 1 to 24
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	119	member-number: members 1 to 2
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	120	member-number: members 1 to 5
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	121	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	122	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	123	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	124	member-number: members 1 to 5
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	125	member-number: members 1 to 7
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	126	member-number: members 1 to 3
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	127	member-number: members 1 to 4
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	128	member-number: members 1 to 11
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	129	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	130	member-number: members 1 to 20
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	131	member-number: members 1 to 3
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	138	member-number: members 1 to 21
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	139	member-number: members 1 to 24
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	140	member-number: members 1 to 10
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	141	member-number: members 1 to 15
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	142	member-number: members 1 to 22
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	144	member-number: members 1 to 38
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	145	member-number: members 1 to 18
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	146	member-number: members 1 to 18
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	147	member-number: members 1 to 18
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	148	member-number: members 1 to 11
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	149	member-number: members 1 to 10
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	150	member-number: members 1 to 10
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	151	member-number: members 1 to 17
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	152	member-number: members 1 to 8
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	153	member-number: members 1 to 12
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	154	member-number: members 1 to 18
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	155	member-number: members 1 to 9
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	156	member-number: members 1 to 9
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	157	member-number: members 1 to 8
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	158	member-number: members 1 to 2
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	159	member-number: members 1 to 16
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	160	member-number: members 1 to 48
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	164	member-number: members 1 to 5
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	165	member-number: members 1 to 3
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	166	member-number: members 1 to 2
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	167	member-number: members 1 to 9
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	168	member-number: members 1 to 7
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	169	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	170	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	171	member-number: members 1 to 4
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	172	member-number: members 1 to 7
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	173	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	174	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	175	copy-mask: not encoded
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	176	member-number: members 1 to 5
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	177	member-number: members 1 to 5
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	178	member-number: members 1 to 4
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	179	member-number: members 1 to 8
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	180	member-number: members 1 to 13
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	181	member-number: members 1 to 10
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	182	member-number: members 1 to 10
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	185	member-number: members 1 to 6
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	186	member-number: members 1 to 9
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	187	member-number: members 1 to 7
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	189	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	199	member-number: members 1 to 8
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	200	member-number: members 1 to 6
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	201	member-number: members 1 to 6
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	202	member-number: members 1 to 6
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	203	member-number: members 1 to 5
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	204	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	205	member-number: members 1 to 15
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	206	member-number: members 1 to 6
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	207	member-number: members 1 to 2
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	208	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	209	member-number: members 1 to 1
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	210	member-number: members 1 to 7
+plc4x-1626/plc4x_twincat3_large-tables.pcapng	1	212	member-number: members 1 to 3

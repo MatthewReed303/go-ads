@@ -1,6 +1,6 @@
 # Feature status
 
-Levels: **tested** (in this repository), **independently verified** (against an implementation not written here, see [INTEROPERABILITY.md](../INTEROPERABILITY.md)). Nothing is certified, and nothing was tested against a TwinCAT runtime.
+Levels: **tested** (in this repository), **independently verified** (against an implementation not written here, see [INTEROPERABILITY.md](../INTEROPERABILITY.md)). Nothing is certified, and nothing was tested against a TwinCAT runtime. [Recorded devices](#recorded-devices) has what recordings of devices show.
 
 | Feature | Client | Server |
 |---|---|---|
@@ -44,3 +44,38 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Target description (700) | independently verified, with Beckhoff's package SystemServer | with handlers of the application only |
 | Position in a file, directories, time of the device | not implemented | not implemented |
 | ADS over MQTT, Secure ADS | not implemented | not implemented |
+
+## Recorded devices
+
+What the [recorded traffic](../testdata/captures/README.md) of Beckhoff devices and TwinCAT installations has. A recording was replayed and is no test against a device, so it changes no level above. That the server gives the same answer means that it frames and dispatches like the device: most of the answers were given to it for the test. The sum read went through the client as a `ReadWrite`, and not through `SumRead`.
+
+**Request and answer, replayed with the client and the server:**
+
+| Feature | Recorded from | Client | Server |
+|---|---|---|---|
+| ReadDeviceInfo, ReadState | CX1020 with TwinCAT 2.11, TwinCAT 3.1.4024 | The same requests and values | The same answers |
+| An AMS port that does not exist: AMS error 6 without data | CX1020 | An error | The same answer |
+| Read and ReadWrite with a result that is not 0: the result and a length of 0 | CX1020 | An error | The same answer |
+| WriteControl | TwinCAT 3.1.4024, to the ports 200 and 300 | The same requests | The same answers |
+| Subscribe and unsubscribe | CX1020 | The same requests | The same answers, for a symbol. The recorded ones are for the log at port 100, which the server refuses |
+| Handles by name, reads by handle, sum read (0xF080) of 23 types | Controller with TwinCAT 3 | The same requests, and the values that the program declares | The same answers |
+| Identification, adding a route | CX1020 | The same datagrams | The same, without the version of Windows |
+| A read of 0xF00F that is too short, and a sum write whose data is shorter than announced: 0x705 | CX9000 and CX8190, recording not in the repository | | The same answers |
+
+**Request and answer, replayed with the client only.** The server would need the program of that PLC:
+
+| Feature | Recorded from |
+|---|---|
+| Samples of a subscription, also to 0xF008 | TwinCAT 3.1.4024, and controllers with TwinCAT 3, not in the repository |
+| Symbol and type tables, and one value by name (0xF004) | The same |
+| Write by address, and by handle | CX8190, and a PLC with TwinCAT 3, not in the repository |
+| Several samples in a frame, one of them for no subscription of the connection | A PLC with TwinCAT 3, not in the repository |
+| Refused access: 0x723 | CX with TwinCAT/BSD, not in the repository |
+
+**Another transport:** a Write over EtherCAT (AoE) to an EL6224 terminal and its answer, not in the repository. The codecs read both, and the client makes the same message. go-ads has no EtherCAT transport.
+
+**Only the format of the data:** the tables of TwinCAT 2.11 and 3.1.4026 in [adscodec/testdata/types](../adscodec/testdata/types/README.md), and sum reads with a failing item.
+
+**Recorded, and not implemented.** The client reads the bytes with raw requests, and what they mean is not published: the log (port 100), the registry (group 200), connections of the router (port 1, group 3), group 1 of the I/O service (port 200), groups 220, 702, 703 and 900 of the system service, group 0x850000E and others of the PLC runtime that the engineering tool uses.
+
+**In no recording:** method calls, files, sum write and sum read-write with a success, 0xF083 to 0xF086, the route table over ADS, an online change, a refused route, notifications in context, more than one sample for a subscription with a known cycle time, ADS over MQTT, Secure ADS.

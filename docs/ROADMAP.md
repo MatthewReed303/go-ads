@@ -17,7 +17,8 @@ Planned, not promised. The version numbers show the order.
 | v0.11.0 | Several devices behind one address, and a session that reconnects ([ADR 0008](adr/0008-router-and-reconnection.md)) |
 | v0.12.0 | Hardening: a stricter check that a connection works, and statistics of a session over all connections |
 | v0.13.0 | File access and the system service ([ADR 0009](adr/0009-files-and-system-service.md)), files experimental |
-| v0.14.0 | An experimental TLS transport for Secure ADS ([ADR 0005](adr/0005-secure-ads-tls.md)) |
+| v0.14.0 | [Traffic recorded from devices](../testdata/captures/README.md) in the tests, and `INT` of TwinCAT 2 |
+| v0.15.0 | An experimental TLS transport for Secure ADS ([ADR 0005](adr/0005-secure-ads-tls.md)) |
 | v1.0.0 | A stable API, and the evidence of [automated tests](#evidence) for it |
 
 [GAP-ANALYSIS.md](GAP-ANALYSIS.md) has the content of each release in detail, and why in this order.
@@ -27,7 +28,7 @@ Planned, not promised. The version numbers show the order.
 No release waits for a test with a TwinCAT device. The project has none, and does not plan on one. What a release needs can be repeated by anyone, in CI on amd64 and arm64:
 
 - interoperability with implementations written by others: Beckhoff's .NET server and AdsLib, and the open clients and servers of [ads-interop](https://github.com/otfabric/ads-interop)
-- the type tables that another project recorded from a TwinCAT 3.1.4026 runtime
+- [traffic](../testdata/captures/README.md) and tables that others recorded from TwinCAT 2 and TwinCAT 3 devices, replayed against the client and the server. A recording shows what a device once did, and is no test with one
 - tests in virtual time, which give the same result every time
 - injected faults: cut and silent connections, refused, late and malformed answers, changes of the program
 
