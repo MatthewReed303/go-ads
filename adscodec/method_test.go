@@ -74,25 +74,25 @@ func TestMethodCodec(t *testing.T) {
 		if v, err := codec.DecodeInputs(input); err != nil || !reflect.DeepEqual(v, c.in) {
 			t.Errorf("%s: %v, %v", name, v, err)
 		}
-		if b, err := codec.EncodeResult(c.returned, c.out); err != nil || !bytes.Equal(b, result) {
+		if b, err := codec.EncodeResult(input, c.returned, c.out); err != nil || !bytes.Equal(b, result) {
 			t.Errorf("%s: %x, %v", name, b, err)
 		}
-		if v, out, err := codec.DecodeResult(result); err != nil || !reflect.DeepEqual(v, c.returned) || !reflect.DeepEqual(out, c.out) {
+		if v, out, err := codec.DecodeResult(input, result); err != nil || !reflect.DeepEqual(v, c.returned) || !reflect.DeepEqual(out, c.out) {
 			t.Errorf("%s: %v, %v, %v", name, v, out, err)
 		}
 		if _, err := codec.DecodeInputs(append(input, 0)); !errors.Is(err, ErrMalformed) {
 			t.Errorf("%s: %v", name, err)
 		}
-		if _, _, err := codec.DecodeResult(append(result, 0)); !errors.Is(err, ErrMalformed) {
+		if _, _, err := codec.DecodeResult(input, append(result, 0)); !errors.Is(err, ErrMalformed) {
 			t.Errorf("%s: %v", name, err)
 		}
 		if _, err := codec.EncodeInputs(map[string]any{"other": 1}); !errors.Is(err, ErrValue) {
 			t.Errorf("%s: %v", name, err)
 		}
-		if _, err := codec.EncodeResult("a value", c.out); !errors.Is(err, ErrValue) && name != "Text" {
+		if _, err := codec.EncodeResult(input, "a value", c.out); !errors.Is(err, ErrValue) && name != "Text" {
 			t.Errorf("%s: %v", name, err)
 		}
-		if _, err := codec.EncodeResult(c.returned, map[string]any{"other": 1}); !errors.Is(err, ErrValue) {
+		if _, err := codec.EncodeResult(input, c.returned, map[string]any{"other": 1}); !errors.Is(err, ErrValue) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -152,6 +152,7 @@ func TestMethodCodecRefuses(t *testing.T) {
 		DataType{Name: "ARRAY [0..1] OF INT", Type: "INT", DataType: 2, Size: 4, Dimensions: two},
 		DataType{Name: "T_Array", Type: "ARRAY [0..1] OF INT", DataType: 2, Size: 4},
 		DataType{Name: "PVOID", Type: "UXINT", DataType: 65, Size: 8},
+		DataType{Name: "ARRAY [0..1] OF PVOID", Type: "PVOID", DataType: 65, Size: 16, Dimensions: two},
 		structure("S_Pointer", 8, item("p", "PVOID", 65, 0, 8)),
 		structure("S_Deep", 8, item("s", "S_Pointer", 65, 0, 8)),
 		structure("S_PointerArray", 16, DataType{Name: "p", Type: "PVOID", DataType: 65, Size: 16, Dimensions: two}),
@@ -165,8 +166,7 @@ func TestMethodCodecRefuses(t *testing.T) {
 	length.LengthIs = 1
 	for name, m := range map[string]Method{
 		"not callable":        {Name: "M", Flags: MethodFlagNotCallable},
-		"array":               with(param("a", "ARRAY [0..1] OF INT", 2, 4, in)),
-		"alias of an array":   with(param("a", "T_Array", 2, 4, in)),
+		"pointers":            with(param("a", "ARRAY [0..1] OF PVOID", 65, 16, in)),
 		"pointer":             with(param("a", "POINTER TO INT", 0, 8, in)),
 		"reference":           with(param("a", "REFERENCE TO INT", 0, 8, in)),
 		"pointer inside":      with(param("a", "S_Pointer", 65, 8, in)),
@@ -174,7 +174,6 @@ func TestMethodCodecRefuses(t *testing.T) {
 		"pointers in array":   with(param("a", "S_PointerArray", 65, 16, in)),
 		"pointer out":         with(param("a", "S_Pointer", 65, 8, out)),
 		"pointer returned":    {Name: "M", ReturnType: "S_Pointer", ReturnDataType: 65, ReturnSize: 8},
-		"array returned":      {Name: "M", ReturnType: "T_Array", ReturnDataType: 2, ReturnSize: 4},
 		"overlapping":         with(param("a", "S_Overlap", 65, 6, out)),
 		"function block":      with(param("a", "FB", 65, 2, in)),
 		"interface":           with(param("a", "I_Interface", 65, 8, in)),
@@ -182,9 +181,9 @@ func TestMethodCodecRefuses(t *testing.T) {
 		"wrong size":          with(param("a", "INT", 2, 4, in)),
 		"wrong return size":   {Name: "M", ReturnType: "INT", ReturnDataType: 2, ReturnSize: 4},
 		"return without type": {Name: "M", ReturnSize: 4},
-		"in and out":          with(param("a", "INT", 2, 2, in|out)),
 		"neither":             with(param("a", "INT", 2, 2, 0)),
-		"by reference":        with(param("a", "INT", 2, 2, in|ParameterFlagReference)),
+		"by reference only":   with(param("a", "INT", 2, 2, ParameterFlagReference)),
+		"out by pointer":      with(param("a", "INT", 2, 2, out|ParameterFlagOutPointer)),
 		"dimensions":          with(param("a", "INT", 2, 2, in|0x10)),
 		"length elsewhere":    with(length),
 	} {
@@ -200,8 +199,29 @@ func TestMethodCodecRefuses(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if _, err := types.MethodCodec(with(param("a", "S_Array", 65, 4, in|ParameterFlagAttributes))); err != nil {
-		t.Error("array in a structure:", err)
+	sized := func(typ string, of uint16, flags uint32) Parameter {
+		p := param("p", typ, 65, 8, flags)
+		p.LengthIs = of
+		return p
+	}
+	n := param("n", "INT", 2, 2, in)
+	for name, m := range map[string]Method{
+		"no such parameter":    with(n, sized("POINTER TO BYTE", 3, in)),
+		"behind it":            with(sized("POINTER TO BYTE", 2, in), n),
+		"itself":               with(sized("POINTER TO BYTE", 1, in)),
+		"in an output":         with(param("n", "INT", 2, 2, out), sized("POINTER TO BYTE", 1, in)),
+		"in a number":          with(param("n", "REAL", 4, 4, in), sized("POINTER TO BYTE", 1, in)),
+		"in a pointer":         with(n, sized("POINTER TO BYTE", 1, in), sized("POINTER TO BYTE", 2, in)),
+		"a pointer to numbers": with(n, sized("POINTER TO INT", 1, in)),
+		"a PVOID":              with(n, sized("PVOID", 1, in)),
+		"neither in nor out":   with(n, sized("POINTER TO BYTE", 1, ParameterFlagOutPointer)),
+	} {
+		if name == "in a pointer" {
+			m.Parameters[2].Name = "q"
+		}
+		if _, err := types.MethodCodec(m); !errors.Is(err, ErrUnsupportedType) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
@@ -300,16 +320,24 @@ func fuzzMethod(t *testing.T, types *Types, m Method, data []byte) {
 			t.Fatalf("%s: %s is flagged as an address", m.Name, p.Type)
 		}
 	}
-	in, out := make([]byte, codec.InputSize()), make([]byte, codec.ResultSize())
-	copy(in, data)
+	in := make([]byte, codec.InputSize(), codec.InputSize()+len(data))
+	if copy(in, data); codec.Counted() {
+		in = append(in, data...)
+	}
+	n, size, err := codec.Sizes(in)
+	if err != nil {
+		return
+	}
+	out := make([]byte, size)
+	in = in[:n]
 	copy(out, data)
 	if v, err := codec.DecodeInputs(in); err == nil {
 		if b, err := codec.EncodeInputs(v); err == nil && len(b) != len(in) {
 			t.Fatalf("%s: %d bytes, want %d", m.Name, len(b), len(in))
 		}
 	}
-	if v, o, err := codec.DecodeResult(out); err == nil {
-		if b, err := codec.EncodeResult(v, o); err == nil && len(b) != len(out) {
+	if v, o, err := codec.DecodeResult(in, out); err == nil {
+		if b, err := codec.EncodeResult(in, v, o); err == nil && len(b) != len(out) {
 			t.Fatalf("%s: %d bytes, want %d", m.Name, len(b), len(out))
 		}
 	}
@@ -329,7 +357,7 @@ func TestMethodCodecDecodeFails(t *testing.T) {
 			t.Fatal(err)
 		}
 		types.limits.Values = 1
-		if v, out, err := c.DecodeResult(make([]byte, 2)); !errors.Is(err, ErrTypeLimit) || !strings.Contains(err.Error(), name) || v != nil || out != nil {
+		if v, out, err := c.DecodeResult(nil, make([]byte, 2)); !errors.Is(err, ErrTypeLimit) || !strings.Contains(err.Error(), name) || v != nil || out != nil {
 			t.Errorf("%s: %v, %v, %v", name, v, out, err)
 		}
 	}
@@ -347,6 +375,128 @@ func TestEntrySize(t *testing.T) {
 // An entry that describes nothing has no methods.
 func TestNoMethodOfUnknownType(t *testing.T) {
 	if _, err := table(t, DataType{Name: "T", DataType: 65, Size: 8}).Method("T", "Start"); !errors.Is(err, ErrNoMethod) {
+		t.Error(err)
+	}
+}
+
+// What the .NET client 8.0.123 sent and read on 2026-12-27; see docs/STANDARDS.md. Behind
+// the inputs with a pointer, it also sent zeros.
+func TestMethodCodecObserved(t *testing.T) {
+	const in, out, ref = ParameterFlagIn, ParameterFlagOut, ParameterFlagReference
+	three, square := "ARRAY [0..2] OF INT", "ARRAY [0..1,0..1] OF INT"
+	types := table(t, DataType{Name: three, Type: "INT", DataType: 2, Size: 6, Dimensions: []Dimension{{0, 3}}},
+		DataType{Name: "T_Three", Type: three, DataType: 2, Size: 6},
+		DataType{Name: square, Type: "INT", DataType: 2, Size: 8, Dimensions: []Dimension{{0, 2}, {0, 2}}})
+	k, n, z := param("k", "INT", 2, 2, in), param("n", "INT", 2, 2, in), param("z", "INT", 2, 2, in)
+	p := func(flags uint32) Parameter {
+		p := param("p", "POINTER TO BYTE", 65, 8, flags)
+		p.LengthIs = 1
+		return p
+	}
+	method := func(p ...Parameter) Method {
+		return Method{Name: "M", ReturnType: "DINT", ReturnDataType: 3, ReturnSize: 4, Parameters: p}
+	}
+	list := func(v ...int64) []any {
+		out := make([]any, len(v))
+		for i := range v {
+			out[i] = v[i]
+		}
+		return out
+	}
+	type values = map[string]any
+	raw := []byte{17, 18, 19}
+	for name, c := range map[string]struct {
+		m             Method
+		in            values
+		inputs        string
+		returned      any
+		out           values
+		result        string
+		inSize, sized int
+	}{
+		"array in":        {method(k, param("a", three, 2, 6, in)), values{"k": int64(7), "a": list(1, 2, 3)}, "0700010002000300", int64(67305985), values{}, "01020304", 8, 8},
+		"array out":       {method(k, param("a", "T_Three", 2, 6, out)), values{"k": int64(7)}, "0700", int64(67305985), values{"a": list(1541, 2055, 2569)}, "0102030405060708090a", 2, 10},
+		"array returned":  {Method{Name: "M", ReturnType: three, ReturnDataType: 2, ReturnSize: 6, Parameters: []Parameter{k}}, values{"k": int64(7)}, "0700", list(513, 1027, 1541), values{}, "010203040506", 2, 6},
+		"two dimensions":  {method(param("a", square, 2, 8, in)), values{"a": []any{list(1, 2), list(3, 4)}}, "0100020003000400", int64(67305985), values{}, "01020304", 8, 4},
+		"in and out":      {method(k, param("v", "DINT", 3, 4, in|out)), values{"k": int64(7), "v": int64(99)}, "070063000000", int64(67305985), values{"v": int64(134678021)}, "0102030405060708", 6, 8},
+		"by reference":    {method(k, param("v", "DINT", 3, 4, in|out|ref)), values{"k": int64(7), "v": int64(99)}, "070063000000", int64(67305985), values{"v": int64(134678021)}, "0102030405060708", 6, 8},
+		"in by reference": {method(k, param("v", "DINT", 3, 4, in|ref)), values{"k": int64(7), "v": int64(99)}, "070063000000", int64(67305985), values{}, "01020304", 6, 4},
+		"bytes in":        {method(n, p(in), z), values{"n": int64(3), "p": raw, "z": int64(9)}, "03001112130900", int64(67305985), values{}, "01020304", 7, 4},
+		"no bytes":        {method(n, p(in), z), values{"n": int64(0), "p": []byte{}, "z": int64(9)}, "00000900", int64(67305985), values{}, "01020304", 4, 4},
+		"bytes out":       {method(n, p(out|ParameterFlagOutPointer), param("z", "INT", 2, 2, out)), values{"n": int64(3)}, "0300", int64(67305985), values{"p": []byte{5, 6, 7}, "z": int64(2312)}, "010203040506070809", 2, 9},
+		"bytes both":      {method(n, p(in|out)), values{"n": int64(3), "p": raw}, "0300111213", int64(67305985), values{"p": []byte{5, 6, 7}}, "01020304050607", 5, 7},
+	} {
+		codec, err := types.MethodCodec(c.m)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		inputs, result := unhex(t, c.inputs), unhex(t, c.result)
+		if b, err := codec.EncodeInputs(c.in); err != nil || !bytes.Equal(b, inputs) {
+			t.Errorf("%s: %x, %v", name, b, err)
+		}
+		if v, err := codec.DecodeInputs(inputs); err != nil || !reflect.DeepEqual(v, c.in) {
+			t.Errorf("%s: %v, %v", name, v, err)
+		}
+		if b, err := codec.EncodeResult(inputs, c.returned, c.out); err != nil || !bytes.Equal(b, result) {
+			t.Errorf("%s: %x, %v", name, b, err)
+		}
+		if r, v, err := codec.DecodeResult(inputs, result); err != nil || !reflect.DeepEqual(r, c.returned) || !reflect.DeepEqual(v, c.out) {
+			t.Errorf("%s: %v, %v, %v", name, r, v, err)
+		}
+		if in, out, err := codec.Sizes(append(inputs, 0, 0)); err != nil || in != len(inputs) || out != len(result) || codec.Counted() != strings.Contains(name, "bytes") {
+			t.Errorf("%s: %d and %d bytes, %v", name, in, out, err)
+		}
+		short := inputs[:len(inputs)-1]
+		_, _, err = codec.Sizes(short)
+		_, in := codec.DecodeInputs(short)
+		_, _, decode := codec.DecodeResult(short, result)
+		_, encode := codec.EncodeResult(short, c.returned, c.out)
+		for i, err := range []error{in, err, decode, encode} {
+			if errors.Is(err, ErrMalformed) != (i == 0 || codec.Counted()) {
+				t.Errorf("%s: short inputs: %v", name, err)
+			}
+		}
+	}
+
+	small, err := NewTypes(nil, TypeLimits{Bytes: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := p(in)
+	q.Name = "q"
+	in2, err := small.MethodCodec(method(n, p(in), q))
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, err := small.MethodCodec(method(n, p(in|out)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		err  func() error
+		want error
+	}{
+		"a wrong length":    {func() error { _, err := in2.EncodeInputs(values{"n": 2, "p": raw, "q": raw}); return err }, ErrValue},
+		"no bytes":          {func() error { _, err := in2.EncodeInputs(values{"n": 3, "p": "abc", "q": raw}); return err }, ErrValue},
+		"negative":          {func() error { _, err := in2.EncodeInputs(values{"n": -1, "p": raw, "q": raw}); return err }, ErrMalformed},
+		"a length too long": {func() error { _, err := in2.EncodeInputs(values{"n": 11, "p": raw, "q": raw}); return err }, ErrTypeLimit},
+		"too many":          {func() error { _, err := in2.EncodeInputs(values{"n": 5, "p": raw, "q": raw}); return err }, ErrValue},
+		"too many together": {func() error {
+			five := make([]byte, 5)
+			_, err := in2.EncodeInputs(values{"n": 5, "p": five, "q": five})
+			return err
+		}, ErrTypeLimit},
+		"the bytes missing": {func() error { _, _, err := in2.Sizes([]byte{4, 0, 1, 2, 3, 4, 5}); return err }, ErrMalformed},
+		"a negative length": {func() error { _, _, err := in2.Sizes([]byte{255, 255, 1}); return err }, ErrMalformed},
+		"a large result":    {func() error { _, _, err := both.Sizes([]byte{7, 0, 1, 2, 3, 4, 5, 6, 7}); return err }, ErrTypeLimit},
+	} {
+		if err := c.err(); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	small.limits.Values = -1
+	if _, _, err := in2.Sizes([]byte{1, 0, 1, 1}); !errors.Is(err, ErrTypeLimit) {
 		t.Error(err)
 	}
 }

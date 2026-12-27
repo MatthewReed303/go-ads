@@ -149,11 +149,11 @@ func (c *Call) convert(codec *adscodec.MethodCodec) error {
 	if c.Input, err = codec.EncodeInputs(c.Arguments); err != nil {
 		return err
 	}
-	b, err := codec.EncodeResult(plain(c.ReturnValue), c.Outputs)
+	b, err := codec.EncodeResult(c.Input, plain(c.ReturnValue), c.Outputs)
 	if err != nil {
 		return err
 	}
-	c.ReturnValue, c.Outputs, err = codec.DecodeResult(b)
+	c.ReturnValue, c.Outputs, err = codec.DecodeResult(c.Input, b)
 	return err
 }
 

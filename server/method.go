@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -169,10 +170,17 @@ func (m method) call(ctx context.Context, call Call) (code adscodec.ReturnCode, 
 		code, data = result(nil, err, 0)
 		return code, data, ""
 	}
-	if data, err = m.codec.EncodeResult(out.Return, out.Outputs); err != nil {
+	if data, err = m.codec.EncodeResult(call.Request.Data, out.Return, out.Outputs); err != nil {
 		return adscodec.CodeDeviceError, nil, "the handler returned a result that does not fit: " + err.Error()
 	}
 	return adscodec.CodeOK, data, ""
+}
+
+// fits reports whether data has the inputs, and nothing else. The .NET client sends zeros
+// behind them when an input is the length of a pointer (observed, see docs/STANDARDS.md): it
+// reserves the size of a pointer for each byte.
+func fits(codec *adscodec.MethodCodec, data []byte, in int) bool {
+	return len(data) == in || codec.Counted() && len(bytes.Trim(data[in:], "\x00")) == 0
 }
 
 // call carries out a call of the method of a handle. It returns true when a
@@ -196,11 +204,14 @@ func (c *conn) call(h ams.Header, r adscodec.ReadWriteRequest, to *callee) bool 
 		return refuse(adscodec.CodeServiceNotSupported)
 	case !m.callee.same(*to): // the name stands for another instance than it did
 		return refuse(adscodec.CodeSymbolVersionInvalid)
-	case len(r.Data) != m.codec.InputSize(), uint64(r.ReadLength) < uint64(m.codec.ResultSize()):
+	}
+	in, out, err := m.codec.Sizes(r.Data)
+	if most := c.h.cfg.limits.FrameData / 2; err != nil || !fits(m.codec, r.Data, in) || uint64(r.ReadLength) < uint64(out) || in > most || out > most {
 		return refuse(adscodec.CodeInvalidSize)
 	}
+	r.Data = r.Data[:in]
 	// The request itself has its memory already.
-	memory := m.codec.Memory()
+	memory := m.codec.Memory() + 2*int64(in-m.codec.InputSize()+out-m.codec.ResultSize())
 	if !c.h.reserve(memory) {
 		return refuse(adscodec.CodeNoMemory)
 	}

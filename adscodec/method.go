@@ -3,9 +3,11 @@
 package adscodec
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -22,9 +24,11 @@ const (
 
 // Flags of a [Parameter]; a device may set others.
 const (
-	ParameterFlagIn         uint32 = 1 << 0
-	ParameterFlagOut        uint32 = 1 << 1
-	ParameterFlagReference  uint32 = 1 << 2 // passed as an address
+	ParameterFlagIn        uint32 = 1 << 0
+	ParameterFlagOut       uint32 = 1 << 1
+	ParameterFlagReference uint32 = 1 << 2 // passed as an address
+	// ParameterFlagOutPointer is what Beckhoff calls RpcOutPtr: a pointer to an output.
+	ParameterFlagOutPointer uint32 = 1 << 3
 	ParameterFlagAttributes uint32 = 1 << 6 // the entry has attributes
 )
 
@@ -49,7 +53,7 @@ type Parameter struct {
 	Align               uint32
 	DataType            uint32 // ADS data type ID
 	Flags               uint32 // ParameterFlag bits
-	LengthIs            uint16 // not 0 when another parameter has the length of this one
+	LengthIs            uint16 // the parameter with the length of this one, counted from 1; 0 for none
 	// Attributes of the declaration. It is nil when a device sends them in a form
 	// that this package cannot read, although ParameterFlagAttributes is set.
 	Attributes []Attribute
@@ -245,15 +249,28 @@ func (t *Types) Method(typ, name string) (Method, error) {
 
 // MethodCodec converts the inputs and the result of one method. The inputs
 // follow each other in the order of the declaration, and so do the return value
-// and the outputs, both without padding. Beckhoff does not document that: it is
-// observed, see docs/STANDARDS.md. A MethodCodec does not change, and any number
-// of goroutines may use it.
+// and the outputs, both without padding. An array has its declared bytes. What is
+// both an input and an output, such as a VAR_IN_OUT, is in both. Beckhoff does not
+// document that: it is observed, see docs/STANDARDS.md. A MethodCodec does not change,
+// and any number of goroutines may use it.
+//
+// A POINTER TO BYTE (or USINT, SINT) with the attribute TcRpcLengthIs stands for the bytes
+// that it points to, as many as another input says: a []byte here. That input is a value
+// like any other, and it has to fit the bytes.
 type MethodCodec struct {
 	types           *Types
 	method          Method
-	inputs, outputs []Parameter
-	in, out         int
+	inputs, outputs []argument
+	in, out         int // bytes, without those behind pointers
+	counted         bool
+	limit           int // for each direction
 	memory          int64
+}
+
+// argument is a parameter in one direction.
+type argument struct {
+	Parameter
+	length int // the index of the input that has its length; -1 without
 }
 
 // MethodCodec checks that a method can be called with values. It refuses with
@@ -261,10 +278,8 @@ type MethodCodec struct {
 // whose result cannot be read:
 //
 //   - a method that the device flags as not callable
-//   - a parameter that is not either an input or an output, or is passed as an
-//     address
-//   - a parameter whose length is in another one
-//   - an array as a parameter or return value; one in a structure is fine
+//   - a parameter that is neither an input nor an output
+//   - a pointer, except one to bytes whose length an integer in front of it has
 //   - a type that [Types.Encode] refuses, for an output too
 //   - a type that is not described down to its elementary types. For values
 //     alone, an ADS data type ID is enough
@@ -280,13 +295,13 @@ func (t *Types) MethodCodec(m Method) (*MethodCodec, error) {
 	if m.Flags&MethodFlagNotCallable != 0 {
 		return nil, unsupported("method %s is flagged as not callable", m.Name)
 	}
-	c := &MethodCodec{types: t, method: m, memory: 2 * structureMemory(len(m.Parameters))}
+	c := &MethodCodec{types: t, method: m, memory: 2 * structureMemory(2*len(m.Parameters))}
 	signature := t.signature(true)
 	// One budget for all parameters: a table can name the same large type in
 	// each of them.
 	decode, encode := t.conversion(), t.conversion()
 	encode.anyNumber = true // 0 may be outside a subrange
-	limit := decode.bytes
+	c.limit = decode.bytes
 	check := func(what, typ string, id, size uint32, total *int) error {
 		n, err := t.SizeOf(typ)
 		if err != nil {
@@ -295,11 +310,8 @@ func (t *Types) MethodCodec(m Method) (*MethodCodec, error) {
 		if uint64(n) != uint64(size) {
 			return fmt.Errorf("%s: %w", what, unsupported("%d bytes, but %s has %d", size, typ, n))
 		}
-		if e, ok := t.Composed(DataType{Type: typ, DataType: id}); ok && len(e.Dimensions) > 0 {
-			return fmt.Errorf("%s: %w", what, unsupported("%s is an array", typ))
-		}
-		if n > limit-*total {
-			return fmt.Errorf("%s: %w: the values have more than %d bytes", what, ErrTypeLimit, limit)
+		if n > c.limit-*total {
+			return fmt.Errorf("%s: %w: the values have more than %d bytes", what, ErrTypeLimit, c.limit)
 		}
 		*total += n
 		d, err := signature.value(typ, id, uint64(n), 0)
@@ -322,66 +334,186 @@ func (t *Types) MethodCodec(m Method) (*MethodCodec, error) {
 			return nil, err
 		}
 	}
-	names := map[string]bool{}
-	for _, p := range m.Parameters {
+	names, places := map[string]bool{}, make([]int, len(m.Parameters)) // among the inputs; -1 for none
+	for i, p := range m.Parameters {
 		what := m.Name + "." + p.Name
 		key := strings.ToUpper(p.Name)
 		if p.Name == "" || names[key] {
 			return nil, malformed("%s: two parameters with that name, or none", what)
 		}
 		names[key] = true
-		list, total := &c.inputs, &c.in
-		switch p.Flags &^ ParameterFlagAttributes {
-		case ParameterFlagIn:
-		case ParameterFlagOut:
-			list, total = &c.outputs, &c.out
-		default:
+		const both = ParameterFlagIn | ParameterFlagOut
+		known := both | ParameterFlagReference | ParameterFlagAttributes
+		if p.LengthIs != 0 {
+			known |= ParameterFlagOutPointer
+		}
+		if p.Flags&both == 0 || p.Flags&^known != 0 {
 			return nil, unsupported("%s: a parameter with the flags %#x", what, p.Flags)
 		}
+		a := argument{p, -1}
 		if p.LengthIs != 0 {
-			return nil, unsupported("%s: its length is in another parameter", what)
+			if !toBytes(p.Type) {
+				return nil, unsupported("%s: the length of a %s is in another parameter", what, p.Type)
+			}
+			of := int(p.LengthIs) - 1
+			if of >= i || places[of] < 0 || !t.integer(m.Parameters[of]) {
+				return nil, unsupported("%s: its length is not in an integer in front of it", what)
+			}
+			a.length, c.counted = places[of], true
 		}
-		if err := check(what, p.Type, p.DataType, p.Size, total); err != nil {
-			return nil, err
+		add := func(list *[]argument, total *int) error {
+			*list = append(*list, a)
+			if a.length >= 0 {
+				return nil
+			}
+			return check(what, p.Type, p.DataType, p.Size, total)
 		}
-		*list = append(*list, p)
+		if places[i] = -1; p.Flags&ParameterFlagIn != 0 {
+			places[i] = len(c.inputs)
+			if err := add(&c.inputs, &c.in); err != nil {
+				return nil, err
+			}
+		}
+		if p.Flags&ParameterFlagOut != 0 {
+			if err := add(&c.outputs, &c.out); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return c, nil
+}
+
+// toBytes reports whether a type is a pointer to single bytes. For anything larger, no
+// source says whether the length counts bytes or elements.
+func toBytes(typ string) bool {
+	f := strings.Fields(strings.ToUpper(typ))
+	return len(f) == 3 && f[0] == "POINTER" && f[1] == "TO" && (f[2] == "BYTE" || f[2] == "USINT" || f[2] == "SINT")
+}
+
+func (t *Types) integer(p Parameter) bool {
+	v := t.resolve(p.Type)
+	return v.elementary && (v.value.kind == kindInt || v.value.kind == kindUint)
 }
 
 // Method returns the method. Do not change what it holds.
 func (c *MethodCodec) Method() Method { return c.method }
 
-// InputSize returns the length of the encoded inputs.
+// Counted reports whether inputs say how long another input or an output is. Without that,
+// every call has the same sizes.
+func (c *MethodCodec) Counted() bool { return c.counted }
+
+// InputSize returns the length of the encoded inputs, without the bytes behind pointers.
 func (c *MethodCodec) InputSize() int { return c.in }
 
-// ResultSize returns the length of the encoded return value and outputs.
+// ResultSize returns the length of the encoded return value and outputs, without the
+// bytes behind pointers.
 func (c *MethodCodec) ResultSize() int { return c.out }
+
+// Sizes returns the lengths of one call: of the inputs that b starts with, and of the
+// result that belongs to them. Without [MethodCodec.Counted], they are always the same, and
+// b is not looked at.
+func (c *MethodCodec) Sizes(b []byte) (in, out int, err error) {
+	if !c.counted {
+		return c.in, c.out, nil
+	}
+	lengths, in, err := c.lengths(b)
+	if err != nil {
+		return 0, 0, err
+	}
+	out = c.out
+	for _, a := range c.outputs {
+		if a.length >= 0 {
+			if out += lengths[a.length]; out > c.limit {
+				return 0, 0, fmt.Errorf("%w: the result of %s has more than %d bytes", ErrTypeLimit, c.method.Name, c.limit)
+			}
+		}
+	}
+	return in, out, nil
+}
+
+// lengths returns the numbers in the integers among the inputs that are lengths, by their index, and
+// where the inputs end.
+func (c *MethodCodec) lengths(b []byte) (lengths []int, end int, err error) {
+	lengths = make([]int, len(c.inputs))
+	for i, a := range c.inputs {
+		n := a.size(lengths)
+		if n > len(b)-end {
+			return nil, 0, malformed("the inputs of %s end after %d bytes, inside %s", c.method.Name, len(b), a.Name)
+		}
+		if c.isLength(i) {
+			if lengths[i], err = c.length(a, b[end:][:n]); err != nil {
+				return nil, 0, err
+			}
+		}
+		end += n
+	}
+	return lengths, end, nil
+}
+
+func (c *MethodCodec) isLength(input int) bool {
+	is := func(a argument) bool { return a.length == input }
+	return slices.ContainsFunc(c.inputs, is) || slices.ContainsFunc(c.outputs, is)
+}
+
+// size returns the bytes of an argument in a call with those lengths.
+func (a argument) size(lengths []int) int {
+	if a.length >= 0 {
+		return lengths[a.length]
+	}
+	return int(a.Size)
+}
+
+// length reads the number in an input.
+func (c *MethodCodec) length(a argument, b []byte) (int, error) {
+	v, err := c.types.Decode(a.Type, b)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", a.Name, err)
+	}
+	n, _ := v.(uint64)
+	if s, ok := v.(int64); ok {
+		if s < 0 {
+			return 0, malformed("%s of %s is a length of %d", a.Name, c.method.Name, s)
+		}
+		n = uint64(s)
+	}
+	if n > uint64(c.limit) {
+		return 0, fmt.Errorf("%w: %s of %s is a length of %d, the limit is %d", ErrTypeLimit, a.Name, c.method.Name, n, c.limit)
+	}
+	return int(n), nil
+}
 
 // Memory returns how many bytes DecodeInputs and EncodeResult allocate
 // together, at most and about. For small values in large arrays, that is many
-// times what is sent.
+// times what is sent. What is behind pointers comes on top, once for each direction.
 func (c *MethodCodec) Memory() int64 { return c.memory + c.memory/4 + int64(c.out) }
 
 // EncodeInputs converts the inputs, by the names that the method has for them.
 // Each is needed, and any other name is an error: [ErrValue].
 func (c *MethodCodec) EncodeInputs(values map[string]any) ([]byte, error) {
-	return c.encode(c.types.conversion(), make([]byte, 0, c.in), c.inputs, values)
+	return c.encode(c.types.conversion(), make([]byte, 0, c.in), c.inputs, values, nil)
 }
 
 // DecodeInputs converts the inputs back.
 func (c *MethodCodec) DecodeInputs(b []byte) (map[string]any, error) {
-	if len(b) != c.in {
-		return nil, malformed("%d bytes for the inputs of %s, want %d", len(b), c.method.Name, c.in)
+	in, _, err := c.Sizes(b)
+	if err != nil {
+		return nil, err
 	}
-	return c.decode(c.types.conversion(), b, c.inputs)
+	if len(b) != in {
+		return nil, malformed("%d bytes for the inputs of %s, want %d", len(b), c.method.Name, in)
+	}
+	return c.decode(b, c.inputs, b)
 }
 
-// EncodeResult converts the return value and the outputs. For a method without
-// a return value, returned must be nil. Each output is needed, and any other
+// EncodeResult converts the return value and the outputs of a call with those
+// encoded inputs; see [MethodCodec.Sizes]. For a method without a return value, returned must be nil. Each output is needed, and any other
 // name is an error: [ErrValue].
-func (c *MethodCodec) EncodeResult(returned any, outputs map[string]any) ([]byte, error) {
-	b, conv := make([]byte, c.method.ReturnSize, c.out), c.types.conversion()
+func (c *MethodCodec) EncodeResult(inputs []byte, returned any, outputs map[string]any) ([]byte, error) {
+	_, size, err := c.Sizes(inputs)
+	if err != nil {
+		return nil, err
+	}
+	b, conv := make([]byte, c.method.ReturnSize, size), c.types.conversion()
 	if c.method.ReturnType != "" {
 		if err := conv.encode(c.method.ReturnType, c.method.ReturnDataType, c.method.encoding(), returned, b); err != nil {
 			return nil, fmt.Errorf("return value: %w", err)
@@ -389,37 +521,61 @@ func (c *MethodCodec) EncodeResult(returned any, outputs map[string]any) ([]byte
 	} else if returned != nil {
 		return nil, fmt.Errorf("%w: %s has no return value", ErrValue, c.method.Name)
 	}
-	return c.encode(conv, b, c.outputs, outputs)
+	return c.encode(conv, b, c.outputs, outputs, inputs)
 }
 
 // DecodeResult converts the return value, nil for a method without one, and the
-// outputs back.
-func (c *MethodCodec) DecodeResult(b []byte) (returned any, outputs map[string]any, err error) {
-	if len(b) != c.out {
-		return nil, nil, malformed("%d bytes for the result of %s, want %d", len(b), c.method.Name, c.out)
+// outputs back. inputs are the encoded inputs of the call; see
+// [MethodCodec.Sizes].
+func (c *MethodCodec) DecodeResult(inputs, b []byte) (returned any, outputs map[string]any, err error) {
+	_, size, err := c.Sizes(inputs)
+	if err != nil {
+		return nil, nil, err
 	}
-	conv := c.types.conversion()
+	if len(b) != size {
+		return nil, nil, malformed("%d bytes for the result of %s, want %d", len(b), c.method.Name, size)
+	}
 	if c.method.ReturnType != "" {
-		if returned, err = conv.decode(c.method.ReturnType, c.method.ReturnDataType, c.method.encoding(), b[:c.method.ReturnSize]); err != nil {
+		if returned, err = c.types.conversion().decode(c.method.ReturnType, c.method.ReturnDataType, c.method.encoding(), b[:c.method.ReturnSize]); err != nil {
 			return nil, nil, fmt.Errorf("return value: %w", err)
 		}
 	}
-	if outputs, err = c.decode(conv, b[c.method.ReturnSize:], c.outputs); err != nil {
+	if outputs, err = c.decode(b[c.method.ReturnSize:], c.outputs, inputs); err != nil {
 		return nil, nil, err
 	}
 	return returned, outputs, nil
 }
 
-func (c *MethodCodec) encode(conv *conversion, b []byte, list []Parameter, values map[string]any) ([]byte, error) {
-	for _, p := range list {
-		v, ok := values[p.Name]
+// encode appends the values. inputs are the encoded ones that have the lengths; nil when
+// the inputs themselves are encoded.
+func (c *MethodCodec) encode(conv *conversion, b []byte, list []argument, values map[string]any, inputs []byte) ([]byte, error) {
+	lengths := make([]int, len(c.inputs))
+	if c.counted && inputs != nil {
+		lengths, _, _ = c.lengths(inputs) // which Sizes has checked
+	}
+	for i, a := range list {
+		v, ok := values[a.Name]
 		if !ok {
-			return nil, fmt.Errorf("%w: %s needs a value for %q", ErrValue, c.method.Name, p.Name)
+			return nil, fmt.Errorf("%w: %s needs a value for %q", ErrValue, c.method.Name, a.Name)
+		}
+		if a.length >= 0 {
+			raw, ok := v.([]byte)
+			if n := lengths[a.length]; !ok || len(raw) != n {
+				return nil, fmt.Errorf("%w: %s takes a []byte with the %d bytes that %s says, not %T with %d", ErrValue, a.Name, n, c.inputs[a.length].Name, v, len(raw))
+			}
+			if b = append(b, raw...); len(b) > c.limit {
+				return nil, fmt.Errorf("%s: %w: the values have more than %d bytes", a.Name, ErrTypeLimit, c.limit)
+			}
+			continue
 		}
 		start := len(b)
-		b = append(b, make([]byte, p.Size)...)
-		if err := conv.encode(p.Type, p.DataType, p.encoding(), v, b[start:]); err != nil {
-			return nil, fmt.Errorf("%s: %w", p.Name, err)
+		b = append(b, make([]byte, a.Size)...)
+		err := conv.encode(a.Type, a.DataType, a.encoding(), v, b[start:])
+		if err == nil && inputs == nil && c.counted && c.isLength(i) {
+			lengths[i], err = c.length(a, b[start:])
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", a.Name, err)
 		}
 	}
 	if len(values) != len(list) { // each of the list was in it
@@ -428,14 +584,23 @@ func (c *MethodCodec) encode(conv *conversion, b []byte, list []Parameter, value
 	return b, nil
 }
 
-func (c *MethodCodec) decode(conv *conversion, b []byte, list []Parameter) (map[string]any, error) {
-	out := make(map[string]any, len(list))
-	for _, p := range list {
-		v, err := conv.decode(p.Type, p.DataType, p.encoding(), b[:p.Size])
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", p.Name, err)
+func (c *MethodCodec) decode(b []byte, list []argument, inputs []byte) (map[string]any, error) {
+	var lengths []int
+	if c.counted {
+		lengths, _, _ = c.lengths(inputs) // which Sizes has checked
+	}
+	conv, out := c.types.conversion(), make(map[string]any, len(list))
+	for _, a := range list {
+		part := b[:a.size(lengths)]
+		if b = b[len(part):]; a.length >= 0 {
+			out[a.Name] = bytes.Clone(part)
+			continue
 		}
-		out[p.Name], b = v, b[p.Size:]
+		v, err := conv.decode(a.Type, a.DataType, a.encoding(), part)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", a.Name, err)
+		}
+		out[a.Name] = v
 	}
 	return out, nil
 }

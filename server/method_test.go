@@ -3,6 +3,7 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"reflect"
@@ -194,6 +195,90 @@ func TestHandleMethodRefused(t *testing.T) {
 		}
 		if err := b.HandleMethod("Main.none", "Stop", fn); !errors.Is(err, adscodec.ErrNoMethod) {
 			t.Error(err)
+		}
+	})
+}
+
+// Arrays, what is both an input and an output, and bytes whose length another input has.
+func TestMethodArguments(t *testing.T) {
+	const in, out = adscodec.ParameterFlagIn, adscodec.ParameterFlagOut
+	run(t, []server.Option{server.WithLimits(server.Limits{FrameData: 4096})}, func(t *testing.T, b *bench) {
+		three := adscodec.DataType{Name: "ARRAY [1..3] OF INT", Type: "INT", DataType: 2, Size: 6, Dimensions: []adscodec.Dimension{{Lower: 1, Length: 3}}}
+		n := adscodec.Parameter{Name: "n", Type: "INT", DataType: 2, Size: 2, Flags: in}
+		if err := b.AddTypes(three, adscodec.DataType{Name: "FB_List", DataType: 65, Size: 8, Flags: adscodec.TypeFlagMethods, Methods: []adscodec.Method{
+			{Name: "Sort", ReturnType: three.Name, ReturnDataType: 2, ReturnSize: 6, Parameters: []adscodec.Parameter{
+				{Name: "list", Type: three.Name, DataType: 2, Size: 6, Flags: in | out | adscodec.ParameterFlagReference}}},
+			{Name: "Fill", Parameters: []adscodec.Parameter{n,
+				{Name: "b", Type: "POINTER TO BYTE", DataType: 65, Size: 8, LengthIs: 1, Flags: in | out},
+				{Name: "more", Type: "INT", DataType: 2, Size: 2, Flags: in}}},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.AddSymbol(server.Symbol{Name: "Main.list", Type: "FB_List"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.HandleMethod("Main.list", "Sort", func(_ context.Context, c server.Call) (server.Result, error) {
+			l := c.Inputs["list"].([]any)
+			return server.Result{Return: l, Outputs: map[string]any{"list": []any{l[2], l[1], l[0]}}}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		if err := b.HandleMethod("Main.list", "Fill", func(_ context.Context, c server.Call) (server.Result, error) {
+			calls++
+			return server.Result{Outputs: map[string]any{"b": bytes.ToUpper(c.Inputs["b"].([]byte))}}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		d, ctx := dial(t, b), t.Context()
+		types, err := d.Types(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := d.CallMethod(ctx, types, "Main.list", "Sort", map[string]any{"list": []int{3, 2, 1}}, undetected)
+		if want := (client.MethodResult{Return: []any{int64(3), int64(2), int64(1)}, Outputs: map[string]any{"list": []any{int64(1), int64(2), int64(3)}}}); err != nil || !reflect.DeepEqual(r, want) {
+			t.Errorf("%+v, %v", r, err)
+		}
+		for _, text := range []string{"", "abc"} {
+			r, err := d.CallMethod(ctx, types, "Main.list", "Fill", map[string]any{"n": len(text), "b": []byte(text), "more": 1}, undetected)
+			if got, ok := r.Outputs["b"].([]byte); err != nil || !ok || string(got) != strings.ToUpper(text) {
+				t.Errorf("%+v, %v", r, err)
+			}
+		}
+		if _, err := d.CallMethod(ctx, types, "Main.list", "Fill", map[string]any{"n": 2, "b": []byte("abc"), "more": 1}, undetected); !errors.Is(err, client.ErrNotSent) || calls != 2 {
+			t.Errorf("a wrong length: %v, %d calls", err, calls)
+		}
+		h, err := d.OpenHandle(ctx, "Main.list")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = h.Close(ctx)
+		raw, err := d.ReadWrite(ctx, adscodec.GroupHandleByName, 0, 4, []byte("Main.list#Fill\x00"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		handle, _ := adscodec.ParseHandle(raw)
+		call := func(room int, data ...byte) ([]byte, error) {
+			return d.ReadWrite(ctx, adscodec.GroupValueByHandle, handle, room, data)
+		}
+		// The .NET client sends zeros behind the inputs.
+		if got, err := call(17, 1, 0, 'x', 9, 0, 0, 0, 0); err != nil || string(got) != "X" {
+			t.Errorf("%q, %v", got, err)
+		}
+		large := make([]byte, 3004)
+		large[0], large[1] = 3000&0xff, 3000>>8
+		for name, c := range map[string]struct {
+			room int
+			data []byte
+		}{
+			"something behind": {1, []byte{1, 0, 'x', 9, 0, 1}}, "too short": {1, []byte{5, 0, 'x', 9, 0}},
+			"no room": {2, []byte{3, 0, 'x', 'y', 'z', 9, 0}}, "half a frame": {3000, large},
+		} {
+			_, err := call(c.room, c.data...)
+			code(t, name, err, adscodec.CodeInvalidSize)
+		}
+		if calls != 3 {
+			t.Errorf("%d calls", calls)
 		}
 	})
 }

@@ -332,11 +332,11 @@ func TestEncodingIsNotGuessed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = c.DecodeResult(raw[:5])
+	_, _, err = c.DecodeResult(nil, raw[:5])
 	refused("a return value", err)
-	_, err = c.EncodeResult("\u00e9", nil)
+	_, err = c.EncodeResult(nil, "\u00e9", nil)
 	refused("a return value, written", err)
-	if v, _, err := c.DecodeResult([]byte("abc\x00\x00")); err != nil || v != "abc" {
+	if v, _, err := c.DecodeResult(nil, []byte("abc\x00\x00")); err != nil || v != "abc" {
 		t.Error(v, err)
 	}
 }
