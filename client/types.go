@@ -386,6 +386,9 @@ func (d *Device) absent(ctx context.Context, name string) (bool, error) {
 
 // describes checks that the table has the type of the symbol, with its size.
 func (t *Types) describes(s adscodec.Symbol) error {
+	if t.table.IsVariant(s.Type) {
+		return fmt.Errorf("symbol %q: %w: %w: the value of a VARIANT is for ReadVariant and WriteVariant", s.Name, ErrNotSent, adscodec.ErrUnsupportedType)
+	}
 	n, err := t.table.SizeOfSymbol(s)
 	if err != nil {
 		if t.partial {

@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: MIT
+
+package server_test
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/server"
+)
+
+func TestVariant(t *testing.T) {
+	run(t, []server.Option{server.WithLimits(server.Limits{FrameData: 64 << 10})}, func(t *testing.T, b *bench) {
+		if err := b.AddTypes(adscodec.DataType{Name: adscodec.VariantType, DataType: 65, Size: 24},
+			adscodec.DataType{Name: "ST_Pair", DataType: 65, Size: 4, Flags: adscodec.TypeFlagGUID, GUID: adscodec.GUID{1}, Members: []adscodec.DataType{{Name: "a", Type: "INT", DataType: 2, Size: 2}, {Name: "b", Type: "INT", DataType: 2, Offset: 2, Size: 2}}}); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []server.Symbol{{Name: "M.v", Type: adscodec.VariantType, Writable: true}, {Name: "M.fixed", Type: adscodec.VariantType}, {Name: "M.n", Type: "INT", Writable: true}} {
+			if err := b.AddSymbol(s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d, ctx := dial(t, b), t.Context()
+		types, err := d.Types(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, from := range []client.Source{d, types} {
+			for _, v := range []adscodec.Variant{
+				{Type: "STRING(5)", Value: "hello"}, {Type: "ST_Pair", Value: map[string]any{"a": int64(1), "b": int64(-2)}},
+				{Type: "STRING(9000)", Value: strings.Repeat("x", 9000)}, {},
+			} {
+				if err := client.WriteVariant(ctx, from, "M.v", v); err != nil {
+					t.Errorf("%s: %v", v.Type, err)
+				}
+				if got, err := b.Variant("m.V"); err != nil || !reflect.DeepEqual(got, v) {
+					t.Errorf("%s: %+v, %v", v.Type, got, err)
+				}
+				if got, err := client.ReadVariant(ctx, from, "M.v"); err != nil || !reflect.DeepEqual(got, v) {
+					t.Errorf("%s: %+v, %v", v.Type, got, err)
+				}
+			}
+		}
+		pairs := adscodec.Variant{Type: "ST_Pair", Value: []any{map[string]any{"a": int64(1), "b": int64(2)}}, Array: true}
+		if err := b.SetVariant("M.fixed", pairs); err != nil {
+			t.Error(err)
+		}
+		if got, err := client.ReadVariant(ctx, types, "M.fixed"); err != nil || !reflect.DeepEqual(got, pairs) {
+			t.Errorf("%+v, %v", got, err)
+		}
+
+		code(t, "read-only", client.WriteVariant(ctx, types, "M.fixed", pairs), adscodec.CodeInvalidAccess)
+		h, err := d.OpenHandle(ctx, "M.v$")
+		if err != nil || h.Symbol().Type != adscodec.VariantType {
+			t.Fatal(h, err)
+		}
+		if got, err := h.Read(ctx); err != nil || len(got) != 32 {
+			t.Errorf("%x, %v", got, err)
+		}
+		code(t, "nonsense", h.Write(ctx, []byte{1, 2, 3}), adscodec.CodeInvalidData)
+		code(t, "too large", h.Write(ctx, make([]byte, 40_000)), adscodec.CodeInvalidSize)
+		_, err = h.Subscribe(ctx, client.SubscribeRequest{Mode: adscodec.TransOnChange}, func(client.Sample) {})
+		code(t, "a subscription", err, adscodec.CodeSymbolNotFound)
+		if err := h.Close(ctx); err != nil {
+			t.Error(err)
+		}
+		_, err = d.Symbol(ctx, "M.v$")
+		code(t, "its entry", err, adscodec.CodeSymbolNotFound)
+		_, err = client.ReadVariant(ctx, d, "M.none")
+		code(t, "no symbol", err, adscodec.CodeSymbolNotFound)
+
+		_, noVariant := client.ReadVariant(ctx, types, "M.n")
+		_, plain := client.Read[any](ctx, d, "M.v")
+		for name, c := range map[string]struct{ err, want error }{
+			"no VARIANT":      {noVariant, adscodec.ErrMapping},
+			"write to none":   {client.WriteVariant(ctx, types, "M.n", pairs), adscodec.ErrMapping},
+			"an odd value":    {client.WriteVariant(ctx, types, "M.v", adscodec.Variant{Type: "ST_Pair", Value: 1}), adscodec.ErrValue},
+			"with Read":       {plain, adscodec.ErrUnsupportedType},
+			"with Write":      {client.Write[any](ctx, types, "M.v", 1), adscodec.ErrUnsupportedType},
+			"a cancelled one": {client.WriteVariant(ended(ctx), types, "M.v", pairs), client.ErrNotSent},
+		} {
+			if !errors.Is(c.err, c.want) || !errors.Is(c.err, client.ErrNotSent) {
+				t.Errorf("%s: %v", name, c.err)
+			}
+		}
+		if _, err := b.Variant("M.n"); !errors.Is(err, server.ErrSymbol) {
+			t.Error(err)
+		}
+		for name, err := range map[string]error{"no VARIANT": b.SetVariant("M.n", pairs), "a wrong value": b.SetVariant("M.v", adscodec.Variant{Type: "INT"}), "too large": b.SetVariant("M.v", adscodec.Variant{Type: "STRING(1000)", Value: make([]string, 40), Array: true})} {
+			if !errors.Is(err, server.ErrSymbol) {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+
+		// What changes the program between two requests is noticed.
+		if err := b.AddSymbol(server.Symbol{Name: "M.new", Type: "INT"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.ReadVariant(ctx, types, "M.v"); !errors.Is(err, client.ErrStaleTypes) {
+			t.Error(err)
+		}
+	})
+}

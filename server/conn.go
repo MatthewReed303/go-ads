@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -75,6 +76,7 @@ type conn struct {
 type target struct {
 	region
 	method *callee // nil for bytes
+	stream *stream // of a VARIANT, instead of the region
 }
 
 type outFrame struct {
@@ -541,6 +543,9 @@ func (c *conn) readOwn(r adscodec.ReadRequest) (outcome, bool) {
 	}
 	switch r.Group {
 	case adscodec.GroupValueByHandle:
+		if v := c.streamByHandle(r.Offset); v != nil {
+			return t.readStream(v, r.Length), true
+		}
 		reg, ok := c.byHandle(r.Offset)
 		if !ok {
 			return failed(adscodec.CodeSymbolNotFound), true
@@ -571,12 +576,19 @@ func (c *conn) readOwn(r adscodec.ReadRequest) (outcome, bool) {
 	return outcome{}, false
 }
 
-// byHandle returns the bytes that a handle stands for. That of a method has none.
+// byHandle returns the bytes that a handle stands for. That of a method has none, and
+// neither has that of the value of a VARIANT.
 func (c *conn) byHandle(handle uint32) (region, bool) {
 	c.handleMu.Lock()
 	defer c.handleMu.Unlock()
 	r, ok := c.handles[handle]
-	return r.region, ok && r.method == nil
+	return r.region, ok && r.method == nil && r.stream == nil
+}
+
+func (c *conn) streamByHandle(handle uint32) *stream {
+	c.handleMu.Lock()
+	defer c.handleMu.Unlock()
+	return c.handles[handle].stream
 }
 
 func (c *conn) writeRequest(h ams.Header, r adscodec.WriteRequest) bool {
@@ -600,7 +612,9 @@ func (c *conn) writeOwn(h ams.Header, r adscodec.WriteRequest) (adscodec.ReturnC
 	}
 	switch r.Group {
 	case adscodec.GroupValueByHandle:
-		if reg, ok := c.byHandle(r.Offset); ok {
+		if v := c.streamByHandle(r.Offset); v != nil {
+			code = c.s.table.writeStream(v, r.Data)
+		} else if reg, ok := c.byHandle(r.Offset); ok {
 			code = adscodec.CodeInvalidSize
 			if uint64(len(r.Data)) <= uint64(reg.size) {
 				code = c.s.table.write(reg, r.Data)
@@ -682,6 +696,14 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 	}
 	var method *callee
 	e, ok := c.s.table.find(name)
+	value, isValue := c.s.table.stream(name)
+	if isValue && r.Group == adscodec.GroupValueByName {
+		return c.s.table.readStream(value, r.ReadLength), true
+	}
+	if isValue && r.Group == adscodec.GroupHandleByName {
+		all := c.s.table.readStream(value, math.MaxUint32)
+		e.Type, e.Size, ok = adscodec.VariantType, uint32(all.size), true
+	}
 	if !ok && r.Group == adscodec.GroupHandleByName {
 		if to, found := c.s.table.callee(name); found {
 			method, ok = to, true
@@ -717,7 +739,7 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		return failed(adscodec.CodeNoMoreHandles), true
 	}
 	handle := unused(&c.lastHandle, c.handles)
-	c.handles[handle] = target{e.region(), method}
+	c.handles[handle] = target{e.region(), method, value}
 	binary.LittleEndian.PutUint32(info, handle)
 	return bytesOutcome(info), true
 }

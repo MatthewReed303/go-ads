@@ -47,6 +47,7 @@ type table struct {
 	byName  map[string]int // lower case
 	mem     []byte
 	areas   [len(areaKinds)]area // the first is that of the symbols, and not used
+	streams map[string]*stream   // of each VARIANT; by its name in lower case
 	utf8    bool                 // every STRING is
 	page    adscodec.CodePage
 	upload  []byte
@@ -131,6 +132,13 @@ func (s *Server) AddSymbol(sym Symbol) error {
 		return fail("%v", err)
 	}
 	t.upload = upload
+	if t.types.IsVariant(sym.Type) {
+		if t.streams == nil {
+			t.streams = map[string]*stream{}
+		}
+		empty, _ := t.types.EncodeVariant(adscodec.Variant{})
+		t.streams[key] = &stream{value: empty, writable: sym.Writable}
+	}
 	if sym.Data != nil {
 		t.mem = append(t.mem, sym.Data...)
 	} else {
