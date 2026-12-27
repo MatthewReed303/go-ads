@@ -435,7 +435,8 @@ func (c *cut) Write(p []byte) (int, error) {
 		if n > 0 {
 			_, _ = c.Conn.Write(p[:n])
 		}
-		_ = c.Close()
+		// The client closes the connection. If that happened here, its reader could notice
+		// before it knows that nothing was sent, and it would have to say that it is unknown.
 		return n, errCut
 	}
 	return c.Conn.Write(p)

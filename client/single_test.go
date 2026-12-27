@@ -398,6 +398,7 @@ func TestSubscriptionsTakenTogether(t *testing.T) {
 		if err := c.unsubscribeOne(t); err != nil {
 			t.Error(err)
 		}
+		synctest.Wait() // for the end of the subscription, which gives its place back
 		ended, cancel := context.WithCancel(ctx)
 		cancel()
 		got, err := dev.SumSubscribe(ended, ignored(2))
