@@ -150,9 +150,13 @@ func (s *Server) HandleSymbol(name, typ string, read, change Handler) error {
 	return nil
 }
 
+// jsonGroup reports whether an index group is one of JSON. Beckhoff does not document enough
+// for the server to answer them itself, so they are for handlers.
+func jsonGroup(id uint32) bool { return id >= adscodec.GroupJSON && id <= adscodec.GroupJSONLength }
+
 func (s *Server) setGroup(id uint32, set func(*group)) error {
 	imageCommand := id == adscodec.GroupInputClear || id == adscodec.GroupOutputClear || id == adscodec.GroupImageExchange || id == adscodec.GroupImageWatchdog
-	if ownArea(id) || id >= 0xF000 && id <= 0xFFFF && !imageCommand {
+	if ownArea(id) || id >= 0xF000 && id <= 0xFFFF && !imageCommand && !jsonGroup(id) {
 		return fmt.Errorf("ads: index group %#x belongs to the server", id)
 	}
 	s.deviceMu.Lock()

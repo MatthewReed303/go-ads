@@ -27,6 +27,12 @@ const (
 const (
 	GroupHandleByName uint32 = 0xF003 // ReadWrite: name to handle
 	GroupValueByName  uint32 = 0xF004 // ReadWrite: name to value
+	// The JSON data interface (TF6020), and the JSON document of a device.
+	GroupJSON       uint32 = 0xF070 // ReadWrite: a request to the answer
+	GroupJSONGet    uint32 = 0xF071 // Read: all of it; ReadWrite: a path to that part
+	GroupJSONSet    uint32 = 0xF072 // Write: path, member and value, each with a zero behind it
+	GroupJSONDelete uint32 = 0xF073 // Write: path and member, each with a zero behind it
+	GroupJSONLength uint32 = 0xF074 // Read: 4 bytes, the length with the zero behind it
 	// GroupProperty is in the entry of a symbol without an address, such as a property of a
 	// function block: it is read and written by its name or a handle.
 	GroupProperty      uint32 = 0xF019

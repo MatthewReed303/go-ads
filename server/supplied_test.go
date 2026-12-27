@@ -17,7 +17,7 @@ import (
 // A property, and the element that stands for all samples of an array, have no bytes in
 // the memory. The .NET client reads and writes both by name, or by a handle.
 func TestHandleSymbol(t *testing.T) {
-	run(t, nil, func(t *testing.T, b *bench) {
+	run(t, []server.Option{server.WithLimits(server.Limits{FrameData: 64 << 10})}, func(t *testing.T, b *bench) {
 		samples := adscodec.DataType{Name: "ARRAY [0..3] OF INT", Type: "INT", DataType: 2, Size: 8, Flags: adscodec.TypeFlagOversampling, Dimensions: []adscodec.Dimension{{Length: 4}}}
 		if err := b.AddTypes(samples, adscodec.DataType{Name: "FB_Pump", DataType: 65, Size: 8, Members: []adscodec.DataType{
 			{Name: "x", Type: "INT", DataType: 2, Size: 2}, {Name: "Speed", Type: "INT", DataType: 2, Offset: adscodec.OffsetNone, Size: 2, Flags: adscodec.TypeFlagProperty}}}); err != nil {
@@ -114,11 +114,14 @@ func TestHandleSymbol(t *testing.T) {
 		_, err = d.Symbol(ctx, "M.pump.speed")
 		code(t, "removed", err, adscodec.CodeSymbolNotFound)
 
+		if err := b.AddTypes(adscodec.DataType{Name: "T_Later", Type: "INT", DataType: 2, Size: 2}); err != nil {
+			t.Error(err)
+		}
 		for name, err := range map[string]error{
 			"no name": b.HandleSymbol("", "INT", read, nil), "a method": b.HandleSymbol("a#b", "INT", read, nil), "a member": b.HandleSymbol("M.pump.x", "INT", read, nil),
-			"no such type": b.HandleSymbol("M.a", "T_None", read, nil), "too large": b.HandleSymbol("M.a", "STRING(20000000)", read, nil),
+			"no such type": b.HandleSymbol("M.a", "T_None", read, nil), "too large": b.HandleSymbol("M.a", "STRING(40000)", read, nil),
 			"no text": b.HandleSymbol("M.\u4e16", "INT", read, nil), "taken": b.AddSymbol(server.Symbol{Name: "M.OUT", Type: "INT"}),
-			"another type": b.AddTypes(adscodec.DataType{Name: "INT", Type: "DINT", DataType: 3, Size: 4}),
+			"another type of a symbol": b.AddTypes(adscodec.DataType{Name: "INT", Type: "DINT", DataType: 3, Size: 4}),
 		} {
 			if err == nil {
 				t.Errorf("%s: no error", name)
