@@ -25,79 +25,88 @@ The API may still change in each of these, where that makes it simpler.
 
 | | |
 |---|---|
-| Deliverables | G25 with names in the code page of the device, G26, G41, T7, T8, T9 |
-| Needs | ads-interop: the .NET adapter asks for the encoding before it loads symbols |
-| Done when | `ä` and `€` arrive in both directions with .NET and ads-client, for the project setting, the attribute, and names. A subscriber sees Run, Stop and Run. Every code in Beckhoff's list has a text |
+| Deliverables | G25 with names in the code page of the device, G26, G41, T7, T8 |
+| Done when | Text is never written in an encoding that is not known, nor in one of an earlier program. `€` in a name arrives in both directions with .NET. A subscriber sees Run, Stop and Run. Every code in Beckhoff's list has a text |
+| After it | T9: the .NET adapter of ads-interop asks for the encoding before it loads symbols. Then `STRING` in UTF-8 and the state are tested with .NET and ads-client |
 
-### v0.17.0: values as Go types
+### v0.17.0: values as Go types, and access to symbols
 
 | | |
 |---|---|
-| Deliverables | G43: `Read[T]` and `Write[T]`, structs with tags, checked against the type table before the first use. G44. O2: Go code from a `.tmc` file |
+| Deliverables | G43: values and structures of the PLC as Go types, checked against the type table before the first use. G44: many names in one call, members, ranges, decoded subscriptions. G32, G39 |
 | Needs | v0.16.0. An ADR for the mapping first |
-| Done when | The structures of all fixtures are read and written as Go structs with .NET. A struct that does not fit is refused by name, size and type of the member before a byte is sent. 1000 names are read with one call. Generated code compiles and is the same each time, for every `.tmc` file in the tests. A decode into a struct allocates less than one into a map, shown by a benchmark |
+| Done when | The structures of all fixtures are read and written as Go structs with .NET. A struct that does not fit is refused by name, size and type of the member before a byte is sent. 1000 names are read with one call. A decode into a struct allocates less than one into a map, shown by a benchmark |
 
-### v0.18.0: connections that work at once and stay
+### v0.18.0: routes and connections
 
 | | |
 |---|---|
-| Deliverables | G17, G27, G13, G28, G30, G31, and with them O3 and O6 |
+| Deliverables | G17, G27, G13, G28, G30, G31 |
 | Needs | ads-interop: programs that register with the .NET router, over TCP and a socket, and a login over TLS |
 | Done when | A program here and one of .NET run on the same router, in both roles. A login with AdsLib and .NET adds a route, and a wrong password does not. A session notices a restart that left the TCP connection open. A connection to a server without a route succeeds with one call when the caller agreed, and changes nothing when not |
 
-### v0.19.0: symbols and types complete
+O3 and O6 are the same code seen from the user, and come with it.
+
+### v0.19.0: symbols, types, calls, sums and notifications complete
 
 | | |
 |---|---|
-| Deliverables | G7, G22, G32 to G40, T5, and O5 on G7 |
+| Deliverables | G7, G22, G33 to G38, G40, G54, T5 |
 | Needs | v0.17.0 for how values look. ads-interop: fixtures with a property, bits, a union, `VARIANT`, a method with an array |
-| Done when | The comparison lists nothing as lacking in the categories symbol, type table, type, sum, notification and method calls, but for section 2 and 3 of the gap analysis. 1000 subscriptions are made and removed with ten requests or fewer each |
+| Done when | The comparison lists nothing of the client as lacking or in part in these categories, but for section 2 and 3 of the gap analysis. 1000 subscriptions are made and removed with ten requests or fewer each. A device without sums is read only when the caller asked for single requests, and a write whose outcome is unknown is sent once |
 
 ### v0.20.0: services of the system
 
 | | |
 |---|---|
-| Deliverables | G45 to G52, G15, T10, in one package with a client and a server side |
+| Deliverables | G45 to G52, G15, T10: system, files, EtherCAT and diagnosis, with a client and a server side |
 | Needs | ads-interop: AdsLib and ads-async as clients for them |
-| Done when | AdsLib reads the registry, licences, load, I/O devices and EtherCAT slaves from the server here. The recorded requests to these services are answered byte for byte where the content is the same. The comparison lists nothing as lacking but for section 2 and 3 of the gap analysis |
+| Done when | AdsLib reads the registry, licences, load, I/O devices and EtherCAT slaves from the server here. The recorded requests to these services are answered byte for byte where the content is the same. The comparison lists nothing of the client as lacking but for ADS over MQTT, and section 2 and 3 of the gap analysis |
 
-This is the release where go-ads has the union.
-
-### v0.21.0: a PLC without a PLC
+### v0.21.0: the union
 
 | | |
 |---|---|
-| Deliverables | O4: a server from a `.tmc` file, with values that change, methods, errors and restarts on demand. G53. O7: recording and replay. `adsctl serve` with both, as a container |
-| Needs | v0.19.0 |
-| Done when | Every client in ads-interop reads and subscribes to symbols of a server that was made from a `.tmc` file. A recording gives the same result in each of 100 replays, without waiting in real time. The container starts in less than a second |
+| Deliverables | G53, what the server still lacks. G14, **ADS over MQTT**, as a Go module of its own, so that the core has no dependency. An audit of the union |
+| Needs | ads-interop: Beckhoff's broker, server and client for MQTT, and a recording of what they send. Then an ADR |
+| Done when | ADS over MQTT works with Beckhoff's pair and aioads, in each direction. The audit has read the sources of all references again, in their newest version, and the comparison lists only what sections 2 and 3 of the gap analysis name, for client and server |
 
-### v0.22.0: the API as it stays
+This is the release where go-ads has the union. Neither the server nor MQTT is left out of that claim.
+
+### v0.22.0 and later: ahead of the others
+
+What no reference has. It can start earlier where it shares code with a gap, and holds up none.
 
 | | |
 |---|---|
-| Deliverables | A1: every exported name read once, and what is there twice removed. A2: for each, stable or experimental. A3: runs of hours. O8: guides for those who come from pyads, AdsLib and .NET. Published benchmarks |
-| Needs | All before |
-| Done when | A run of eight hours with 100 connections, forced losses and 10,000 subscriptions ends with the goroutines, memory and handles that it had after the first ten minutes. Each guide is code that CI runs |
+| Deliverables | O2: Go code from a `.tmc` file. O4: a server from such a file, with values that change, methods, errors and restarts on demand, as a container. O7: recording and replay. O5: groups of values. O9: measurements, in a module of its own. O8: guides for those who come from pyads, AdsLib and .NET. O13: published benchmarks |
+| Needs | v0.21.0 |
+| Done when | Generated code compiles and is the same each time, for every `.tmc` file in the tests. Every client in ads-interop reads and subscribes to symbols of a server that was made from a `.tmc` file. A recording gives the same result in each of 100 replays. Each guide is code that CI runs |
 
-### v1.0.0
-
-The API of v0.22.0 as stable, after at least one release in which nothing had to change.
+### v1.0.0: the API as it stays
 
 | Condition | Measured by |
 |---|---|
-| go-ads has the union of the references | The comparison lists only what sections 2 and 3 of the gap analysis name |
+| go-ads has the union of the references | The audit of v0.21.0, repeated |
+| The API is the one to keep | Every exported name was read once, and what is there twice is gone. At least one release before in which nothing had to change |
 | It is confirmed by others | Every feature that at least one reference has in the other role is tested with one |
-| What is not verified is said | Section 4 of the gap analysis, LIMITATIONS.md and the release notes |
+| It holds for long | A run of eight hours with 100 connections, forced losses and 10,000 subscriptions ends with the goroutines, memory and handles that it had after the first ten minutes |
+| What is known about each feature is said | The four answers below, in [FEATURE-STATUS.md](FEATURE-STATUS.md) |
 
-Method calls, files and Secure ADS are marked as experimental, and stay outside the promise of a stable API as long as they are.
+**Method calls, files and Secure ADS get a stable API with it**, like everything else that is mature. That no TwinCAT device was used is a fact beside the API, and no reason to call it experimental. Four questions, which have nothing to do with each other:
 
-## Beside the releases
+| Question | Answered by |
+|---|---|
+| Will the API stay? | The version: from v1.0.0 on, yes |
+| Is the implementation mature? | Tests, limits, fuzzing, the outcomes of failures |
+| Does it work with the software of others? | ads-interop, for each feature and direction |
+| Was it seen with a device? | Recordings and reports. Reports of users answer it over time |
 
-| What | Content | Done when |
-|---|---|---|
-| **ADS over MQTT**, a module of its own (G14) | 1. Broker, server and client of Beckhoff in ads-interop, and a recording of what they send. 2. An ADR. 3. Client and server | Works with Beckhoff's pair and aioads, in each direction. The core module keeps no dependency |
-| **Measurements** (O9), a module of its own | Counters and spans for OpenTelemetry | No dependency in the core module |
-| **More references** in ads-interop | tcads-rs, aioads, kevinherron/beckhoff-secure-ads | Each has an adapter and its results in the matrix |
+Until v1.0.0 they keep the mark "experimental", because their API may still change.
+
+## References to add
+
+tcads-rs, aioads and kevinherron/beckhoff-secure-ads, each with an adapter in ads-interop and its results in the matrix. aioads comes with v0.21.0.
 
 ## After v1.0.0
 
