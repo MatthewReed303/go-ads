@@ -84,11 +84,12 @@ func testLocal(t *testing.T, net lan) {
 		}
 		t.Run("the .NET router, "+channel, func(t *testing.T) {
 			t.Parallel()
-			flags := []string{"server", "--route", fmt.Sprintf("192.0.2.%d.1.1=%s%d", 90+i, net.subnet, 90+i)}
+			// Other tests run at the same time in this network: 70 to 75 are of this one.
+			flags := []string{"server", "--route", fmt.Sprintf("192.0.2.%d.1.1=%s%d", 74+i, net.subnet, 74+i)}
 			if channel == "unix" {
 				flags = append(flags, "--local-socket", socket)
 			}
-			host := fmt.Sprintf("%s%d", net.subnet, 80+i)
+			host := fmt.Sprintf("%s%d", net.subnet, 70+i)
 			id := container(t, slices.Concat(net.at(host), volume(t, net.name+"-dotnet-"+channel), []string{image("beckhoff-dotnet")}, flags)...)
 			healthy(t, id)
 			m := machine{id: id, router: router, program: program, target: f.NetID}
@@ -99,14 +100,14 @@ func testLocal(t *testing.T, net lan) {
 				m.peer(t, a, 26000, true)
 			}
 			// From another machine, through that router.
-			p := newPeer(t, net, "adslib", 90+i, fmt.Sprintf("192.0.2.%d.1.1", 90+i), host, f)
+			p := newPeer(t, net, "adslib", 74+i, fmt.Sprintf("192.0.2.%d.1.1", 74+i), host, f)
 			if a := p.run(t, "state", "--target-port", "26000"); !a.OK || !strings.Contains(string(a.Result), `"adsState":5`) {
 				t.Errorf("AdsLib: %+v", a)
 			}
 		})
 		t.Run("the router here, "+channel, func(t *testing.T) {
 			t.Parallel()
-			host := fmt.Sprintf("%s%d", net.subnet, 82+i)
+			host := fmt.Sprintf("%s%d", net.subnet, 72+i)
 			id := container(t, slices.Concat([]string{"--ip", host}, volume(t, net.name+"-here-"+channel), server, []string{"-dotnet", "-local", router})...)
 			eventually(t, "the server runs", func() bool { return docker(t, "inspect", "-f", "{{.State.Running}}", id) == "true" })
 			m := machine{id: id, router: router, program: program, target: f.NetID}
