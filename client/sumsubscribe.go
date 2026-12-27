@@ -135,7 +135,7 @@ func (d *Device) subscribeEach(ctx context.Context, op string, items []Subscribe
 		}
 		kept = cmp.Or(kept, unknown)
 		out[i].Err = fmt.Errorf("subscribe %s: %w", d.addr, err)
-		if _, ok := errors.AsType[adscodec.ReturnCode](err); !ok {
+		if _, ok := errors.AsType[adscodec.ReturnCode](err); !ok || errors.Is(err, ErrOutcomeUnknown) {
 			stop = out[i].Err
 		}
 	}

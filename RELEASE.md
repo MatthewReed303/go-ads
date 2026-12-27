@@ -2,6 +2,20 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.19.1
+
+**Date:** 2026-12-27
+**Previous release:** v0.19.0
+
+Corrections for what happens when a router says that the device did not answer.
+
+### Fixed
+
+- **Single requests that change the device stop when a router says that the device did not answer.** With 0x719, 0x745, 10053, 10054 or 10060 as the answer to a write, v0.19.0 took it for a refusal, and sent the writes behind it. Now the item has `ErrOutcomeUnknown` together with the code, and those after it `ErrSkipped`, as after a timeout in the client. `SumRead` and the other reads are as before: the code is the result of that item.
+- **Adding a subscription does the same.** With one of these codes the device can have the subscription. `Subscribe` and `SumSubscribe` now return `ErrOutcomeUnknown` together with the code, `SumSubscribe` with single requests adds none after it, and `Shutdown` reports that a device may have kept one. v0.19.0 took the code for a refusal in all three.
+
+---
+
 ## v0.19.0
 
 **Date:** 2026-12-27
