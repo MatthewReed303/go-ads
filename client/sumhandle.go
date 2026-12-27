@@ -43,6 +43,7 @@ func (d *Device) SumOpen(ctx context.Context, names []string) ([]OpenResult, err
 // sumOpen calls seen with an error of the device when it releases a handle: no result has
 // it, and it can say that the program changed.
 func (d *Device) sumOpen(ctx context.Context, names []string, seen func(error) error) ([]OpenResult, error) {
+	ctx, of := d.hold(ctx)
 	get := make([]adscodec.ReadWriteRequest, len(names))
 	for i, name := range names {
 		data, err := d.nameData(ctx, name)
@@ -74,7 +75,7 @@ func (d *Device) sumOpen(ctx context.Context, names []string, seen func(error) e
 			out[i].Err = fmt.Errorf("symbol %q: %w", names[i], err)
 			continue
 		}
-		out[i].Handle = &Handle{d: d, handle: handle}
+		out[i].Handle = &Handle{d: d, of: of, handle: handle}
 		opened, at = append(opened, out[i].Handle), append(at, i)
 	}
 	info := make([]adscodec.ReadWriteRequest, len(at))
@@ -116,6 +117,7 @@ func (d *Device) SumReadHandles(ctx context.Context, handles []*Handle) ([]adsco
 		return nil, err
 	}
 	defer done()
+	ctx = d.inGeneration(ctx, handles)
 	items := make([]adscodec.ReadRequest, len(handles))
 	for i, h := range handles {
 		items[i] = adscodec.ReadRequest{Group: adscodec.GroupValueByHandle, Offset: h.handle, Length: h.symbol.Size}
@@ -143,10 +145,20 @@ func (d *Device) SumWriteHandles(ctx context.Context, items []HandleWrite) ([]ad
 	}
 	defer done()
 	writes := make([]adscodec.WriteRequest, len(items))
+	handles := make([]*Handle, len(items))
 	for i, w := range items {
+		handles[i] = w.Handle
 		writes[i] = adscodec.WriteRequest{Group: adscodec.GroupValueByHandle, Offset: w.Handle.handle, Data: w.Data}
 	}
-	return d.SumWrite(ctx, writes)
+	return d.SumWrite(d.inGeneration(ctx, handles), writes)
+}
+
+// inGeneration returns a context for a request about handles that can all be used.
+func (d *Device) inGeneration(ctx context.Context, handles []*Handle) context.Context {
+	if len(handles) == 0 {
+		return ctx
+	}
+	return handles[0].of.in(ctx)
 }
 
 // SumClose releases several handles with one command, as [Handle.Close] does
@@ -177,6 +189,10 @@ func (d *Device) SumClose(ctx context.Context, handles []*Handle) ([]adscodec.Su
 			continue
 		}
 		defer d.c.releaseHandles(1)
+		if h.of.over() != nil {
+			continue // the device has it no more
+		}
+		ctx = h.of.in(ctx)
 		if idle != nil {
 			busy = append(busy, idle)
 		}
@@ -188,11 +204,14 @@ func (d *Device) SumClose(ctx context.Context, handles []*Handle) ([]adscodec.Su
 			return nil, fmt.Errorf("close %d symbols: %w: %w", len(items), ErrNotSent, err)
 		}
 	}
+	out := make([]adscodec.SumResult, len(handles))
 	got, err := d.SumWrite(ctx, items)
+	if errors.Is(err, ErrRestarted) {
+		return out, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	out := make([]adscodec.SumResult, len(handles))
 	for i, r := range got {
 		out[at[i]] = r
 	}

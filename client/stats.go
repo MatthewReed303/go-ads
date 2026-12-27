@@ -19,6 +19,8 @@ type Stats struct {
 	Unmatched     uint64 `json:"unmatched"`     // late answers, and samples and frames nobody waits for
 	Compatibility uint64 `json:"compatibility"` // frames accepted because of [WithCompatibility]
 	LogDropped    uint64 `json:"logDropped"`    // log records lost because the logger was slow
+	Pruned        uint64 `json:"pruned"`        // notifications deleted because of [WithPruning]
+	PruneFailed   uint64 `json:"pruneFailed"`   // the device or the connection did not do it
 	Pending       int    `json:"pending"`       // requests waiting now
 	Subscriptions int    `json:"subscriptions"` // now
 	Handles       int    `json:"handles"`       // open symbol handles now
@@ -35,6 +37,8 @@ func (s *Stats) addCounters(o Stats) {
 	s.Unmatched += o.Unmatched
 	s.Compatibility += o.Compatibility
 	s.LogDropped += o.LogDropped
+	s.Pruned += o.Pruned
+	s.PruneFailed += o.PruneFailed
 }
 
 // addGauges adds what is in use now. The handles of a connection that ended are not.
@@ -48,7 +52,7 @@ func (s *Stats) addGauges(o Stats, connected bool) {
 }
 
 type counters struct {
-	requests, answers, notifications, lost, malformed, unmatched, compatibility atomic.Uint64
+	requests, answers, notifications, lost, malformed, unmatched, compatibility, pruned, pruneFailed atomic.Uint64
 }
 
 // Stats returns the counters. They stay readable after Close.
@@ -57,6 +61,7 @@ func (c *Client) Stats() Stats {
 		Requests: c.stats.requests.Load(), Answers: c.stats.answers.Load(), Notifications: c.stats.notifications.Load(),
 		SamplesLost: c.stats.lost.Load(), Malformed: c.stats.malformed.Load(), Unmatched: c.stats.unmatched.Load(),
 		Compatibility: c.stats.compatibility.Load(), LogDropped: c.log.Dropped(), Memory: c.memory.Load(),
+		Pruned: c.stats.pruned.Load(), PruneFailed: c.stats.pruneFailed.Load(),
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

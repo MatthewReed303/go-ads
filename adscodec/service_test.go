@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -153,4 +154,13 @@ func FuzzParseService(f *testing.F) {
 			t.Error(err)
 		}
 	})
+}
+
+func TestRouteFlagNames(t *testing.T) {
+	if got := (RouteFlagTemporary | RouteFlagUnidirectional | RouteFlagVirtual | 1<<20).Names(); !slices.Equal(got, []string{"temporary", "unidirectional", "virtual", "0x100000"}) {
+		t.Error(got)
+	}
+	if got := RouteFlags(0).Names(); len(got) != 0 {
+		t.Error(got)
+	}
 }

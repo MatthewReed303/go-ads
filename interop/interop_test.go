@@ -37,15 +37,15 @@ var clients = []string{"beckhoff-dotnet", "adslib", "ads-rs", "ads-client"}
 // references are the clients of all implementations.
 var references = []string{"beckhoff-dotnet", "adslib", "ads-rs", "ads-client", "ads-async", "plc4x", "pyads"}
 
-// The images of ads-interop v0.8.0, from the manifest.json of its release.
+// The images of ads-interop v0.9.0, from the manifest.json of its release.
 var images = map[string]string{
-	"beckhoff-dotnet": "ghcr.io/otfabric/ads-interop-beckhoff-dotnet@sha256:0563077bef7f2ea502448a3e0cf26b7795abe50c6683bc1aadb13853a819569f",
-	"adslib":          "ghcr.io/otfabric/ads-interop-adslib@sha256:763e3a653a8b304b6320da25e841608fde9880c07177b3252ae7732d246d1adb",
-	"ads-rs":          "ghcr.io/otfabric/ads-interop-ads-rs@sha256:ce1f782cac5b2cb0d2ade669d7fac7be42b248cd0a7eee0befaf8592be9b20ab",
-	"ads-client":      "ghcr.io/otfabric/ads-interop-ads-client@sha256:6b13db8578288714d81f5667408ee0888e6e37cd907724327d1ab688fa54678e",
-	"ads-async":       "ghcr.io/otfabric/ads-interop-ads-async@sha256:08f13682d00b6130944762ce3533cbb386a80d58f039720d8ab5e1ae5d859ccd",
-	"plc4x":           "ghcr.io/otfabric/ads-interop-plc4x@sha256:1970ca4cda7e125a03cbf6561bbb51d6cee035291134c60795a6a39d7cc5f2ef",
-	"pyads":           "ghcr.io/otfabric/ads-interop-pyads@sha256:c450656541d10a080d4863475ed38ee6c85eac4cc7924556a1300270e7bb8d1f",
+	"beckhoff-dotnet": "ghcr.io/otfabric/ads-interop-beckhoff-dotnet@sha256:5bcb9a6db44ac05655163a25fa7dd5618f0a15f97bac6a0cfb3aedec5dc8636c",
+	"adslib":          "ghcr.io/otfabric/ads-interop-adslib@sha256:9b0f8bce0eaf9b81378b446d61983fee4343c1f3aa51d82d848d5bf6deaa9179",
+	"ads-rs":          "ghcr.io/otfabric/ads-interop-ads-rs@sha256:d3ba11d376435e4965321bada7f7e502a465c47de46c478613c483d10562f68d",
+	"ads-client":      "ghcr.io/otfabric/ads-interop-ads-client@sha256:51ab37140664ff9a2d357abf9dc8b2fe7f39857e5a83cc6c0b50bfdca41ba1df",
+	"ads-async":       "ghcr.io/otfabric/ads-interop-ads-async@sha256:67d1e27eb5eb9736abaa24a82122e964f4c9da7454f659dbb7fcc7d678ae697e",
+	"plc4x":           "ghcr.io/otfabric/ads-interop-plc4x@sha256:d9f91394ef860722bf609fa89d5a4cd6f9ac4ee093b599afe8f6ea7229dad0f2",
+	"pyads":           "ghcr.io/otfabric/ads-interop-pyads@sha256:963b7298bec023f89d839f3d1018d2b65f06827e8870ca7ccdee88b2bd43d717",
 }
 
 // image returns the image of an adapter: the pinned one, unless
@@ -155,6 +155,7 @@ func TestInteropSecure(t *testing.T) {
 		t.Run("target", func(t *testing.T) { t.Parallel(); testTarget(t, net) })
 		f, raw := fixture(t, "baseline")
 		t.Run("server", func(t *testing.T) { t.Parallel(); testServer(t, net, f, raw) })
+		t.Run("login", func(t *testing.T) { t.Parallel(); testLogin(t, net, f, raw) })
 	})
 	t.Run("refusals", func(t *testing.T) { testRefusals(t, net) })
 	t.Run("without", testWithout)
@@ -174,6 +175,7 @@ func testAll(t *testing.T, net lan) {
 	if net.tls == nil { // UDP has no TLS, and no server with sum commands has Secure ADS: see testWithout
 		t.Run("sum", func(t *testing.T) { t.Parallel(); testSum(t, net, f, target) })
 		t.Run("udp", func(t *testing.T) { t.Parallel(); testUDP(t, net, f, target, raw) })
+		t.Run("local", func(t *testing.T) { t.Parallel(); testLocal(t, net) })
 	}
 	t.Run("methods", func(t *testing.T) { t.Parallel(); testMethods(t, net) })
 	t.Run("declarations", func(t *testing.T) { t.Parallel(); testDeclarations(t, net) })
@@ -932,9 +934,12 @@ func testUTF8(t *testing.T, net lan) {
 			if a := client("write-value", "--symbol", "Text.scratch", "--value", `"\u00e9"`); !a.OK {
 				t.Errorf("write: %+v", a.Error)
 			}
-			wrong := `"\u00e2\u201a\u00ac\u00c3\u00a9"` // UTF-8 taken for Windows-1252
-			reads(t, client, "Text.", map[string]string{"plain": wrong, "holder": `{"text":` + wrong + `}`, "list": `[` + wrong + `,` + wrong + `]`, "scratch": `"\u00e9"`})
-			if a := client("read-by-name", "--symbol", "Text.scratch", "--length", "8"); !a.OK || !strings.Contains(string(a.Result), `"e900000000000000"`) {
+			text, wrote := `"\u20ac\u00e9"`, `"c3a9000000000000"`
+			if adapter == "ads-client" { // it does not ask the device, and takes UTF-8 for Windows-1252
+				text, wrote = `"\u00e2\u201a\u00ac\u00c3\u00a9"`, `"e900000000000000"`
+			}
+			reads(t, client, "Text.", map[string]string{"plain": text, "holder": `{"text":` + text + `}`, "list": `[` + text + `,` + text + `]`, "scratch": `"\u00e9"`})
+			if a := client("read-by-name", "--symbol", "Text.scratch", "--length", "8"); !a.OK || !strings.Contains(string(a.Result), wrote) {
 				t.Errorf("wrote %s, %+v", a.Result, a.Error)
 			}
 			if a := client("symbols"); !a.OK || !strings.Contains(string(a.Result), `"Text.€"`) {

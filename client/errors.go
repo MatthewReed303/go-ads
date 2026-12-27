@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/otfabric/go-ads/internal/transport"
 )
 
 // Errors of this package; test for them with errors.Is. Those of a request
@@ -26,6 +28,13 @@ var (
 	// ErrConnectionLost reports that the connection ended without Close.
 	// [Client.Err] has the reason.
 	ErrConnectionLost = errors.New("ads: connection lost")
+	// ErrPortRefused reports that the router did not give the port of
+	// [WithRegistration], most likely because another program has it. The router does
+	// not say why.
+	ErrPortRefused = transport.ErrPortRefused
+	// ErrRouterStopped reports that the router of this machine said that it stops. It
+	// comes with [ErrConnectionLost].
+	ErrRouterStopped = transport.ErrRouterStopped
 	// ErrLimit reports that a limit of the client was reached.
 	ErrLimit = errors.New("ads: limit reached")
 	// ErrInvalidAnswer reports an answer that does not fit the request.
@@ -36,6 +45,13 @@ var (
 	// ErrInvalidated reports that the device ended a subscription while the
 	// connection stayed. It is the reason of a [Gap].
 	ErrInvalidated = errors.New("ads: the device ended the subscription")
+	// ErrRestarted reports use of something from before a restart of the device, such as a
+	// handle, a type table or a subscription: the device has it no more, and may have given
+	// its number to something else. See [Session.WatchRestarts], which finds it out.
+	ErrRestarted = errors.New("ads: the device restarted")
+	// ErrOtherDevice reports that another device answered than the one that was asked
+	// for by its NetID.
+	ErrOtherDevice = errors.New("ads: another device than the one asked for")
 	// ErrHandler reports a subscription that ended because its handler
 	// panicked or called runtime.Goexit.
 	ErrHandler = errors.New("ads: notification handler failed")

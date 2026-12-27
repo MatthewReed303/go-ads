@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: MIT
+
+package server
+
+import (
+	"context"
+	"net"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/transport"
+)
+
+// testRouter is a router with ports and without connections, and a link of it.
+func testRouter(t *testing.T, opts ...Option) (*Router, *link, chan Event) {
+	t.Helper()
+	events := make(chan Event, 100)
+	r, err := NewRouter(append(opts, WithEvents(func(e Event) {
+		select {
+		case events <- e:
+		default:
+		}
+	}))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ports = &portMap{programs: map[uint16]*program{}}
+	a, b := net.Pipe()
+	_ = b.Close()
+	tcp := transport.NewTCP(a, 1<<10, time.Second)
+	l := &link{h: r.host, t: tcp, local: newLocal(tcp), out: make(chan outFrame, 4), conns: map[owner]*conn{}, queue: queue{wake: make(chan struct{}, 1)}}
+	l.ctx, l.cancel = context.WithCancel(t.Context())
+	t.Cleanup(func() { l.cancel(); _ = r.Close(); <-r.Done() })
+	return r, l, events
+}
+
+func TestPortsAreUsedUp(t *testing.T) {
+	r, l, events := testRouter(t, WithLimits(Limits{Clients: 1 << 16}))
+	other := &program{link: l}
+	for port := firstChosenPort; port < 1<<16; port++ {
+		r.ports.programs[uint16(port)] = other
+	}
+	if p := l.register(0); p != nil {
+		t.Errorf("%s was given twice", p.addr)
+	}
+	if e := <-events; e.Kind != ProgramRefused || !strings.Contains(e.Reason, "no port") {
+		t.Errorf("%+v", e)
+	}
+	delete(r.ports.programs, 40000)
+	if p := l.register(0); p == nil || p.addr.Port != 40000 {
+		t.Errorf("%+v", p)
+	}
+	l.cancel()
+	if l.register(5) != nil {
+		t.Error("a port for a connection that has ended")
+	}
+	clear(r.ports.programs)
+}
+
+// A program can end between any two steps of a request to it.
+func TestForwardToEnded(t *testing.T) {
+	r, l, _ := testRouter(t)
+	p := l.register(5)
+	from := party{link: l}
+	h := ams.Header{Command: adscodec.CmdRead, StateFlags: adscodec.FlagCommand}
+	h.Command = adscodec.CmdAddNotification
+	if code := p.admit(from, h, nil); code != adscodec.CodeOK || !p.clients[h.Source].holds() {
+		t.Error(code)
+	}
+	if p.takeBack(p.next); len(p.waiting)+len(p.load)+len(p.clients) != 0 {
+		t.Errorf("%+v", p)
+	}
+	l.unregister(5)
+	l.drain() // the answer with the port
+	if err := l.forward(h, nil, p); err != nil || r.memory.Load() != 0 || len(p.waiting) != 0 {
+		t.Error(err, r.memory.Load(), p.waiting)
+	}
+	if f := <-l.out; len(f.b) < ams.HeaderLen {
+		t.Errorf("%x", f.b)
+	}
+	// What is queued for a connection that has ended is dropped by whoever came last.
+	r.reserve(100)
+	l.cancel()
+	l.put(outFrame{b: make([]byte, 100), reserved: 100})
+	if n := r.memory.Load(); n != 0 {
+		t.Errorf("%d bytes still counted", n)
+	}
+}
+
+// A program gets its port also when others use all memory. One that never reads the
+// answers loses its connection.
+func TestAnswersAboutPorts(t *testing.T) {
+	r, l, _ := testRouter(t)
+	r.memory.Store(int64(r.cfg.limits.Memory))
+	defer r.memory.Store(0)
+	for i := range maxAbout {
+		if err := l.control(transport.KindPortConnect, transport.Port(5)); err != nil || len(r.ports.programs) != 1 {
+			t.Fatal(i, err, r.ports.programs)
+		}
+	}
+	if err := l.control(transport.KindPortConnect, transport.Port(6)); err == nil || len(r.ports.programs) != 1 {
+		t.Error(err, r.ports.programs)
+	}
+	l.drain()
+	if err := l.control(transport.KindPortConnect, transport.Port(6)); err != nil {
+		t.Error(err)
+	}
+	l.drain()
+}
+
+// What a client sent last does not go to the program when the client has ended.
+func TestForwardOfEnded(t *testing.T) {
+	r, l, _ := testRouter(t)
+	p := l.register(5)
+	l.drain()
+	from := &program{link: l}
+	from.ended.Store(true)
+	h := ams.Header{Command: adscodec.CmdRead, StateFlags: adscodec.FlagCommand}
+	if err := l.forward(h, from, p); err != nil || r.memory.Load() != 0 || len(p.waiting)+len(p.clients)+len(l.queue.frames) != 0 {
+		t.Error(err, r.memory.Load(), p)
+	}
+}
+
+// An address stays with a client that has ended until the program could be told.
+func TestAddressIsNotFree(t *testing.T) {
+	r, l, _ := testRouter(t)
+	p := l.register(5)
+	old, next := party{link: &link{h: r.host, ctx: l.ctx}, from: &program{}}, party{link: l}
+	h := ams.Header{Command: adscodec.CmdAddNotification}
+	if code := p.admit(old, h, nil); code != adscodec.CodeOK {
+		t.Fatal(code)
+	}
+	old.from.ended.Store(true)
+	r.memory.Store(int64(r.cfg.limits.Memory))
+	if code := p.admit(next, h, nil); code != adscodec.CodeBusy {
+		t.Error(code)
+	}
+	r.memory.Store(0)
+	if code := p.admit(next, h, nil); code != adscodec.CodeOK || p.clients[h.Source].party != next {
+		t.Error(code)
+	}
+	l.drain()
+	r.memory.Store(0)
+}
+
+// When the router cannot be told that the port is free, the connection is closed at once.
+func TestGiveBackFails(t *testing.T) {
+	_, l, _ := testRouter(t)
+	port := uint16(5)
+	l.local.port = &port
+	l.giveBack()
+	if err := l.local.t.WriteControl(1, nil); err == nil {
+		t.Error("open")
+	}
+}
+
+// The routes that logins add are limited.
+func TestLearnedRoutes(t *testing.T) {
+	r, _, _ := testRouter(t)
+	for i := range maxLearned {
+		if !r.learn(ams.NetID{1, 1, 1, 1, byte(i >> 8), byte(i)}, netip.MustParseAddr("192.0.2.20")) {
+			t.Fatal(i)
+		}
+	}
+	if r.learn(ams.NetID{2}, netip.MustParseAddr("192.0.2.20")) {
+		t.Error("no limit")
+	}
+}

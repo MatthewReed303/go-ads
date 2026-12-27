@@ -5,6 +5,7 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -695,6 +696,44 @@ func TestFilesRouter(t *testing.T) {
 	})
 }
 
+// Clients that have closed their files leave nothing behind, also when the router
+// forgets them.
+func TestFilesOfForgottenClients(t *testing.T) {
+	dir := t.TempDir()
+	withLocal(t, []server.Option{server.WithLimits(server.Limits{Clients: 8})}, func(t *testing.T, r localRouter) {
+		store, err := server.OpenFiles(dir, all)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = store.Close() }()
+		s := device(t, ams.Addr{NetID: plc.NetID, Port: 10000}, 1)
+		if err := errors.Join(s.ServeFiles(store), r.Add(s)); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := r.ln.Dialer("192.0.2.20:50000")(t.Context(), "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := play(t, conn)
+		for port := range uint16(50) {
+			from := ams.Addr{NetID: source.NetID, Port: port}
+			open, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupFileOpen, Offset: modeWrite, ReadLength: 4, Data: []byte("a")}.Append(nil)
+			got, b := p.ask(from, s.Addr(), adscodec.CmdReadWrite, 1, open)
+			if got != adscodec.CodeOK {
+				t.Fatal(port, got)
+			}
+			end, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupFileClose, Offset: binary.LittleEndian.Uint32(b[4:])}.Append(nil)
+			if got, _ := p.ask(from, s.Addr(), adscodec.CmdReadWrite, 2, end); got != adscodec.CodeOK {
+				t.Fatal(port, got)
+			}
+		}
+		if n := s.FileOwners(); n != 0 {
+			t.Errorf("%d clients are remembered", n)
+		}
+		_ = p.Close()
+	})
+}
+
 // Many clients upload to the same names, each content whole or not there.
 func TestFilesTogether(t *testing.T) {
 	withFiles(t, all, func(t *testing.T, b *bench, f files) {
@@ -748,6 +787,23 @@ func TestFileDirectoryPermissions(t *testing.T) {
 		code(t, "list", err, adscodec.CodeAccessDenied)
 		if _, err := server.OpenFiles(f.dir, all); !errors.Is(err, os.ErrPermission) {
 			t.Error(err)
+		}
+	})
+}
+
+// Clients tells what each client has open.
+func TestClientsWithFiles(t *testing.T) {
+	withFiles(t, all, func(t *testing.T, b *bench, f files) {
+		f.put("a", "1")
+		h := f.open(modeRead|plus, "a")
+		if c := b.Clients(); len(c) != 1 || c[0].Files != 1 || c[0].Client != f.c.LocalAddr() || c[0].Device != service {
+			t.Errorf("%+v", c)
+		}
+		if err := f.close(h); err != nil {
+			t.Error(err)
+		}
+		if c := b.Clients(); len(c) != 1 || c[0].Files != 0 {
+			t.Errorf("%+v", c)
 		}
 	})
 }

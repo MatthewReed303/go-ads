@@ -133,6 +133,36 @@ func TestSystemState(t *testing.T) {
 	}
 }
 
+func TestRestartedSince(t *testing.T) {
+	state := func(index uint16, count SystemFlags) SystemState {
+		return SystemState{RestartIndex: index, Flags: count << 8}
+	}
+	for name, c := range map[string]struct {
+		before, after SystemState
+		want          bool
+	}{
+		"nothing":              {state(1, 1), state(1, 1), false},
+		"the index":            {state(1, 0), state(2, 0), true},
+		"the index wraps":      {state(65535, 0), state(0, 0), true},
+		"the count":            {state(0, 1), state(0, 2), true},
+		"the count wraps":      {state(0, 15), state(0, 1), true},
+		"both":                 {state(1, 1), state(2, 2), true},
+		"the count appears":    {state(0, 0), state(0, 3), false},
+		"the count disappears": {state(0, 3), state(0, 0), false},
+		"another flag":         {state(1, 1), SystemState{RestartIndex: 1, Flags: 1<<8 | SystemActive}, false},
+	} {
+		if got := c.after.RestartedSince(c.before); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if state(0, 0).CountsStarts() || !state(1, 0).CountsStarts() || !state(0, 1).CountsStarts() {
+		t.Error("CountsStarts")
+	}
+	if got := (SystemRouterOnly | 1<<3 | SystemActive | 5<<8 | 1<<12).Names(); !reflect.DeepEqual(got, []string{"router-only", "0x8", "active", "0x1000"}) {
+		t.Error(got)
+	}
+}
+
 func FuzzFile(f *testing.F) {
 	e, _ := FileEntry{Handle: 1, Size: 5, Name: []byte("a"), Modified: time.Unix(1, 0)}.Append(nil)
 	f.Add(e)

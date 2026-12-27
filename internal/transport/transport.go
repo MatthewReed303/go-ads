@@ -52,6 +52,7 @@ type TCP struct {
 	max     uint32
 	timeout time.Duration
 	left    uint32 // unread bytes of the body
+	control func(kind uint16, data []byte) error
 }
 
 // NewTCP returns a [Conn] on c. A frame with more than maxData bytes after its
@@ -78,14 +79,29 @@ func (t *TCP) Next() (ams.Header, error) {
 		}
 		t.left = 0
 	}
-	if err := t.conn.SetReadDeadline(time.Time{}); err != nil {
-		return ams.Header{}, err
-	}
-	if _, err := t.r.Peek(1); err != nil {
-		return ams.Header{}, err
-	}
-	if err := t.conn.SetReadDeadline(time.Now().Add(t.timeout)); err != nil {
-		return ams.Header{}, err
+	for {
+		if err := t.conn.SetReadDeadline(time.Time{}); err != nil {
+			return ams.Header{}, err
+		}
+		if _, err := t.r.Peek(1); err != nil {
+			return ams.Header{}, err
+		}
+		if err := t.conn.SetReadDeadline(time.Now().Add(t.timeout)); err != nil {
+			return ams.Header{}, err
+		}
+		if t.control == nil {
+			break
+		}
+		kind, err := t.r.Peek(2)
+		if err != nil {
+			return ams.Header{}, truncated(err)
+		}
+		if kind[0]|kind[1] == 0 {
+			break
+		}
+		if err := t.controlFrame(); err != nil {
+			return ams.Header{}, err
+		}
 	}
 	var room [tcpHeaderLen + ams.HeaderLen]byte
 	b := room[:t.head+ams.HeaderLen]
@@ -126,6 +142,11 @@ func (t *TCP) Read(p []byte) (int, error) {
 	}
 	n, err := t.r.Read(p[:min(uint64(len(p)), uint64(t.left))])
 	t.left -= uint32(n)
+	return n, truncated(err)
+}
+
+func readFull(r io.Reader, b []byte) (int, error) {
+	n, err := io.ReadFull(r, b)
 	return n, truncated(err)
 }
 

@@ -103,6 +103,7 @@ func (d *Device) openMethod(ctx context.Context, types *Types, instance, method 
 	if err := types.Check(ctx); err != nil {
 		return nil, fmt.Errorf("method %s: before it is opened: %w", name, err)
 	}
+	ctx = types.of.in(ctx)
 	symbol, err := d.Symbol(ctx, instance)
 	if err != nil {
 		return nil, types.seen(err)
@@ -190,7 +191,7 @@ func (m *MethodHandle) Call(ctx context.Context, inputs map[string]any) (MethodR
 		return MethodResult{}, &notDone{"call " + m.name(), "check the types", err}
 	}
 	d, r := m.t.h.d, adscodec.ReadWriteRequest{Group: adscodec.GroupValueByHandle, Offset: m.t.h.handle, ReadLength: uint32(m.codec.ResultSize()), Data: b}
-	b, err = d.do(ctx, "call "+m.name(), adscodec.CmdReadWrite, payload{16 + len(b), r.Append}, r.ReadLength+4)
+	b, err = d.do(m.t.h.of.in(ctx), "call "+m.name(), adscodec.CmdReadWrite, payload{16 + len(b), r.Append}, r.ReadLength+4)
 	if err != nil {
 		if !errors.Is(err, ErrNotSent) && !errors.Is(err, ErrOutcomeUnknown) {
 			err = fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)

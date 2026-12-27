@@ -127,7 +127,7 @@ func TestTyped(t *testing.T) {
 				}
 			}()
 			dev := cl.Device(plcAddr)
-			types := newTypes(table, dev, Revision{SymbolVersion: 7}, 0)
+			types := newTypes(table, dev, Revision{SymbolVersion: 7}, 0, generation{dev.c, dev.addr.NetID, 0})
 			var got any
 			var err error
 			if c.write == nil {
@@ -151,7 +151,7 @@ func TestTyped(t *testing.T) {
 			}
 		}()
 		dev := cl.Device(plcAddr)
-		types := newTypes(table, dev, Revision{SymbolVersion: 7}, 0)
+		types := newTypes(table, dev, Revision{SymbolVersion: 7}, 0, generation{dev.c, dev.addr.NetID, 0})
 		_, err := Read[any](t.Context(), types, "x")
 		want(t, err, adscodec.CodeBusy)
 		want(t, Write[any](t.Context(), types, "x", value), adscodec.CodeBusy)
@@ -165,7 +165,7 @@ func TestTyped(t *testing.T) {
 			}
 		}()
 		dev := cl.Device(plcAddr)
-		_, err := Read[any](t.Context(), newTypes(table, dev, Revision{SymbolVersion: 7}, 0), "x")
+		_, err := Read[any](t.Context(), newTypes(table, dev, Revision{SymbolVersion: 7}, 0, generation{dev.c, dev.addr.NetID, 0}), "x")
 		want(t, err, adscodec.CodeBusy)
 	})
 }
@@ -186,9 +186,15 @@ func TestStaleTypes(t *testing.T) {
 		err     error
 		notSent bool
 	}{
-		"changed":        {func(d *Device) *Types { return newTypes(table, d, Revision{SymbolVersion: 7}, 0) }, counted(8), ErrStaleTypes, true},
-		"refused":        {func(d *Device) *Types { return newTypes(table, d, Revision{SymbolVersion: 7}, 0) }, []byte{8, 7, 0, 0}, adscodec.CodeBusy, true},
-		"invalid":        {func(d *Device) *Types { return newTypes(table, d, Revision{SymbolVersion: 7}, 0) }, counted(1, 2), ErrInvalidAnswer, true},
+		"changed": {func(d *Device) *Types {
+			return newTypes(table, d, Revision{SymbolVersion: 7}, 0, generation{d.c, d.addr.NetID, 0})
+		}, counted(8), ErrStaleTypes, true},
+		"refused": {func(d *Device) *Types {
+			return newTypes(table, d, Revision{SymbolVersion: 7}, 0, generation{d.c, d.addr.NetID, 0})
+		}, []byte{8, 7, 0, 0}, adscodec.CodeBusy, true},
+		"invalid": {func(d *Device) *Types {
+			return newTypes(table, d, Revision{SymbolVersion: 7}, 0, generation{d.c, d.addr.NetID, 0})
+		}, counted(1, 2), ErrInvalidAnswer, true},
 		"no table":       {func(*Device) *Types { return nil }, nil, ErrStaleTypes, true},
 		"the zero value": {func(*Device) *Types { return &Types{} }, nil, ErrStaleTypes, true},
 	} {
@@ -264,7 +270,7 @@ func TestWriteFailsBeforeIt(t *testing.T) {
 					dev := cl.Device(plcAddr)
 					var err error
 					if typed {
-						err = Write[any](t.Context(), newTypes(table, dev, Revision{SymbolVersion: 7}, 0), "x", 1)
+						err = Write[any](t.Context(), newTypes(table, dev, Revision{SymbolVersion: 7}, 0, generation{dev.c, dev.addr.NetID, 0}), "x", 1)
 					} else {
 						err = Write[any](t.Context(), dev, "x", 1)
 					}
@@ -292,7 +298,7 @@ func TestWriteFailsBeforeIt(t *testing.T) {
 			}
 		}()
 		dev := cl.Device(plcAddr)
-		err := Write[any](t.Context(), newTypes(table, dev, Revision{SymbolVersion: 7}, 0), "x", 1)
+		err := Write[any](t.Context(), newTypes(table, dev, Revision{SymbolVersion: 7}, 0, generation{dev.c, dev.addr.NetID, 0}), "x", 1)
 		if want(t, err, ErrOutcomeUnknown, ErrTimeout); errors.Is(err, ErrNotSent) {
 			t.Error(err)
 		}

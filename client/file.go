@@ -267,7 +267,7 @@ func (f *Files) open(ctx context.Context, path string, mode adscodec.FileMode) (
 		}
 		err = f.d.invalid("open file", err)
 	}
-	if errors.Is(err, ErrOutcomeUnknown) {
+	if errors.Is(err, ErrOutcomeUnknown) && !errors.Is(err, ErrRestarted) {
 		err = fmt.Errorf("%w: %w", ErrFileOpen, err)
 	}
 	return 0, err
@@ -277,7 +277,11 @@ func (f *Files) open(ctx context.Context, path string, mode adscodec.FileMode) (
 // open. The time limit of a request still holds. The error does not match those
 // of a request, since the operation may have another error that counts more.
 func (f *Files) close(ctx context.Context, handle uint32) error {
-	if _, err := f.d.ReadWrite(context.WithoutCancel(ctx), adscodec.GroupFileClose, handle, 0, nil); err != nil {
+	_, err := f.d.ReadWrite(context.WithoutCancel(ctx), adscodec.GroupFileClose, handle, 0, nil)
+	if errors.Is(err, ErrRestarted) {
+		return nil // the device has closed it
+	}
+	if err != nil {
 		return fmt.Errorf("%w: close: %s", ErrFileOpen, err.Error())
 	}
 	return nil
@@ -327,6 +331,7 @@ func (f *Files) content(ctx context.Context, path string, w io.Writer, limit int
 // states. Without an error it is still no snapshot: a change that leaves size and
 // time as they were, or that the device shows later, is not noticed.
 func (f *Files) ReadFile(ctx context.Context, path string, w io.Writer, opts ReadOptions) (int64, error) {
+	ctx, _ = f.d.hold(ctx)
 	fail := func(n int64, err error) (int64, error) { return n, fmt.Errorf("read file %q: %w", path, err) }
 	if err := checkPath(path, false); err != nil {
 		return fail(0, err)
@@ -367,6 +372,7 @@ func (f *Files) List(ctx context.Context, pattern string) ([]adscodec.FileEntry,
 }
 
 func (f *Files) search(ctx context.Context, pattern string) ([]adscodec.FileEntry, error) {
+	ctx, _ = f.d.hold(ctx)
 	if err := checkPath(pattern, true); err != nil {
 		return nil, err
 	}
@@ -537,6 +543,7 @@ func temporaryPath(path string) string {
 //
 // The error is a [*FileError] with the same report.
 func (f *Files) WriteFile(ctx context.Context, path string, r io.Reader, opts WriteOptions) (FileReport, error) {
+	ctx, _ = f.d.hold(ctx)
 	var rep FileReport
 	fail := func(err error) (FileReport, error) {
 		return rep, &FileError{Op: "write", Path: path, Report: rep, Err: err}
@@ -597,6 +604,7 @@ func (f *Files) WriteFile(ctx context.Context, path string, r io.Reader, opts Wr
 //
 // The error is a [*FileError] with the same report.
 func (f *Files) AppendFile(ctx context.Context, path string, r io.Reader, opts AppendOptions) (FileReport, error) {
+	ctx, _ = f.d.hold(ctx)
 	var rep FileReport
 	fail := func(err error) (FileReport, error) {
 		return rep, &FileError{Op: "append", Path: path, Report: rep, Err: err}
@@ -644,6 +652,7 @@ func (f *Files) AppendFile(ctx context.Context, path string, r io.Reader, opts A
 //
 // The error is a [*FileError].
 func (f *Files) DeleteFile(ctx context.Context, path string) error {
+	ctx, _ = f.d.hold(ctx)
 	e := &FileError{Op: "delete", Path: path}
 	if _, e.Err = f.file(ctx, path); e.Err != nil {
 		return e
@@ -678,6 +687,7 @@ func (f *Files) remove(ctx context.Context, path string) error {
 // The error is a [*FileError]. Its report is about both names. When the state is
 // unknown, look at both before you do it again.
 func (f *Files) RenameFile(ctx context.Context, from, to string, opts RenameOptions) error {
+	ctx, _ = f.d.hold(ctx)
 	e := &FileError{Op: "rename", Path: from}
 	if e.Err = checkPath(to, false); e.Err != nil {
 		return e

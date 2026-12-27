@@ -26,8 +26,10 @@ var ErrDevice = errors.New("ads: device")
 // The routes, the limits and the events are those of the router, for all its
 // devices together. A route lets a client reach every one of them.
 //
-// It is not a complete AMS router. It forwards nothing to other machines, gives
-// no ports to clients, and has no device on port 1.
+// Programs on this machine can register at it, see [Router.ServeLocal].
+//
+// It is not a complete AMS router. It forwards nothing to other machines, and has no
+// device on port 1.
 type Router struct{ *host }
 
 // NewRouter returns a router without devices. It takes [WithRoute],
@@ -62,6 +64,8 @@ func (r *Router) Add(s *Server) error {
 	switch {
 	case r.closed:
 		return ErrClosed
+	case r.programLocked(s.addr) != nil:
+		return fail("a program is registered with this address")
 	case r.devices[s.addr] != nil:
 		return fail("the router has a device with this address")
 	}
@@ -118,10 +122,13 @@ func (r *Router) Remove(addr ams.Addr) error {
 	}
 	delete(r.devices, addr)
 	for l := range r.links {
-		if c := l.conns[s]; c != nil {
-			delete(l.conns, s)
-			close(c.gone)
-			left = append(left, c)
+		for key, c := range l.conns {
+			if key.s == s {
+				r.forgetLocked(c)
+				close(c.gone)
+				c.settledLocked()
+				left = append(left, c)
+			}
 		}
 	}
 	s.mu.Lock()

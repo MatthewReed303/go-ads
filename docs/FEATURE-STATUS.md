@@ -14,7 +14,7 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Several samples in a frame, maximum delay | tested | independently verified |
 | Notifications of the symbol version (0xF008) | tested | independently verified |
 | State of the device by notification (0xF100) | tested | tested |
-| `STRING` in UTF-8 for a whole program | tested | tested; the clients here do not get it right, see INTEROPERABILITY.md |
+| `STRING` in UTF-8 for a whole program | tested | independently verified, with the .NET client |
 | Names and comments in UTF-8 | tested | independently verified |
 | Notifications in context | sent, not tested with a device | refused |
 | Allow list of clients | n/a | independently verified for clients with a route; refusal tested |
@@ -38,7 +38,12 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Transactions applied by the PLC program, experimental, contract version 0 | tested, with the reference server and a program of ads-interop, not with TwinCAT | internal reference server, for tests |
 | Reconnection, with subscriptions by name | independently verified for a lost connection; a program that stops or changes: tested, not with TwinCAT | n/a |
 | Several devices behind one address | independently verified | independently verified |
-| Registration with a local TwinCAT router | not implemented | n/a |
+| A program on a local router, experimental: TCP and Unix socket | independently verified, on the .NET router | independently verified, on the .NET router and with four clients of others |
+| Router for local programs, experimental | n/a | independently verified, with programs of .NET, ads-rs and ads-client |
+| A restart of the device while the connection stays; restart and wait | tested | with handlers of the application |
+| Delete notifications of an earlier connection | tested | n/a |
+| Connect with an address only, and add a route | tested; the steps independently verified | n/a |
+| Names of route flags and system flags; description and full host name of a device | tested | n/a |
 | Identification (UDP) | independently verified | independently verified |
 | Search by broadcast (UDP) | tested on loopback | tested on loopback |
 | Adding a route with a password (UDP) | independently verified, refusal too | independently verified, refusal too |
@@ -52,7 +57,8 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Position in a file, directories, time of the device | not implemented | not implemented |
 | Secure ADS, experimental: shared CA | independently verified, with Beckhoff's .NET router | independently verified, with Beckhoff's .NET router and AdsLib |
 | Secure ADS, experimental: fingerprint | independently verified as far as the test target of AdsLib goes: the handshake, the identification and the state | independently verified, with Beckhoff's .NET router and AdsLib |
-| Secure ADS: pre-shared key, login | not implemented | not implemented |
+| Secure ADS, experimental: a login that adds a route | tested; no independent server that accepts one is known | independently verified, with AdsLib and Beckhoff's .NET router |
+| Secure ADS: pre-shared key | not implemented | not implemented |
 | ADS over MQTT | not implemented | not implemented |
 
 ## Recorded devices

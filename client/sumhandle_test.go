@@ -299,7 +299,7 @@ func TestSumHandlesRefused(t *testing.T) {
 		dev, ctx := c.Device(plcAddr), t.Context()
 		handle := func(dev *Device) *Handle {
 			c.takeHandles(1)
-			return &Handle{d: dev, handle: 7}
+			return testHandle(dev, 7)
 		}
 		good, closed := handle(dev), handle(dev)
 		closed.closed = true
@@ -337,7 +337,7 @@ func TestSumCloseWaits(t *testing.T) {
 	run(t, nil, func(t *testing.T, c *Client, d *device) {
 		dev := c.Device(plcAddr)
 		for _, giveUp := range []bool{false, true} {
-			idle, busy := &Handle{d: dev, handle: 1}, &Handle{d: dev, handle: 2}
+			idle, busy := testHandle(dev, 1), testHandle(dev, 2)
 			c.takeHandles(2)
 			end, err := busy.use()
 			if err != nil {

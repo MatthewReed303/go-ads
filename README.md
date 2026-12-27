@@ -12,9 +12,10 @@ A Go implementation of ADS (Automation Device Specification) and AMS, the protoc
 
 **Status: v0, the API may change.** The client and the server work over TCP. They are tested against five other implementations, Beckhoff's own among them, but not against a TwinCAT runtime or a real device: see [INTEROPERABILITY.md](INTEROPERABILITY.md). [LIMITATIONS.md](LIMITATIONS.md) lists what is missing.
 
-- `client`: a session that reconnects, device information and state, reads and writes by address or symbol name, several of them in one command, symbol table, structures and arrays, notifications, the route table, calls of PLC methods (experimental), and files of the device (experimental)
+- `client`: a session that reconnects and can notice a restart of the device, a program on a local router (experimental), device information and state, reads and writes by address or symbol name, several of them in one command, symbol table, structures and arrays, notifications, the route table, calls of PLC methods (experimental), and files of the device (experimental)
 - `discovery`: finds devices over UDP and adds routes to them
-- `server`: one or several devices with symbols, handlers for index groups and methods, files of a directory, notifications, and an allow list of clients
+- `connect`: reaches a device by its address alone, and adds a route when you permit it (experimental)
+- `server`: one or several devices, or a program on a local router, with symbols, handlers for index groups and methods, files of a directory, notifications, and an allow list of clients
 - `secure`: who is trusted with Secure ADS (experimental), for the client and the server
 - `tmc`: reads the types and symbols of a TwinCAT project from its `.tmc` file
 - `adscodec` and `ams`: the wire format, without I/O
@@ -59,6 +60,26 @@ speeds, err := client.ReadMany[float64](ctx, types, []string{"Main.motor.speed",
 ```
 
 A Go type is compared with the type table of the device first. When a name, a type or a size does not fit, the error says which, and nothing is read or written. With `any` in place of `Motor`, a structure is a `map[string]any`.
+
+Without the NetID, and with a route that is made when it is missing (experimental):
+
+```go
+found, err := connect.Dial(ctx, "192.0.2.1", connect.Options{
+	Route:     &discovery.Route{UserName: user, Password: password}, // without it, nothing is changed
+	Discovery: []discovery.Option{discovery.InsecureSendPasswordInClear()},
+})
+if err != nil {
+	return err // a *connect.Error: what failed, and what is known about the route
+}
+defer found.Client.Close()
+plc := found.Client.Device(ams.Addr{NetID: found.NetID, Port: 851})
+```
+
+On the machine of a TwinCAT router no route is needed (experimental):
+
+```go
+c, err := client.Dial(ctx, client.LocalRouterAddress(), client.WithRegistration(0))
+```
 
 A method of a function block with the attribute `TcRpcEnable` can be called. This is experimental, and the error says what is known about the call: see [ERRORS.md](ERRORS.md#method-calls).
 

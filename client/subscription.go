@@ -75,6 +75,7 @@ type Subscription struct {
 	mu    sync.Mutex
 	queue []Sample
 	bytes int
+	of    generation
 	lost  uint64 // in total
 	gap   uint64 // not yet reported in a sample
 	ended bool
@@ -119,15 +120,19 @@ func (d *Device) Subscribe(ctx context.Context, r SubscribeRequest, handler func
 	if err != nil {
 		return fail(fmt.Errorf("%w: %w", ErrNotSent, err))
 	}
+	ctx, g := d.hold(ctx)
 	if err := d.c.takeSubscription(); err != nil {
 		return fail(fmt.Errorf("%w: %w", ErrNotSent, err))
 	}
 	var kept error
 	defer func() { d.c.changed(kept) }()
 	s := &Subscription{c: d.c, req: r, handler: handler, done: make(chan struct{}), wake: make(chan struct{}, 1)}
-	if _, err := d.c.request(ctx, d.addr, adscodec.CmdAddNotification, raw(data), 4, s); err != nil {
+	made := d.c.holdPruning(g, d.addr)
+	_, err = d.c.request(ctx, d.addr, adscodec.CmdAddNotification, raw(data), 4, s)
+	made(!errors.Is(err, ErrOutcomeUnknown))
+	if err != nil {
 		d.c.releaseSubscription()
-		if errors.Is(err, ErrOutcomeUnknown) {
+		if errors.Is(err, ErrOutcomeUnknown) && !errors.Is(err, ErrRestarted) {
 			kept = err
 		}
 		return fail(err)
@@ -207,7 +212,7 @@ func (c *Client) subscribed(r *call, data []byte) error {
 		return r.invalid(err)
 	}
 	s := r.sub
-	s.key = subKey{r.target, handle}
+	s.key, s.of = subKey{r.target, handle}, r.of
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.err != nil {
@@ -384,7 +389,12 @@ func (s *Subscription) stop(err error) {
 
 func (s *Subscription) delete(ctx context.Context) error {
 	d := Device{s.c, s.key.source}
-	return d.empty(ctx, "unsubscribe", adscodec.CmdDeleteNotification, raw(adscodec.AppendHandle(nil, s.key.handle)))
+	defer s.c.holdPruning(s.of, d.addr)(true)
+	err := d.empty(s.of.in(ctx), "unsubscribe", adscodec.CmdDeleteNotification, raw(adscodec.AppendHandle(nil, s.key.handle)))
+	if errors.Is(err, ErrRestarted) {
+		return nil // the device has it no more
+	}
+	return err
 }
 
 // Unsubscribe ends the subscription and tells the device. Samples in the queue
@@ -513,8 +523,8 @@ func (s *Subscription) Done() <-chan struct{} { return s.done }
 // call it: it would wait for itself.
 func (s *Subscription) Wait(ctx context.Context) error { return wait(ctx, s.done) }
 
-// Err returns why the subscription ended: [ErrOverflow], [ErrHandler], or the
-// error of the connection. It is nil while it runs and after Unsubscribe.
+// Err returns why the subscription ended: [ErrOverflow], [ErrHandler], [ErrRestarted],
+// or the error of the connection. It is nil while it runs and after Unsubscribe.
 func (s *Subscription) Err() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

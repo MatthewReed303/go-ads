@@ -29,8 +29,17 @@ The reason comes with the first two:
 | `client.ErrStaleTypes` | The program of the device has changed (`client.Revision`): read it again. A device without a counter of online changes does not cause it after one: see `Revision.HasOnlineChanges`. Once anything found that with a `Types`, with `Device.Revision` or when a table was read, everything that uses a table from before returns it: read them again and open the symbols again. A write returns it with `client.ErrNotSent`. The exception is a device that refused the write itself with `adscodec.CodeSymbolVersionInvalid`: then the write was sent, and the error has that code and not `client.ErrNotSent` |
 | `client.ErrProgramChanged` | The program of the device changed while `Device.Revision` read its revision: ask again. `Types` and `Types.Check` return it with `client.ErrStaleTypes` |
 | `client.ItemsError` | Some of several variables failed, and the others did not. `Errors` has one for each, nil when it is done; `errors.Is` looks at all of them. An error of `ReadMany`, `WriteMany`, `OpenMany`, `CloseMany`, `ReadAll` or `WriteAll` that is not an `ItemsError` is for all variables. For a write that `client.ErrNotSent` matches, nothing was written |
+| `client.ErrRestarted` | The device started again, and what was used is from before: a handle, a variable, a type table, an open file. With `client.ErrNotSent`, nothing was sent; open it again. With `client.ErrOutcomeUnknown`, the request was on its way when the restart was seen. Only a `Session.WatchRestarts` or `Session.Restart` finds it out |
 | `client.ErrInvalidated` | Not an error of a request: the reason of a `Gap` when the device ended a subscription of a `Session` and the connection stayed |
 | `client.ErrNoOnlineChangeDetection` | A method was not opened, because the device does not tell about online changes; comes with `client.ErrNotSent`. See `client.AllowUndetectedOnlineChange` |
+
+`client.Dial` with `WithRegistration`, and `Session.WatchRestarts` and `Restart`, also give:
+
+| Error | Returned when |
+|---|---|
+| `client.ErrPortRefused` | The local router did not give the port, most likely because another program has it. It says no reason |
+| `client.ErrRouterStopped` | The local router said that it stops. It comes with `client.ErrConnectionLost` |
+| `client.ErrNoRestartCounter` | The device does not count its starts, so a restart could not be seen. `Restart` sent nothing then |
 
 `Subscription.Err` also gives:
 
@@ -90,6 +99,15 @@ So go by `Report.Target` here, and not by `client.ErrNotSent`: that is about the
 | `secure.ErrRefused` | The router refused after the handshake, or allows no ADS. It comes with a `secure.Refusal` when the router gave a reason: `RefusedVersion`, `RefusedName`, `RefusedCertificate`, `RefusedLogin` |
 | `secure.ErrMalformed` | What the router sent after the handshake is not valid |
 
+`client.RegisterSecure` sends a user and a password. Its error matches one of these:
+
+| Error | What is known about the route |
+|---|---|
+| `client.ErrNotSent` | The login was not sent, and there is no new route. The cause comes with it, such as `secure.ErrUntrusted` |
+| `secure.ErrRefused` | The router refused: `secure.RefusedLogin` is a wrong user or password |
+| `client.ErrOtherDevice` | The route was added, and **at another device** than the one you named. The text has its NetID |
+| `client.ErrOutcomeUnknown` | The login was sent, and no valid answer came. The route may exist: try `client.Dial` |
+
 With TLS 1.3 a server can refuse the certificate of the client after the client has finished its part. That is an error of the connection, with the alert of TLS in its text.
 
 A connection that breaks later gives a request the same errors as without TLS. `client.ErrNotSent` then means that not one byte of it was handed to the network, encrypted or not. When some of it was, the error is `client.ErrOutcomeUnknown`.
@@ -107,12 +125,26 @@ The errors of package `discovery` have the same meaning as those of the client w
 
 A route handler answers with the `adscodec.ReturnCode` that its error wraps, and with `adscodec.CodeDeviceError` for any other error or a panic.
 
+## Connect by address
+
+Every error of `connect.Dial` is a `*connect.Error`. `Stage` says which step failed and `Route` what is known about the route: not added, added, or unknown. `Err` is the error of `client` or `discovery`.
+
+| Error | Returned when |
+|---|---|
+| `connect.ErrRouteMissing` | The device ended the connection or stayed silent before its first answer. It has probably no route for this client; a device that is starting, or a firewall, does the same |
+| `client.ErrOtherDevice` | The device has another NetID than `Options.NetID`, or its router does not know the NetID |
+
+Only `ErrRouteMissing` makes `Dial` add the route of its options. With Secure ADS, a certificate that is not trusted and a refusal never do.
+
 ## Server
 
 | Error | Returned when |
 |---|---|
 | `server.ErrClosed` | `Serve` or `ListenAndServe` ended because of `Close`, or was called after it |
 | `server.ErrDevice` | `Router.Add` cannot take the device, or `Router.Remove` does not have it |
+| `adscodec.CodeBusy` from a program at `Router.ServeLocal` | Another connection uses the same AMS address there: choose another one with `client.WithLocalAddr`. Or the program has too many requests of this connection |
+| `server.ErrPortRefused` | `Server.Register`: the router did not give the port. `Router.ServeLocal` or `Router.Add`: a program or device has it |
+| `server.ErrRouterStopped` | `Registration.Err`: the router said that it stops |
 | `server.ErrSymbol` | A symbol cannot be added, does not exist, or has another size |
 | `server.ErrType` | A type cannot be added; none of the call was |
 

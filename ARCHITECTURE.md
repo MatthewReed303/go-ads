@@ -24,7 +24,7 @@ go-ads/
 └── interop/              against other implementations (build tag)
 ```
 
-`client`, `server` and `discovery` do not import each other. The decisions behind this are in [docs/adr/](docs/adr/README.md).
+`client`, `server` and `discovery` do not import each other. `connect` uses `client` and `discovery`. The decisions behind this are in [docs/adr/](docs/adr/README.md).
 
 ## Client
 
@@ -34,9 +34,13 @@ Every subscription has a goroutine that calls its handler, and a queue bounded i
 
 A `Session` makes one `Client` after the other, and closes one before it makes the next. It has a goroutine that connects, and one for each subscription, which subscribes again. A `Client` knows nothing of it, so its handles, types and errors keep their meaning: they belong to one connection. What survives a loss is only the name of a symbol and its definition: its entry, and the entries of all types in it. A subscription comes back only when the definition is the same ([ADR 0008](docs/adr/0008-router-and-reconnection.md)).
 
+A device has a generation in each client: a number that a restart raises. Handles, type tables, subscriptions and open files keep the one they were made in, and every request that uses them is checked against it under the lock that registers the request. So nothing of an earlier generation can be sent after the restart was seen, and no answer reaches a request of the next one.
+
+The writer also decides whether a notification of an earlier connection is deleted (`WithPruning`). It is the only one that sends, so no subscription can be made between the check and the request.
+
 ## Server
 
-`Server` and `Router` have the same network side: listeners, routes, limits, handler slots, events. A `Router` finds the device of each request by its target address, after it checked the route. What a client has at a device, its handles and subscriptions, belongs to the pair of connection and device. The numbers of handles count up for the connection, so no device gets a number that another one, or the same one before it was removed, has given out. They start again only after 2^32. The limits count for the connection or the whole router. A device that leaves its router ends its subscriptions with one sample without data for each, which is never left out for a slow client.
+`Server` and `Router` have the same network side: listeners, routes, limits, handler slots, events. A `Router` finds the device of each request by its target address, after it checked the route. What a client has at a device, its handles and subscriptions, belongs to the pair of connection and device. The numbers of handles count up for the connection, so no device gets a number that another one, or the same one before it was removed, has given out. They start again only after 2^32. The limits count for the connection or the whole router. A handle, a subscription or an open file belongs to a logical client, which is an AMS address on one connection: behind a router, several share one. A program that is registered has a number that is not used again, and each request remembers it. So an answer never reaches the next owner of the same port. A device that leaves its router ends its subscriptions with one sample without data for each, which is never left out for a slow client.
 
 Every connection has a goroutine that reads requests, one that writes answers, and one that sends notifications. Requests for symbols are answered by the reader. A request for application code runs on a goroutine of its own, with a time limit; the number of those is bounded for the whole server, and a handler that ignores its time limit keeps its place until it returns.
 

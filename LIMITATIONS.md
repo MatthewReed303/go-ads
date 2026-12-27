@@ -2,7 +2,6 @@
 
 ## Not implemented
 
-- Conversion to and from Go structs: a typed read gives `map[string]any` and `[]any`.
 - The attributes of methods: a return value of the type `STRING` that is not ASCII is an error when the method has any. Of the other attributes, only `TcEncoding` has an effect.
 - Method calls with pointers, references, interfaces, `VAR_IN_OUT`, `TcRpcLengthIs`, or an array as a parameter or return value. A structure with an array in it works. The same holds for a type that the table does not describe down to its elementary types, or that has a flag that is not known to be harmless, such as a copy mask. Such a method is refused when it is opened. No callable method of a TwinCAT device was seen yet, so this may refuse more than it has to.
 - Method calls in a sum command.
@@ -11,15 +10,24 @@
 - Notifications "in context" in the server: it refuses these modes. `Device.Subscribe` sends them, and no device was tested.
 - Parts of a symbol that are bits, by name, in the server.
 - Removing a route over UDP, and route requests with an encrypted password ([docs/STANDARDS.md](docs/STANDARDS.md#discovery-and-routes)). Over ADS, `client.Device.RemoveRoute` removes a route.
-- Registration with the AMS router of a local TwinCAT. Beckhoff does not specify it on the wire, see [ADR 0008](docs/adr/0008-router-and-reconnection.md).
-- In `server.Router`: forwarding to devices on other machines, the services of a router on AMS port 1, and the assignment of ports.
+- In `server.Router`: forwarding to devices on other machines, and the services of a router on AMS port 1.
+- In `connect.Dial`: a login with Secure ADS. It adds a route over UDP only, with the password in clear. For Secure ADS, call `client.RegisterSecure` first.
 - Files: a position in a file, text mode, directories (making and removing them), copy, status and hash. There is no convenience function for the time of the device, the registry or starting a program, on purpose: see [ADR 0009](docs/adr/0009-files-and-system-service.md).
 - ADS over MQTT. See [docs/ROADMAP.md](docs/ROADMAP.md).
-- Of [Secure ADS](#secure-ads): pre-shared keys, a login, and the request for a route in the handshake.
+- Of [Secure ADS](#secure-ads): pre-shared keys.
 
 ## Behaviour to know about
 
 - An AMS router keeps one connection for each IP address. A client on a machine that already runs an AMS router, such as TwinCAT, can break that router's connection to the device.
+- **A program on a local router is experimental** (`client.WithRegistration`, `Server.Register`, `Router.ServeLocal`). Beckhoff names the frames and does not describe them. What is in them was measured at the router of its .NET packages, and other implementations agree. No TwinCAT router was tried.
+- That router keeps a port for a while after its program ended without giving it back: longer than 25 s in our test. Prefer port 0 to a fixed one.
+- **Two clients with one AMS address cannot use a program at `Router.ServeLocal` at the same time.** The second gets 0x708, busy, until the router has noticed that the first is gone, which can take a quarter of an hour when its connection broke without a word: that is up to TCP and the operating system. The router keeps an address for its connection until that one ends, so a connection that uses more and more addresses is refused new ones (0x70A) when it has a quarter of `Limits.Clients` at one program. A router of another vendor has rules of its own: a server that is registered there cannot tell two connections with one address apart. `client.Dial` takes the IP address of the machine with `.1.1` and port 33000, so two processes on one machine need `WithLocalAddr`. A device that was added to the router tells them apart.
+- **A program at our router learns that a client is gone when that one had a subscription.** Handles alone stay until the limits or `ReleaseClient`.
+- **A server at a router of another vendor does not learn when a client crashed.** It notices one that gave its port back with the next notification to it. The rest stays until the limits or `ReleaseClient`: `Clients` of the server shows it. The server never releases a client because it is silent.
+- `Server.Register` does not register again when the router stops.
+- `Session.WatchRestarts` sees a restart at its next look, 2 s later by default. Until then only the device can refuse an old handle, and it may not. A device that does not count its starts cannot be watched. The two counters come from the source of AdsLib and ads-client; no restart of a device was tested.
+- `WithPruning` deletes the notifications of every other program with the same AMS address. With several clients at one device, give each an address of its own, or do not use it.
+- Only a connection that ends, or silence, tells that a route is missing. `connect.Dial` can therefore try to add a route that exists already, when you gave it one.
 - A `client.Session` repeats no request, not even a read. After `ErrOutcomeUnknown` the application decides.
 - When a subscription of a `client.Session` to a structure, an array or an enumeration comes back, the session reads the definition of the type and of every type in it, with one request for each, or the whole table when the device has no single types. That takes up to 16 requests more for the revision. The subscription ends with `ErrStaleTypes` when anything in them differs, and also when the device does not describe one of them, such as an enumeration for which it gives only the data type ID. A change right between that and the subscription can go unnoticed.
 - When a device ended a subscription and the connection stayed, a `client.Session` does not release the old symbol handle: its number may belong to another one by then. If the device did keep it, it has one handle more until the connection ends.
@@ -102,6 +110,7 @@
   Then set `TLS13Only` too. According to [Beckhoff](https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads.TcpRouter/8.0.123), the router has one of the two versions and not both, and refuses Secure ADS over 127.0.0.1.
 - What follows the TLS handshake is not specified. It was read from the source of AdsLib, and Beckhoff's .NET router understands it.
 - A NetID is no name in a certificate. The client learns which router it talks to, by its certificate, and not whether a device behind it has the NetID that it claims: `Client.Secure` tells both.
+- **A login was not tested with an independent server**, because none is known that accepts one: the router of the .NET packages does not, and AdsLib is a client only. `client.RegisterSecure` was tested with the server here.
 - Certificates are not checked for revocation. Take a fingerprint or a CA out of the settings, and make a new client or server: neither reads them again, nor does it end a connection when a certificate expires.
 - Discovery and `discovery.AddRoute` use UDP, which has no TLS.
 

@@ -51,10 +51,15 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `FileError`, `ErrFileContent`, `ErrFileChanged`, `ErrFileExists`, `ErrDirectory`, `ErrSearchOpen`, `ErrFileOpen` | See [ERRORS.md](ERRORS.md#files) |
 | `Client.Stats` | Counters, see [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `WithTLS`, `DefaultSecurePort`, `Client.Secure` | **Experimental.** Secure ADS, and what is known about the router at the other end. See [Package `secure`](#package-secure) |
+| `WithRegistration`, `LocalRouterAddress` | **Experimental.** For a program on the machine of an AMS router: it gets a port of that router and needs no route |
+| `RegisterSecure` | **Experimental.** The first route with Secure ADS: sends a user and a password once, after the certificate matched a fingerprint. `Dial` never sends a password |
+| `Session.WatchRestarts`, `RestartWatch`, `Restart`, `DefaultRestartInterval` | Notices that TwinCAT started again while the connection stayed, and ends what came from before: see [Restarts](#restarts) |
+| `Session.Restart` | Asks a device to start TwinCAT again, once, and waits until it did |
+| `WithPruning` | Deletes notifications of an earlier connection at the device. **Only for the sole user of an AMS address** |
 | `WithLocalAddr`, `WithRequestTimeout`, `WithFrameTimeout`, `WithLimits`, `WithLogger`, `WithDialer` | Options (`Option`, `Limits`) |
 | `WithUTF8Strings` | Take every `STRING` for UTF-8, on a device that does not say so |
 | `WithCompatibility`, `Compatibility`, `DotNetNotificationLength` | Accept a known deviation |
-| `ErrNotSent`, `ErrOutcomeUnknown`, `ErrTimeout`, `ErrClosed`, `ErrConnectionLost`, `ErrLimit`, `ErrInvalidAnswer`, `ErrOverflow`, `ErrHandler`, `ErrNoHandle`, `ErrHandleClosed`, `ErrStaleTypes`, `ErrProgramChanged`, `ErrInvalidated`, `ErrNoOnlineChangeDetection`, `ErrMethodResultUnavailable` | See [ERRORS.md](ERRORS.md) |
+| `ErrNotSent`, `ErrOutcomeUnknown`, `ErrTimeout`, `ErrClosed`, `ErrConnectionLost`, `ErrLimit`, `ErrInvalidAnswer`, `ErrPortRefused`, `ErrRouterStopped`, `ErrRestarted`, `ErrNoRestartCounter`, `ErrOtherDevice`, `ErrOverflow`, `ErrHandler`, `ErrNoHandle`, `ErrHandleClosed`, `ErrStaleTypes`, `ErrProgramChanged`, `ErrInvalidated`, `ErrNoOnlineChangeDetection`, `ErrMethodResultUnavailable` | See [ERRORS.md](ERRORS.md) |
 
 | `DialSession`, `Session`, `Reconnect` | One client after the other for one address: it connects again after a loss |
 | `Session.Client`, `Session.WaitClient` | The client of now, or `ErrNotSent` at once; or wait for one |
@@ -116,6 +121,22 @@ err = client.ReadAll(ctx, speed.Into(&s), valves.Into(&on)) // one sum command, 
 
 [ADR 0011](docs/adr/0011-values-as-go-types.md) has the reasons.
 
+### Restarts
+
+Behind a router or a gateway, TwinCAT can start again and the connection stays. Handles, type tables and subscriptions are of no use then, and a number can belong to something else.
+
+```go
+w, err := s.WatchRestarts(ctx, netID, 0, func(r client.Restart) { log.Print("restarted: ", r.Device) })
+if err != nil {
+	return err
+}
+defer w.Stop()
+```
+
+It reads the state of the system service every 2 s, and does nothing unless you ask for it. After a restart, everything from before gives `ErrRestarted` with `ErrNotSent`, on every port of that device and on no other device. Nothing is opened again, and no change is repeated. Only a `Session.Subscribe` comes back, with a `Gap`.
+
+[ADR 0012](docs/adr/0012-routes-and-connections.md) has the reasons.
+
 ### Files
 
 ```go
@@ -145,6 +166,9 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `HandleMethod`, `MethodHandler`, `Call`, `Result` | Application code for a method of a symbol whose type lists it |
 | `SetState`, `State` | The ADS state |
 | `ListenAndServe`, `Serve`, `Close`, `Done`, `Wait` | Lifecycle; `DefaultAddress` is on loopback |
+| `Server.Register`, `Registration` | **Experimental.** Serves at the AMS router of this machine, under a port of it |
+| `Router.ServeLocal` | **Experimental.** Is such a router for the programs of this machine, on a Unix socket or a loopback address |
+| `Clients`, `ReleaseClient`, `ClientInfo` | Who holds what: handles, subscriptions and files belong to an AMS address on a connection. Ends what one of them has |
 | `NewRouter`, `Router` | Several devices behind one address. It has the routes, limits and events, and the lifecycle of a `Server` |
 | `Router.Add`, `Remove`, `Devices` | Its devices, each a `Server` with an address of its own |
 | `WithTLS`, `DefaultSecureAddress` | **Experimental.** Secure ADS, on loopback without another address. See [Package `secure`](#package-secure) |
@@ -153,7 +177,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `WithUTF8Strings`, `WithUTF8Names` | Say that every `STRING` is UTF-8; write names and comments in UTF-8 |
 | `WithCompatibility`, `Compatibility`, `DotNetAddNotification` | Accept a known deviation |
 | `Server.ServeFiles`, `OpenFiles`, `Files`, `FileOptions` | **Experimental.** Gives clients the files of a directory. Reading, `Write` and `Delete` are separate permissions, and there are limits. A new call of `ServeFiles` closes what clients have open. `Files.Close` ends it |
-| `ErrClosed`, `ErrDevice`, `ErrSymbol`, `ErrType` | See [ERRORS.md](ERRORS.md) |
+| `ErrClosed`, `ErrDevice`, `ErrSymbol`, `ErrType`, `ErrPortRefused`, `ErrRouterStopped` | See [ERRORS.md](ERRORS.md) |
 
 ## Package `secure`
 
@@ -163,6 +187,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 |---|---|
 | `Client` | For `client.WithTLS`: the own certificate, and the router that is trusted, by `Fingerprints` or by `Roots` and `Name` |
 | `Server`, `Peer` | For `server.WithTLS`: the own certificate and NetID, and the routers that may connect, each a NetID with fingerprints or a name |
+| `NewLogin`, `Login`, `LoginRequest`, `Server.Login` | A user and a password for `client.RegisterSecure`, and the function that decides about them, with `Login.Is`, `Login.User` and `Login.Password`. A `Login` never shows what it has |
 | `Fingerprint`, `FingerprintOf`, `ParseFingerprint` | The SHA-256 of a certificate |
 | `Connection` | What `Client.Secure` returns: the NetID and name that the router gave, the fingerprint of its certificate, and the version and cipher suite of TLS |
 | `Refusal`, `ErrConfig`, `ErrUntrusted`, `ErrNoCommonTLS`, `ErrMalformed`, `ErrRefused` | See [ERRORS.md](ERRORS.md#secure-ads) |
@@ -182,6 +207,18 @@ The system service of a device on UDP port 48899.
 | `ErrPasswordInClear`, `ErrNotSent`, `ErrOutcomeUnknown`, `ErrTimeout`, `ErrInvalidAnswer`, `ErrLimit`, `ErrClosed` | See [ERRORS.md](ERRORS.md) |
 
 Every call sends each datagram once and repeats nothing. `Close` does not wait for a route handler.
+
+## Package `connect`
+
+**Experimental.** Reaches a device by its network address: asks for the NetID, connects, reads the state, and adds a route when you permit it.
+
+| Identifier | Purpose |
+|---|---|
+| `Dial`, `Options` | `Options.NetID` refuses every other device. Without `Options.Route`, nothing is changed |
+| `Connection` | The client, the NetID, the state, and whether a route was added |
+| `Error`, `Stage`, `StageIdentify`, `StageConnect`, `StageRoute`, `StageReconnect` | Which step failed |
+| `RouteState`, `RouteNotAdded`, `RouteAdded`, `RouteUnknown` | What is known about the route after an error |
+| `ErrRouteMissing` | See [ERRORS.md](ERRORS.md#connect-by-address) |
 
 ## Package `adscodec`
 
@@ -210,13 +247,15 @@ The data of the ADS commands. It does no I/O.
 | `CodePage`, `CodePageWindows1252`, `CodePageUTF8`, `CodePageASCII`, `CodePageUnknown`, `CodePage.ParseSymbol`, `CodePage.ParseSymbols`, `CodePage.ParseDataType`, `CodePage.ParseDataTypes`, `CodePage.AppendSymbol`, `CodePage.AppendDataType`, `CodePage.EncodeName`, `CodePage.DecodeName` | Names, comments and attributes in the code page of the device |
 | `ServiceMessage`, `ServiceMessage.Append`, `ServiceMessage.Tag`, `ParseServiceMessage`, `ServiceMessageLen`, `ServiceIdentify`, `ServiceAddRoute`, `ServiceAnswer` | The datagrams of the system service |
 | `ServiceTag`, `ServiceTag.Text`, `TextTag`, `TagID`, `OSVersion`, `ParseOSVersion` | Their tags; the IDs are the `Tag` constants |
-| `RouteEntry`, `RouteEntry.Append`, `ParseRouteEntry`, `AppendRouteName`, `RouteTransportTCP`, `RouteFlagTemporary` | An entry of the route table |
+| `RouteEntry`, `RouteEntry.Append`, `ParseRouteEntry`, `AppendRouteName`, `RouteTransportTCP`, `RouteFlags`, `RouteFlags.Names`, `RouteFlagTemporary`, `RouteFlagUnidirectional`, `RouteFlagVirtual` | An entry of the route table |
 | `GroupAddRoute`, `GroupRemoveRoute`, `GroupListRoutes`, `PortSystemService` | Where the route table is |
 | `GroupFileOpen`, `GroupFileClose`, `GroupFileRead`, `GroupFileWrite`, `GroupFileDelete`, `GroupFileRename`, `GroupFileFind` | Index groups of files |
 | `FileMode`, `FileMode.WithRoot`, `FileMode.Root`, `FileModeRead`, `FileModeWrite`, `FileModeAppend`, `FileModePlus`, `FileModeBinary`, `FileModeText`, `FileModeEnsureDir`, `FileModeEnableDir`, `FileModeOverwrite` | The index offset of a request for a file |
 | `FileRoot`, `FileRootGeneric`, `FileRootBoot`, `CheckFilePath`, `MaxFilePath` | Where a path starts, and which paths can be sent |
 | `AppendFileRename`, `ParseFileRename`, `FileEntry`, `FileEntry.IsDir`, `FileEntry.Append`, `ParseFileEntry`, `FileEntryLen`, `FileAttributes` | The data of a rename and of a listing |
 | `GroupSystemState`, `SystemState`, `SystemState.Append`, `ParseSystemState`, `SystemStateLen`, `GroupTargetDescription` | State and description of the system |
+| `SystemState.CountsStarts`, `SystemState.RestartedSince` | Whether TwinCAT started again between two states |
+| `SystemFlags`, `SystemFlags.Names`, `SystemFlags.Starts`, `SystemRouterOnly`, `SystemInOperation`, `SystemRedundant`, `SystemPrimary`, `SystemActive`, `SystemSuspended`, `SystemDataFolder` | `SystemState.Flags`, with the state of a redundant controller |
 | `GUID`, `GUID.String` | Names a type, in `DataType.GUID` and `Symbol.TypeGUID` |
 | `DataType`, `DataType.Append`, `Attribute`, `Dimension`, `EnumValue`, `OffsetNone`, `ParseDataType`, `ParseDataTypes` | Type tables |
 | `TypeFlagDataType`, `TypeFlagDataItem`, `TypeFlagBitValues`, `TypeFlagProperty`, `TypeFlagGUID`, `TypeFlagCopyMask`, `TypeFlagMethods`, `TypeFlagAttributes`, `TypeFlagEnum`, `TypeFlagStatic` | Flags of a type or a member |

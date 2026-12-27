@@ -80,6 +80,7 @@ func (p *programState) saw(news uint64, r Revision, force bool) (state uint64, o
 
 // observe reads the revision and records it.
 func (d *Device) observe(ctx context.Context) (Revision, uint64, error) {
+	ctx, _ = d.hold(ctx)
 	p := d.program()
 	for try := 1; ; try++ {
 		state, news := p.begin()

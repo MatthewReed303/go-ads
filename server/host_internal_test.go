@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/otfabric/go-ads/adscodec"
@@ -64,7 +65,7 @@ func (l *late) Addr() net.Addr { return &net.TCPAddr{} }
 func TestConnectionRefused(t *testing.T) {
 	s := newTest(t, WithRoute(ams.NetID{1}, netip.MustParseAddr("192.0.2.20")))
 	other, conn := net.Pipe()
-	s.accept(conn)
+	s.accept(conn, false)
 	if _, err := other.Read(make([]byte, 1)); err == nil {
 		t.Error("a connection without an address was taken")
 	}
@@ -88,7 +89,7 @@ func TestConnectionRefused(t *testing.T) {
 		t.Error("open")
 	}
 	other, conn = net.Pipe()
-	s.accept(conn)
+	s.accept(conn, false)
 	if _, err := other.Read(make([]byte, 1)); err == nil || s.Stats().Refused != 2 {
 		t.Error(err, s.Stats().Refused)
 	}
@@ -98,7 +99,7 @@ func TestConnectionRefused(t *testing.T) {
 func TestHalfRequest(t *testing.T) {
 	s := newTest(t, InsecureAllowAnyClient())
 	client, conn := pipe.Conns("192.0.2.20:5000", "192.0.2.10:48898")
-	s.accept(conn)
+	s.accept(conn, false)
 	h := ams.Header{Command: adscodec.CmdRead, Target: s.Addr(), StateFlags: adscodec.FlagCommand, Length: 12}
 	b := binary.LittleEndian.AppendUint32([]byte{0, 0}, 32+h.Length)
 	b = append(b, h.Append(nil)...)
@@ -123,7 +124,7 @@ func TestLeft(t *testing.T) {
 	s := newTest(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	c := newConn(&link{h: s.host, ctx: ctx, out: make(chan outFrame, 4)}, s)
+	c := newConn(&link{h: s.host, ctx: ctx, out: make(chan outFrame, 4)}, s, ams.Addr{})
 	r := adscodec.AddNotificationRequest{Group: SymbolGroup, Length: 2, Mode: adscodec.TransCyclic}
 	c.subscribe(ams.Header{}, r)
 	close(c.gone)
@@ -146,4 +147,35 @@ func TestLeft(t *testing.T) {
 	if c.link.subs.Load() != 0 || s.memory.Load() != 0 {
 		t.Errorf("%d subscriptions, %d bytes", c.link.subs.Load(), s.memory.Load())
 	}
+}
+
+// The context of a client whose device has left ends with its last request, and not only
+// with the connection. Its subscriptions are told all the same.
+func TestLeftWhileBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newTest(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		c := newConn(&link{h: s.host, ctx: ctx, out: make(chan outFrame, 4)}, s, ams.Addr{})
+		c.subscribe(ams.Header{}, adscodec.AddNotificationRequest{Group: SymbolGroup, Length: 2, Mode: adscodec.TransCyclic})
+		answer := <-c.out
+		c.busy = 1
+		close(c.gone)
+		c.settledLocked()
+		if c.ctx.Err() != nil {
+			t.Error("a request runs")
+		}
+		c.carriedOut()
+		if c.ctx.Err() == nil {
+			t.Error("it goes on")
+		}
+		done := make(chan struct{})
+		go func() { c.notify(); close(done) }()
+		synctest.Wait()
+		c.start(answer.starts)
+		<-done
+		if len(c.out) != 1 || !(<-c.out).notification {
+			t.Error("the client was not told")
+		}
+		cancel()
+	})
 }
