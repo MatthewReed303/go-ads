@@ -90,12 +90,25 @@ func (c *conn) sumRequest(h ams.Header, r adscodec.ReadWriteRequest) bool {
 		c.answer(h, code, nil)
 		return false
 	}
+	// AdsDef.h has a form of 0xF080 with the offset 0: the length of the data tells the
+	// number of items, and the answer has no return codes. An item that fails has zeros.
+	bare := r.Group == adscodec.GroupSumRead && r.Offset == 0 && len(r.Data) > 0
+	if bare {
+		r.Offset = uint32(len(r.Data) / 12)
+	}
 	cmd, items, length, err := c.sumItems(r)
 	if err != nil {
 		if errors.Is(err, adscodec.ErrMalformed) {
 			c.h.stats.malformed.Add(1)
 		}
 		return refuse(adscodec.CodeInvalidSize)
+	}
+	head := 8 // of each item, before all data: a code and a length
+	switch {
+	case bare:
+		head, length = 0, length-4*uint64(len(items))
+	case r.Group == adscodec.GroupSumRead || r.Group == adscodec.GroupSumWrite:
+		head = 4
 	}
 	if length > uint64(r.ReadLength) || length+8 > uint64(c.h.cfg.limits.FrameData) {
 		return refuse(adscodec.CodeInvalidSize)
@@ -112,12 +125,12 @@ func (c *conn) sumRequest(h ams.Header, r adscodec.ReadWriteRequest) bool {
 	item.Command = cmd
 	held := int64(h.Length) + reserved
 	if external && c.run(h, int(length), &held, event, func(ctx context.Context) (adscodec.ReturnCode, []byte) {
-		return c.sum(ctx, r.Group, item, items, int(length))
+		return c.sum(ctx, r.Group, head, item, items, int(length))
 	}) {
 		return true
 	}
 	if !external {
-		_, data := c.sum(c.ctx, r.Group, item, items, int(length))
+		_, data := c.sum(c.ctx, r.Group, head, item, items, int(length))
 		c.counted(h, data, r.ReadLength)
 	}
 	c.h.memory.Add(-reserved)
@@ -125,13 +138,9 @@ func (c *conn) sumRequest(h ams.Header, r adscodec.ReadWriteRequest) bool {
 }
 
 // sum carries out the items and returns the answer. h is the header of the
-// request with the command of the items, group that of the sum command. When ctx ends, the items that have not
+// request with the command of the items, group that of the sum command, and head the bytes in front of all data for each item. When ctx ends, the items that have not
 // begun are left out: nobody waits for the answer.
-func (c *conn) sum(ctx context.Context, group uint32, h ams.Header, items []sumItem, length int) (adscodec.ReturnCode, []byte) {
-	head := 8 // of each item, before all data: a code and a length
-	if group == adscodec.GroupSumRead || group == adscodec.GroupSumWrite {
-		head = 4
-	}
+func (c *conn) sum(ctx context.Context, group uint32, head int, h ams.Header, items []sumItem, length int) (adscodec.ReturnCode, []byte) {
 	b := make([]byte, head*len(items), length)
 	for n, i := range items {
 		if ctx.Err() != nil {
@@ -140,7 +149,9 @@ func (c *conn) sum(ctx context.Context, group uint32, h ams.Header, items []sumI
 		start := len(b)
 		var code adscodec.ReturnCode
 		code, b = c.sumItem(ctx, h, i, b)
-		binary.LittleEndian.PutUint32(b[n*head:], uint32(code))
+		if head > 0 {
+			binary.LittleEndian.PutUint32(b[n*head:], uint32(code))
+		}
 		if head == 8 {
 			binary.LittleEndian.PutUint32(b[n*head+4:], uint32(len(b)-start))
 		}

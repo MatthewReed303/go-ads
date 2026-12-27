@@ -146,7 +146,6 @@ func TestSumRefused(t *testing.T) {
 			want     adscodec.ReturnCode
 		}{
 			"no items":              {adscodec.GroupSumRead, 0, 100, nil, adscodec.CodeInvalidSize},
-			"data without a number": {adscodec.GroupSumRead, 0, 100, one, adscodec.CodeInvalidSize},
 			"too many items":        {adscodec.GroupSumRead, 3, 100, slices.Repeat(one, 3), adscodec.CodeInvalidSize},
 			"no room in the answer": {adscodec.GroupSumRead, 1, 5, one, adscodec.CodeInvalidSize},
 			"longer than a frame":   {adscodec.GroupSumRead, 1, 5000, rd(server.SymbolGroup, 0, 3000).Append(nil), adscodec.CodeInvalidSize},
@@ -161,7 +160,7 @@ func TestSumRefused(t *testing.T) {
 		if v, _ := b.Value("Main.rw"); !bytes.Equal(v, []byte{0, 0}) {
 			t.Error("a refused command wrote:", v)
 		}
-		if n := b.Stats().Malformed; n != 4 {
+		if n := b.Stats().Malformed; n != 3 {
 			t.Error("malformed:", n)
 		}
 		// A sum command is no Read or Write.
@@ -281,5 +280,27 @@ func TestSumHandles(t *testing.T) {
 		got, err = d.SumRead(ctx, []adscodec.ReadRequest{rd(adscodec.GroupValueByHandle, 1, 2), rd(adscodec.GroupValueByHandle, 2, 2), rd(adscodec.GroupValueByHandle, 3, 2)})
 		gone := fail(adscodec.CodeSymbolNotFound)
 		same(t, "after", got, err, gone, gone, gone)
+	})
+}
+
+// AdsDef.h has this form of 0xF080. No client here sends it: it does not tell what failed.
+func TestSumWithoutResults(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		d, ctx := dial(t, b), t.Context()
+		s, err := d.Symbol(ctx, "Main.ro")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var data []byte
+		for _, r := range []adscodec.ReadRequest{{Group: s.Group, Offset: s.Offset, Length: 2}, {Group: 1, Length: 3}, {Group: s.Group, Offset: s.Offset, Length: 1}} {
+			data = r.Append(data)
+		}
+		if got, err := d.ReadWrite(ctx, adscodec.GroupSumRead, 0, 6, data); err != nil || !bytes.Equal(got, []byte{1, 0, 0, 0, 0, 1}) {
+			t.Errorf("%x, %v", got, err)
+		}
+		_, err = d.ReadWrite(ctx, adscodec.GroupSumRead, 0, 5, data)
+		code(t, "no room", err, adscodec.CodeInvalidSize)
+		_, err = d.ReadWrite(ctx, adscodec.GroupSumRead, 0, 6, data[:35])
+		code(t, "part of an item", err, adscodec.CodeInvalidSize)
 	})
 }
