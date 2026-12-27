@@ -4,6 +4,8 @@ package client
 
 import (
 	"bytes"
+	"context"
+	"encoding/binary"
 	"errors"
 	"testing"
 	"testing/synctest"
@@ -155,6 +157,68 @@ func TestSumSubscribeFails(t *testing.T) {
 			t.Error(n, "subscriptions after the end")
 		}
 	})
+}
+
+// A router can answer for a device that did not. The device may have the subscription then:
+// nothing is counted for it, no other is added after it, and Shutdown tells.
+func TestSubscribeTimeoutOfRouter(t *testing.T) {
+	for code, name := range map[uint32]string{0x719: "device", 0x745: "client", 10053: "aborted", 10054: "reset", 10060: "connection"} {
+		silent, codeErr := binary.LittleEndian.AppendUint32(nil, code), adscodec.ReturnCode(code)
+		t.Run("one by one, "+name, func(t *testing.T) {
+			run(t, []Option{WithSingleRequests(), WithLimits(Limits{Subscriptions: 4})}, func(t *testing.T, c *Client, d *device) {
+				dev, ctx := c.Device(plcAddr), t.Context()
+				commands := d.answers(t, append(ok(), 7, 0, 0, 0), refusal, silent)
+				got, err := dev.SumSubscribe(ctx, ignored(4))
+				if err != nil || len(got) != 4 || got[0].Err != nil || errors.Is(got[1].Err, ErrOutcomeUnknown) {
+					t.Fatal(got, err)
+				}
+				want(t, got[1].Err, adscodec.CodeInvalidIndexGroup)
+				want(t, got[2].Err, ErrOutcomeUnknown, codeErr)
+				want(t, got[3].Err, ErrSkipped, codeErr)
+				if n := len(commands()); n != 3 {
+					t.Error(n, "requests, want 3")
+				}
+				if n := c.Stats().Subscriptions; n != 1 {
+					t.Error(n, "subscriptions, want 1")
+				}
+				// The three without a subscription take no place of the limit.
+				d.answers(t, append(ok(), 8, 0, 0, 0), append(ok(), 9, 0, 0, 0), append(ok(), 10, 0, 0, 0))
+				if more, err := dev.SumSubscribe(ctx, ignored(3)); err != nil || more[2].Err != nil {
+					t.Error(more, err)
+				}
+				done := shutdown(ctx, c)
+				for range 4 { // those that the client has are removed all the same
+					h, _ := d.next()
+					if h.Command != adscodec.CmdDeleteNotification {
+						t.Error("command", h.Command)
+					}
+					d.send(answerTo(h), ok())
+				}
+				want(t, <-done, ErrOutcomeUnknown, codeErr)
+			})
+		})
+		for call, add := range map[string]func(context.Context, *Device) error{
+			"Subscribe": func(ctx context.Context, dev *Device) error {
+				_, err := dev.Subscribe(ctx, SubscribeRequest{Length: 1}, func(Sample) {})
+				return err
+			},
+			"SumSubscribe": func(ctx context.Context, dev *Device) error {
+				_, err := dev.SumSubscribe(ctx, ignored(2))
+				return err
+			},
+		} {
+			t.Run(call+", "+name, func(t *testing.T) {
+				run(t, nil, func(t *testing.T, c *Client, d *device) {
+					go func() { h, _ := d.next(); d.send(answerTo(h), silent) }()
+					want(t, add(t.Context(), c.Device(plcAddr)), ErrOutcomeUnknown, codeErr)
+					if n := c.Stats().Subscriptions; n != 0 {
+						t.Error(n, "subscriptions")
+					}
+					want(t, c.Shutdown(t.Context()), ErrOutcomeUnknown, codeErr)
+				})
+			})
+		}
+	}
 }
 
 // A device that restarts has no subscription from before.

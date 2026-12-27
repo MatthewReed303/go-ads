@@ -92,7 +92,9 @@ type Subscription struct {
 // runtime.Goexit ends its subscription with [ErrHandler].
 //
 // If Subscribe fails with [ErrOutcomeUnknown], the device may send samples
-// until the connection ends. They are counted as unmatched and dropped.
+// until the connection ends. They are counted as unmatched and dropped. That is
+// also the error when a router says that the device did not answer; it has the code
+// of the router too.
 func (d *Device) Subscribe(ctx context.Context, r SubscribeRequest, handler func(Sample)) (*Subscription, error) {
 	fail := func(err error) (*Subscription, error) {
 		return nil, fmt.Errorf("subscribe %s: %w", d.addr, err)
@@ -159,7 +161,7 @@ func (d *Device) subscribing(ctx context.Context, n int, send func(context.Conte
 func (d *Device) addTaken(ctx context.Context, n int, send func(context.Context) error) (kept, err error) {
 	ctx, g := d.hold(ctx)
 	made := d.c.holdPruning(g, d.addr)
-	err = send(ctx)
+	err = noAnswer(send(ctx))
 	made(!errors.Is(err, ErrOutcomeUnknown))
 	if err != nil {
 		d.c.releaseSubscriptions(n)

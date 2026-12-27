@@ -72,14 +72,20 @@ var unanswered = map[adscodec.ReturnCode]bool{
 	10053: true, 10054: true, 10060: true, // connection aborted, reset, timed out
 }
 
+// noAnswer adds [ErrOutcomeUnknown] to an error with such a code, for a request that may have
+// changed the device.
+func noAnswer(err error) error {
+	if code, ok := errors.AsType[adscodec.ReturnCode](err); ok && unanswered[code] && !errors.Is(err, ErrOutcomeUnknown) {
+		return fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
+	}
+	return err
+}
+
 // untilUnanswered ends a series of changes at such a code.
 func untilUnanswered(send one) one {
 	return func(ctx context.Context, i int) ([]byte, error) {
 		b, err := send(ctx, i)
-		if code, ok := errors.AsType[adscodec.ReturnCode](err); ok && unanswered[code] {
-			err = fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
-		}
-		return b, err
+		return b, noAnswer(err)
 	}
 }
 
