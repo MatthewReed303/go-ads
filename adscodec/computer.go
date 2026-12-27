@@ -5,6 +5,7 @@ package adscodec
 import (
 	"bytes"
 	"fmt"
+	"time"
 )
 
 // Index groups of the system service (AMS port [PortSystemService]) that are about
@@ -13,10 +14,14 @@ import (
 const (
 	GroupProductVersion uint32 = 160  // Read: a [ProductVersion]
 	GroupStartProgram   uint32 = 500  // Write: a [ProgramStart]; offset 0, or [OffsetStartHidden]
+	GroupTime           uint32 = 400  // Read and Write: a time, see [ParseFileTime]; from tcads-rs only
 	GroupHostName       uint32 = 702  // Read: text
 	GroupSharedCores    uint32 = 1200 // Write: 4 bytes, the number of cores; all bits set give them back
 
 	OffsetStartHidden uint32 = 0x10000
+
+	OffsetTimeLocal uint32 = 5 // what the clock of the device shows
+	OffsetTimeUTC   uint32 = 7
 )
 
 // Device states of a write control to the system service with [StateShutdown],
@@ -25,6 +30,30 @@ const (
 	DeviceStateShutDown uint16 = 0
 	DeviceStateRestart  uint16 = 1
 )
+
+// FileTimeLen is the length of an encoded time.
+const FileTimeLen = 8
+
+// AppendFileTime appends a time as a FILETIME of Windows: steps of 100 ns since 1601, in UTC.
+func AppendFileTime(b []byte, t time.Time) ([]byte, error) {
+	n := fileTime(t)
+	if n == 0 {
+		return nil, fmt.Errorf("%w: %v is before 1601, or too late", ErrValue, t)
+	}
+	return le.AppendUint64(b, n), nil
+}
+
+// ParseFileTime decodes such a time.
+func ParseFileTime(b []byte) (time.Time, error) {
+	if len(b) < FileTimeLen {
+		return time.Time{}, malformed("time of %d bytes, want %d", len(b), FileTimeLen)
+	}
+	t := timeOfFile(le.Uint64(b))
+	if t.IsZero() {
+		return t, malformed("time %#x, which is none", le.Uint64(b))
+	}
+	return t, nil
+}
 
 // ProductVersionLen is the length of an encoded [ProductVersion].
 const ProductVersionLen = 8

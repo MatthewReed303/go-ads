@@ -17,17 +17,18 @@ Beside the PLC, a TwinCAT device answers at other AMS ports: the system service,
 | Registry: one value by name | 10000 | The recordings. AdsLib does not send this form | 44 times |
 | Version of TwinCAT (160) | 10000 | tcads-rs, one source | No |
 | Name and network adapters (701, 702) | 10000 | Numbers by Beckhoff; the answers are recorded | 3 times each |
-| Start a program (500) | 10000 | AdsLib and tcads-rs agree; [the function block](https://infosys.beckhoff.com/content/1033/tcplclib_tc2_utilities/35042443.html) has the same three texts | No |
+| Start a program (500) | 10000 | The tool of AdsLib and tcads-rs agree: three lengths, then three texts; [the function block](https://infosys.beckhoff.com/content/1033/tcplclib_tc2_utilities/35042443.html) has the same texts | No |
+| Time (400) | 10000 | tcads-rs, one source | No |
 | Shut down or restart the computer | 10000 | tcads-rs, one source. [Beckhoff documents](https://infosys.beckhoff.com/content/1033/tcplclib_tc2_utilities/35040907.html) a delay in seconds, which fits | No |
 | Shared processor cores (1200) | 10000 | AdsLib and tcads-rs disagree on the command: Write, and ReadWrite. We send what Beckhoff's own code sends | No |
 | Hardware diagnosis (MDP) | 10000 | [The information model](https://infosys.beckhoff.com/content/1033/devicemanager/262978315.html); 0xF302 as for CoE | No |
 | Settings and latency of the real-time system | 200 | AdsLib | No |
-| Load and its limit | 200 | RuneRoven/go-ads and tc-otel | Load, 1151 times |
-| Data of a task, exceed counter | That of the task | The same two. **They disagree**, see below | 29 times each |
+| Load and its limit | 200 | RuneRoven/go-ads. tc-otel reads the load elsewhere | Load, 1151 times |
+| Data of a task, exceed counter | That of the task | RuneRoven/go-ads and tc-otel. **They disagree**, see below | 29 times each |
 | Status of the router, its ports | 1 | Beckhoff's .NET package has public decoders. We gave them numbered bytes, and read which field each byte is in | No |
 | Search for PCI devices | 1 | AdsLib | No |
 | Licences, IDs of the system | 30 | AdsLib and ads-rs agree | No |
-| Log: live messages | 100 | ads-async and tcads-rs agree on every field | The subscription, 12 times, no message |
+| Log: live messages | 100 | ads-async and tcads-rs agree, but for the length of the text | The subscription, 12 times, no message |
 | Log: write a line | 100 | tcads-rs, one source | No |
 | I/O devices | 300 | AdsLib | No |
 | EtherCAT master and slaves, CoE, SoE | 0xFFFF, or the address of the slave | [Table by Beckhoff](https://infosys.beckhoff.com/content/1033/tcsystemmanager/1089026187.html) | CoE, in two recordings |
@@ -39,8 +40,7 @@ Beside the PLC, a TwinCAT device answers at other AMS ports: the system service,
 
 No layout is known for these, and nothing is sent for them:
 
-- The time of the device, read or set. Beckhoff names the numbers and the function blocks, not the bytes.
-- Position in a file, copy, checksum, size by handle, and making or removing a directory. The numbers 124 to 130 and 135 to 139 are published, the data is not.
+- Position in a file, copy, checksum, size by handle, and making or removing a directory. The numbers 124 to 130 and 135 to 139 are published, the data is not. tcads-rs has some of them, with the root of a path where AdsLib has the flags of a rename.
 - Status of a file (134). ads-async has a layout of 36 bytes, but with every field shifted by the 4 bytes of a handle that this answer may not have. **The same facts come from the search (133)**, whose layout is established, so a client can have them without 134.
 - E-mail, changing the NetID, the driver installation, and `BIOSAPI`.
 
@@ -58,7 +58,7 @@ No layout is known for these, and nothing is sent for them:
 
 6. **Reads** follow the rules of every read: never repeated by the library, `client.Session` may be used.
 7. **State-changing operations**: a registry value, a line in the log, resetting a counter or the latency, an SDO or SoE value, the state of a slave. Nothing says that they can be undone, or that they are harmless: a counter that was reset is gone, the old value of a registry entry is lost unless the caller read it, and an SDO can configure a drive that moves. The documentation of each says what it changes. They are sent once. When no answer arrives, the error is `ErrOutcomeUnknown`, as for a write to the PLC.
-8. **State-changing operations with consent**, because they can stop a machine or take away more than one value: starting a program, shutting down or restarting the computer, the number of shared cores, the state of an EtherCAT master, deleting a registry key, and a raw EtherCAT command that writes. For them also holds:
+8. **State-changing operations with consent**, because they can stop a machine or take away more than one value: starting a program, setting the clock, shutting down or restarting the computer, the number of shared cores, the state of an EtherCAT master, deleting a registry key, and a raw EtherCAT command that writes. For them also holds:
    - Each needs a value in its arguments that says so, and whose zero is refused: `client.ShutDown{Confirm: true, After: ...}`. Neither a zero value nor a request built from a loop can do it by accident.
    - None is reachable through `client.Session`. A session connects again by itself, and must not be able to carry such a request to the device after a restart.
    - A shut down or a restart is **sent**, not done: the device may answer and wait, or not answer because it is going down. Both are reported as what they are. The library does not wait for the device to return; `Restart` of ADR 0012 is for TwinCAT and not for the computer.
@@ -74,7 +74,7 @@ No layout is known for these, and nothing is sent for them:
 
 ### Log
 
-15. Live messages are a notification of group 1, offset 0xFFFF. An entry has the time, the kind, the port and the name of the sender, and the text. The text has as many bytes as its length says, and a message whose length goes past the sample is an error of that message, not of the subscription.
+15. Live messages are a notification of group 1, offset 0xFFFF. An entry has the time, the kind, the port and the name of the sender, and the text. The text ends at its zero byte, or with the sample. Its length is not used, because ads-async saw wrong ones in long messages.
 16. The kinds are a set of bits. An unknown bit is kept.
 17. **Writing a line has no answer**: it is a notification that the client sends. The function returns when the bytes were given to the connection, and its documentation says that no one knows whether the logger took it. It is not `ErrOutcomeUnknown`, because that is for a request that has an answer.
 18. A line can have a `%s`, for which TwinCAT puts in a second text. The library sends the text as an argument and `%s` as the format, always, so a text of the caller is never a format.
@@ -111,10 +111,19 @@ No layout is known for these, and nothing is sent for them:
 
 - AdsLib becomes an independent client for the registry, licences, real-time settings and latency, I/O devices, EtherCAT slaves, clocks, PCI and starting a program. ads-async becomes one for the log. No reference is a server for any of it, so for a client the evidence is what is recorded, and what AdsLib accepts from the server here.
 - What has one source only is named as such in [STANDARDS.md](../STANDARDS.md): the version of TwinCAT, writing to the log, and shutting down.
-- The time of the device and the rest of the file functions stay open in the gap analysis, with what is missing.
+- The rest of the file functions stay open in the gap analysis, with what is missing.
 
 ## Alternatives
 
 - **One generic function, "send to port".** `Device.Read` is that already, and stays. It cannot check, name or refuse anything.
 - **Leaving out what can stop a machine.** AdsLib and tcads-rs have it, and those who need it would build the bytes by hand, without any of the rules above.
 - **A guess for the time service**, from the 16 bytes of `TIMESTRUCT`. A page with numbers and another with a structure do not make a layout.
+
+## Corrections
+
+2026-12-28, after two reviews of the code against the sources. None changes a decision.
+
+- Starting a program has three lengths in front of the texts. The first version of the code left them out.
+- tcads-rs has the time of the device, so it is no longer open. Setting it needs consent.
+- The limit of the load has one source and not two. tc-otel reads another block.
+- The length of a log message is not used, see point 15.

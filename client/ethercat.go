@@ -254,7 +254,8 @@ func (m *EtherCATMaster) SlaveState(ctx context.Context, slave uint16) (adscodec
 	})
 }
 
-// SetSlaveState asks for another state of a slave. Its outputs can change or go off.
+// SetSlaveState asks for another state of a slave. Its outputs can change or go off. It
+// needs no confirmation, unlike the state of the master, which is for all slaves.
 func (m *EtherCATMaster) SetSlaveState(ctx context.Context, slave uint16, s adscodec.EtherCATState) error {
 	const op = "set the state of an EtherCAT slave"
 	if slave == 0 || !knownState(s) {

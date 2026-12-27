@@ -166,11 +166,12 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 
 ### Services of the system
 
-**Experimental.** What TwinCAT has besides the PLC. Beckhoff documents only a part of the requests, and no device was tested: [STANDARDS.md](docs/STANDARDS.md#services-of-the-system) has the source of each. Reads are ordinary reads. A change is sent once, and is `ErrOutcomeUnknown` without an answer. What can stop a machine needs `Confirm: true`, and returns `ErrNotConfirmed` without it. None of it is in a `Session`.
+**Experimental.** What TwinCAT has besides the PLC. Beckhoff documents only a part of the requests, and no device was tested: [STANDARDS.md](docs/STANDARDS.md#services-of-the-system) has the source of each. Reads are ordinary reads. A change is sent once, and is `ErrOutcomeUnknown` without an answer. What ends or stops the whole device or bus, starts a program or deletes a key needs `Confirm: true`, and returns `ErrNotConfirmed` without it. Other changes do not, and can still matter to a machine: a slave whose state changes can switch its outputs off. None of it is in a `Session`.
 
 | Identifier | Purpose |
 |---|---|
 | `SystemService.HostName`, `SystemService.Platform`, `SystemService.Project`, `SystemService.ProductVersion` | The name of the computer, its platform, the active project and the version of TwinCAT |
+| `SystemService.Time`, `SystemService.LocalTime`, `SystemService.SetTime`, `SetTime` | The clock of the device. Setting it needs `Confirm` |
 | `SystemService.StartProgram`, `StartProgram`; `SystemService.ShutDown`, `ShutDown`; `SystemService.SetSharedCores`, `SharedCores` | Start a program, shut down or restart the computer, and set how many cores Windows shares. All three need `Confirm`. That a request was accepted does not say that it is done |
 | `SystemService.Registry`, `Registry`, `Registry.Keys`, `Registry.Values`, `Registry.Data`, `Registry.SetValue`, `Registry.DeleteKey`, `DeleteKey` | The registry of Windows. `DeleteKey` needs `Confirm`, and takes everything below the key |
 | `SystemService.Diagnosis`, `Diagnosis`, `Diagnosis.Modules`, `Diagnosis.Read`, `Diagnosis.Write`, `Module`, `Module.Object` | The hardware diagnosis of an industrial PC (MDP): the modules, and any entry by its address. The ID of a module can change with a start of the device |
@@ -219,7 +220,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 
 | Identifier | Purpose |
 |---|---|
-| `Server.ServeComputer`, `ComputerService`, `ProgramStart`, `ShutDownRequest`, `SharedCoresRequest` | Name, version and description of a computer; programs, shutdown and shared cores as requests to your functions |
+| `Server.ServeComputer`, `ComputerService`, `ProgramStart`, `ShutDownRequest`, `SharedCoresRequest`, `SetTimeRequest` | Name, version, description and clock of a computer; programs, shutdown and shared cores as requests to your functions |
 | `Server.ServeRegistry`, `Registry`, `NewRegistry`, `RegistryOptions`, `Registry.SetValue`, `Registry.Keys`, `Registry.Values`, `Registry.DeleteKey` | A registry in memory, with limits. Clients can write and delete only when the options say so |
 | `Server.ServeRealtime`, `RealtimeService`, `Server.ServeTask`, `TaskService` | The real-time system and a task |
 | `Server.ServeRouterInfo`, `RouterInfo` | The state of a router. It says nothing of the `Router` by itself |
@@ -313,7 +314,7 @@ The data of the ADS commands. It does no I/O.
 | `GroupSystemState`, `SystemState`, `SystemState.Append`, `ParseSystemState`, `SystemStateLen`, `GroupTargetDescription` | State and description of the system |
 | `SystemState.CountsStarts`, `SystemState.RestartedSince` | Whether TwinCAT started again between two states |
 | `SystemFlags`, `SystemFlags.Names`, `SystemFlags.Starts`, `SystemRouterOnly`, `SystemInOperation`, `SystemRedundant`, `SystemPrimary`, `SystemActive`, `SystemSuspended`, `SystemDataFolder` | `SystemState.Flags`, with the state of a redundant controller |
-| `ProductVersion`, `ParseProductVersion`, `ProductVersionLen`, `ProgramStart`, `ParseProgramStart`, `MaxProgramStart`, `OffsetTargetPlatform`, `OffsetTargetProject` | Data of requests to the computer |
+| `ProductVersion`, `ParseProductVersion`, `ProductVersionLen`, `AppendFileTime`, `ParseFileTime`, `FileTimeLen`, `ProgramStart`, `ParseProgramStart`, `MaxProgramStart`, `OffsetTargetPlatform`, `OffsetTargetProject` | Data of requests to the computer |
 | `RegistryRoot`, `RegistryRoot.Group`, `RegistryRoot.DeleteGroup`, `RegistryType`, `RegistryValue`, `RegistryValue.Uint`, `RegistryValue.Texts`, `RegistryValue.Check`, `RegistryValue.Append`, `ParseRegistryValue`, `AppendRegistryName`, `AppendRegistryWrite`, `ParseRegistryWrite` | The registry |
 | `ProcessorSettings`, `ProcessorSettings.Processors`, `ParseProcessorSettings`, `ProcessorSettingsLen`, `Latency`, `ParseLatency`, `LatencyLen`, `TaskCounters`, `TaskCounters.Since`, `ParseTaskCounters`, `TaskCountersLen` | The real-time system and its tasks |
 | `RouterStatus`, `ParseRouterStatus`, `RouterStatusLen`, `RouterStatus64Len`, `RouterPort`, `PortAttributes`, `ParseRouterPorts`, `RouterPortLen`, `PCIID`, `ParsePCIID`, `PCIIDLen`, `PCIDevice`, `ParsePCIDevices`, `AppendPCIDevices`, `PCIDevicesLen`, `MaxPCIDevices` | The router and its search |
@@ -323,7 +324,7 @@ The data of the ADS commands. It does no I/O.
 | `EtherCATCommand`, `EtherCATCommandType`, `EtherCATCommandType.OnlyReads`, `ParseEtherCATCommand`, `EtherCATCommandLen` | A command for the bus, with 4 bytes of data |
 | `CoEOffset`, `ParseCoEOffset`, `SoEOffset`, `ParseSoEOffset`, `SoEElement`, `MaxSoEDrive` | The index offsets of objects and parameters |
 | `PortRouter`, `PortLicense`, `PortLog`, `PortRealtime`, `PortIO`, `PortEtherCATMaster` | AMS ports |
-| `GroupProductVersion`, `GroupStartProgram`, `GroupHostName`, `GroupSharedCores`, `OffsetStartHidden`, `DeviceStateShutDown`, `DeviceStateRestart`, `GroupRegistry`, `GroupRegistryDelete`, `OffsetRegistryKeys`, `OffsetRegistryValues` | Index groups, offsets and states of the system service |
+| `GroupProductVersion`, `GroupStartProgram`, `GroupHostName`, `GroupSharedCores`, `GroupTime`, `OffsetTimeUTC`, `OffsetTimeLocal`, `OffsetStartHidden`, `DeviceStateShutDown`, `DeviceStateRestart`, `GroupRegistry`, `GroupRegistryDelete`, `OffsetRegistryKeys`, `OffsetRegistryValues` | Index groups, offsets and states of the system service |
 | `GroupRealtime`, `OffsetRealtimeLatency`, `OffsetRealtimeLoad`, `OffsetRealtimeLoadLimit`, `OffsetRealtimeLatencyReset`, `OffsetRealtimeSettings`, `GroupTask`, `OffsetTaskCounters`, `OffsetTaskExceeded`, `GroupLog`, `OffsetLog` | Those of the real-time system, a task and the logger |
 | `GroupRouterSystem`, `GroupRouterPorts`, `GroupRouterHardware`, `OffsetRouterStatus`, `OffsetRouterPorts`, `OffsetSearchPCI`, `GroupLicenseSystem`, `GroupLicenses`, `GroupLicenseName`, `GroupLicenseOrder`, `OffsetSystemID`, `OffsetPlatformID`, `OffsetVolumeLicense` | Those of the router and the licences |
 | `GroupIODevices`, `OffsetIODeviceIDs`, `OffsetIODeviceCount`, `OffsetIODeviceName`, `OffsetIODeviceNetID`, `OffsetIODeviceType`, `GroupEtherCATState`, `GroupEtherCATSlaveCount`, `GroupEtherCATAddresses`, `GroupEtherCATSlaveStates`, `GroupEtherCATFrames`, `GroupEtherCATIdentity`, `GroupEtherCATErrorCounters`, `OffsetEtherCATMasterState`, `GroupEtherCATCommand`, `GroupEtherCATClocks`, `OffsetClocksClear`, `OffsetClocksStart`, `OffsetClocksStop`, `GroupCoE`, `GroupCoEList`, `GroupSoE` | Those of I/O devices, EtherCAT masters and slaves |

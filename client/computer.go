@@ -52,6 +52,44 @@ func (s *SystemService) HostName(ctx context.Context) (string, error) {
 	return s.text(ctx, "host name", adscodec.GroupHostName, 0)
 }
 
+// Time reads the clock of the device, in UTC. The answer was on its way, so it is a little
+// late.
+func (s *SystemService) Time(ctx context.Context) (time.Time, error) {
+	return readAs(ctx, s.d, "time", adscodec.GroupTime, adscodec.OffsetTimeUTC, adscodec.FileTimeLen, adscodec.ParseFileTime)
+}
+
+// LocalTime reads what the clock of the device shows, in the time zone of the device. That is
+// not known here: the result says UTC, as with the dates of a PLC.
+func (s *SystemService) LocalTime(ctx context.Context) (time.Time, error) {
+	return readAs(ctx, s.d, "local time", adscodec.GroupTime, adscodec.OffsetTimeLocal, adscodec.FileTimeLen, adscodec.ParseFileTime)
+}
+
+// SetTime says how [SystemService.SetTime] sets the clock.
+type SetTime struct {
+	Time time.Time // the moment, whatever its time zone is
+	// Local sends what Time shows in its own time zone, as the local time of the device.
+	Local   bool
+	Confirm bool // has to be true: programs, logs and certificates go by the clock
+}
+
+// SetTime sets the clock of the device. A program that measures with it sees a jump. This is
+// experimental: tcads-rs is the only source of the request.
+func (s *SystemService) SetTime(ctx context.Context, to SetTime) error {
+	const op = "set the time"
+	if err := confirmed(op, to.Confirm); err != nil {
+		return err
+	}
+	offset, t := adscodec.OffsetTimeUTC, to.Time
+	if to.Local {
+		offset, t = adscodec.OffsetTimeLocal, time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+	}
+	b, err := adscodec.AppendFileTime(nil, t)
+	if err != nil {
+		return fmt.Errorf("%s: %w: %w", op, ErrNotSent, err)
+	}
+	return changing(op, s.d.Write(ctx, adscodec.GroupTime, offset, b))
+}
+
 // maxText is the most that is read of a text. One that fills it may have been cut.
 const maxText = 1 << 10
 

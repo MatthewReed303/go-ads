@@ -69,9 +69,9 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Target description (700) | independently verified, with Beckhoff's package SystemServer | tested; the same bytes as recorded |
 | Name of the computer, load of the processor, counters of a task, one registry value by name; experimental | tested | tested; the same bytes as recorded from devices |
 | Registry, licences, real-time settings and latency, PCI search, I/O devices, clocks and commands of an EtherCAT master, starting a program, shared cores; experimental | tested | tested |
-| Memory and ports of a router, version of TwinCAT, project, shutdown, messages and lines of the logger; experimental | tested | tested |
+| Memory and ports of a router, version of TwinCAT, project, clock of the device, shutdown, messages and lines of the logger; experimental | tested | tested |
 | EtherCAT master and slaves, objects and drive parameters, hardware diagnosis; experimental | tested | tested |
-| Position in a file, directories, time of the device | not implemented | not implemented |
+| Position in a file, directories | not implemented | not implemented |
 | Secure ADS, experimental: shared CA | independently verified, with Beckhoff's .NET router | independently verified, with Beckhoff's .NET router and AdsLib |
 | Secure ADS, experimental: fingerprint | independently verified as far as the test target of AdsLib goes: the handshake, the identification and the state | independently verified, with Beckhoff's .NET router and AdsLib |
 | Secure ADS, experimental: a login that adds a route | tested; no independent server that accepts one is known | independently verified, with AdsLib and Beckhoff's .NET router |

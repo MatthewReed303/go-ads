@@ -245,6 +245,33 @@ func TestSystemServices(t *testing.T) {
 	})
 }
 
+func TestTime(t *testing.T) {
+	system(t, []uint16{10000}, func(t *testing.T, on map[uint16]*server.Server, c *client.Client, _ *routed) {
+		ctx, computer := t.Context(), c.SystemService(plc.NetID)
+		now := time.Date(2026, 12, 28, 23, 30, 0, 100, time.UTC)
+		there := now.In(time.FixedZone("", 3600))
+		shows := time.Date(2026, 12, 29, 0, 30, 0, 100, time.UTC)
+		var set []server.SetTimeRequest
+		works(t, "serve", on[10000].ServeComputer(server.ComputerService{Time: yields(there), LocalTime: yields(there), SetTime: func(_ context.Context, r server.SetTimeRequest) error { set = append(set, r); return nil }}))
+		got, err := computer.Time(ctx)
+		gives(t, "time", got, err, now)
+		got, err = computer.LocalTime(ctx)
+		gives(t, "local time", got, err, shows)
+		works(t, "set", computer.SetTime(ctx, client.SetTime{Time: there, Confirm: true}))
+		works(t, "set local", computer.SetTime(ctx, client.SetTime{Time: there, Local: true, Confirm: true}))
+		if want := []server.SetTimeRequest{{now, false}, {shows, true}}; !reflect.DeepEqual(set, want) {
+			t.Errorf("%v, want %v", set, want)
+		}
+		code(t, "short", computer.Device().Write(ctx, adscodec.GroupTime, adscodec.OffsetTimeUTC, make([]byte, 7)), adscodec.CodeInvalidSize)
+
+		works(t, "only read", on[10000].ServeComputer(server.ComputerService{Time: yields(time.Time{})}))
+		if _, err := computer.Time(ctx); !errors.Is(err, client.ErrInvalidAnswer) {
+			t.Error("a time that is none:", err)
+		}
+		code(t, "set, not enabled", computer.SetTime(ctx, client.SetTime{Time: now, Confirm: true}), adscodec.CodeInvalidAccess)
+	})
+}
+
 func TestTargetDescription(t *testing.T) {
 	system(t, []uint16{10000}, func(t *testing.T, on map[uint16]*server.Server, c *client.Client, _ *routed) {
 		ctx, computer := t.Context(), c.SystemService(plc.NetID)

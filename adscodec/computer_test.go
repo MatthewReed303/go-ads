@@ -9,6 +9,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/otfabric/go-ads/adscodec"
 )
@@ -22,6 +23,27 @@ func TestProductVersion(t *testing.T) {
 	}
 	if _, err := adscodec.ParseProductVersion(raw[:7]); !errors.Is(err, adscodec.ErrMalformed) {
 		t.Error(err)
+	}
+}
+
+func TestFileTime(t *testing.T) {
+	// The example is that of 1 January 1970.
+	b, err := adscodec.AppendFileTime(nil, time.Unix(0, 0))
+	if want := []byte{0x00, 0x80, 0x3E, 0xD5, 0xDE, 0xB1, 0x9D, 0x01}; err != nil || !bytes.Equal(b, want) {
+		t.Fatalf("% x, %v", b, err)
+	}
+	if got, err := adscodec.ParseFileTime(b); err != nil || !got.Equal(time.Unix(0, 0)) {
+		t.Error(got, err)
+	}
+	for _, v := range []time.Time{{}, time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC)} {
+		if _, err := adscodec.AppendFileTime(nil, v); !errors.Is(err, adscodec.ErrValue) {
+			t.Error(v, err)
+		}
+	}
+	for _, b := range [][]byte{nil, b[:7], make([]byte, 8), bytes.Repeat([]byte{0xFF}, 8)} {
+		if _, err := adscodec.ParseFileTime(b); !errors.Is(err, adscodec.ErrMalformed) {
+			t.Errorf("% x: %v", b, err)
+		}
 	}
 }
 

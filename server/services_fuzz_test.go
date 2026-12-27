@@ -61,7 +61,7 @@ func FuzzServices(f *testing.F) {
 			s.ServeRegistry(registry),
 			s.ServeTask(server.TaskService{Counters: yields(adscodec.TaskCounters{}), Exceeded: yields(uint32(1)), ResetExceeded: done}),
 			s.ServeComputer(server.ComputerService{
-				HostName: yields("a"), ProductVersion: yields(adscodec.ProductVersion{}), TargetDescription: yields("a"), Platform: yields("a"), Project: yields("a"),
+				HostName: yields("a"), ProductVersion: yields(adscodec.ProductVersion{}), TargetDescription: yields("a"), Platform: yields("a"), Project: yields("a"), Time: yields(time.Unix(1, 0)), LocalTime: yields(time.Unix(1, 0)), SetTime: accepts[server.SetTimeRequest],
 				StartProgram: accepts[server.ProgramStart], SetSharedCores: accepts[server.SharedCoresRequest], ShutDown: accepts[server.ShutDownRequest],
 			}),
 			own(),

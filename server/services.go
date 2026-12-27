@@ -94,7 +94,11 @@ func reading[T any](get func(context.Context) (T, error), encode func(T) []byte)
 
 func encodeUint32(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }
 func encodeUint16(v uint16) []byte { return binary.LittleEndian.AppendUint16(nil, v) }
-func encodeText(v string) []byte   { return append([]byte(v), 0) }
+
+// encodeTime gives no bytes for a time that has none.
+func encodeTime(t time.Time) []byte { b, _ := adscodec.AppendFileTime(nil, t); return b }
+
+func encodeText(v string) []byte { return append([]byte(v), 0) }
 
 // described gives the target description, as a TwinCAT device was seen to do: a request for
 // 4 bytes gives its length, and the text has no zero byte.
@@ -308,6 +312,12 @@ type SharedCoresRequest struct {
 	Reset bool // Count is 0 then
 }
 
+// SetTimeRequest is what a client asks for with [ComputerService].SetTime.
+type SetTimeRequest struct {
+	Time  time.Time // in UTC, or with Local what the clock is to show, with UTC as its time zone
+	Local bool
+}
+
 // ComputerService is what clients see of the computer of a device, at AMS port
 // [adscodec.PortSystemService]. See [RealtimeService] for functions that are nil.
 //
@@ -322,7 +332,11 @@ type ComputerService struct {
 	Platform          func(context.Context) (string, error)
 	Project           func(context.Context) (string, error) // the name of the one that is active
 
+	Time      func(context.Context) (time.Time, error)
+	LocalTime func(context.Context) (time.Time, error) // sent as it shows, without its time zone
+
 	StartProgram   func(context.Context, ProgramStart) error
+	SetTime        func(context.Context, SetTimeRequest) error
 	SetSharedCores func(context.Context, SharedCoresRequest) error
 	// ShutDown gets the control commands with [adscodec.StateShutdown], in place of the
 	// handler of [Server.HandleControl].
@@ -367,6 +381,18 @@ func (s *Server) ServeComputer(v ComputerService) error {
 			return nil, v.ShutDown(ctx, ShutDownRequest{r.DeviceState == adscodec.DeviceStateRestart, time.Duration(binary.LittleEndian.Uint32(r.Data)) * time.Second})
 		}
 	}
+	clock := func(local bool) Handler {
+		if v.SetTime == nil {
+			return nil
+		}
+		return func(ctx context.Context, r Request) ([]byte, error) {
+			t, err := adscodec.ParseFileTime(r.Data)
+			if err != nil || len(r.Data) != adscodec.FileTimeLen || r.Command != adscodec.CmdWrite {
+				return nil, adscodec.CodeInvalidSize
+			}
+			return nil, v.SetTime(ctx, SetTimeRequest{t, local})
+		}
+	}
 	return s.serveWith("computer", func() { s.shutDown = down },
 		service{adscodec.GroupHostName, offsets(map[uint32]Handler{0: reading(v.HostName, encodeText)}), nil, nil},
 		service{adscodec.GroupTargetDescription, offsets(map[uint32]Handler{
@@ -375,6 +401,12 @@ func (s *Server) ServeComputer(v ComputerService) error {
 			adscodec.OffsetTargetProject:  reading(v.Project, encodeText),
 		}), nil, nil},
 		service{adscodec.GroupProductVersion, offsets(map[uint32]Handler{0: reading(v.ProductVersion, func(v adscodec.ProductVersion) []byte { return v.Append(nil) })}), nil, nil},
+		service{adscodec.GroupTime, offsets(map[uint32]Handler{
+			adscodec.OffsetTimeUTC: reading(v.Time, encodeTime),
+			adscodec.OffsetTimeLocal: reading(v.LocalTime, func(t time.Time) []byte {
+				return encodeTime(time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC))
+			}),
+		}), offsets(map[uint32]Handler{adscodec.OffsetTimeUTC: clock(false), adscodec.OffsetTimeLocal: clock(true)}), nil},
 		service{adscodec.GroupStartProgram, nil, start, nil},
 		service{adscodec.GroupSharedCores, nil, offsets(map[uint32]Handler{0: cores}), nil},
 	)

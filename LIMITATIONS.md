@@ -16,8 +16,7 @@
 - Removing a route over UDP, and route requests with an encrypted password ([docs/STANDARDS.md](docs/STANDARDS.md#discovery-and-routes)). Over ADS, `client.Device.RemoveRoute` removes a route.
 - In `server.Router`: forwarding to devices on other machines. The services on AMS port 1 are there when the application gives them, with `ServeRouterInfo`.
 - In `connect.Dial`: a login with Secure ADS. It adds a route over UDP only, with the password in clear. For Secure ADS, call `client.RegisterSecure` first.
-- Files: a position in a file, text mode, directories (making and removing them), copy, status and hash. The numbers of the requests are known, and not their data.
-- The time of the device: only the function blocks of Beckhoff's PLC library are documented, and not their requests.
+- Files: a position in a file, text mode, directories (making and removing them), copy, status and hash. The numbers of the requests are published, and not their data. One project has some of them, in a form that does not agree with AdsLib: see [STANDARDS.md](docs/STANDARDS.md#services-of-the-system).
 - The network adapters of a device (index group 701), and its event logger (port 110).
 - ADS over MQTT. See [docs/ROADMAP.md](docs/ROADMAP.md).
 - Of [Secure ADS](#secure-ads): pre-shared keys.
@@ -30,6 +29,7 @@
 - `ShutDown` and `StartProgram` return when the device took the request. The library does not wait for the computer to go down or to return, and does not learn what the program did.
 - A shutdown whose answer is lost is `ErrOutcomeUnknown`, also when the reason is that the computer went down.
 - `Registry.Keys` and `Registry.Values` cannot tell a key that is not there from one that is empty: the device says the same.
+- A message of the logger that is longer than 987 bytes is cut, and nothing says so: the client asks for 1024 bytes, as the tools of TwinCAT do.
 - `Server.Log` keeps 256 messages for clients that are slow or have a long cycle. Older ones are lost for them, and counted as `Stats.Delayed`. A client finds the messages at its cycle time, `WithMinCycle` or later.
 - An AMS router keeps one connection for each IP address. A client on a machine that already runs an AMS router, such as TwinCAT, can break that router's connection to the device.
 - **A program on a local router is experimental** (`client.WithRegistration`, `Server.Register`, `Router.ServeLocal`). Beckhoff names the frames and does not describe them. What is in them was measured at the router of its .NET packages, and other implementations agree. No TwinCAT router was tried.

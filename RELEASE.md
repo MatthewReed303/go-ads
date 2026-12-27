@@ -11,12 +11,12 @@ The services of TwinCAT besides the PLC, for the client and the server: the regi
 
 ### Added, in the client
 
-- **System service**: name, platform, project and version (`HostName`, `Platform`, `Project`, `ProductVersion`), the registry (`Registry`), `StartProgram`, `ShutDown`, `SetSharedCores`, and the hardware diagnosis (`Diagnosis`).
+- **System service**: name, platform, project and version (`HostName`, `Platform`, `Project`, `ProductVersion`), the clock (`Time`, `LocalTime`, `SetTime`), the registry (`Registry`), `StartProgram`, `ShutDown`, `SetSharedCores`, and the hardware diagnosis (`Diagnosis`).
 - **`Client.Realtime`, `Client.Task`**: load, latency and settings of the real-time system, and the counters of a task.
 - **`Client.RouterService`, `Client.Licenses`**: memory and ports of the router, a search for PCI devices, licences.
 - **`Client.Log`**: the messages of the logger as they come, and lines of your own.
 - **`Client.IO`, `Client.EtherCATMaster`**: the I/O devices, an EtherCAT master with its slaves, frame counters, clocks and raw commands, and the objects (CoE) and drive parameters (SoE) of a slave.
-- What can stop a machine is refused with `ErrNotConfirmed` unless the call has `Confirm: true`. That holds for starting a program, shutting down, shared cores, the state of an EtherCAT master, deleting a registry key, and an EtherCAT command that writes. Nothing is repeated.
+- What ends or stops the whole device or bus, starts a program or deletes a key is refused with `ErrNotConfirmed` unless the call has `Confirm: true`. That holds for starting a program, setting the clock, shutting down, shared cores, the state of an EtherCAT master, deleting a registry key, and an EtherCAT command that writes. Nothing is repeated.
 
 ### Added, in the server
 

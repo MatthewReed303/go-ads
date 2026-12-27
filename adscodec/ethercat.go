@@ -299,8 +299,9 @@ const (
 	EtherCATLRW  EtherCATCommandType = 12
 )
 
-// OnlyReads reports whether a command changes nothing in a slave. An unknown type
-// does not only read.
+// OnlyReads reports whether a command writes nothing to a slave. An unknown type does not
+// only read. Some registers and buffers of a slave change when they are read: a mailbox is
+// free for the next message after it.
 func (t EtherCATCommandType) OnlyReads() bool {
 	return t == EtherCATAPRD || t == EtherCATFPRD || t == EtherCATBRD || t == EtherCATLRD
 }

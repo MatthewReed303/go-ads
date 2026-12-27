@@ -44,6 +44,12 @@ func TestChangesOfTheSystem(t *testing.T) {
 			"registry key": {10000, w, writeRequest(207, 0, []byte("A\\B\x00")...), func(ctx context.Context) error {
 				return reg.DeleteKey(ctx, DeleteKey{adscodec.RegistryCurrentUser, `A\B`, true})
 			}},
+			"time": {10000, w, writeRequest(400, 7, 0x00, 0x80, 0x3E, 0xD5, 0xDE, 0xB1, 0x9D, 0x01), func(ctx context.Context) error {
+				return s.SetTime(ctx, SetTime{Time: time.Unix(0, 0), Confirm: true})
+			}},
+			"local time": {10000, w, writeRequest(400, 5, 0x00, 0x80, 0x3E, 0xD5, 0xDE, 0xB1, 0x9D, 0x01), func(ctx context.Context) error {
+				return s.SetTime(ctx, SetTime{Time: time.Date(1970, 1, 1, 0, 0, 0, 0, time.FixedZone("", 3600)), Local: true, Confirm: true})
+			}},
 			"program": {10000, w, writeRequest(500, 0, []byte("\x05\x00\x00\x00\x02\x00\x00\x00\x04\x00\x00\x00p.exe\x00C:\x00-x 1\x00")...), func(ctx context.Context) error {
 				return s.StartProgram(ctx, StartProgram{Path: "p.exe", Directory: "C:", Arguments: "-x 1", Confirm: true})
 			}},
@@ -125,7 +131,7 @@ func TestSystemNotSent(t *testing.T) {
 		value := adscodec.RegistryValue{}
 		_, change := m.ChangeCommand(ctx, EtherCATChange{EtherCATCommand: adscodec.EtherCATCommand{Type: adscodec.EtherCATBWR}})
 		for name, err := range map[string]error{
-			"key": reg.DeleteKey(ctx, DeleteKey{Key: `A\B`}), "program": s.StartProgram(ctx, StartProgram{Path: "p"}), "shut down": s.ShutDown(ctx, ShutDown{}),
+			"key": reg.DeleteKey(ctx, DeleteKey{Key: `A\B`}), "program": s.StartProgram(ctx, StartProgram{Path: "p"}), "shut down": s.ShutDown(ctx, ShutDown{}), "time": s.SetTime(ctx, SetTime{Time: time.Unix(0, 0)}),
 			"cores": s.SetSharedCores(ctx, SharedCores{Count: 1}), "master": m.SetState(ctx, SetEtherCATState{State: adscodec.EtherCATOp}), "command": change,
 		} {
 			if !errors.Is(err, ErrNotSent) || !errors.Is(err, ErrNotConfirmed) {
@@ -146,7 +152,7 @@ func TestSystemNotSent(t *testing.T) {
 			"drive": drive, "write to a drive": slave.WriteParameter(ctx, Parameter{Drive: 8}, nil),
 			"value of a root": reg.SetValue(ctx, 0, "", value), "value of root 3": reg.SetValue(ctx, 3, "A", value), "value of no type": reg.SetValue(ctx, 0, "A", adscodec.RegistryValue{Type: 99}),
 			"delete below root 3": reg.DeleteKey(ctx, DeleteKey{3, `A\B`, true}), "delete all": reg.DeleteKey(ctx, DeleteKey{0, "", true}), "delete SOFTWARE": reg.DeleteKey(ctx, DeleteKey{0, "SOFTWARE", true}), `delete SOFTWARE\`: reg.DeleteKey(ctx, DeleteKey{0, `SOFTWARE\`, true}),
-			"program without path": s.StartProgram(ctx, StartProgram{Confirm: true}), "half a second": s.ShutDown(ctx, ShutDown{After: time.Second / 2, Confirm: true}), "a past time": s.ShutDown(ctx, ShutDown{After: -time.Second, Confirm: true}),
+			"time that is none": s.SetTime(ctx, SetTime{Confirm: true}), "program without path": s.StartProgram(ctx, StartProgram{Confirm: true}), "half a second": s.ShutDown(ctx, ShutDown{After: time.Second / 2, Confirm: true}), "a past time": s.ShutDown(ctx, ShutDown{After: -time.Second, Confirm: true}),
 			"too long": s.ShutDown(ctx, ShutDown{After: (math.MaxUint32 + 1) * time.Second, Confirm: true}),
 			"no cores": s.SetSharedCores(ctx, SharedCores{Confirm: true}), "all bits": s.SetSharedCores(ctx, SharedCores{Count: math.MaxUint32, Confirm: true}), "cores and reset": s.SetSharedCores(ctx, SharedCores{Count: 1, Reset: true, Confirm: true}),
 			"master state": m.SetState(ctx, SetEtherCATState{5, true}), "slave state": m.SetSlaveState(ctx, 1, 0), "slave 0": m.SetSlaveState(ctx, 0, adscodec.EtherCATOp),
