@@ -84,7 +84,7 @@ func TestEncodeUnion(t *testing.T) {
 	}
 }
 
-func TestEncodeAddress(t *testing.T) {
+func TestEncodePointer(t *testing.T) {
 	flagged := func(name string, flags uint32) DataType {
 		return DataType{Name: name, DataType: 65, Size: 8, Flags: flags}
 	}
@@ -94,20 +94,20 @@ func TestEncodeAddress(t *testing.T) {
 	const address = 0x1122334455667788
 	for typ, ok := range map[string]bool{"POINTER TO INT": true, "PVOID": true, "Alias": true, "I": true,
 		"REFERENCE TO INT": false, "Ref": false, "Moved": false, "Plain": false, "S": false, "ULINT": false, "None": false} {
-		b, err := types.EncodeAddress(Symbol{Name: "x", Type: typ, Size: 8}, address)
+		b, err := types.EncodePointer(Symbol{Name: "x", Type: typ, Size: 8}, address)
 		if ok && (err != nil || !bytes.Equal(b, unhex(t, "8877665544332211"))) || !ok && !errors.Is(err, ErrUnsupportedType) {
 			t.Errorf("%s: %x, %v", typ, b, err)
 		}
 	}
 	short := Symbol{Name: "x", Type: "PVOID", Size: 4}
-	if b, err := types.EncodeAddress(short, 0x11223344); err != nil || !bytes.Equal(b, unhex(t, "44332211")) {
+	if b, err := types.EncodePointer(short, 0x11223344); err != nil || !bytes.Equal(b, unhex(t, "44332211")) {
 		t.Errorf("%x, %v", b, err)
 	}
-	if _, err := types.EncodeAddress(short, address); !errors.Is(err, ErrValue) {
+	if _, err := types.EncodePointer(short, address); !errors.Is(err, ErrValue) {
 		t.Error(err)
 	}
 	if short.Size = 2; true {
-		if _, err := types.EncodeAddress(short, 1); !errors.Is(err, ErrUnsupportedType) {
+		if _, err := types.EncodePointer(short, 1); !errors.Is(err, ErrUnsupportedType) {
 			t.Error(err)
 		}
 	}

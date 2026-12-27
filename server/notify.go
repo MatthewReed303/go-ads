@@ -163,11 +163,10 @@ func (c *conn) newSubscription(r adscodec.AddNotificationRequest) (*subscription
 // own.
 func (c *conn) watched(r adscodec.AddNotificationRequest) (reg region, own func() []byte, code adscodec.ReturnCode) {
 	switch r.Group {
-	case SymbolGroup:
-		reg, code = c.s.table.at(r.Offset, r.Length)
 	case adscodec.GroupValueByHandle:
 		full, ok := c.byHandle(r.Offset)
-		reg = region{full.offset, r.Length}
+		reg = full
+		reg.size = r.Length
 		if !ok {
 			code = adscodec.CodeSymbolNotFound
 		} else if r.Length == 0 || r.Length > full.size {
@@ -189,7 +188,10 @@ func (c *conn) watched(r adscodec.AddNotificationRequest) (reg region, own func(
 		}
 		own = func() []byte { return c.s.State().Append(nil)[r.Offset:][:r.Length] }
 	default:
-		code = adscodec.CodeInvalidIndexGroup
+		var ok bool
+		if reg, code, ok = c.s.table.at(r.Group, r.Offset, r.Length); !ok {
+			code = adscodec.CodeInvalidIndexGroup
+		}
 	}
 	if code == adscodec.CodeOK && r.Mode != adscodec.TransCyclic && r.Mode != adscodec.TransOnChange {
 		code = adscodec.CodeTransModeNotSupported

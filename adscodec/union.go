@@ -110,14 +110,14 @@ func (c *conversion) encodeMember(index, i int, v any, out []byte) error {
 	return nil
 }
 
-// EncodeAddress returns the bytes of a symbol that is a pointer, a PVOID or an interface.
+// EncodePointer returns the bytes of a symbol that is a pointer, a PVOID or an interface.
 // [Types.EncodeSymbol] never writes one: a wrong address stops the PLC, or changes memory
 // of anything else. Only the PLC program knows which addresses are right, and an online
 // change can move what they point to.
 //
 // It refuses a reference with [ErrUnsupportedType]: what is written to the name of a
 // reference goes to the variable that it refers to.
-func (t *Types) EncodeAddress(s Symbol, address uint64) ([]byte, error) {
+func (t *Types) EncodePointer(s Symbol, address uint64) ([]byte, error) {
 	if !t.pointer(s.Type) {
 		return nil, unsupported("%s of the type %s is no pointer", s.Name, s.Type)
 	}

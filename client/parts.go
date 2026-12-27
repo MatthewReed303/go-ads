@@ -47,7 +47,7 @@ func WriteMembers(ctx context.Context, from Source, name string, value any) erro
 	return WriteMany(ctx, types, names, values)
 }
 
-// WriteAddress writes the address in a variable that is a pointer, a PVOID or an interface.
+// WritePointer writes the address in a variable that is a pointer, a PVOID or an interface.
 // Every other function here refuses that: a wrong address stops the PLC, or makes it change
 // memory of anything else. Only the PLC program knows the right ones, and an online change
 // can move what they point to. 0 is the pointer to nothing.
@@ -55,13 +55,13 @@ func WriteMembers(ctx context.Context, from Source, name string, value any) erro
 // It is [Write] in everything else, with its checks. What is behind a pointer has a name of
 // its own, such as "Main.p^", and a reference has the name of the variable: use [Read] and
 // [Write] for these.
-func WriteAddress(ctx context.Context, from Source, name string, address uint64) error {
+func WritePointer(ctx context.Context, from Source, name string, address uint64) error {
 	v, err := open[any](ctx, from, name)
 	if err != nil {
 		return &notDone{writes(name), "open the symbol", err}
 	}
 	defer v.b.release(ctx)
-	b, err := v.b.table.EncodeAddress(v.b.declared, address)
+	b, err := v.b.table.EncodePointer(v.b.declared, address)
 	if err != nil {
 		return fmt.Errorf("symbol %q: %w: %w", name, ErrNotSent, err)
 	}

@@ -83,13 +83,21 @@ func (s *Server) HandleChange(indexGroup uint32, h Handler) error {
 }
 
 func (s *Server) setGroup(id uint32, set func(*group)) error {
-	if id == SymbolGroup || id >= 0xF000 && id <= 0xFFFF {
+	imageCommand := id == adscodec.GroupInputClear || id == adscodec.GroupOutputClear || id == adscodec.GroupImageExchange || id == adscodec.GroupImageWatchdog
+	if ownArea(id) || id >= 0xF000 && id <= 0xFFFF && !imageCommand {
 		return fmt.Errorf("ads: index group %#x belongs to the server", id)
 	}
 	s.deviceMu.Lock()
 	defer s.deviceMu.Unlock()
 	if s.files != nil && fileGroup(id) {
 		return fmt.Errorf("ads: index group %d is one of the files", id)
+	}
+	for _, a := range areaKinds {
+		if id == a.bytes || id == a.size {
+			if _, taken := s.table.areaSize(a.size); taken {
+				return fmt.Errorf("ads: index group %#x is that of an area", id)
+			}
+		}
 	}
 	g := s.groups[id]
 	set(&g)

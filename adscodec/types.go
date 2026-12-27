@@ -139,7 +139,7 @@ func (t *Types) SizeOf(typ string) (int, error) {
 // the others are those that ads-client accepts. Each stands for the same bytes as its ADS
 // data type ID, so that ID has to agree before a name is taken for another.
 var olderNames = map[string]string{
-	"BIT8": "BOOL", "BITARR8": "BYTE", "BITARR16": "WORD", "BITARR32": "DWORD",
+	"BIT": "BOOL", "BIT8": "BOOL", "BITARR8": "BYTE", "BITARR16": "WORD", "BITARR32": "DWORD",
 	"INT8": "SINT", "INT16": "INT", "INT32": "DINT", "INT64": "LINT",
 	"UINT8": "USINT", "UINT16": "UINT", "UINT32": "UDINT", "UINT64": "ULINT",
 	"FLOAT": "REAL", "DOUBLE": "LREAL",
@@ -400,7 +400,7 @@ func (s *Symbol) encoding() encoding {
 }
 
 func (t *Types) decode(typ string, enc encoding, b []byte) (any, error) {
-	if r := t.resolve(typ); r.entry < 0 && !r.elementary && !(r.pointer && (len(b) == 4 || len(b) == 8)) {
+	if r := t.resolve(typ); r.entry < 0 && !r.elementary && (!r.pointer || len(b) != 4 && len(b) != 8) {
 		return nil, unsupported("%q", typ)
 	}
 	return t.conversion().decode(typ, 0, enc, b)
@@ -647,7 +647,7 @@ func (c *conversion) decodeStruct(index int, b []byte) (any, error) {
 // an address, function blocks and other types with methods, types the
 // table does not describe, and structures with bytes that belong to no member.
 // Zeros there could stop a PLC. Write the members one by one: [Types.Parts] has their
-// names. [Types.EncodeAddress] is for a pointer.
+// names. [Types.EncodePointer] is for a pointer.
 func (t *Types) Encode(typ string, v any) ([]byte, error) { return t.encode(typ, encodingDefault, v) }
 
 func (t *Types) encode(typ string, enc encoding, v any) ([]byte, error) {

@@ -18,7 +18,7 @@ const maxMemberName = 4096
 // "Main.grid[0,2]" with two dimensions. Clients ask for parts by name; those of
 // Beckhoff's .NET packages read a structure that way.
 //
-// A member that is a bit, or has no bytes in its structure, is not found.
+// A member without bytes in its structure is not found, and neither is one of several bits.
 func (t *table) member(name string) (entry, bool) {
 	if len(name) > maxMemberName {
 		return entry{}, false
@@ -63,7 +63,14 @@ func (t *table) walk(e entry, path string) (entry, bool) {
 		default:
 			return entry{}, false
 		}
-		if !ok || len(e.Name)+len(name) > math.MaxUint16 || uint64(part.Offset)+uint64(part.Size) > uint64(e.Size) {
+		if !ok || len(e.Name)+len(name) > math.MaxUint16 {
+			return entry{}, false
+		}
+		bit, isBit := int(part.Offset%8), part.Flags&adscodec.TypeFlagBitValues != 0
+		if isBit {
+			part.Offset, part.Size = part.Offset/8, 1
+		}
+		if uint64(part.Offset)+uint64(part.Size) > uint64(e.Size) {
 			return entry{}, false
 		}
 		item = part
@@ -75,6 +82,11 @@ func (t *table) walk(e entry, path string) (entry, bool) {
 		e.Name += name
 		e.Type, e.Comment, e.DataType = part.Type, part.Comment, part.DataType
 		e.Offset, e.Size = e.Offset+part.Offset, part.Size
+		if isBit {
+			at, _ := adscodec.Address{Group: e.Group, Offset: e.Offset}.Bit(bit) // maxMemory leaves room for it
+			e.Group, e.Offset = at.Group, at.Offset
+			e.Flags |= adscodec.SymbolFlagBitValue
+		}
 	}
 	return e, true
 }
@@ -85,7 +97,7 @@ func memberOf(typ adscodec.DataType, name string) (adscodec.DataType, bool) {
 	}
 	for _, m := range typ.Members {
 		if strings.EqualFold(m.Name, name) {
-			return m, m.Offset != adscodec.OffsetNone && m.Size > 0 && m.Flags&(adscodec.TypeFlagBitValues|adscodec.TypeFlagStatic|adscodec.TypeFlagProperty) == 0
+			return m, m.Offset != adscodec.OffsetNone && m.Size > 0 && m.Flags&(adscodec.TypeFlagStatic|adscodec.TypeFlagProperty) == 0 && (m.Flags&adscodec.TypeFlagBitValues == 0 || m.Size == 1)
 		}
 	}
 	return typ, false

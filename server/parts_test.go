@@ -62,7 +62,7 @@ func TestWriteParts(t *testing.T) {
 			if err := client.Write[any](ctx, from, "P.p", 5); !errors.Is(err, adscodec.ErrUnsupportedType) {
 				t.Error(err)
 			}
-			if err := client.WriteAddress(ctx, from, "P.p", 0x1122334455667788); err != nil {
+			if err := client.WritePointer(ctx, from, "P.p", 0x1122334455667788); err != nil {
 				t.Error(err)
 			}
 			if got, err := client.Read[uint64](ctx, from, "P.p"); err != nil || got != 0x1122334455667788 {
@@ -79,8 +79,8 @@ func TestWriteParts(t *testing.T) {
 				"no such member":   client.WriteMembers(ctx, from, "P.axis", map[string]any{"count": 9, "x": 1}),
 				"no such symbol":   client.WriteMembers(ctx, from, "P.none", map[string]any{"count": 9}),
 				"a wrong value":    client.WriteMembers(ctx, from, "P.axis", map[string]any{"count": 9, "speed": "x"}),
-				"address, not one": client.WriteAddress(ctx, from, "P.p^", 1),
-				"address, unknown": client.WriteAddress(ctx, from, "P.none", 1),
+				"address, not one": client.WritePointer(ctx, from, "P.p^", 1),
+				"address, unknown": client.WritePointer(ctx, from, "P.none", 1),
 			} {
 				if !errors.Is(err, client.ErrNotSent) {
 					t.Errorf("%s: %v", name, err)

@@ -94,7 +94,7 @@ func TestMembers(t *testing.T) {
 			adscodec.DataType{Name: "opaque", Type: "opaque", DataType: 65, Size: 4},
 			adscodec.DataType{Name: "none", Type: "INT", DataType: 2, Dimensions: []adscodec.Dimension{{Length: 1 << 20}}},
 			adscodec.DataType{Name: "out", DataType: 65, Size: 40, Members: []adscodec.DataType{{Name: "g", Type: "grid", DataType: 65, Offset: 4, Size: 24},
-				{Name: "bit", Type: "BIT", DataType: 33, Size: 1, Flags: adscodec.TypeFlagBitValues}, {Name: "static", Type: "INT", DataType: 2, Size: 2, Flags: adscodec.TypeFlagStatic},
+				{Name: "bit", Type: "BIT", DataType: 33, Offset: 13, Size: 1, Flags: adscodec.TypeFlagBitValues}, {Name: "bits", Type: "BYTE", DataType: 17, Size: 2, Flags: adscodec.TypeFlagBitValues}, {Name: "static", Type: "INT", DataType: 2, Size: 2, Flags: adscodec.TypeFlagStatic},
 				{Name: "off", Type: "INT", DataType: 2, Offset: adscodec.OffsetNone, Size: 2}, {Name: "x", Type: "opaque", DataType: 65, Offset: 28, Size: 4}, {Name: "none", Type: "none", DataType: 65, Offset: 32}}}); err != nil {
 			t.Fatal(err)
 		}
@@ -135,7 +135,7 @@ func TestMembers(t *testing.T) {
 		}
 		code(t, "a member of a read-only symbol", client.Write[any](ctx, d, "M.fixed.a", 1), adscodec.CodeInvalidAccess)
 		for _, name := range []string{"M.o.", "M.o.nope", "M.o[0]", "M.o.g[0]", "M.o.g[0,4]", "M.o.g[-2,1]", "M.o.g[1,1]", "M.o.g[0,x]", "M.o.g[0,2", "M.o.g[0,2]b", "M.o.g[0,2]..b",
-			"M.o.g.b", "M.o.bit", "M.o.static", "M.o.off", "M.o.x.y", "M.o.none[0]", "M.o.g[0,2].b.c", "M.x.a", "M.", ".", "[", "M.o.g[]"} {
+			"M.o.g.b", "M.o.bits", "M.o.bit.x", "M.o.static", "M.o.off", "M.o.x.y", "M.o.none[0]", "M.o.g[0,2].b.c", "M.x.a", "M.", ".", "[", "M.o.g[]"} {
 			_, err := d.Symbol(ctx, name)
 			code(t, name, err, adscodec.CodeSymbolNotFound)
 		}

@@ -527,13 +527,19 @@ func (c *conn) readLength(n uint32) int { return int(min(n, uint32(c.h.cfg.limit
 // other.
 func (c *conn) readOwn(r adscodec.ReadRequest) (outcome, bool) {
 	t := &c.s.table
-	switch r.Group {
-	case SymbolGroup:
-		reg, code := t.at(r.Offset, r.Length)
+	if reg, code, ok := t.at(r.Group, r.Offset, r.Length); ok {
 		if code != adscodec.CodeOK {
 			return failed(code), true
 		}
 		return c.regionOutcome(reg), true
+	}
+	if n, ok := t.areaSize(r.Group); ok {
+		if r.Offset != 0 {
+			return failed(adscodec.CodeInvalidIndexOffset), true
+		}
+		return bytesOutcome(binary.LittleEndian.AppendUint32(nil, n)), true
+	}
+	switch r.Group {
 	case adscodec.GroupValueByHandle:
 		reg, ok := c.byHandle(r.Offset)
 		if !ok {
@@ -585,14 +591,19 @@ func (c *conn) writeRequest(h ams.Header, r adscodec.WriteRequest) bool {
 // if it can change a symbol. It returns false for any other group.
 func (c *conn) writeOwn(h ams.Header, r adscodec.WriteRequest) (adscodec.ReturnCode, bool) {
 	code := adscodec.CodeSymbolNotFound
+	if reg, code, ok := c.s.table.at(r.Group, r.Offset, uint32(len(r.Data))); ok {
+		if code == adscodec.CodeOK {
+			code = c.s.table.write(reg, r.Data)
+		}
+		c.changeEvent(h, r.Group, r.Offset, code, "")
+		return code, true
+	}
 	switch r.Group {
-	case SymbolGroup:
-		code = c.s.table.write(r.Offset, r.Data)
 	case adscodec.GroupValueByHandle:
 		if reg, ok := c.byHandle(r.Offset); ok {
 			code = adscodec.CodeInvalidSize
 			if uint64(len(r.Data)) <= uint64(reg.size) {
-				code = c.s.table.write(reg.offset, r.Data)
+				code = c.s.table.write(reg, r.Data)
 			}
 		}
 	case adscodec.GroupReleaseHandle:
@@ -681,7 +692,9 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 	}
 	switch r.Group {
 	case adscodec.GroupValueByName:
-		return c.regionOutcome(region{e.Offset, min(e.Size, r.ReadLength)}), true
+		reg := e.region()
+		reg.size = min(reg.size, r.ReadLength)
+		return c.regionOutcome(reg), true
 	case adscodec.GroupInfoByName:
 		b := binary.LittleEndian.AppendUint32(nil, e.Group)
 		b = binary.LittleEndian.AppendUint32(b, e.Offset)
@@ -704,7 +717,7 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		return failed(adscodec.CodeNoMoreHandles), true
 	}
 	handle := unused(&c.lastHandle, c.handles)
-	c.handles[handle] = target{region{e.Offset, e.Size}, method}
+	c.handles[handle] = target{e.region(), method}
 	binary.LittleEndian.PutUint32(info, handle)
 	return bytesOutcome(info), true
 }

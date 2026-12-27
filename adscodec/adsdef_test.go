@@ -42,6 +42,17 @@ var headerNames = map[string]struct {
 	"CmdNotification":       {adscodec.CmdNotification, "ADSSRVID_DEVICENOTE"},
 	"CmdReadWrite":          {adscodec.CmdReadWrite, "ADSSRVID_READWRITE"},
 
+	"GroupInput":      {adscodec.GroupInput, "ADSIGRP_IOIMAGE_RWIB"},
+	"GroupInputBit":   {adscodec.GroupInputBit, "ADSIGRP_IOIMAGE_RWIX"},
+	"GroupInputSize":  {adscodec.GroupInputSize, "ADSIGRP_IOIMAGE_RISIZE"},
+	"GroupOutput":     {adscodec.GroupOutput, "ADSIGRP_IOIMAGE_RWOB"},
+	"GroupOutputBit":  {adscodec.GroupOutputBit, "ADSIGRP_IOIMAGE_RWOX"},
+	"GroupOutputSize": {adscodec.GroupOutputSize, "ADSIGRP_IOIMAGE_ROSIZE"},
+
+	"GroupInputClear":    {adscodec.GroupInputClear, "ADSIGRP_IOIMAGE_CLEARI"},
+	"GroupOutputClear":   {adscodec.GroupOutputClear, "ADSIGRP_IOIMAGE_CLEARO"},
+	"GroupImageExchange": {adscodec.GroupImageExchange, "ADSIGRP_IOIMAGE_RWIOB"},
+
 	"GroupHandleByName":          {adscodec.GroupHandleByName, "ADSIGRP_SYM_HNDBYNAME"},
 	"GroupValueByName":           {adscodec.GroupValueByName, "ADSIGRP_SYM_VALBYNAME"},
 	"GroupValueByHandle":         {adscodec.GroupValueByHandle, "ADSIGRP_SYM_VALBYHND"},
@@ -134,7 +145,7 @@ var headerNames = map[string]struct {
 
 // notInHeader matches the constants of the wire format that AdsDef.h does not
 // have. docs/STANDARDS.md names their sources.
-var notInHeader = regexp.MustCompile(`^(CodePage\w+|Flag(Response|Command)|GroupTypeByName|Group(Add|Remove)Route|GroupListRoutes|Service\w+|Tag\w+|Status\w+|TypeFlag\w+|SymbolFlag(Attributes|MethodAccess|MethodDeref|sContext|Static|InitOnReset|Extended)|SymbolExtended\w+|ExtendedFlagsUnknown|GroupTargetDescription|FileMode\w+|FileRoot\w+)$`)
+var notInHeader = regexp.MustCompile(`^(CodePage\w+|Flag(Response|Command)|GroupTypeByName|Group(Add|Remove)Route|GroupListRoutes|Service\w+|Tag\w+|Status\w+|TypeFlag\w+|SymbolFlag(Attributes|MethodAccess|MethodDeref|sContext|Static|InitOnReset|Extended)|SymbolExtended\w+|ExtendedFlagsUnknown|GroupTargetDescription|Group(Memory|Retain|Data)(Bit0?|Size)?|GroupImageWatchdog|FileMode\w+|FileRoot\w+)$`)
 
 // TestAdsDef compares the constants with the header of Beckhoff. A new constant
 // has to be in one of the lists above.
