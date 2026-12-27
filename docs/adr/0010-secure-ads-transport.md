@@ -1,8 +1,8 @@
 # ADR 0010: Secure ADS: what goes over the wire, TLS 1.2 next to 1.3, and who is trusted
 
-- Status: Proposed
+- Status: Accepted (maintainer, 2026-12-27), with the amendments of the review
 - Date: 2026-12-27
-- Replaces the table of versions in [ADR 0005](0005-secure-ads-tls.md), point 1. The rest of that record stays, also what is needed before support is claimed.
+- Replaces the table of versions in [ADR 0005](0005-secure-ads-tls.md), point 1, and the `*tls.Config` of its point 2. The rest of that record stays, also what is needed before support is claimed.
 
 ## Context
 
@@ -23,13 +23,27 @@ All from the [Secure ADS manual](https://download.beckhoff.com/download/document
 | A route can be unidirectional: the other side sends no requests then | 5.1, 6.1 |
 | `SecureOnly` refuses plain ADS | 6.5 |
 
+The [documentation of Beckhoff.TwinCAT.Ads.TcpRouter](https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads.TcpRouter/8.0.123), a router for systems without TwinCAT, adds what Beckhoff verified with TwinCAT 3.1.4026:
+
+- **With TLS 1.2, TwinCAT takes only `TLS_DHE_RSA_WITH_AES_256_CBC_SHA256` and `TLS_DHE_RSA_WITH_AES_128_CBC_SHA256` by default.**
+- It has either TLS 1.2 or TLS 1.3, not both. `<Version>tlsv1.3</Version>` in `<RemoteConnections><Server><Tls>` of `StaticRoutes.xml` selects TLS 1.3. `tlsv1_3` is ignored.
+- It refuses Secure ADS over 127.0.0.1.
+
+That router has Secure ADS itself since version 8.0.96:
+
+| Authentication | Incoming | Outgoing |
+|---|---|---|
+| Shared CA | Yes | Yes |
+| Self-signed, by fingerprint | No | Yes |
+| Pre-shared key | No | No |
+
 The manual does not have the cipher suites, how a fingerprint is made, or what follows the handshake.
 
 ### What we know from source code only
 
 [AdsLib at `8642936`](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLib/TlsSocket.h), a client only and in no release yet:
 
-- **TwinCAT has TLS 1.2 by default, and TLS 1.3 when it is configured, never both.** AdsLib offers both.
+- It offers TLS 1.2 and TLS 1.3, and lets the target choose.
 - The fingerprint is the SHA-256 of the certificate.
 - With a shared CA, AdsLib does not check the name.
 - Right after the handshake the client sends a `TlsConnectInfo` and the target answers with one. Then AMS frames follow, **without the AMS/TCP header**: only the length in the AMS header says where one ends.
@@ -52,63 +66,118 @@ A connection carries AMS only when the answer has no error, and both the flags 0
 
 ### What we found neither specification nor code for
 
-- Which cipher suites a TwinCAT router takes with TLS 1.2. Beckhoff's .NET sample lists only DHE with CBC, which Go does not have.
 - Whether a router closes the connection when a frame has the Net ID of another device.
 - What the flags 0x4 and 0x8 do.
-- A server for use: none of the seven adapters of ads-interop answers on port 8016. The [unit tests of AdsLib](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLibUnitTest/main.cpp) have a small one, made for them. It shows what Beckhoff expects of a client, and is no router.
 
 ## Decision
 
 ### Versions and cipher suites
 
-1. TLS 1.2 and 1.3 are both offered by default. TLS 1.2 has only the ECDHE cipher suites with AEAD of `crypto/tls`. An application can require TLS 1.3.
-2. Nothing else is offered, also not after a failed handshake. DHE, CBC and pre-shared keys stay deferred, as in ADR 0005. When a router has only those, the error says that no version or cipher suite was found in common, as far as the TLS alert tells.
+1. TLS 1.2 and 1.3 are offered by default, and an option allows only TLS 1.3. TLS 1.2 has only the ECDHE cipher suites with AEAD of `crypto/tls`.
+2. **go-ads cannot connect to a TwinCAT router with its default settings.** Both sides have no cipher suite in common, because Go has none with DHE. This is a known limit and not a risk:
 
-### Trust
+   | Router | go-ads |
+   |---|---|
+   | TwinCAT 3.1.4026 with default settings (TLS 1.2) | No |
+   | TwinCAT configured for TLS 1.3 | Expected to work, not tested |
+   | TLS 1.2 with a cipher suite in common | Yes |
+   | Pre-shared keys | No |
 
-3. The application chooses one of two modes, and there is no default:
+   The documents recommend TLS 1.3 on the device and say how to set it. The error of a failed handshake points there.
+3. No cryptography of our own, no OpenSSL and no other dependency in the core module. Older cipher suites are looked at again, separately, when there is enough demand.
 
-   | Mode | The client verifies | The server verifies |
-   |---|---|---|
-   | Self-signed | The SHA-256 fingerprint of the target | The fingerprint of the client, for the Net ID that it gives |
-   | Shared CA | The chain, the validity, and the name | The chain and the validity, and the name that belongs to the Net ID |
+### Three identities
 
-4. Both sides always present a certificate.
-5. With a shared CA the application gives the name it expects. It is compared with the names of the certificate and, because TwinCAT uses it, with the common name, which Go ignores. Accepting every certificate of the CA has an option with a name that says so. AdsLib always does that: any device with a certificate of the CA could then stand in for the PLC.
-6. For a fingerprint, the validity of the certificate does not count: the fingerprint names exactly one.
-7. There is no session resumption, so each connection is verified in full.
+4. They are kept apart, in the code and in the documents:
+
+   | Identity | What it is for |
+   |---|---|
+   | TLS certificate | Proves which router is at the other end |
+   | Net ID of the router, in `TlsConnectInfo` | Names that router |
+   | Net ID and port of the target, in each AMS frame | The device behind the router |
+
+5. Who proved to be a router may not speak for every Net ID. A server has a list of the routers it knows, each with a Net ID and what its certificate has to be. It takes only frames whose source is the Net ID of that connection. The routes and permissions that the server had before still count, after that.
+6. A client gets the Net ID of the router to look at. It does not compare it with the target, which can be another device behind the router.
+
+### Certificates
+
+7. The application chooses one of two modes, and there is no default. Both sides always present a certificate.
+
+   | Mode | What is verified |
+   |---|---|
+   | Fingerprint | The SHA-256 of the certificate itself, not of one above it, and its validity dates. Several fingerprints can be given, to replace a certificate |
+   | Shared CA | The chain up to the given CA and no other, the validity dates, the intended usage, and the name |
+
+8. The name is the host of the address unless the application gives another. The names in the certificate (SAN) count. Beckhoff's examples make certificates with a common name only, which Go ignores. `AllowLegacyCommonName` accepts that, and only when the certificate has no SAN extension: a common name never outweighs a SAN that does not match.
+9. A new certificate is never trusted by itself, and no option turns verification off.
+10. The library makes the `tls.Config`. The application gives the certificate, whose key can be in hardware, and whom it trusts. So no setting of a `tls.Config` can weaken the verification.
+11. There is no session resumption: each connection is verified in full.
 
 ### After the handshake
 
-8. `TlsConnectInfo` is decoded strictly, with limits. An error of the target has a Go error of its own for each code. An answer without 0x1 or 0x2 ends the connection.
-9. No AMS frame leaves before the answer was accepted. The time limit of the connection attempt covers TCP, TLS and this exchange.
-10. The Net ID in the answer is available to the application. It is not compared with the target, because a router can have several devices behind it.
-11. A server takes AMS frames of a connection only from the Net ID that was verified for it.
-12. go-ads does not send the flags to add a route, nor a user name or password. That changes the device and gives it a login, so it is a function of its own, with a record of its own. Until then the route is made on the device.
+```mermaid
+flowchart TD
+    A["TCP connection, port 8016"] --> B["TLS handshake"]
+    B --> C["Certificate verification"]
+    C --> D["TlsConnectInfo, request and answer"]
+    D --> E["Identity of the router, and what it may do"]
+    E --> F["AMS header and data"]
+    C -->|Failure| G["Connection closed"]
+    D -->|Failure| G
+    E -->|Failure| G
+```
+
+12. `TlsConnectInfo` is decoded strictly: version, direction, flags, length, length and end of the host name, and the error. Lengths are checked before memory is used. AdsLib is more lenient, and that is not copied.
+13. go-ads sends no user name, password or flag to add a route, and a server refuses a request that has them. Adding a route changes the device and gives away a login, so that would be a function of its own, with a record of its own.
+14. No AMS frame leaves before the answer was accepted.
+15. The records of TLS say nothing about where an AMS frame begins or ends.
+
+### What a failure says about a request
+
+16. `ErrNotSent` keeps its meaning: the request was not transmitted. `crypto/tls` can report zero bytes when a part of the encrypted record has left, so the transport counts the bytes below TLS. If any left during the write, the outcome is `ErrOutcomeUnknown`.
+17. Nothing is repeated, as before: no write, and no method call.
+
+### Server
+
+18. TLS belongs to the listener, so it works the same for one device and for several behind a router. The server has a Net ID as a router.
+19. The default address is port 8016 on the loopback interface.
+20. The number of handshakes at the same time is limited. One time limit covers TLS and the exchange after it. Closing the server ends the handshakes that are running.
+21. A listener with TLS does not answer plain ADS. Neither side ever falls back to it, and no route is added.
+22. Private keys are never logged.
 
 ### API
 
-13. `client.WithTLS` and `server.WithTLS`, both experimental. With `WithTLS`, `Dial` uses port 8016 when the address has none, `DialSession` connects again the same way, and a failure never leads to plain ADS.
-14. A server with TLS does not answer plain ADS on that listener.
-15. The transport is one more implementation of the interface of [ADR 0001](0001-packages-and-transport.md). No dependency is added.
-16. Private keys, and what is known of a certificate beyond its fingerprint, are never logged.
+23. `client.WithTLS` and `server.WithTLS`, both experimental. With it, `Dial` takes port 8016 when the address has none, and `DialSession` connects again the same way.
+24. **Secure ADS is one more transport** under the interface of [ADR 0001](0001-packages-and-transport.md), and no second implementation of ADS.
 
-### Evidence
+## Evidence that v0.15.0 needs
 
-17. In the tests of go-ads, without a device: both modes with both versions, every error code, a wrong fingerprint, a wrong name, an expired certificate, no certificate, a connection that ends at every step, frames in parts, reconnection, and a check of the bytes that a failure sends no AMS frame at all. The decoder has a fuzz target.
-18. In ads-interop, with Beckhoff's code and OpenSSL, in both modes: AdsLib as a client of the go-ads server, and the go-ads client with an adapter made from the server in the unit tests of AdsLib. These are the only independent implementations that we know.
-19. **That server is a test double and no router.** What it accepts is what the authors of AdsLib expect. The documents say so, and no result with it is given as one with TwinCAT.
-20. It is called an experimental TLS transport until the points of ADR 0005 are recorded with a real router.
+| Client | Server | Authentication |
+|---|---|---|
+| go-ads | Beckhoff's TcpRouter | Shared CA |
+| Beckhoff's TcpRouter | go-ads | Shared CA |
+| Beckhoff's TcpRouter | go-ads | Fingerprint |
+| go-ads | Server of the unit tests of AdsLib | Fingerprint |
+| AdsLib | go-ads | Fingerprint |
+| AdsLib | go-ads | Shared CA |
+| go-ads | go-ads | Both |
+
+- As much of the existing tests as the other side supports runs over Secure ADS: device information and state, symbols and types, reads and writes, handles, sum commands, notifications, method calls, files, and concurrent requests.
+- Failures: certificates, identities, frames in parts and several at once, time limits, and a connection that ends at every step. The outcome that go-ads reports is compared with what happened at the server.
+- **The [server in the unit tests of AdsLib](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLibUnitTest/main.cpp) is a test double.** It shows that the bytes fit. It is no reference for which clients a server has to refuse.
+- A result with Beckhoff's TcpRouter is none with TwinCAT. The points of ADR 0005 have to be recorded with a real router before Secure ADS is called ready for production. They do not hold up v0.15.0.
 
 ## Consequences
 
-- A TwinCAT router with its default settings can be reached if it takes one of the ECDHE cipher suites with AEAD. Whether it does is not known.
-- With self-signed certificates, the certificate of the client has to be trusted on the device first, by hand.
-- TLS 1.2 with these cipher suites has forward secrecy and authenticated encryption. It shows the certificates of both sides to whoever listens, unlike TLS 1.3.
+- Who wants to reach a TwinCAT router has to set it to TLS 1.3 first. That changes the setting for all its Secure ADS connections.
+- With fingerprints, the certificate of the client has to be trusted on the device first, by hand.
+- With TLS 1.2, whoever listens sees the certificates of both sides. With TLS 1.3 not.
 
 ## Alternatives
 
-- **TLS 1.3 by default, and an option for 1.2**, as in ADR 0005. Every user with default settings on the device would fail first, and then set the option without gaining anything: the version is negotiated, and an attacker cannot lower it without being noticed.
-- **Adding the route in the same step**, as AdsLib can. It saves a step on the device, but a function that connects would then change the device and send a password.
-- **No check of the name with a shared CA**, as AdsLib does. Simple, and weaker than what the manual describes.
-- **Waiting for a device.** Nothing in this record needs one to be built and tested. Only the claim of support does.
+- **TLS 1.3 by default, and an option for 1.2**, as in ADR 0005. The version is negotiated, and an attacker cannot lower it unnoticed, so the option would protect nothing.
+- **A TLS implementation with DHE and CBC.** It would reach TwinCAT with default settings. It also adds security code that we would have to maintain, or a dependency.
+- **Adding the route in the same step**, as AdsLib and TcpRouter can. A function that connects would then change the device and send a password.
+- **No check of the name with a shared CA**, as AdsLib does. Any device with a certificate of the CA could then stand in for the PLC.
+- **Taking a `*tls.Config` of the application**, as in ADR 0005. Too many of its settings can turn off what this record decides.
+- **Waiting for a device.** Only the claim of support needs one.
