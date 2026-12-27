@@ -725,7 +725,7 @@ func TestSymbolRequestsFail(t *testing.T) {
 					d.send(answerTo(h), a)
 				}
 			}()
-			v, err := cl.Device(plcAddr).ReadValue(t.Context(), "a")
+			v, err := Read[any](t.Context(), cl.Device(plcAddr), "a")
 			if (err != nil) != c.fails || !c.fails && v != int64(5) {
 				t.Errorf("%s: %v, %v", name, v, err)
 			}
@@ -750,7 +750,7 @@ func TestSymbolRequestsFail(t *testing.T) {
 		want(t, err, adscodec.CodeBusy)
 		_, err = dev.Symbols(t.Context())
 		want(t, err, ErrInvalidAnswer)
-		want(t, dev.WriteValue(t.Context(), "a", 1), adscodec.CodeBusy)
+		want(t, Write[any](t.Context(), dev, "a", 1), adscodec.CodeBusy)
 	})
 }
 

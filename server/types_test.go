@@ -45,17 +45,17 @@ func TestTypes(t *testing.T) {
 		if e, ok := types.Lookup("ST_Motor"); len(types.List()) != 3 || !ok || e.Members[0].Name != "state" || e.Flags != adscodec.TypeFlagDataType {
 			t.Errorf("%+v", types.List())
 		}
-		if err := d.WriteTyped(ctx, types, "T.motors", []any{map[string]any{"state": "On", "speed": 1.5}, map[string]any{"state": 0, "speed": 0}}); err != nil {
+		if err := client.Write[any](ctx, types, "T.motors", []any{map[string]any{"state": "On", "speed": 1.5}, map[string]any{"state": 0, "speed": 0}}); err != nil {
 			t.Fatal(err)
 		}
 		want := []any{map[string]any{"state": int64(1), "speed": 1.5}, map[string]any{"state": int64(0), "speed": 0.0}}
-		if v, err := d.ReadTyped(ctx, types, "T.motors"); err != nil || !reflect.DeepEqual(v, want) {
+		if v, err := client.Read[any](ctx, types, "T.motors"); err != nil || !reflect.DeepEqual(v, want) {
 			t.Errorf("%v, %v", v, err)
 		}
 		if s, err := d.Symbol(ctx, "T.state"); err != nil || s.DataType != 2 || s.Size != 2 {
 			t.Errorf("%+v, %v", s, err)
 		}
-		code(t, "read-only", d.WriteTyped(ctx, types, "T.state", "On"), adscodec.CodeInvalidAccess)
+		code(t, "read-only", client.Write[any](ctx, types, "T.state", "On"), adscodec.CodeInvalidAccess)
 
 		// The server changes: the table is not used for a write any more.
 		if err := types.Check(ctx); err != nil {
@@ -64,13 +64,13 @@ func TestTypes(t *testing.T) {
 		if err := b.AddTypes(adscodec.DataType{Name: "T_New", Type: "INT", DataType: 2, Size: 2}); err != nil {
 			t.Fatal(err)
 		}
-		if err := d.WriteTyped(ctx, types, "T.motors", want); !errors.Is(err, client.ErrStaleTypes) || !errors.Is(err, client.ErrNotSent) {
+		if err := client.Write[any](ctx, types, "T.motors", want); !errors.Is(err, client.ErrStaleTypes) || !errors.Is(err, client.ErrNotSent) {
 			t.Error(err)
 		}
 		if types, err = d.Types(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := d.WriteTyped(ctx, types, "T.motors", want); err != nil {
+		if err := client.Write[any](ctx, types, "T.motors", want); err != nil {
 			t.Error(err)
 		}
 
@@ -117,7 +117,7 @@ func TestMembers(t *testing.T) {
 		if want := (adscodec.Symbol{Name: "M.o.g[0,2].b", Type: "INT", Comment: "the b", Group: server.SymbolGroup, Offset: whole.Offset + 4 + 16 + 2, Size: 2, DataType: 2}); err != nil || !reflect.DeepEqual(s, want) {
 			t.Errorf("%+v, %v; want %+v", s, err, want)
 		}
-		if err := d.WriteValue(ctx, "M.o.g[0,2].b", 0x5A5B); err != nil {
+		if err := client.Write[any](ctx, d, "M.o.g[0,2].b", 0x5A5B); err != nil {
 			t.Error(err)
 		}
 		data[22], data[23] = 0x5B, 0x5A
@@ -127,13 +127,13 @@ func TestMembers(t *testing.T) {
 		if err := b.SetValue("M.o.g[-1,1]", []byte{9, 9, 9, 9}); err != nil {
 			t.Error(err)
 		}
-		if v, err := d.ReadValue(ctx, "M.o.g[-1,1].a"); err != nil || v != int64(0x0909) {
+		if v, err := client.Read[any](ctx, d, "M.o.g[-1,1].a"); err != nil || v != int64(0x0909) {
 			t.Error(v, err)
 		}
 		if s, err := d.Symbol(ctx, "M.o.g.c"); err != nil || s.Name != "M.o.g.c" {
 			t.Errorf("a symbol with a longer name: %+v, %v", s, err)
 		}
-		code(t, "a member of a read-only symbol", d.WriteValue(ctx, "M.fixed.a", 1), adscodec.CodeInvalidAccess)
+		code(t, "a member of a read-only symbol", client.Write[any](ctx, d, "M.fixed.a", 1), adscodec.CodeInvalidAccess)
 		for _, name := range []string{"M.o.", "M.o.nope", "M.o[0]", "M.o.g[0]", "M.o.g[0,4]", "M.o.g[-2,1]", "M.o.g[1,1]", "M.o.g[0,x]", "M.o.g[0,2", "M.o.g[0,2]b", "M.o.g[0,2]..b",
 			"M.o.g.b", "M.o.bit", "M.o.static", "M.o.off", "M.o.x.y", "M.o.none[0]", "M.o.g[0,2].b.c", "M.x.a", "M.", ".", "[", "M.o.g[]"} {
 			_, err := d.Symbol(ctx, name)
@@ -212,15 +212,15 @@ func TestDeclarations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := d.WriteTyped(ctx, types, "R.unclear[1]", "\u00e9"); !errors.Is(err, adscodec.ErrUnsupportedType) {
+		if err := client.Write[any](ctx, types, "R.unclear[1]", "\u00e9"); !errors.Is(err, adscodec.ErrUnsupportedType) {
 			t.Error(err)
 		}
 		const text = "b\u20ac\u00e9"
 		for _, name := range []string{"R.text", "R.recipe.title", "R.recipe.names[2]", "R.names[1]"} {
-			if err := d.WriteTyped(ctx, types, name, text); err != nil {
+			if err := client.Write[any](ctx, types, name, text); err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
-			h, err := d.OpenTyped(ctx, types, name)
+			h, err := client.Open[any](ctx, types, name)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -235,13 +235,13 @@ func TestDeclarations(t *testing.T) {
 				t.Error(err)
 			}
 		}
-		if v, err := d.ReadTyped(ctx, types, "R.recipe"); err != nil || !reflect.DeepEqual(v, map[string]any{"title": text, "names": []any{"", text}}) {
+		if v, err := client.Read[any](ctx, types, "R.recipe"); err != nil || !reflect.DeepEqual(v, map[string]any{"title": text, "names": []any{"", text}}) {
 			t.Errorf("%v, %v", v, err)
 		}
-		if v, err := d.ReadValue(ctx, "R.text"); err != nil || v != text {
+		if v, err := client.Read[any](ctx, d, "R.text"); err != nil || v != text {
 			t.Errorf("%v, %v", v, err)
 		}
-		if err := d.WriteValue(ctx, "R.plain", text); !errors.Is(err, adscodec.ErrValue) || !errors.Is(err, client.ErrNotSent) {
+		if err := client.Write[any](ctx, d, "R.plain", text); !errors.Is(err, adscodec.ErrValue) || !errors.Is(err, client.ErrNotSent) {
 			t.Error(err)
 		}
 	})
@@ -269,10 +269,10 @@ func TestUTF8Strings(t *testing.T) {
 				}
 			}
 			d, ctx := dial(t, b), t.Context()
-			if v, err := d.ReadValue(ctx, "M.s"); err != nil || v != want {
+			if v, err := client.Read[any](ctx, d, "M.s"); err != nil || v != want {
 				t.Errorf("%q, %v", v, err)
 			}
-			err := d.WriteValue(ctx, "M.fb.s", text)
+			err := client.Write[any](ctx, d, "M.fb.s", text)
 			if !utf8 {
 				if !errors.Is(err, client.ErrNotSent) { // the structure is not known, or no Latin-1
 					t.Error(err)
@@ -333,10 +333,10 @@ func TestUTF8Names(t *testing.T) {
 		if all, err := d.Symbols(ctx); err != nil || all[len(all)-1].Name != "N."+euro {
 			t.Errorf("%+v, %v", all, err)
 		}
-		if err := d.WriteValue(ctx, "N."+euro, 7); err != nil {
+		if err := client.Write[any](ctx, d, "N."+euro, 7); err != nil {
 			t.Error(err)
 		}
-		if v, err := d.ReadValue(ctx, "N."+euro); err != nil || v != int64(7) {
+		if v, err := client.Read[any](ctx, d, "N."+euro); err != nil || v != int64(7) {
 			t.Errorf("%v, %v", v, err)
 		}
 		_, err := d.ReadWrite(ctx, adscodec.GroupHandleByName, 0, 4, []byte{'M', '.', 0xff, 0})

@@ -11,27 +11,27 @@ import (
 // A change that one table finds counts for every table that was read before, and
 // for none that was read after it.
 func TestChangeCountsForAllTables(t *testing.T) {
-	for name, find := range map[string]func(t *testing.T, p *program, d *Device, found *TypedHandle){
-		"check": func(t *testing.T, _ *program, _ *Device, found *TypedHandle) {
+	for name, find := range map[string]func(t *testing.T, p *program, d *Device, found *Variable[any]){
+		"check": func(t *testing.T, _ *program, _ *Device, found *Variable[any]) {
 			want(t, found.Check(t.Context()), ErrStaleTypes)
 		},
-		"revision": func(t *testing.T, _ *program, d *Device, _ *TypedHandle) {
+		"revision": func(t *testing.T, _ *program, d *Device, _ *Variable[any]) {
 			if _, err := d.Revision(t.Context()); err != nil {
 				t.Error(err)
 			}
 		},
-		"other table": func(t *testing.T, _ *program, d *Device, _ *TypedHandle) {
+		"other table": func(t *testing.T, _ *program, d *Device, _ *Variable[any]) {
 			if _, err := d.ElementaryTypes(t.Context()); err != nil {
 				t.Error(err)
 			}
 		},
-		"refused": func(t *testing.T, p *program, _ *Device, found *TypedHandle) {
+		"refused": func(t *testing.T, p *program, _ *Device, found *Variable[any]) {
 			at := p.asked
 			p.invalid = func(n int) bool { return n == at }
 			_, err := found.Read(t.Context())
 			want(t, err, ErrStaleTypes, adscodec.CodeSymbolVersionInvalid)
 		},
-		"revision refused": func(t *testing.T, p *program, d *Device, _ *TypedHandle) {
+		"revision refused": func(t *testing.T, p *program, d *Device, _ *Variable[any]) {
 			at := p.asked
 			p.invalid = func(n int) bool { return n == at }
 			_, err := d.Revision(t.Context())
@@ -39,13 +39,13 @@ func TestChangeCountsForAllTables(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			opened(t, nil, func(t *testing.T, p *program, cl *Client, found *TypedHandle) {
+			opened(t, nil, func(t *testing.T, p *program, cl *Client, found *Variable[any]) {
 				d := cl.Device(plcAddr)
 				separate, err := d.Types(t.Context())
 				if err != nil {
 					t.Fatal(err)
 				}
-				old, err := d.OpenTyped(t.Context(), separate, "x")
+				old, err := Open[any](t.Context(), separate, "x")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -69,7 +69,7 @@ func TestChangeCountsForAllTables(t *testing.T) {
 				}
 				want(t, old.Check(t.Context()), ErrStaleTypes)
 				want(t, found.Check(t.Context()), ErrStaleTypes)
-				if err := d.WriteTyped(t.Context(), last, "x", motor); err != nil {
+				if err := Write[any](t.Context(), last, "x", motor); err != nil {
 					t.Error(err)
 				}
 				if len(p.written) != 1 {
@@ -113,7 +113,7 @@ func TestOverlappingRevisions(t *testing.T) {
 
 // A device that changes its revision all the time does not keep the client asking.
 func TestRestlessRevision(t *testing.T) {
-	opened(t, nil, func(t *testing.T, p *program, cl *Client, _ *TypedHandle) {
+	opened(t, nil, func(t *testing.T, p *program, cl *Client, _ *Variable[any]) {
 		d := cl.Device(plcAddr)
 		ask := func() int {
 			before := p.asked
@@ -143,16 +143,15 @@ func TestMemberThatIsAnAddress(t *testing.T) {
 			adscodec.DataType{Name: "Outer", DataType: 65, Size: 8, Members: []adscodec.DataType{{Name: "ref", Type: "ULINT", DataType: 21, Size: 8, Flags: 1 << 2}}})
 		p.vars["M.s.ref"] = make([]byte, 8)
 		p.around = map[string]adscodec.Symbol{"x": p.entry, "M.s": {Name: "M.s", Type: "Outer", Size: 8}, "M.s.ref": {Name: "M.s.ref", Type: "ULINT", Size: 8, DataType: 21}}
-	}, func(t *testing.T, p *program, cl *Client, h *TypedHandle) {
-		d := cl.Device(plcAddr)
-		want(t, d.WriteTyped(t.Context(), h.Types(), "M.s.ref", 5), ErrNotSent, adscodec.ErrUnsupportedType)
-		if v, err := d.ReadTyped(t.Context(), h.Types(), "M.s.ref"); err != nil || v != uint64(0) {
+	}, func(t *testing.T, p *program, _ *Client, h *Variable[any]) {
+		want(t, Write[any](t.Context(), h.Types(), "M.s.ref", 5), ErrNotSent, adscodec.ErrUnsupportedType)
+		if v, err := Read[any](t.Context(), h.Types(), "M.s.ref"); err != nil || v != uint64(0) {
 			t.Error(v, err)
 		}
 		p.entries = map[string]adscodec.ReturnCode{"M.s": adscodec.CodeBusy}
-		want(t, d.WriteTyped(t.Context(), h.Types(), "M.s.ref", 5), ErrNotSent, adscodec.CodeBusy)
+		want(t, Write[any](t.Context(), h.Types(), "M.s.ref", 5), ErrNotSent, adscodec.CodeBusy)
 		p.entries["M.s"] = adscodec.CodeSymbolVersionInvalid
-		want(t, d.WriteTyped(t.Context(), h.Types(), "M.s.ref", 5), ErrNotSent, ErrStaleTypes)
+		want(t, Write[any](t.Context(), h.Types(), "M.s.ref", 5), ErrNotSent, ErrStaleTypes)
 		want(t, h.Check(t.Context()), ErrStaleTypes)
 		if len(p.written) != 0 || p.open != 1 {
 			t.Errorf("wrote %x, %d handles", p.written, p.open)

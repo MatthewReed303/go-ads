@@ -128,7 +128,7 @@ func TestNotifications(t *testing.T) {
 		}
 	}
 	for n := range 31 {
-		if err := clients[n%3].Device(plc).WriteValue(t.Context(), "Main.count", n); err != nil {
+		if err := client.Write[any](t.Context(), clients[n%3].Device(plc), "Main.count", n); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -288,11 +288,11 @@ func TestOnlineChange(t *testing.T) {
 	if r := types.Revision(); !r.HasOnlineChanges || r.OnlineChanges != 0 || r.Timestamp != 1<<24 {
 		t.Error(r)
 	}
-	h, err := d.OpenTyped(ctx, types, "Main.s")
+	h, err := client.Open[any](ctx, types, "Main.s")
 	if err != nil {
 		t.Fatal(err)
 	}
-	write := func(v int) error { return d.WriteTyped(ctx, types, "Main.s", map[string]any{"a": v}) }
+	write := func(v int) error { return client.Write[any](ctx, types, "Main.s", map[string]any{"a": v}) }
 	if err := write(1); err != nil {
 		t.Fatal(err)
 	}

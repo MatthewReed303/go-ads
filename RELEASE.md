@@ -2,6 +2,63 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.17.0
+
+**Date:** 2026-12-27
+**Previous release:** v0.16.0
+
+Values of the PLC as Go types, checked against the type table before anything is read or written, and many variables in one call.
+
+```go
+type Motor struct {
+	Speed float64
+	On    bool `ads:"bEnabled"`
+}
+motor, err := client.Read[Motor](ctx, plc, "Main.motor")
+speeds, err := client.ReadMany[float64](ctx, types, []string{"Main.a.speed", "Main.b.speed"})
+```
+
+### Breaking
+
+One generic API replaces the untyped functions of `client`. With `any` as the type, values, checks and errors are the same as before.
+
+| Before | Now |
+|---|---|
+| `d.ReadValue(ctx, name)` | `client.Read[any](ctx, d, name)` |
+| `d.WriteValue(ctx, name, v)` | `client.Write[any](ctx, d, name, v)` |
+| `d.ReadTyped(ctx, types, name)` | `client.Read[any](ctx, types, name)` |
+| `d.WriteTyped(ctx, types, name, v)` | `client.Write[any](ctx, types, name, v)` |
+| `d.OpenTyped(ctx, types, name)` | `client.Open[any](ctx, types, name)` |
+| `*client.TypedHandle` | `*client.Variable[any]` |
+
+- `client.Read` and `client.Write` with a `Device` read the type table when the symbol needs it. `ReadValue` returned `adscodec.ErrUnsupportedType` for a structure.
+- Better than `any` is the type itself: `client.Read[int16]`. A type that cannot hold every value of the symbol is refused with `adscodec.ErrMapping`.
+
+### Added
+
+- `client.Read`, `Write` and `Open` with structs, arrays, slices, strings, times and named types. Fields are matched by name or by the tag `ads:"name"`, never by their place in memory. The error names each field or member that does not fit. A struct with `ads:",partial"` can leave members out, and can then be read only.
+- `client.ReadMany`, `WriteMany`, `OpenMany` and `CloseMany` for many names, `ReadAll` and `WriteAll` for open variables of different types. They use sum commands and one check of the program for all, and `ItemsError` has an error for each variable. A write that does not fit one command is refused as a whole.
+- `client.Elements` for a part of an array. Some members of a structure are written with `WriteMany`, and the others are not touched.
+- `Variable.Subscribe` gives converted values, and `Variable.ReadInto` uses the memory of a value again.
+- `Types.Find` finds symbols, members and elements by a pattern such as `Main.*.speed`.
+- `Device.OpenHandle` gets the handle, the size and the type of a symbol with one request.
+- `adscodec.Bind` converts between bytes and Go types without a connection.
+
+### Changed
+
+- A structure is decoded into a struct without an allocation when its texts did not change. In the benchmark that takes 0.2 µs, and 3 µs with 22 allocations into a map.
+
+### Fixed
+
+- The server answers a request for a handle that has room for more with the size and the type too. ads-client asks that way each time, and could not open a handle.
+
+### Not included
+
+- The symbol and type tables in parts. What the offset means is known from one implementation only.
+- Single requests in place of sum commands, for a device without them. They come in v0.19.0, and only when the caller asks for them.
+
+---
+
 ## v0.16.0
 
 **Date:** 2026-12-27

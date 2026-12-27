@@ -18,20 +18,25 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Device.Symbols`, `Device.Symbol` | The symbol table, or one entry |
 | `Device.ReadByName` | The bytes of a symbol in one request, without a handle |
 | `Device.Type` | One entry of the type table, by name |
-| `Device.ReadValue`, `Device.WriteValue` | One access to a symbol of an elementary type or a string, with conversion and the checks of `TypedHandle` |
+| `Read[T]`, `Write[T]` | One access to a symbol by name, as a Go type: a struct for a structure, or `any`. See [Go types](#go-types) |
+| `Open[T]`, `Variable[T]` | Repeated access. The symbol, the types and their revision belong together. `Read`, `ReadInto` and `Write` check the revision each time; `Subscribe` gives a `TypedSample[T]`; `Decode` converts bytes that were read otherwise; `Writable`, `Check`, `Symbol`, `Types`, `Revision`, `Close`; `Raw` is the `Handle` below |
+| `ReadMany[T]`, `WriteMany[T]`, `Elements` | Many symbols by name with a few sum commands, and one check of the revision |
+| `OpenMany[T]`, `CloseMany[T]`, `ReadAll`, `WriteAll`, `Variable.Into`, `Variable.With`, `ReadItem`, `WriteItem` | Repeated access to many variables, of different types too |
+| `ItemsError` | Which of several variables failed |
+| `Source` | Where the types come from: a `Types`, or a `Device` that reads what one call needs |
 | `Device.Types`, `Types` | The type table of a device, tied to the device, the client and the revision of the program |
 | `Device.ElementaryTypes` | `Types` with the elementary types and strings only, without reading the table of the device |
 | `Device.Revision`, `Types.Revision`, `Revision` | What tells one state of a PLC program from another: symbol version, count of online changes, compile time, and which of them the device has. A series of observations, not a snapshot |
 | `Types.List`, `Types.Lookup`, `Types.SizeOf`, `Types.EnumName`, `Types.Decode`, `Types.Encode` | Read it and convert with it, as with an `adscodec.Types` |
 | `Types.Method` | The description of a method, if it can be called. Sends nothing |
+| `Types.Find` | The symbols, members and elements whose names match a pattern, such as `Main.*.speed` or `Main.motors[*].on` |
 | `Types.Check` | Whether the revision has changed since. Once anything of the client found a change, every table of the device that was read before is stale |
-| `Device.OpenTyped`, `TypedHandle` | Repeated access to a symbol with its types. The symbol, the types and their revision belong together. `Read` and `Write` check the revision each time; `Decode` converts bytes that were read otherwise; `Check`, `Symbol`, `Types`, `Revision`, `Close`; `Raw` is the `Handle` below |
 | `Device.OpenMethod`, `MethodHandle` | **Experimental.** Calls of a method of a function block. `Call` takes the inputs by name, checks the revision before and after, and sends the call once; `Method`, `Check`, `Types`, `Revision`, `Close` |
 | `Device.CallMethod`, `MethodResult` | The same for one call; the return value and the outputs by name |
 | `AllowUndetectedOnlineChange`, `MethodOption` | Permits calls on a device without a counter of online changes |
 | `WithInputCheck` | A check of the application on the encoded inputs of each call, before it is sent. It gets the bytes that go out |
-| `Device.ReadTyped`, `Device.WriteTyped` | The same for one access |
 | `Device.Open`, `Handle` | Repeated access to the bytes of a symbol, without conversion and without checks |
+| `Device.OpenHandle` | The same with one request, for the handle, the size and the type together. Not every device answers it |
 | `Device.SumOpen`, `OpenResult`, `Device.SumClose` | Open and close several symbols with sum commands |
 | `Device.SumReadHandles`, `Device.SumWriteHandles`, `HandleWrite` | Read or write several open symbols in one command, by handle |
 | `Device.SubscribeState`, `StateSample` | The state of a device, now and with each change |
@@ -58,6 +63,58 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `SessionSubscription.Stats`, `SessionSubscriptionStats` | What a subscription got and lost over all connections |
 
 A client does not reconnect, and neither a client nor a session repeats a request. `Close` and `Unsubscribe` do not wait for a notification handler; `Done` and `Wait` do.
+
+### Go types
+
+```go
+motor, err := client.Read[struct {
+	Speed float64
+	On    bool     `ads:"bEnabled"` // the member has another name
+	Steps [4]int16
+	Notes string   `ads:"-"`        // no member
+}](ctx, plc, "Main.motor")
+
+speed, err := client.Read[struct {
+	_     struct{} `ads:",partial"` // leaves members out: can be read and not written
+	Speed float64
+}](ctx, plc, "Main.motor")
+```
+
+A Go type fits when it can hold every value of the type in the PLC:
+
+| PLC | Go |
+|---|---|
+| `BOOL`, a bit | `bool` |
+| Integers, enumerations, subranges | An integer type with the whole range. `UINT` fits `uint16` and `int32`, and not `int16`. `int` and `uint` count as 32 bits |
+| `REAL`; `LREAL` | `float32` or `float64`; `float64` |
+| `STRING`, `WSTRING` | `string` |
+| `TIME`, `LTIME`, times of day | `time.Duration`, or an unsigned integer |
+| Dates | `time.Time`, or an unsigned integer |
+| Arrays | An array of the same length, or a slice |
+| Structures | A struct with a field for each member. Upper and lower case do not matter |
+| Anything | `any`: `int64`, `uint64`, `float64`, `string`, `map[string]any`, `[]any` |
+
+Anything else is refused with `adscodec.ErrMapping` when the symbol is opened, and nothing is read or written.
+
+```go
+types, err := plc.Types(ctx) // keep it: with plc in its place, each call reads the table
+err = client.WriteMany(ctx, types, []string{"Main.motor.speed", "Main.motor.on"}, []any{1.5, true})
+part, err := client.ReadMany[int16](ctx, types, client.Elements("Main.list", 10, 20))
+
+found, err := types.Find(ctx, "Main.*.speed")
+```
+
+For variables that are read again and again, open them once:
+
+```go
+var s float64
+var on []bool
+speed, err := client.Open[float64](ctx, types, "Main.motor.speed")
+valves, err := client.Open[[]bool](ctx, types, "Main.valves")
+err = client.ReadAll(ctx, speed.Into(&s), valves.Into(&on)) // one sum command, one check
+```
+
+[ADR 0011](docs/adr/0011-values-as-go-types.md) has the reasons.
 
 ### Files
 
@@ -141,6 +198,7 @@ The data of the ADS commands. It does no I/O.
 | `ReadRequest`, `WriteRequest`, `ReadWriteRequest`, `WriteControlRequest`, `AddNotificationRequest`, `TransMode` | Requests |
 | `ParseReadRequest`, `ParseWriteRequest`, `ParseReadWriteRequest`, `ParseWriteControlRequest`, `ParseAddNotificationRequest`, `AddNotificationLen` | Their decoders |
 | `ParseHandle`, `AppendHandle` | Handles of symbols and notifications |
+| `HandleInfo`, `CodePage.ParseHandleInfo`, `CodePage.AppendHandleInfo` | A handle with the size and the type of its symbol |
 | `ParseCounted`, `AppendCounted` | Data with its length in front, as in the answer to a Read |
 | `ReturnCode`, `SplitResult`, `AppendResult` | The return code at the start of every answer; a `ReturnCode` is an `error` |
 | `DeviceInfo`, `ParseDeviceInfo`, `DeviceState`, `ParseDeviceState`, `State` | Answers |
@@ -163,6 +221,8 @@ The data of the ADS commands. It does no I/O.
 | `DataType`, `DataType.Append`, `Attribute`, `Dimension`, `EnumValue`, `OffsetNone`, `ParseDataType`, `ParseDataTypes` | Type tables |
 | `TypeFlagDataType`, `TypeFlagDataItem`, `TypeFlagBitValues`, `TypeFlagProperty`, `TypeFlagGUID`, `TypeFlagCopyMask`, `TypeFlagMethods`, `TypeFlagAttributes`, `TypeFlagEnum`, `TypeFlagStatic` | Flags of a type or a member |
 | `NewTypes`, `Types`, `TypeLimits` | A table that converts values |
+| `Bind[T]`, `Binding[T]`, `ErrMapping` | Compares a Go type with a symbol, and converts between them: `Decode`, `DecodeInto`, `Encode`, `Writable`. The client uses it; it needs no connection |
+| `Types.Find` | The symbols, members and elements whose names match a pattern, one by one |
 | `Types.Decode`, `Types.DecodeSymbol`, `Types.Encode`, `Types.EncodeSymbol`, `Types.WithUTF8Strings`, `Types.WithUnknownStrings`, `Types.Declaration`, `Types.EnumName`, `Types.SizeOf`, `Types.TypeOf`, `Types.Lookup`, `Types.Composed`, `Types.AddressFlags`, `Types.CheckElementary`, `Types.List` | Its methods. Use `EncodeSymbol` for a value that is written to a symbol: the type alone does not tell that a member is an address. For a symbol of TwinCAT 2, set its type to the result of `TypeOf` first: `client` does that itself |
 | `Method`, `Parameter`, `DataType.Methods` | The methods that a type lists |
 | `MethodFlagPLCCall`, `MethodFlagCallUnlocked`, `MethodFlagNotCallable`, `MethodFlagAttributes` | `Method.Flags` |

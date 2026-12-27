@@ -14,13 +14,13 @@ import (
 // MethodHandle is a method of a function block instance, open for calls. It
 // keeps the type table that describes the method, both from one [Revision] of
 // the PLC program as far as the device tells. [Device.OpenMethod] makes one. Its
-// [Types] become stale as those of a [TypedHandle] do. Any number of goroutines
+// [Types] become stale as those of a [Variable] do. Any number of goroutines
 // may use it.
 //
 // Method calls are experimental: they were tested with the ADS server of
 // Beckhoff's .NET packages, and not with a TwinCAT device.
 type MethodHandle struct {
-	t     *TypedHandle // on "instance#method"
+	t     *bound // on "instance#method"
 	codec *adscodec.MethodCodec
 	check func(inputs []byte) error // or nil
 }
@@ -63,7 +63,7 @@ func WithInputCheck(check func(inputs []byte) error) MethodOption {
 // TcRpcEnable. types is that of the same device and client; see [Device.Types].
 //
 // It compares the revision of the device with that of types before and after,
-// as [Device.OpenTyped] does. A device without [Revision.HasOnlineChanges] fails
+// as [Open] does. A device without [Revision.HasOnlineChanges] fails
 // with [ErrNoOnlineChangeDetection], unless [AllowUndetectedOnlineChange] is
 // given.
 //
@@ -118,7 +118,7 @@ func (d *Device) openMethod(ctx context.Context, types *Types, instance, method 
 	if err != nil {
 		return nil, types.seen(err)
 	}
-	return &MethodHandle{&TypedHandle{h: h, types: types}, codec, cfg.check}, nil
+	return &MethodHandle{&bound{h: h, types: types}, codec, cfg.check}, nil
 }
 
 func (m *MethodHandle) name() string { return m.t.h.symbol.Name }
@@ -132,14 +132,14 @@ func (m *MethodHandle) Method() adscodec.Method {
 func (m *MethodHandle) Types() *Types { return m.t.types }
 
 // Revision returns the revision of the program that the types are from.
-func (m *MethodHandle) Revision() Revision { return m.t.Revision() }
+func (m *MethodHandle) Revision() Revision { return m.t.types.Revision() }
 
 // Check runs [Types.Check].
-func (m *MethodHandle) Check(ctx context.Context) error { return m.t.Check(ctx) }
+func (m *MethodHandle) Check(ctx context.Context) error { return m.t.types.Check(ctx) }
 
 // Close releases the handle; see [Handle.Close]. It waits for calls that are
 // running.
-func (m *MethodHandle) Close(ctx context.Context) error { return m.t.Close(ctx) }
+func (m *MethodHandle) Close(ctx context.Context) error { return m.t.close(ctx) }
 
 // Call calls the method once. inputs has a value for each input, by its name,
 // as [adscodec.Types.Encode] takes them. A missing one is an error: nothing has
@@ -167,7 +167,7 @@ func (m *MethodHandle) Close(ctx context.Context) error { return m.t.Close(ctx) 
 //
 // Call runs [MethodHandle.Check] right before the request, and again before it
 // converts the result: up to 17 requests. This is best effort, as for
-// [TypedHandle.Write]: after an online change between that check and the call,
+// [Variable.Write]: after an online change between that check and the call,
 // the device can run the method with wrong inputs. A call is no transaction
 // either. Beckhoff documents that the method runs in the computing time left in
 // a PLC cycle, and that does not keep other tasks from the same variables.

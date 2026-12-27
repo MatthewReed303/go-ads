@@ -58,7 +58,7 @@ func value(speed int) map[string]any {
 
 func (b *recipeBench) write(name string, v any) {
 	b.Helper()
-	h, err := b.d.OpenTyped(b.ctx, b.types, "Test."+name)
+	h, err := client.Open[any](b.ctx, b.types, "Test."+name)
 	if err == nil {
 		err = errors.Join(h.Write(b.ctx, v), h.Close(b.ctx))
 	}
@@ -69,7 +69,7 @@ func (b *recipeBench) write(name string, v any) {
 
 func (b *recipeBench) read(name string) any {
 	b.Helper()
-	h, err := b.d.OpenTyped(b.ctx, b.types, name)
+	h, err := client.Open[any](b.ctx, b.types, name)
 	if err != nil {
 		b.Fatal(name, err)
 	}

@@ -82,13 +82,46 @@ func (t *Types) method(typ, name string) (*adscodec.MethodCodec, error) {
 	return c, limit(err)
 }
 
+// Find reads the symbol table of the device and returns the symbols, the members and the
+// elements whose name matches a pattern such as "Main.*.speed" or "Main.motors[*].on"; see
+// [adscodec.Types.Find]. The names are for [ReadMany] and the other functions here.
+//
+// More than [Limits].Symbols results give [ErrLimit], and so does a symbol with more parts
+// than [Limits].TypeValues to look at. Use adscodec.Types.Find to get them one by one. The device can change the program right after it: what opens a symbol
+// checks that.
+func (t *Types) Find(ctx context.Context, pattern string) ([]adscodec.Symbol, error) {
+	if err := t.Check(ctx); err != nil {
+		return nil, err
+	}
+	symbols, err := t.d.Symbols(ctx)
+	if err != nil {
+		return nil, t.seen(err)
+	}
+	var out []adscodec.Symbol
+	for i := range symbols {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("find %q: %w", pattern, err)
+		}
+		for s, err := range t.table.Find(symbols[i:i+1], pattern) {
+			if err != nil {
+				return nil, fmt.Errorf("find %q: %w", pattern, limit(err))
+			}
+			if len(out) >= t.d.c.cfg.limits.Symbols {
+				return nil, fmt.Errorf("find %q: %w: more than %d symbols", pattern, ErrLimit, len(out))
+			}
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
 // Decode converts bytes that were read; see [adscodec.Types.Decode]. For those of a
-// symbol, such as a [Sample], use [TypedHandle.Decode]: it knows the encoding of a
+// symbol, such as a [Sample], use [Variable.Decode]: it knows the encoding of a
 // STRING. Decode does not check whether the table is stale.
 func (t *Types) Decode(typ string, b []byte) (any, error) { return t.codec().Decode(typ, b) }
 
 // Encode converts a value to bytes, and sends nothing; see
-// [adscodec.Types.Encode]. [Device.WriteTyped] also checks that the table is
+// [adscodec.Types.Encode]. [Write] also checks that the table is
 // still that of the device.
 func (t *Types) Encode(typ string, v any) ([]byte, error) { return t.codec().Encode(typ, v) }
 
@@ -115,7 +148,7 @@ func cloneMethods(list []adscodec.Method) []adscodec.Method {
 	return list
 }
 
-// Types reads the type table of the device, which [Device.OpenTyped] needs. It
+// Types reads the type table of the device, which [Open] needs. It
 // can be large: the answer has to fit one frame, see [Limits].
 //
 // The table describes the PLC program that runs now. After an online change or
@@ -140,7 +173,7 @@ func (d *Device) Types(ctx context.Context) (*Types, error) {
 }
 
 // ElementaryTypes returns a table with the elementary types and strings only,
-// for [Device.OpenTyped]. It reads the revision of the program and no type table,
+// for [Open]. It reads the revision of the program and no type table,
 // so it is fast. How the program stores a STRING is asked when a symbol with one is
 // opened; [Types.Decode] and [Types.Encode] of this table refuse a STRING that is not
 // ASCII, unless [WithUTF8Strings] is set. [Types.List] is empty. For a symbol of the type INT16, which
@@ -182,7 +215,7 @@ func (t *Types) Revision() Revision {
 // is not the one the table was read with.
 //
 // Once a Check or anything else found that the program changed, the table is stale
-// for good: Check and every [TypedHandle] with it fail with [ErrStaleTypes] and
+// for good: Check and every [Variable] with it fail with [ErrStaleTypes] and
 // [ErrNotSent], and it opens no symbol, also when the revision becomes the old one
 // again. Read the types again. It does not matter with which table of the device
 // and the client the change was found. What a [Handle] finds does not count.
@@ -346,6 +379,9 @@ func (d *Device) absent(ctx context.Context, name string) (bool, error) {
 func (t *Types) describes(s adscodec.Symbol) error {
 	n, err := t.table.SizeOf(s.Type)
 	if err != nil {
+		if t.partial {
+			err = &noType{err}
+		}
 		return fmt.Errorf("symbol %q: %w: %w", s.Name, ErrNotSent, err)
 	}
 	if uint64(n) != uint64(s.Size) {
@@ -354,78 +390,9 @@ func (t *Types) describes(s adscodec.Symbol) error {
 	return nil
 }
 
-// declared adds what the declarations around a symbol say.
-func (t *Types) declared(ctx context.Context, s adscodec.Symbol, name string) (adscodec.Symbol, error) {
-	return t.table.Declaration(s, name, func(name string) (adscodec.Symbol, bool, error) {
-		outer, err := t.d.Symbol(ctx, name)
-		if errors.Is(err, adscodec.CodeSymbolNotFound) {
-			return outer, false, nil // such as the name of a program
-		}
-		return outer, err == nil, err
-	})
-}
+// errNoType marks an error that the whole type table can solve.
+var errNoType = errors.New("not in the table of elementary types")
 
-// ReadTyped reads a symbol once and converts it. It opens it as
-// [Device.OpenTyped] does and reads it as [TypedHandle.Read] does: the check
-// after the read is also the one after opening.
-func (d *Device) ReadTyped(ctx context.Context, types *Types, name string) (any, error) {
-	t, err := d.openTyped(ctx, types, name)
-	if err != nil {
-		return nil, err
-	}
-	defer t.release(ctx)
-	return t.Read(ctx)
-}
+type noType struct{ error }
 
-// WriteTyped writes a symbol once. It opens it as [Device.OpenTyped] does and
-// writes it as [TypedHandle.Write] does: the check before the write is also the
-// one after opening. When the symbol cannot be opened, the error matches
-// [ErrNotSent] and the cause.
-func (d *Device) WriteTyped(ctx context.Context, types *Types, name string, v any) error {
-	t, err := d.openTyped(ctx, types, name)
-	if err != nil {
-		return &notDone{writes(name), "open the symbol", err}
-	}
-	defer t.release(ctx)
-	return t.Write(ctx, v)
-}
-
-// ReadValue reads a symbol of an elementary type or a string once. It is
-// [Device.ReadTyped] with [Device.ElementaryTypes]. For repeated access
-// [Device.OpenTyped] is faster.
-//
-// Without the type table, the encoding of a STRING in a structure is not known when
-// the device tells it only with the structure. So text that is not ASCII is an
-// error there: [adscodec.ErrUnsupportedType].
-func (d *Device) ReadValue(ctx context.Context, name string) (any, error) {
-	t, err := d.openElementary(ctx, name)
-	if err != nil {
-		return nil, err
-	}
-	defer t.release(ctx)
-	return t.Read(ctx)
-}
-
-// WriteValue writes a symbol of an elementary type or a string once. It is
-// [Device.WriteTyped] with [Device.ElementaryTypes].
-//
-// Without the type table, it cannot see when only the structure around a member
-// says that the member is an address. Use [Device.WriteTyped] for a member that
-// could be one. For text see [Device.ReadValue].
-func (d *Device) WriteValue(ctx context.Context, name string, v any) error {
-	t, err := d.openElementary(ctx, name)
-	if err != nil {
-		return &notDone{writes(name), "open the symbol", err}
-	}
-	defer t.release(ctx)
-	return t.Write(ctx, v)
-}
-
-// openElementary is openTyped with a revision that was just read.
-func (d *Device) openElementary(ctx context.Context, name string) (*TypedHandle, error) {
-	types, err := d.ElementaryTypes(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("symbol %q: before it is opened: %w", name, err)
-	}
-	return d.bind(ctx, types, name)
-}
+func (e *noType) Unwrap() []error { return []error{e.error, errNoType} }

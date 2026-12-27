@@ -50,7 +50,7 @@ func Example() {
 	}
 	defer c.Close()
 	plc := c.Device(device)
-	if err := plc.WriteValue(ctx, "Main.level", 42); err != nil {
+	if err := client.Write(ctx, plc, "Main.level", 42); err != nil {
 		fmt.Println(err)
 		return
 	}
@@ -59,7 +59,7 @@ func Example() {
 		fmt.Println(err)
 		return
 	}
-	level, err := plc.OpenTyped(ctx, types, "Main.level")
+	level, err := client.Open[int16](ctx, types, "Main.level")
 	if err != nil {
 		fmt.Println(err)
 		return
@@ -67,16 +67,17 @@ func Example() {
 	v, err := level.Read(ctx)
 	fmt.Println(v, err)
 
-	samples := make(chan client.Sample, 1)
-	sub, err := level.Raw().Subscribe(ctx, client.SubscribeRequest{}, func(s client.Sample) { samples <- s })
+	samples := make(chan client.TypedSample[int16], 1)
+	sub, err := level.Subscribe(ctx, client.SubscribeRequest{}, func(s client.TypedSample[int16]) { samples <- s })
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
-	fmt.Printf("% x\n", (<-samples).Data)
+	s1 := <-samples
+	fmt.Println(s1.Value, s1.Err)
 	fmt.Println(sub.Unsubscribe(ctx))
 	// Output:
 	// 42 <nil>
-	// 2a 00
+	// 42 <nil>
 	// <nil>
 }

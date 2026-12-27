@@ -414,7 +414,7 @@ func TestTargetIsFixed(t *testing.T) {
 			t.Errorf("the target holds % x, %v", v, err)
 		}
 		// Clients cannot write it past the transactions.
-		h, err := p.d.OpenTyped(t.Context(), p.types, "Main.plant.recipe")
+		h, err := client.Open[any](t.Context(), p.types, "Main.plant.recipe")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -131,9 +131,9 @@ func TestTyped(t *testing.T) {
 			var got any
 			var err error
 			if c.write == nil {
-				got, err = dev.ReadTyped(t.Context(), types, "x")
+				got, err = Read[any](t.Context(), types, "x")
 			} else {
-				err = dev.WriteTyped(t.Context(), types, "x", c.write)
+				err = Write[any](t.Context(), types, "x", c.write)
 			}
 			if !errors.Is(err, c.err) || !c.sent && !errors.Is(err, ErrNotSent) || c.err == nil && c.write == nil && !reflect.DeepEqual(got, value) {
 				t.Errorf("%s: %v, %v", name, got, err)
@@ -152,9 +152,9 @@ func TestTyped(t *testing.T) {
 		}()
 		dev := cl.Device(plcAddr)
 		types := newTypes(table, dev, Revision{SymbolVersion: 7}, 0)
-		_, err := dev.ReadTyped(t.Context(), types, "x")
+		_, err := Read[any](t.Context(), types, "x")
 		want(t, err, adscodec.CodeBusy)
-		want(t, dev.WriteTyped(t.Context(), types, "x", value), adscodec.CodeBusy)
+		want(t, Write[any](t.Context(), types, "x", value), adscodec.CodeBusy)
 	})
 	run(t, nil, func(t *testing.T, cl *Client, d *device) {
 		entry, _ := adscodec.Symbol{Name: "x", Type: "S", Size: 4}.Append(nil)
@@ -165,7 +165,7 @@ func TestTyped(t *testing.T) {
 			}
 		}()
 		dev := cl.Device(plcAddr)
-		_, err := dev.ReadTyped(t.Context(), newTypes(table, dev, Revision{SymbolVersion: 7}, 0), "x")
+		_, err := Read[any](t.Context(), newTypes(table, dev, Revision{SymbolVersion: 7}, 0), "x")
 		want(t, err, adscodec.CodeBusy)
 	})
 }
@@ -180,8 +180,6 @@ func TestStaleTypes(t *testing.T) {
 	}
 	value := map[string]any{"setpoint": 1, "limit": 2}
 	entry, _ := adscodec.Symbol{Name: "x", Type: "S", Size: 4}.Append(nil)
-	other := plcAddr
-	other.Port++
 	for name, c := range map[string]struct {
 		types   func(d *Device) *Types
 		version []byte // the answer before the write; nil when none is asked for
@@ -191,10 +189,6 @@ func TestStaleTypes(t *testing.T) {
 		"changed":        {func(d *Device) *Types { return newTypes(table, d, Revision{SymbolVersion: 7}, 0) }, counted(8), ErrStaleTypes, true},
 		"refused":        {func(d *Device) *Types { return newTypes(table, d, Revision{SymbolVersion: 7}, 0) }, []byte{8, 7, 0, 0}, adscodec.CodeBusy, true},
 		"invalid":        {func(d *Device) *Types { return newTypes(table, d, Revision{SymbolVersion: 7}, 0) }, counted(1, 2), ErrInvalidAnswer, true},
-		"another device": {func(d *Device) *Types { return newTypes(table, d.c.Device(other), Revision{SymbolVersion: 7}, 0) }, nil, ErrStaleTypes, true},
-		"another client": {func(d *Device) *Types {
-			return newTypes(table, &Device{&Client{}, d.addr}, Revision{SymbolVersion: 7}, 0)
-		}, nil, ErrStaleTypes, true},
 		"no table":       {func(*Device) *Types { return nil }, nil, ErrStaleTypes, true},
 		"the zero value": {func(*Device) *Types { return &Types{} }, nil, ErrStaleTypes, true},
 	} {
@@ -219,17 +213,13 @@ func TestStaleTypes(t *testing.T) {
 				}
 			}()
 			dev := cl.Device(plcAddr)
-			err := dev.WriteTyped(t.Context(), c.types(dev), "x", value)
+			err := Write[any](t.Context(), c.types(dev), "x", value)
 			if !errors.Is(err, c.err) || errors.Is(err, ErrNotSent) != c.notSent || errors.Is(err, ErrOutcomeUnknown) {
 				t.Errorf("%s: %v", name, err)
 			}
 			<-done
 		})
 	}
-	run(t, nil, func(t *testing.T, cl *Client, d *device) {
-		_, err := cl.Device(plcAddr).ReadTyped(t.Context(), newTypes(table, cl.Device(other), Revision{SymbolVersion: 7}, 0), "x")
-		want(t, err, ErrStaleTypes, ErrNotSent)
-	})
 }
 
 // Whatever fails before the write, the write was not sent. That and the cause
@@ -274,9 +264,9 @@ func TestWriteFailsBeforeIt(t *testing.T) {
 					dev := cl.Device(plcAddr)
 					var err error
 					if typed {
-						err = dev.WriteTyped(t.Context(), newTypes(table, dev, Revision{SymbolVersion: 7}, 0), "x", 1)
+						err = Write[any](t.Context(), newTypes(table, dev, Revision{SymbolVersion: 7}, 0), "x", 1)
 					} else {
-						err = dev.WriteValue(t.Context(), "x", 1)
+						err = Write[any](t.Context(), dev, "x", 1)
 					}
 					if !errors.Is(err, ErrNotSent) || errors.Is(err, ErrOutcomeUnknown) || !strings.Contains(err.Error(), text) {
 						t.Errorf("stage %d, %s: %v", stage, name, err)
@@ -302,7 +292,7 @@ func TestWriteFailsBeforeIt(t *testing.T) {
 			}
 		}()
 		dev := cl.Device(plcAddr)
-		err := dev.WriteTyped(t.Context(), newTypes(table, dev, Revision{SymbolVersion: 7}, 0), "x", 1)
+		err := Write[any](t.Context(), newTypes(table, dev, Revision{SymbolVersion: 7}, 0), "x", 1)
 		if want(t, err, ErrOutcomeUnknown, ErrTimeout); errors.Is(err, ErrNotSent) {
 			t.Error(err)
 		}

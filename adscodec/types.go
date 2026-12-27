@@ -527,19 +527,27 @@ func (t *Types) arrayMember(m *DataType) bool {
 }
 
 func member(e, m *DataType, b []byte) ([]byte, error) {
-	if uint64(m.Offset)+uint64(m.Size) > uint64(len(b)) {
-		return nil, malformed("%s.%s ends after the %d bytes of its type", e.Name, m.Name, len(b))
+	if err := inside(e, m, len(b)); err != nil {
+		return nil, err
 	}
 	return b[m.Offset:][:m.Size:m.Size], nil
 }
 
+// inside checks that a member is in the bytes of its structure.
+func inside(e, m *DataType, size int) error {
+	if uint64(m.Offset)+uint64(m.Size) > uint64(size) {
+		return malformed("%s.%s ends after the %d bytes of its type", e.Name, m.Name, size)
+	}
+	return nil
+}
+
 // bit returns the place of a member that is a bit.
-func bit(e, m *DataType, b []byte) (at uint32, mask byte, err error) {
+func bit(e, m *DataType, size int) (at uint32, mask byte, err error) {
 	if m.Size != 1 {
 		return 0, 0, unsupported("%s.%s has %d bits", e.Name, m.Name, m.Size)
 	}
-	if at = m.Offset / 8; uint64(at) >= uint64(len(b)) {
-		return 0, 0, malformed("%s.%s is after the %d bytes of its type", e.Name, m.Name, len(b))
+	if at = m.Offset / 8; uint64(at) >= uint64(size) {
+		return 0, 0, malformed("%s.%s is after the %d bytes of its type", e.Name, m.Name, size)
 	}
 	return at, 1 << (m.Offset % 8), nil
 }
@@ -568,7 +576,7 @@ func (c *conversion) decodeStruct(index int, b []byte) (any, error) {
 			return nil, malformed("%s has two members %q", e.Name, m.Name)
 		}
 		if m.Flags&TypeFlagBitValues != 0 {
-			at, mask, err := bit(e, m, b)
+			at, mask, err := bit(e, m, len(b))
 			if err != nil {
 				return nil, err
 			}
@@ -773,7 +781,7 @@ func (c *conversion) encodeStruct(index int, v any, out []byte) error {
 			}
 		}
 		if m.Flags&TypeFlagBitValues != 0 {
-			at, mask, _ := bit(e, m, out) // covered has checked it
+			at, mask, _ := bit(e, m, len(out)) // covered has checked it
 			on, ok := f.(bool)
 			if !ok {
 				return fmt.Errorf("%s: %w: %T for a bit, want bool", m.Name, ErrValue, f)

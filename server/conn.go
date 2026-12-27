@@ -582,7 +582,12 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		b, _ := page.AppendSymbol(nil, e.Symbol) // AddSymbol has checked it
 		return bytesOutcome(b), true
 	}
-	if r.ReadLength < 4 {
+	// With room for more than the handle, the answer has the size and the type too.
+	info := adscodec.AppendHandle(nil, 0)
+	if r.ReadLength > 4 {
+		info, _ = page.AppendHandleInfo(nil, adscodec.HandleInfo{Size: e.Size, Type: e.Type}) // AddSymbol has checked it
+	}
+	if uint64(r.ReadLength) < uint64(len(info)) {
 		return failed(adscodec.CodeInvalidSize), true
 	}
 	c.handleMu.Lock()
@@ -592,7 +597,8 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 	}
 	handle := unused(&c.lastHandle, c.handles)
 	c.handles[handle] = target{region{e.Offset, e.Size}, method}
-	return bytesOutcome(adscodec.AppendHandle(nil, handle)), true
+	binary.LittleEndian.PutUint32(info, handle)
+	return bytesOutcome(info), true
 }
 
 // unused returns the next number that is not 0 and not in use. A number comes

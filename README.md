@@ -41,16 +41,24 @@ if err != nil {
 defer c.Close()
 
 plc := c.Device(ams.Addr{NetID: netID, Port: 851})
-v, err := plc.ReadValue(ctx, "Main.counter")
+n, err := client.Read[int32](ctx, plc, "Main.counter")
 
+type Motor struct {
+	Speed float64
+	On    bool `ads:"bEnabled"` // the name in the PLC, when it is another one
+}
 types, err := plc.Types(ctx) // describes structures, arrays and enumerations
-motor, err := plc.OpenTyped(ctx, types, "Main.motor")
+motor, err := client.Open[Motor](ctx, types, "Main.motor")
 if err != nil {
 	return err
 }
 defer motor.Close(ctx)
-value, err := motor.Read(ctx) // map[string]any
+value, err := motor.Read(ctx) // a Motor
+
+speeds, err := client.ReadMany[float64](ctx, types, []string{"Main.motor.speed", "Main.pump.speed"})
 ```
+
+A Go type is compared with the type table of the device first. When a name, a type or a size does not fit, the error says which, and nothing is read or written. With `any` in place of `Motor`, a structure is a `map[string]any`.
 
 A method of a function block with the attribute `TcRpcEnable` can be called. This is experimental, and the error says what is known about the call: see [ERRORS.md](ERRORS.md#method-calls).
 

@@ -28,6 +28,10 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Reading structures, arrays, enumerations and aliases | independently verified, types of the fixture | independently verified, same |
 | Writing them | independently verified, types of the fixture | independently verified, same |
 | Reading and writing nested structures, and arrays with two dimensions | independently verified | independently verified |
+| Values as Go types: structures, arrays and nested ones | independently verified | n/a |
+| Several variables by name or open, with a result for each | tested; the sum commands below it independently verified | n/a |
+| Search for symbols, members and elements by pattern | independently verified for a member | n/a |
+| Handle, size and type in one request (long answer of 0xF003) | tested | independently verified, with ads-client |
 | Reading unions, bit members, subranges and addresses | tested, with recorded types | n/a |
 | Parts of a symbol by name, such as `Main.motor.speed` | independently verified: the device finds them | independently verified |
 | Method calls, experimental | independently verified, methods of the fixture | independently verified, same |

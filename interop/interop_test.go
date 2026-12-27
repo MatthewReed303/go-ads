@@ -365,7 +365,7 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 				if got, err := h.Read(ctx); err != nil || !bytes.Equal(got, want) {
 					t.Errorf("by handle %x, %v; want %x", got, err, want)
 				}
-				typed, err := d.OpenTyped(ctx, types, s.Name)
+				typed, err := client.Open[any](ctx, types, s.Name)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -378,12 +378,8 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 				if err := typed.Close(ctx); err != nil {
 					t.Error(err)
 				}
-				if _, err := adscodec.SizeOf(s.Type); err == nil {
-					if value, err := d.ReadValue(ctx, s.Name); err != nil || value != s.Value {
-						t.Errorf("value %v, %v", value, err)
-					}
-				} else if _, err := d.ReadValue(ctx, s.Name); !errors.Is(err, adscodec.ErrUnsupportedType) {
-					t.Error(err)
+				if value, err := client.Read[any](ctx, d, s.Name); err != nil || !reflect.DeepEqual(value, s.Value) {
+					t.Errorf("value %v, %v", value, err)
 				}
 				if got, err := d.Read(ctx, entry.Group, entry.Offset, len(want)); err != nil || !bytes.Equal(got, want) {
 					t.Errorf("by address %x, %v; want %x", got, err, want)
@@ -393,35 +389,35 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 				}
 			})
 		}
-		if err := d.WriteValue(ctx, "Main.scratchDint", -123456); err != nil {
+		if err := client.Write[any](ctx, d, "Main.scratchDint", -123456); err != nil {
 			t.Error(err)
 		}
-		if got, err := d.ReadValue(ctx, "Main.scratchDint"); err != nil || got != int64(-123456) {
+		if got, err := client.Read[any](ctx, d, "Main.scratchDint"); err != nil || got != int64(-123456) {
 			t.Error(got, err)
 		}
-		if err := d.WriteValue(ctx, "Main.scratchString", "caf\u00e9"); err != nil {
+		if err := client.Write[any](ctx, d, "Main.scratchString", "caf\u00e9"); err != nil {
 			t.Error(err)
 		}
-		if got, err := d.ReadValue(ctx, "Main.scratchString"); err != nil || got != "caf\u00e9" {
+		if got, err := client.Read[any](ctx, d, "Main.scratchString"); err != nil || got != "caf\u00e9" {
 			t.Error(got, err)
 		}
 		// Structures, arrays and enumerations are written and read back.
 		for name, v := range map[string]any{
 			"Main.struct1": map[string]any{"flag": false, "count": int64(-5), "ratio": 0.5}, "Main.array1": []any{int64(5), int64(4), int64(3), int64(2), int64(-1)}, "Main.enum1": int64(2),
 		} {
-			before, err := d.ReadTyped(ctx, types, name)
+			before, err := client.Read[any](ctx, types, name)
 			if err != nil {
 				t.Error(err)
 			}
 			for _, v := range []any{v, before} {
-				if err := d.WriteTyped(ctx, types, name, v); err != nil {
+				if err := client.Write[any](ctx, types, name, v); err != nil {
 					t.Error(err)
 				}
-				if got, err := d.ReadTyped(ctx, types, name); err != nil || !reflect.DeepEqual(got, v) {
+				if got, err := client.Read[any](ctx, types, name); err != nil || !reflect.DeepEqual(got, v) {
 					t.Errorf("%s: %v, %v; want %v", name, got, err, v)
 				}
 			}
-			h, err := d.OpenTyped(ctx, types, name)
+			h, err := client.Open[any](ctx, types, name)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -442,7 +438,7 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 		}
 		// Parts of a structure and an array have names of their own.
 		for name, want := range map[string]int64{"Main.struct1.count": 77, "Main.array1[1]": -2} {
-			if v, err := d.ReadValue(ctx, name); err != nil || v != want {
+			if v, err := client.Read[any](ctx, d, name); err != nil || v != want {
 				t.Errorf("%s: %v, %v", name, v, err)
 			}
 		}
