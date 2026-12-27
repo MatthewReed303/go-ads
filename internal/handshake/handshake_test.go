@@ -527,24 +527,6 @@ func (c *afterTLS) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// Close does not wait for a peer that does not read.
-func TestCloseDoesNotWait(t *testing.T) {
-	a, b := net.Pipe()
-	defer func() { _ = b.Close() }()
-	c := newConn(a, tls.Client, &tls.Config{InsecureSkipVerify: true})
-	if err := c.SetWriteDeadline(time.Now().Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	c.closing.Store(true)
-	if err := c.SetWriteDeadline(time.Now().Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	if _, err := c.wire.Write([]byte{1}); err == nil || time.Since(start) > 5*time.Second {
-		t.Errorf("%v after %s", err, time.Since(start))
-	}
-}
-
 func TestVerifyNoCertificate(t *testing.T) {
 	c, err := settings(testcert.New(t, nil).Certificate, false, nil)
 	if err != nil {

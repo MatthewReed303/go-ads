@@ -113,7 +113,8 @@ type Client struct {
 	Name string
 	// AllowLegacyCommonName takes the common name of a certificate that has no
 	// subject alternative names, as those in the examples of Beckhoff. When it has
-	// some, they decide.
+	// some, they decide. It does not count either when the CA, or one between, is
+	// limited to some names (name constraints): those are not checked for it.
 	AllowLegacyCommonName bool
 
 	// TLS13Only refuses TLS 1.2.

@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: MIT
+
+package server
+
+import (
+	"context"
+	"encoding/binary"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/ams"
+)
+
+// While an answer is offered to the client, the request holds no memory any more: only
+// the answer does, and a handler that has not ended. Nobody takes the answer from the
+// queue here, so what is held then is what a client meets with its next request.
+func TestMemoryBeforeAnswer(t *testing.T) {
+	const body, answer = 64, 100
+	for name, c := range map[string]struct {
+		fn     Handler
+		code   adscodec.ReturnCode
+		offers int64 // bytes held while the answer is offered
+		late   bool  // the handler goes on after the time limit
+	}{
+		"data":     {func(context.Context, Request) ([]byte, error) { return make([]byte, answer), nil }, adscodec.CodeOK, answer, false},
+		"error":    {func(context.Context, Request) ([]byte, error) { return nil, adscodec.CodeInvalidData }, adscodec.CodeInvalidData, 0, false},
+		"panic":    {func(context.Context, Request) ([]byte, error) { panic("handler") }, adscodec.CodeDeviceError, 0, false},
+		"too long": {func(context.Context, Request) ([]byte, error) { return make([]byte, answer+1), nil }, adscodec.CodeDeviceError, 0, false},
+		"timeout":  {nil, adscodec.CodeDeviceTimeout, body, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newTest(t, WithHandlerTimeout(time.Second))
+				k := newConn(&link{h: s.host, ctx: t.Context(), out: make(chan outFrame)}, s)
+				finish := make(chan struct{})
+				fn := c.fn
+				if c.late {
+					fn = func(context.Context, Request) ([]byte, error) { <-finish; return make([]byte, answer), nil }
+				}
+				if !s.reserve(body) {
+					t.Fatal("no memory")
+				}
+				h := ams.Header{Command: adscodec.CmdRead, Length: body}
+				if !k.handle(h, fn, adscodec.CodeInvalidAccess, false, Request{ReadLength: answer}) {
+					t.Fatal("the request was not taken")
+				}
+				if c.late {
+					synctest.Wait()
+					if n := s.memory.Load(); n != body {
+						t.Errorf("%d bytes while the handler runs, want %d", n, body)
+					}
+					time.Sleep(time.Second)
+				}
+				synctest.Wait()
+				if n := s.memory.Load(); n != c.offers {
+					t.Errorf("%d bytes while the answer is offered, want %d", n, c.offers)
+				}
+				f := <-k.out
+				if code := adscodec.ReturnCode(binary.LittleEndian.Uint32(f.b[ams.HeaderLen:])); code != c.code || f.reserved != c.offers && !c.late {
+					t.Errorf("%v, %d bytes reserved", code, f.reserved)
+				}
+				k.drop(f)
+				synctest.Wait()
+				if c.late {
+					if n, slots := s.memory.Load(), len(s.handlers); n != body || slots != 1 {
+						t.Errorf("%d bytes and %d handlers after the answer, want %d and 1", n, slots, body)
+					}
+					close(finish)
+					synctest.Wait()
+				}
+				if n, slots := s.memory.Load(), len(s.handlers); n != 0 || slots != 0 || s.stats.late.Load() != 0 != c.late {
+					t.Errorf("%d bytes, %d handlers and %d late in the end", n, slots, s.stats.late.Load())
+				}
+			})
+		})
+	}
+}

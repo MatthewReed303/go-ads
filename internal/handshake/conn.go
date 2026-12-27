@@ -5,8 +5,10 @@ package handshake
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,29 +21,66 @@ type Conn struct {
 	tls *tls.Conn
 }
 
-// wire is the connection below TLS. It counts what is sent.
+// wire is the connection below TLS. It counts what is sent, and limits how long that
+// takes: crypto/tls also writes while it reads, such as the answer to a new key.
 type wire struct {
 	net.Conn
-	sent    atomic.Int64
-	closing atomic.Bool
+	sent atomic.Int64
+
+	mu       sync.Mutex
+	users    int       // calls that write with deadline
+	deadline time.Time // of the user of the connection
+	end      time.Time // when Close gives up; zero before it
 }
 
-// closeWait is how long the message about the end of a connection may take.
-const closeWait = 200 * time.Millisecond
+const (
+	// closeWait is how long Close may take: what is being written, and the message
+	// about the end.
+	closeWait = 200 * time.Millisecond
+	// ownWait is how long a write of crypto/tls itself may take. The deadline of the
+	// last frame says nothing about it, and has often passed.
+	ownWait = 10 * time.Second
+)
 
 func (w *wire) Write(b []byte) (int, error) {
+	w.mu.Lock()
+	if w.users == 0 {
+		_ = w.limit(time.Now().Add(ownWait)) // Write fails too when this does
+	}
+	w.mu.Unlock()
 	n, err := w.Conn.Write(b)
 	w.sent.Add(int64(n))
 	return n, err
 }
 
-// SetWriteDeadline shortens the five seconds that crypto/tls waits in Close for a
-// peer that does not read.
-func (w *wire) SetWriteDeadline(t time.Time) error {
-	if limit := time.Now().Add(closeWait); w.closing.Load() && t.After(limit) {
-		t = limit
+// limit sets the deadline of all writes, also of one that waits. w is locked.
+func (w *wire) limit(t time.Time) error {
+	if !w.end.IsZero() && (t.IsZero() || t.After(w.end)) {
+		t = w.end
 	}
 	return w.Conn.SetWriteDeadline(t)
+}
+
+// SetWriteDeadline is for crypto/tls, which gives a peer that does not read five
+// seconds in Close.
+func (w *wire) SetWriteDeadline(t time.Time) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.limit(t)
+}
+
+// use has writes keep to the deadline of the user until the function it returns is
+// called.
+func (w *wire) use() func() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.users++
+	_ = w.limit(w.deadline) // a write fails too when this does
+	return func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.users--
+	}
 }
 
 func newConn(nc net.Conn, side func(net.Conn, *tls.Config) *tls.Conn, c *tls.Config) *Conn {
@@ -57,6 +96,7 @@ func (c *Conn) Read(b []byte) (int, error) { return c.tls.Read(b) }
 // crypto/tls says 0 also when a part of the encrypted record is on its way. What else
 // left during the call counts too, such as the answer to a new key.
 func (c *Conn) Write(b []byte) (n int, err error) {
+	defer c.use()()
 	before := c.sent.Load()
 	if n, err = c.tls.Write(b); err != nil {
 		n = int(min(c.sent.Load()-before, int64(len(b))))
@@ -64,15 +104,35 @@ func (c *Conn) Write(b []byte) (n int, err error) {
 	return n, err
 }
 
-// Close tells the other side, and closes the connection.
+// SetWriteDeadline implements [net.Conn]. It is for Write only.
+func (c *Conn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deadline = t
+	return c.limit(t)
+}
+
+// SetDeadline implements [net.Conn].
+func (c *Conn) SetDeadline(t time.Time) error {
+	return errors.Join(c.SetReadDeadline(t), c.SetWriteDeadline(t))
+}
+
+// Close tells the other side, and closes the connection. crypto/tls first waits for a
+// write of its own, which therefore gets a deadline here.
 func (c *Conn) Close() error {
-	c.closing.Store(true)
+	c.mu.Lock()
+	if c.end.IsZero() {
+		c.end = time.Now().Add(closeWait)
+		_ = c.limit(c.end) // closing fails too when this does
+	}
+	c.mu.Unlock()
 	return c.tls.Close()
 }
 
 // within runs fn, which has to end before ctx and limit do. After an error the
 // connection is closed.
 func (c *Conn) within(ctx context.Context, limit time.Duration, fn func(context.Context) error) error {
+	defer c.use()() // the handshake is ours
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Unix(1, 0)) })

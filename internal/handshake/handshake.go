@@ -57,10 +57,7 @@ func NewClient(s secure.Client, host string) (*Client, error) {
 	default:
 		roots = roots.Clone()
 		verify = func(chain []*x509.Certificate) error {
-			if err := signed(chain, roots, x509.ExtKeyUsageServerAuth); err != nil {
-				return err
-			}
-			return named(chain[0], want, legacy)
+			return certified(chain, roots, x509.ExtKeyUsageServerAuth, want, legacy)
 		}
 	}
 	if c.tls, err = settings(s.Certificate, s.TLS13Only, verify); err != nil {
@@ -140,6 +137,7 @@ type Server struct {
 	tls    *tls.Config
 	hello  info
 	peers  map[ams.NetID]secure.Peer
+	roots  *x509.CertPool // nil with fingerprints
 	legacy bool
 }
 
@@ -173,8 +171,11 @@ func NewServer(s secure.Server) (*Server, error) {
 	}
 	verify := func(chain []*x509.Certificate) error { return pinned(chain[0], known) }
 	if s.Roots != nil {
-		roots := s.Roots.Clone()
-		verify = func(chain []*x509.Certificate) error { return signed(chain, roots, x509.ExtKeyUsageClientAuth) }
+		v.roots = s.Roots.Clone()
+		verify = func(chain []*x509.Certificate) error { // identify verifies the name, once the peer is known
+			_, err := signed(chain, v.roots, x509.ExtKeyUsageClientAuth)
+			return err
+		}
 	}
 	if v.tls, err = settings(s.Certificate, s.TLS13Only, verify); err != nil {
 		return nil, err
@@ -198,7 +199,7 @@ func (s *Server) Accept(ctx context.Context, nc net.Conn, limit time.Duration, a
 		answer := s.hello
 		if err == nil {
 			about = conn.about(request)
-			err = s.identify(request, conn.tls.ConnectionState().PeerCertificates[0])
+			err = s.identify(request, conn.tls.ConnectionState().PeerCertificates)
 		}
 		switch reason, ok := errors.AsType[secure.Refusal](err); {
 		case ok:
@@ -221,8 +222,8 @@ func (s *Server) Accept(ctx context.Context, nc net.Conn, limit time.Duration, a
 	return conn, about, nil
 }
 
-// identify decides whether who has the certificate is who it says.
-func (s *Server) identify(request info, c *x509.Certificate) error {
+// identify decides whether who sent the certificates is who it says.
+func (s *Server) identify(request info, chain []*x509.Certificate) error {
 	refuse := func(r secure.Refusal, err error) error { return fmt.Errorf("%w: %w: %w", secure.ErrRefused, r, err) }
 	if request.login || request.flags&(flagAddRemote|flagForceLogin) != 0 {
 		return refuse(secure.RefusedLogin, errors.New("it asks for a route, or has a login"))
@@ -235,12 +236,12 @@ func (s *Server) identify(request info, c *x509.Certificate) error {
 		return refuse(secure.RefusedCertificate, fmt.Errorf("AMS NetID %s is no peer", request.netID))
 	}
 	if p.Name == "" {
-		if err := pinned(c, p.Fingerprints); err != nil {
+		if err := pinned(chain[0], p.Fingerprints); err != nil {
 			return refuse(secure.RefusedCertificate, fmt.Errorf("AMS NetID %s: %w", request.netID, err))
 		}
 		return nil
 	}
-	if err := named(c, p.Name, s.legacy); err != nil {
+	if err := certified(chain, s.roots, x509.ExtKeyUsageClientAuth, p.Name, s.legacy); err != nil {
 		return refuse(secure.RefusedName, fmt.Errorf("AMS NetID %s: %w", request.netID, err))
 	}
 	return nil

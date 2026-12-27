@@ -75,7 +75,7 @@ func testTarget(t *testing.T, net lan) {
 			// What the target saw. A client that does not trust it says nothing.
 			var seen struct {
 				ClientCertificate, Identified bool
-				NetID                         string
+				NetID, Source                 string
 				Flags                         int
 				Requests                      int
 			}
@@ -83,8 +83,18 @@ func testTarget(t *testing.T, net lan) {
 				lines := strings.Split(docker(t, "logs", id), "\n")
 				return len(lines) > 1 && json.Unmarshal([]byte(lines[1]), &seen) == nil
 			})
-			if seen.Identified == c.change || !c.change && (!seen.ClientCertificate || seen.NetID != local.NetID.String() || seen.Flags != 0x10) || (seen.Requests == 1) != (c.want == nil) {
+			if seen.Identified == c.change || !c.change && (!seen.ClientCertificate || seen.NetID != local.NetID.String() || seen.Flags != 0x10) {
 				t.Errorf("the target saw %+v", seen)
+			}
+			requests := 0
+			if c.want == nil {
+				requests = 1
+				if seen.Source != local.NetID.String() {
+					t.Errorf("the request came from %q, not from %s", seen.Source, local.NetID)
+				}
+			}
+			if seen.Requests != requests {
+				t.Errorf("the target saw %d requests, want %d", seen.Requests, requests)
 			}
 		})
 	}

@@ -5,6 +5,7 @@ package handshake
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/asn1"
 	"fmt"
 	"net/netip"
@@ -30,27 +31,48 @@ func pinned(c *x509.Certificate, trusted []secure.Fingerprint) error {
 	return nil
 }
 
-// signed verifies the chain of a certificate, and what it is for.
-func signed(chain []*x509.Certificate, roots *x509.CertPool, usage x509.ExtKeyUsage) error {
+// signed verifies a certificate, and what it is for. chain is what the other side sent,
+// and the result has all chains from its certificate to one of roots.
+func signed(chain []*x509.Certificate, roots *x509.CertPool, usage x509.ExtKeyUsage) ([][]*x509.Certificate, error) {
 	between := x509.NewCertPool()
 	for _, c := range chain[1:] {
 		between.AddCert(c)
 	}
-	if _, err := chain[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: between, KeyUsages: []x509.ExtKeyUsage{usage}}); err != nil {
-		return untrusted("%w", err)
+	good, err := chain[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: between, KeyUsages: []x509.ExtKeyUsage{usage}})
+	if err != nil {
+		return nil, untrusted("%w", err)
 	}
-	return nil
+	return good, nil
 }
 
-var subjectAltName = asn1.ObjectIdentifier{2, 5, 29, 17}
+// certified is signed, and verifies that the certificate has a name. crypto/x509 holds
+// the alternative names against the name constraints of the CAs, and not the common
+// name. So legacy counts only with a chain that has no such constraints.
+func certified(chain []*x509.Certificate, roots *x509.CertPool, usage x509.ExtKeyUsage, name string, legacy bool) error {
+	good, err := signed(chain, roots, usage)
+	if err != nil {
+		return err
+	}
+	return named(chain[0], name, legacy && slices.ContainsFunc(good, unconstrained))
+}
+
+func unconstrained(chain []*x509.Certificate) bool {
+	return !slices.ContainsFunc(chain, func(c *x509.Certificate) bool { return has(c, nameConstraints) })
+}
+
+var (
+	subjectAltName  = asn1.ObjectIdentifier{2, 5, 29, 17}
+	nameConstraints = asn1.ObjectIdentifier{2, 5, 29, 30}
+)
+
+func has(c *x509.Certificate, extension asn1.ObjectIdentifier) bool {
+	return slices.ContainsFunc(c.Extensions, func(e pkix.Extension) bool { return e.Id.Equal(extension) })
+}
 
 // named verifies that a certificate has a name. legacy allows the common name when
 // the certificate has no alternative names at all.
 func named(c *x509.Certificate, name string, legacy bool) error {
-	for _, e := range c.Extensions {
-		legacy = legacy && !e.Id.Equal(subjectAltName)
-	}
-	if !legacy {
+	if !legacy || has(c, subjectAltName) {
 		if err := c.VerifyHostname(name); err != nil {
 			return untrusted("%w", err)
 		}

@@ -77,6 +77,12 @@ func NewRSA(t testing.TB, signer *Cert, opts ...Option) *Cert {
 	return sign(t, signer, key, opts)
 }
 
+// Again makes another certificate for the key of c.
+func Again(t testing.TB, signer, c *Cert, opts ...Option) *Cert {
+	t.Helper()
+	return sign(t, signer, c.key, opts)
+}
+
 func sign(t testing.TB, signer *Cert, key crypto.Signer, opts []Option) *Cert {
 	t.Helper()
 	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))

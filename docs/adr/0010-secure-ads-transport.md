@@ -108,7 +108,7 @@ A connection carries AMS only when the answer has no error, and both the flags 0
    | Fingerprint | The SHA-256 of the certificate itself, not of one above it, and its validity dates. Several fingerprints can be given, to replace a certificate |
    | Shared CA | The chain up to the given CA and no other, the validity dates, the intended usage, and the name |
 
-8. The name is the host of the address unless the application gives another. The names in the certificate (SAN) count. Beckhoff's examples make certificates with a common name only, which Go ignores. `AllowLegacyCommonName` accepts that, and only when the certificate has no SAN extension: a common name never outweighs a SAN that does not match.
+8. The name is the host of the address unless the application gives another. The names in the certificate (SAN) count. Beckhoff's examples make certificates with a common name only, which Go ignores. `AllowLegacyCommonName` accepts that, and only when the certificate has no SAN extension: a common name never outweighs a SAN that does not match. It also needs a chain in which no certificate has name constraints: `crypto/x509` checks those for SANs only, so with them a common name could be one that the CA may not certify.
 9. A new certificate is never trusted by itself, and no option turns verification off.
 10. The library makes the `tls.Config`. The application gives the certificate, whose key can be in hardware, and whom it trusts. So no setting of a `tls.Config` can weaken the verification.
 11. There is no session resumption: each connection is verified in full.
