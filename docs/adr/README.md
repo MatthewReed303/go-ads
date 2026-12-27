@@ -13,3 +13,4 @@ One file per decision that is hard to reverse, numbered in order. The maintainer
 | [0007](0007-plc-side-transactions.md) | Transactions that the PLC program applies, with an outcome for each and no fallback to a sum write | Accepted |
 | [0008](0008-router-and-reconnection.md) | Several devices behind one address, and a session that reconnects and reports every gap | Accepted |
 | [0009](0009-files-and-system-service.md) | Remote files: a new file is compared before it replaces the old one, and every failure says what is known about the target | Accepted |
+| [0010](0010-secure-ads-transport.md) | Secure ADS: what follows the TLS handshake, TLS 1.2 next to 1.3, and who is trusted | Proposed |
