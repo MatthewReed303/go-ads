@@ -76,7 +76,7 @@ func Bind[T any](t *Types, s Symbol) (*Binding[T], error) {
 	}
 	c := binder{conversion: t.conversion()}
 	if size > c.bytes {
-		return nil, fmt.Errorf("%w: %s has %d bytes, the limit is %d", ErrTypeLimit, s.Type, size, c.bytes)
+		c.refuse(fmt.Errorf("%w: %s has %d bytes, the limit is %d", ErrTypeLimit, s.Type, size, c.bytes))
 	}
 	if b.root, err = c.value(s.Type, 0, s.encoding(), size, g); err != nil {
 		return nil, fmt.Errorf("%s: %w", s.Name, err)
@@ -137,12 +137,16 @@ func (b *Binding[T]) Encode(v T) ([]byte, error) {
 	return out, nil
 }
 
-// conversion is for the parts of a value whose Go type is any.
+// conversion is for the parts of a value whose Go type is any. They have what the others
+// leave of the limits: Bind has counted those.
 func (b *Binding[T]) conversion() *conversion {
-	if b.root.dynamic {
-		return b.types.conversion()
+	if !b.root.dynamic {
+		return nil
 	}
-	return nil
+	c := b.types.conversion()
+	c.left -= b.root.parts
+	c.bytes -= b.root.bytes
+	return c
 }
 
 func isAny(g reflect.Type) bool { return g.Kind() == reflect.Interface && g.NumMethod() == 0 }
@@ -175,7 +179,10 @@ type node struct {
 	id      uint32
 	enc     encoding
 	size    int
-	parts   int // that a value has, as conversion counts them
+
+	// What a value takes of the limits, as conversion counts it. Bytes that several
+	// members share count for each. For an any it is one part: conversion counts the rest.
+	parts, bytes int
 
 	value  valueType
 	bounds []bounds
@@ -212,6 +219,19 @@ func (b *binder) refuse(err error) {
 	if b.noWrite == nil {
 		b.noWrite = err
 	}
+}
+
+// add counts a part of n that is there so many times. The limits hold for a Go type as
+// they do for Decode. It divides, because a product may not fit an int.
+func (b *binder) add(n *node, times, parts, bytes int) error {
+	if parts > (b.limits.Values-n.parts)/times {
+		return fmt.Errorf("%w: a value of more than %d parts", ErrTypeLimit, b.limits.Values)
+	}
+	if bytes > (b.limits.Bytes-n.bytes)/times {
+		return fmt.Errorf("%w: a value of more than %d bytes", ErrTypeLimit, b.limits.Bytes)
+	}
+	n.parts, n.bytes = n.parts+times*parts, n.bytes+times*bytes
+	return nil
 }
 
 func mapping(format string, args ...any) error {
@@ -259,6 +279,9 @@ func (b *binder) value(typ string, id uint32, enc encoding, size int, g reflect.
 		if n, err = b.value(under, e.DataType, enc, size, g); err != nil {
 			return nil, err
 		}
+		if err = b.add(n, 1, 1, 0); err != nil { // the alias
+			return nil, err
+		}
 	default:
 		name, _ = native(b.resolve(e.Name).platform, e.DataType, size)
 		if err := b.leaf(n, name, enc, g); err != nil {
@@ -285,6 +308,9 @@ func (b *binder) leaf(n *node, name string, enc encoding, g reflect.Type) error 
 		return malformed("%s of %d bytes, want %d", n.typ, n.size, v.size)
 	}
 	n.value, n.enc = v, b.textOf(enc)
+	if err := b.add(n, 1, 0, n.size); err != nil {
+		return err
+	}
 	k := g.Kind()
 	switch {
 	case v.kind == kindBool && k == reflect.Bool:
@@ -369,8 +395,8 @@ func (b *binder) array(typ string, id uint32, enc encoding, dimensions []Dimensi
 		return nil, fmt.Errorf("[]: %w", err)
 	}
 	n.dynamic = n.element.dynamic
-	if n.parts += n.length * n.element.parts; n.parts > b.limits.Values {
-		return nil, fmt.Errorf("%w: a value of more than %d parts", ErrTypeLimit, b.limits.Values)
+	if err := b.add(n, n.length, n.element.parts, n.element.bytes); err != nil {
+		return nil, err
 	}
 	if e := n.element; e.kind == nodeUint && e.size == 1 && len(e.bounds) == 0 && g.Elem().Kind() == reflect.Uint8 {
 		n.kind = nodeBytes
@@ -397,6 +423,13 @@ func (b *binder) structure(n *node, index int, g reflect.Type) error {
 		return err
 	}
 	n.kind = nodeStruct
+	for i := range e.Members {
+		if !all.partial && !e.Members[i].inline() {
+			if err := b.add(n, 1, 1, 0); err != nil { // Decode counts them too
+				return err
+			}
+		}
+	}
 	var wrong error
 	mistakes := 0
 	add := func(name string, err error) {
@@ -443,7 +476,9 @@ func (b *binder) structure(n *node, index int, g reflect.Type) error {
 		}
 		n.fields = append(n.fields, bound)
 		n.dynamic = n.dynamic || bound.node.dynamic
-		n.parts += bound.node.parts
+		if err := b.add(n, 1, bound.node.parts, bound.node.bytes); err != nil {
+			return err // of the value, and not of this member
+		}
 	}
 	for _, f := range all.list {
 		if f.taken == "" {
@@ -455,9 +490,6 @@ func (b *binder) structure(n *node, index int, g reflect.Type) error {
 	}
 	if mistakes > maxMismatches {
 		return fmt.Errorf("%w; and %d more", wrong, mistakes-maxMismatches)
-	}
-	if n.parts > b.limits.Values {
-		return fmt.Errorf("%w: a value of more than %d parts", ErrTypeLimit, b.limits.Values)
 	}
 	if all.partial {
 		b.refuse(mapping("%s is a part of %s, and the rest would be overwritten", g, e.Name))
@@ -564,6 +596,7 @@ func (n *node) decode(c *conversion, b []byte, v reflect.Value) error {
 	case nodeAny:
 		var got any
 		var err error
+		c.left++ // Bind has counted this one
 		if len(n.dimensions) > 0 {
 			if err = c.count(); err == nil {
 				got, err = c.decodeArray(n.typ, n.id, n.enc, n.dimensions, b)
@@ -676,6 +709,7 @@ func (n *node) decodeText(b []byte, v reflect.Value) error {
 func (n *node) encode(c *conversion, v reflect.Value, out []byte) error {
 	switch n.kind {
 	case nodeAny:
+		c.left++ // Bind has counted this one
 		if len(n.dimensions) == 0 {
 			return c.encode(n.typ, n.id, n.enc, v.Interface(), out)
 		}

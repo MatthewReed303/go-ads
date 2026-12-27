@@ -37,6 +37,12 @@ type HandleWrite struct {
 // The entries are read after the handles, so that the entry of a symbol is
 // never older than its handle.
 func (d *Device) SumOpen(ctx context.Context, names []string) ([]OpenResult, error) {
+	return d.sumOpen(ctx, names, func(err error) error { return err })
+}
+
+// sumOpen calls seen with an error of the device when it releases a handle: no result has
+// it, and it can say that the program changed.
+func (d *Device) sumOpen(ctx context.Context, names []string, seen func(error) error) ([]OpenResult, error) {
 	get := make([]adscodec.ReadWriteRequest, len(names))
 	for i, name := range names {
 		data, err := d.nameData(ctx, name)
@@ -76,7 +82,7 @@ func (d *Device) SumOpen(ctx context.Context, names []string) ([]OpenResult, err
 		info[i] = adscodec.ReadWriteRequest{Group: adscodec.GroupInfoByNameEx, ReadLength: maxSymbolEntry, Data: get[place].Data}
 	}
 	if got, err = d.SumReadWrite(ctx, info); err != nil {
-		d.sumRelease(ctx, opened)
+		d.sumRelease(ctx, opened, seen)
 		return nil, err
 	}
 	var failed []*Handle
@@ -90,7 +96,7 @@ func (d *Device) SumOpen(ctx context.Context, names []string) ([]OpenResult, err
 		}
 		opened[i].symbol = symbol
 	}
-	d.sumRelease(ctx, failed)
+	d.sumRelease(ctx, failed, seen)
 	return out, nil
 }
 
@@ -194,13 +200,13 @@ func (d *Device) SumClose(ctx context.Context, handles []*Handle) ([]adscodec.Su
 }
 
 // sumRelease closes handles that the caller never saw, even when ctx ended.
-func (d *Device) sumRelease(ctx context.Context, handles []*Handle) {
+func (d *Device) sumRelease(ctx context.Context, handles []*Handle, seen func(error) error) {
 	got, err := d.SumClose(context.WithoutCancel(ctx), handles)
 	for _, r := range got {
 		err = errors.Join(err, r.Err())
 	}
 	if err != nil {
-		d.c.logRelease(err)
+		d.c.logRelease(seen(err))
 	}
 }
 

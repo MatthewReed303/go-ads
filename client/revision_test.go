@@ -36,6 +36,7 @@ type program struct {
 
 	names   []string         // the name of each handle, from 1
 	open    int              // handles that were not released
+	told    bool             // the release of a handle had an answer of stuck
 	written [][]byte         // to x
 	reads   []string         // the names that were read, or "version"
 	asked   int              // requests
@@ -221,7 +222,7 @@ func (p *program) answer(t *testing.T, command uint16, b []byte) []byte {
 		if answer = ok(); r.Group == adscodec.GroupReleaseHandle {
 			p.open--
 			if number, _ := adscodec.ParseHandle(r.Data); p.stuck[p.names[number-1]] != 0 {
-				answer = codeOnly(p.stuck[p.names[number-1]])
+				answer, p.told = codeOnly(p.stuck[p.names[number-1]]), true
 			}
 		} else {
 			p.written = append(p.written, r.Data)

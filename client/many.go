@@ -63,6 +63,20 @@ func (e *itemErrors) err() error {
 	return &ItemsError{e.list}
 }
 
+// cause returns the errors as a part of the error for all variables. It must not match
+// *ItemsError: the caller would take the others for done.
+func (e *itemErrors) cause() error {
+	if e.list == nil {
+		return nil
+	}
+	return &itemsCause{ItemsError{e.list}}
+}
+
+type itemsCause struct{ items ItemsError }
+
+func (e *itemsCause) Error() string   { return e.items.Error() }
+func (e *itemsCause) Unwrap() []error { return e.items.Unwrap() }
+
 // Elements returns the names of the elements of an array from first to last, both
 // included: Elements("Main.a", 1, 3) is Main.a[1], Main.a[2] and Main.a[3]. It is for
 // [ReadMany] and [WriteMany], to access a part of an array.
@@ -86,11 +100,8 @@ func Elements(array string, first, last int32) []string {
 // The values need not be from the same cycle of the PLC: see [ReadAll]. For variables with
 // different types, and to read them again and again, open them and use ReadAll.
 func ReadMany[T any](ctx context.Context, from Source, names []string) ([]T, error) {
-	vars, err := openMany[T](ctx, from, names)
-	errs := itemErrors{n: len(names)}
-	if partly, ok := errors.AsType[*ItemsError](err); ok {
-		errs.list = partly.Errors
-	} else if err != nil {
+	vars, errs, err := openMany[T](ctx, from, names)
+	if err != nil {
 		return nil, err
 	}
 	defer releaseMany(ctx, vars)
@@ -102,16 +113,15 @@ func ReadMany[T any](ctx context.Context, from Source, names []string) ([]T, err
 			items, at = append(items, v.Into(&out[i])), append(at, i)
 		}
 	}
-	err = ReadAll(ctx, items...)
-	if partly, ok := errors.AsType[*ItemsError](err); ok {
-		for i, err := range partly.Errors {
-			if errs.set(at[i], err); err != nil {
-				var none T
-				out[at[i]] = none
-			}
-		}
-	} else if err != nil {
+	failed, err := readAll(ctx, items)
+	if err != nil {
 		return nil, err
+	}
+	for i, err := range failed.list {
+		if errs.set(at[i], err); err != nil {
+			var none T
+			out[at[i]] = none
+		}
 	}
 	return out, errs.err()
 }
@@ -122,13 +132,16 @@ func ReadMany[T any](ctx context.Context, from Source, names []string) ([]T, err
 //	err := client.WriteMany(ctx, types, []string{"Main.motor.speed", "Main.motor.on"}, []any{1.5, true})
 //
 // When a variable cannot be opened or a value does not fit, nothing is written: the error
-// matches [ErrNotSent]. See [WriteAll] for the write itself.
+// matches [ErrNotSent] and is no [*ItemsError]. See [WriteAll] for the write itself.
 func WriteMany[T any](ctx context.Context, from Source, names []string, values []T) error {
 	if len(names) != len(values) {
 		return fmt.Errorf("write %d symbols: %w: %d values", len(names), ErrNotSent, len(values))
 	}
-	vars, err := openMany[T](ctx, from, names)
+	vars, errs, err := openMany[T](ctx, from, names)
 	defer releaseMany(ctx, vars)
+	if err == nil {
+		err = errs.cause()
+	}
 	if err != nil {
 		return &notDone{fmt.Sprintf("write %d symbols", len(names)), "open the symbols", err}
 	}
@@ -145,8 +158,8 @@ func WriteMany[T any](ctx context.Context, from Source, names []string, values [
 //
 // It checks the revision of the program as [Open] does, once before and once after.
 func OpenMany[T any](ctx context.Context, from Source, names []string) ([]*Variable[T], error) {
-	vars, err := openMany[T](ctx, from, names)
-	if _, partly := errors.AsType[*ItemsError](err); err != nil && !partly {
+	vars, errs, err := openMany[T](ctx, from, names)
+	if err != nil {
 		return nil, err
 	}
 	for _, v := range vars {
@@ -159,7 +172,7 @@ func OpenMany[T any](ctx context.Context, from Source, names []string) ([]*Varia
 		}
 		break
 	}
-	return vars, err
+	return vars, errs.err()
 }
 
 // CloseMany closes several variables with a few sum commands; see [Handle.Close]. One that
@@ -227,13 +240,15 @@ func closeAll(ctx context.Context, list []*bound, failed func(i int, err error))
 	}
 }
 
-// openMany leaves the check after opening to its caller.
-func openMany[T any](ctx context.Context, from Source, names []string) ([]*Variable[T], error) {
+// openMany leaves the check after opening to its caller. The variables with an error of
+// their own are nil. An error for all is the last result, and then nothing is open.
+func openMany[T any](ctx context.Context, from Source, names []string) ([]*Variable[T], itemErrors, error) {
+	errs := itemErrors{n: len(names)}
 	if len(names) == 0 {
-		return nil, nil
+		return nil, errs, nil
 	}
-	fail := func(err error) ([]*Variable[T], error) {
-		return nil, fmt.Errorf("open %d symbols: %w", len(names), err)
+	fail := func(err error) ([]*Variable[T], itemErrors, error) {
+		return nil, itemErrors{}, fmt.Errorf("open %d symbols: %w", len(names), err)
 	}
 	types, fresh, err := from.typesOf(ctx, false)
 	if err == nil && !fresh {
@@ -242,12 +257,11 @@ func openMany[T any](ctx context.Context, from Source, names []string) ([]*Varia
 	if err != nil {
 		return fail(err)
 	}
-	errs := itemErrors{n: len(names)}
 	list, err := types.d.bindMany(ctx, types, names, errs.set)
 	if err != nil {
 		return fail(err)
 	}
-	if fresh && errors.Is(errs.err(), errNoType) {
+	if fresh && errors.Is(errs.cause(), errNoType) {
 		types.d.releaseBound(ctx, list)
 		if types, _, err = from.typesOf(ctx, true); err != nil {
 			return fail(err)
@@ -269,7 +283,7 @@ func openMany[T any](ctx context.Context, from Source, names []string) ([]*Varia
 		}
 	}
 	types.d.releaseBound(ctx, useless)
-	return out, errs.err()
+	return out, errs, nil
 }
 
 func (d *Device) releaseBound(ctx context.Context, list []*bound) {
@@ -280,21 +294,25 @@ func (d *Device) releaseBound(ctx context.Context, list []*bound) {
 // error of their own.
 func (d *Device) bindMany(ctx context.Context, types *Types, names []string, failed func(i int, err error)) ([]*bound, error) {
 	list := make([]*bound, len(names))
+	// opened has every handle until the end, so that one of a symbol that failed is
+	// released too, whatever comes after it.
+	opened := make([]*bound, len(names))
 	fail := func(err error) ([]*bound, error) {
-		d.releaseBound(ctx, list)
+		d.releaseBound(ctx, opened)
 		return nil, types.seen(err)
 	}
 	for first := 0; first < len(names); {
 		last := first + d.entries(names[first:])
-		opened, err := d.SumOpen(ctx, names[first:last])
+		results, err := d.sumOpen(ctx, names[first:last], types.seen)
 		if err != nil {
 			return fail(err)
 		}
-		for i, r := range opened {
+		for i, r := range results {
 			if r.Err != nil {
 				failed(first+i, types.seen(r.Err))
 			} else {
 				list[first+i] = &bound{h: r.Handle, types: types}
+				opened[first+i] = list[first+i]
 			}
 		}
 		first = last
@@ -308,7 +326,6 @@ func (d *Device) bindMany(ctx context.Context, types *Types, names []string, fai
 			todo = append(todo, i)
 		}
 	}
-	var useless []*bound
 	for len(todo) > 0 {
 		var again []int
 		var missing []string
@@ -331,7 +348,6 @@ func (d *Device) bindMany(ctx context.Context, types *Types, names []string, fai
 				again = append(again, i)
 			case err != nil:
 				failed(i, err)
-				useless = append(useless, list[i])
 				list[i] = nil
 			}
 		}
@@ -353,7 +369,12 @@ func (d *Device) bindMany(ctx context.Context, types *Types, names []string, fai
 		}
 		todo = again
 	}
-	d.releaseBound(ctx, useless)
+	for i, b := range list {
+		if b != nil {
+			opened[i] = nil // it is the caller's now
+		}
+	}
+	d.releaseBound(ctx, opened)
 	return list, nil
 }
 
@@ -411,15 +432,25 @@ func (v *Variable[T]) With(value T) WriteItem {
 // does not promise that those of one command are from the same.
 //
 // When some fail, the error is an [*ItemsError]. Any other error is for all, and no value
-// was changed.
+// was changed: also when some failed and the check then finds another program.
 func ReadAll(ctx context.Context, items ...ReadItem) error {
+	errs, err := readAll(ctx, items)
+	if err != nil {
+		return err
+	}
+	return errs.err()
+}
+
+// readAll returns the errors of some items apart from the one for all.
+func readAll(ctx context.Context, items []ReadItem) (itemErrors, error) {
+	errs := itemErrors{n: len(items)}
 	if len(items) == 0 {
-		return nil
+		return errs, nil
 	}
 	action := fmt.Sprintf("read %d symbols", len(items))
 	types, done, err := startAll(action, len(items), func(i int) *bound { return items[i].b })
 	if err != nil {
-		return err
+		return errs, err
 	}
 	defer done()
 	requests := make([]adscodec.ReadRequest, len(items))
@@ -428,16 +459,15 @@ func ReadAll(ctx context.Context, items ...ReadItem) error {
 	}
 	results, err := types.d.SumReadAll(ctx, requests)
 	if err != nil {
-		return types.seen(err)
+		return errs, types.seen(err)
 	}
-	errs := itemErrors{n: len(items)}
 	for i, r := range results {
 		if err := r.Err(); err != nil {
 			errs.set(i, fmt.Errorf("symbol %q: %w", items[i].b.h.symbol.Name, types.seen(err)))
 		}
 	}
 	if err := types.Check(ctx); err != nil {
-		return fmt.Errorf("%s: after they were read: %w", action, errors.Join(err, errs.err()))
+		return errs, fmt.Errorf("%s: after they were read: %w", action, errors.Join(err, errs.cause()))
 	}
 	for i, r := range results {
 		if r.Err() != nil {
@@ -447,7 +477,7 @@ func ReadAll(ctx context.Context, items ...ReadItem) error {
 			errs.set(i, fmt.Errorf("symbol %q: %w", items[i].b.h.symbol.Name, limit(err)))
 		}
 	}
-	return errs.err()
+	return errs, nil
 }
 
 // WriteAll writes open variables, of any types, with one sum command, in the order of the
