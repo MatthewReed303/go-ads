@@ -18,6 +18,7 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Names and comments in UTF-8 | tested | independently verified |
 | Notifications in context | sent, not tested with a device | refused |
 | Allow list of clients | n/a | independently verified for clients with a route; refusal tested |
+| Sum read without results (0xF080, offset 0) | not offered: it hides which item failed | tested |
 | Sum read (0xF080) | independently verified; with a failing item against recorded answers of devices only | independently verified, with a failing item too |
 | Sum write (0xF081), sum read-write (0xF082) | independently verified, with a failing item too | independently verified, with a failing item too |
 | Sum read with lengths (0xF083) | tested | independently verified, with a failing item too |
@@ -33,9 +34,20 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Several variables by name or open, with a result for each | tested; the sum commands below it independently verified | n/a |
 | Search for symbols, members and elements by pattern | independently verified for a member | n/a |
 | Handle, size and type in one request (long answer of 0xF003) | tested | independently verified, with ads-client |
-| Reading unions, bit members, subranges and addresses | tested, with recorded types | n/a |
+| Reading unions, bit members, subranges and addresses | tested, with recorded types | unions and bits independently verified, with .NET and ads-client; subranges and addresses tested |
+| Writing a union, the members of a function block, and an address | tested | the first two independently verified as single writes by name; an address tested |
+| Single bits by name | tested | independently verified, with .NET and ads-client |
+| `VARIANT` | tested, with bytes that the .NET client sent | independently verified with the .NET client: it reads all, and writes a string and an empty one |
+| Properties by name | tested | independently verified, with the .NET client |
+| Oversampling arrays: the element for all samples | tested | independently verified, with the .NET client |
+| An array whose length another variable has | tested | tested; the .NET client reads the declared part only |
+| Memory and process image by address | tested; bytes of `%M` independently verified | the same |
+| The end of symbol and type entries: extended flags, task, comments of values | tested; no recording has them | tested |
+| Symbols of older devices, without 0xF00F and 0xF009 | tested; the .NET server and ads-async have no 0xF00C | n/a |
+| JSON data interface and JSON document, experimental | tested. No other implementation has them | with handlers of the application |
 | Parts of a symbol by name, such as `Main.motor.speed` | independently verified: the device finds them | independently verified |
-| Method calls, experimental | independently verified, methods of the fixture | independently verified, same |
+| Method calls, experimental, with arrays and `VAR_IN_OUT` | independently verified, methods of the fixture | independently verified, same |
+| Method calls with a pointer to bytes of a given length, experimental | tested | tested, also with the bytes that the .NET client sent |
 | Transactions applied by the PLC program, experimental, contract version 0 | tested, with the reference server and a program of ads-interop, not with TwinCAT | internal reference server, for tests |
 | Reconnection, with subscriptions by name | independently verified for a lost connection; a program that stops or changes: tested, not with TwinCAT | n/a |
 | Several devices behind one address | independently verified | independently verified |

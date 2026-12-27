@@ -29,7 +29,7 @@ What the published pages leave open, and what this module does:
 |---|---|---|
 | The bytes of an item of 0xF080 that failed | Not published. Answers recorded by [PLC4X](https://github.com/apache/plc4x/blob/bc5a0093a9a1b38bb4a3bdda570899aa814c66b8/plc4go/internal/ads/SumRead_test.go) from TwinCAT 2.11 and 3.1.4026 have them, as zeros (observed there, not here) | The server sends zeros. The client needs the full length and refuses any other answer |
 | The bytes of an item of 0xF082 that failed | Not published. The server of ads-rs 0.4.4 sends the length 0 and no bytes (observed) | The server does the same. The client goes by the length in the answer |
-| 0xF080 with the index offset 0, which `AdsDef.h` describes as an answer without return codes | `AdsDef.h` only | Refused with 0x705 |
+| 0xF080 with the index offset 0, which `AdsDef.h` describes as an answer without return codes | `AdsDef.h` only | The server answers it, with zeros for an item that failed. The client never sends it: nothing would tell which item that was |
 | 0xF083 | The page shows only return codes in front of the data. ads-rs sends and expects a length behind each, and [go-ads of RuneRoven](https://github.com/RuneRoven/go-ads/blob/ee6f3a5741a1d0be88e6045dc3a90f2f2612356d/docs/PROTOCOL.md) reports the same for TwinCAT 2 and 3 | With the lengths, as those. The bytes of each item fill the length that was asked for. A failed item has the length 0 here, and zeros |
 | 0xF084 | The page and `AdsDef.h` name it. The .NET client sends it and reads only as many bytes as each length says (observed); no other server has it | The same |
 | The items of 0xF085: attributes with or without the 16 reserved bytes, and the answer as pairs or as two lists | The page writes a length where `AdsDef.h` has the attributes of a notification. Neither has the reserved bytes, or the order of the answer. The .NET client 8.0.123 and ads-rs 0.4.4 both send 40 bytes for each item, and both read a code and a handle for each, one item after the other (observed). The .NET client sends 24 bytes in a single request, and not here | As those two. The server takes 40 bytes only |
@@ -71,6 +71,32 @@ No published page describes an entry of the type table. The layout comes from th
 | Methods of a type | A flag announces them; see [Method calls](#method-calls) | A type with methods is not written as a value |
 | Index of an element in a name: `a[1,2]` | Element names in the .NET packages, for one dimension; IEC 61131-3 for more | The server finds `a[1,2]`, and not `a[1][2]` for an array with two dimensions |
 
+| A union | All members have the offset 0. No flag says it: the .NET packages and ads-client go by the offsets | A type whose members are all at 0, and at least two with bytes |
+| VARIANT, by name | The type is `VARIANTTYPE`, 24 bytes. The value has the name of the symbol with `$` behind it. Observed: Beckhoff.TwinCAT.Ads 8.0.123, the client, which reads it with 0xF004 and writes it by handle | The same |
+| VARIANT, the bytes | Observed there: the GUID of the type, the size of the data (4 bytes), the number of elements (2, or 0 for one value), a number for the type (1), flags (1), then the data with at least 8 bytes. An empty one has 32 zeros. Numbers: 2 INT, 3 DINT, 4 REAL, 5 LREAL, 11 BOOL, 16 SINT, 17 USINT, 18 UINT, 19 UDINT, 20 LINT, 21 ULINT, 30 STRING, 65 structure. `STRING(n)` has the GUID 18071995-0000-0000-0000-0001 and n in four bytes | The same. The GUID counts before the number |
+| A property | Flag 0x40 of a member without an offset. Its symbol has the index group 0xF019 and the offset 0: pyads, and observed with the .NET client, which reads it by name and writes it by handle | The same |
+| An oversampling array | Flag 0x10 of the type. It has one more element, `a[T4]` for four samples, that stands for all of them. Observed: the .NET client, which reads it by that name | The server has such a symbol when the application adds it |
+| An array whose length another variable has | Flag 0x100000 of the type, and the attribute `TcArrayLengthIs` of the pointer with the name of that variable. The .NET client reads the declared part only, and finds the elements as `p^[i]` | `client.SizedElements` makes these names |
+| Single bits by name, and by address | 0xF021 and 0xF031 for the process image, 0x4021 for the memory: the bit offset is the byte offset times 8 plus the bit ([ADS system services](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/117463563.html), which prints it as a sum; [index groups of the PLC](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/117243403.html)). For the data area 0x4048 to 0x404F, one group for each bit: documentation of the .NET packages | The same. The value is one byte |
+
+## Memory and process image
+
+| Element | Source | Here |
+|---|---|---|
+| `%M` 0x4020, a bit 0x4021, the size 0x4025; retain 0x4030 and 0x4035; data 0x4040 and 0x4045 | [Index groups of the PLC](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/117243403.html) | Implemented |
+| Inputs 0xF020, a bit 0xF021, the size 0xF025; outputs 0xF030, 0xF031, 0xF035 | [ADS system services](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/117463563.html) | Implemented |
+| Clear the inputs 0xF040, the outputs 0xF050, exchange 0xF060 | [Names only](https://infosys.beckhoff.com/content/1033/tcplclib_tc2_system/31084171.html) | Constants, not sent |
+| Watchdog for the outputs 0xF064 | Documentation of the .NET packages | Constant, not sent |
+| `%MW10` is at byte 10: the number counts bytes | [Addresses](https://infosys.beckhoff.com/content/1033/tc3_plc_intro/12081664011.html), [addresses in TwinCAT 2](https://infosys.beckhoff.com/content/1033/tcplccontrol/925634571.html) | `adscodec.ParseAddress` |
+
+## JSON
+
+| Element | Source | Here |
+|---|---|---|
+| A ReadWrite to 0xF070, offset 0, with a JSON text and a null behind it. The answer is a JSON text | [JSON data interface](https://infosys.beckhoff.com/content/1033/tf6020_tc3_json_data_interface/10821785483.html) | `Device.JSON` |
+| What a request can have: a symbol with or without a value, a list of them, the list of all symbols, a method with its parameters | [Commands](https://infosys.beckhoff.com/content/1033/tf6020_tc3_json_data_interface/10811862411.html), by example | The caller writes the request |
+| The JSON document: get 0xF071, set 0xF072, delete 0xF073, length 0xF074. Path, member and value have a null each; an empty path is the whole document; the length is 4 bytes and counts the null | Documentation of `AdsReservedIndexGroup` in the .NET packages. The form of a path is not described | `Device.JSONDocument` and the others pass a path on as it is |
+
 ## Method calls
 
 A method with the attribute [`TcRpcEnable`](https://infosys.beckhoff.com/content/1033/tc3_plc_intro/7145472907.html) can be called. Beckhoff publishes neither the layout of the data nor that of the description.
@@ -83,6 +109,9 @@ A method with the attribute [`TcRpcEnable`](https://infosys.beckhoff.com/content
 | The result is the return value and then the outputs in the order of the declaration, without padding | The same | Implemented |
 | The description: behind the members, after the GUID and the copy mask, each method and parameter with its length in front | ads-client and PLC4X; checked with a table of the .NET server. The table recorded from TwinCAT has no callable method | Implemented. When it is not as expected, the entry can be used for values, and no method of it can be opened |
 | ADS data type of a parameter and of a return value | The .NET server sends 0 | The type goes by its name |
+| An array as a parameter or return value: all its elements, as declared | Observed: Beckhoff.TwinCAT.Ads 8.0.123, client and server; ads-client 2.2.0 does the same, though its documentation says that arrays do not work | Implemented |
+| A `VAR_IN_OUT` is with the inputs and with the outputs, at its place in the declaration | Observed there. The flags 0x3 and 0x7 say so; 0x5 is an input only, 0x6 an output only, and 0x4 alone is in neither | Implemented. 0x4 alone is refused |
+| `TcRpcLengthIs`: a pointer to an array has as many bytes as another parameter says | [RPC call with an array](https://infosys.beckhoff.com/content/1033/tc3_adssamples_net/1046349195.html). Observed: the .NET client puts the bytes inline, and zeros behind all inputs | For pointers to one-byte types, and a length that is an input in front of it |
 | Names | The .NET server takes a method in any case | The same |
 | `#` in the name of an instance or a method | Observed nowhere; the address would be ambiguous | Refused |
 | Flags that say that a value is an address: 0x4, 0x8, 0x400, 0x800000, 0x8000000 | Names in the documentation of [Beckhoff.TwinCAT.Ads](https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads) (`AdsDataTypeFlags`), numbers in ads-client. 0x800000 is in the table recorded from TwinCAT, on pointers | Not written as a value. For a method, every flag that is not known to be harmless is refused |
@@ -95,6 +124,7 @@ What was seen with the .NET server, and what the server here does instead:
 |---|---|
 | It runs a method whose input is longer than declared, with wrong values, and answers with a success | Refused with 0x705, and the handler does not run |
 | It runs a method before it looks at the length that the client asked for, and sends more than that | The same |
+| It fills an array of the caller that is too short with zeros (the client) | Refused before anything is sent |
 | It answers 1 for every failure, also when a method ran and its result cannot be encoded | The code of the handler; 0x700 for a result that does not fit. The client takes every code for an unknown outcome |
 
 ## Module class files

@@ -51,6 +51,8 @@ O3 and O6 are the same code seen from the user, and come with it.
 
 ### v0.19.0: symbols, types, calls, sums and notifications complete
 
+Done, but for what section 3 of the gap analysis names.
+
 | | |
 |---|---|
 | Deliverables | G7, G22, G33 to G38, G40, G54, T5 |

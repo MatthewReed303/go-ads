@@ -124,6 +124,9 @@ What is missing for each. Reports and recordings that fill a line are welcome, s
 | Time of the device (`service.time`) | The index groups behind the function blocks of Beckhoff's PLC library |
 | The symbol and type tables in parts (`symbol.upload-chunked`) | What the index offset of 0xF00B and 0xF00E means. RuneRoven takes it for a position in bytes, did not see it work on TwinCAT 2, and nobody else uses it |
 | Bit fields of more than one bit | How TwinCAT places them |
+| Earlier names of a type or a member (`type-table.refactor-info`) | The layout behind the flag. No reference reads it |
+| To clear and exchange the process image, and its watchdog (`symbol.image-clear`, `image-exchange`, `image-watchdog`) | What data the requests have. The references have the numbers, and so does go-ads |
+| A `VARIANT` in a structure | How its bytes there relate to its value. .NET refuses it too |
 | The address of a handle, a value with a mask (`symbol.address-by-handle`, `value-by-handle-masked`), pointer support, forwarded access, symbols by download, XAF objects, FoE, the sums of CoE | Names and numbers only, in .NET and PLC4X |
 | ADS over UDP | Framing |
 
@@ -161,11 +164,11 @@ What the tables above name for adsctl comes in the release after the library has
 
 | # | What | Test to add | Release |
 |---|---|---|---|
-| T5 | Unions, bits and subranges | A fixture for the .NET server | v0.19.0, with G35 |
+| T5 | Unions, bits, properties and `VARIANT` | Done against the server here, with the clients of .NET and ads-client: the fixture `shapes` of ads-interop. No other server can declare them, and none has subranges | v0.19.0, with G35 |
 | T7 | Several samples in a frame, and the maximum delay | Clients of .NET, AdsLib and pyads against the server here | v0.16.0 |
 | T8 | A client with many requests and subscriptions, and after it is gone | Clients of .NET, AdsLib and ads-client | v0.16.0 |
 | T9 | Texts in UTF-8 | .NET and ads-client in both directions | v0.16.0 |
 | T10 | Requests to the log, the registry, the tasks and the router | Replay of the recordings against client and server | v0.20.0 |
-| T11 | Independent servers: none has a sum with a failed item, 0xF084 to 0xF086, files or unions | No open project was found that has them. Recordings and strict comparison of requests stay the evidence | – |
+| T11 | Independent servers: none has a sum with a failed item, 0xF084 to 0xF086, files, unions, properties or a `VARIANT` | No open project was found that has them. Recordings and strict comparison of requests stay the evidence | – |
 
 Four more projects are worth an adapter in ads-interop, because their code is independent: Beckhoff's pair for MQTT, aioads, tcads-rs with the most functions of an open client, and kevinherron/beckhoff-secure-ads.
