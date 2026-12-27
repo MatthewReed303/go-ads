@@ -51,10 +51,13 @@ func main() {
 }
 
 func run(command, dir string) error {
-	list := "manifest.json"
 	if command == "extended" || command == "count" {
-		list = "extended.json"
+		return errors.Join(runList(command, "extended.json", dir), runList(command, "aoe.json", dir))
 	}
+	return runList(command, "manifest.json", dir)
+}
+
+func runList(command, list, dir string) error {
 	b, err := os.ReadFile(filepath.Join(captures, list))
 	if err != nil {
 		return err
@@ -67,7 +70,10 @@ func run(command, dir string) error {
 	case "fetch":
 		return fetch(m, dir)
 	case "extended":
-		return extended(m, dir)
+		if list == "aoe.json" {
+			return extended(m, dir, mailboxes)
+		}
+		return extended(m, dir, wholeMessages)
 	case "count":
 		if err := each(m, dir, func(c *capture.Capture, f *capture.File) error { count(c, f); return nil }); err != nil {
 			return err
@@ -109,7 +115,7 @@ func original(dir string, c capture.Capture) ([]byte, error) {
 
 // extended downloads the captures that are not in the repository, and makes the
 // results of the other decoders next to them.
-func extended(m capture.Manifest, dir string) error {
+func extended(m capture.Manifest, dir string, tshark decoder) error {
 	client := &http.Client{Timeout: 2 * time.Minute}
 	for _, c := range m.Captures {
 		name := filepath.Join(dir, filepath.FromSlash(c.File))
@@ -117,8 +123,12 @@ func extended(m capture.Manifest, dir string) error {
 			continue
 		}
 		b, err := download(client, c.Original.URL, c.Original.Bytes)
-		if err == nil && c.Original.Member != "" {
+		switch {
+		case err != nil:
+		case c.Original.Member != "":
 			b, err = member(b, c.Original.Member)
+		case path.Ext(c.Original.URL) == ".gz":
+			b, err = decompress(b)
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", c.Original.URL, err)
@@ -131,7 +141,7 @@ func extended(m capture.Manifest, dir string) error {
 		}
 	}
 	return each(m, dir, func(c *capture.Capture, f *capture.File) error {
-		_, err := references(dir, c.File, f, wholeMessages)
+		_, err := references(dir, c.File, f, tshark)
 		return err
 	})
 }
@@ -162,6 +172,14 @@ func member(b []byte, name string) ([]byte, error) {
 	}
 	defer func() { _ = f.Close() }()
 	return io.ReadAll(io.LimitReader(f, capture.MaxFile))
+}
+
+func decompress(b []byte) ([]byte, error) {
+	z, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.LimitReader(z, capture.MaxFile))
 }
 
 func fetch(m capture.Manifest, dir string) error {
@@ -347,7 +365,11 @@ func wholeMessages(name string, f *capture.File) ([]byte, error) {
 		if m.UDP {
 			continue
 		}
-		ip := binary.BigEndian.AppendUint16([]byte{0x45, 0}, uint16(40+len(m.Data)))
+		total := 40 + len(m.Data)
+		if total > 0xFFFF {
+			total = 0 // as with an offloaded segment: tshark takes the length of the packet
+		}
+		ip := binary.BigEndian.AppendUint16([]byte{0x45, 0}, uint16(total))
 		ip = append(ip, 0, 0, 0, 0, 64, 6, 0, 0, 192, 0, 2, 1, 192, 0, 2, 2)
 		tcp := binary.BigEndian.AppendUint16(nil, uint16(49152+i)) // a connection for each; tshark goes by the lower port
 		tcp = binary.BigEndian.AppendUint16(tcp, capture.PortTCP)
@@ -383,6 +405,26 @@ func wholeMessages(name string, f *capture.File) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// mailboxes returns what tshark makes of the messages in EtherCAT frames. It has
+// a frame twice, once for each time that it passed the recorder.
+func mailboxes(name string, f *capture.File) ([]byte, error) {
+	b, err := tshark(name, f)
+	if err != nil {
+		return nil, err
+	}
+	var out []byte
+	for line := range bytes.Lines(b) {
+		var r capture.Reference
+		if err := json.Unmarshal(line, &r); err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(f.Messages, func(m capture.Message) bool { return m.Frame == r.Frame }) {
+			out = append(out, line...)
+		}
+	}
+	return out, nil
+}
+
 // tshark returns what tshark makes of the AMS/TCP frames of a file, as lines of
 // JSON. Which answer it gives to a request is not used: it
 // goes by the invoke ID, and TwinCAT 2 uses one again for the next request.
@@ -409,7 +451,7 @@ func tshark(name string, _ *capture.File) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "tshark", "-n", "-r", name, "-Y", "ams", "-T", "json", "-J", "frame ams", "--no-duplicate-keys")
+	cmd := exec.CommandContext(ctx, "tshark", "-n", "-r", name, "-Y", "ams", "-T", "json", "-J", "frame ams ecat", "--no-duplicate-keys")
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -432,8 +474,12 @@ func tshark(name string, _ *capture.File) ([]byte, error) {
 			return nil, err
 		}
 		// One message is an object, more are a list.
+		raw := p.Source.Layers["ams"]
+		if raw == nil { // in the mailbox of an EtherCAT device
+			raw = p.Source.Layers["ecat"]
+		}
 		var all []any
-		if raw := p.Source.Layers["ams"]; json.Unmarshal(raw, &all) != nil {
+		if json.Unmarshal(raw, &all) != nil {
 			all = []any{nil}
 			if err := json.Unmarshal(raw, &all[0]); err != nil {
 				return nil, err

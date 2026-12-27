@@ -252,6 +252,62 @@ func TestMonitor(t *testing.T) {
 	}
 }
 
+// datagram is one of an EtherCAT frame, with the AMS message in a mailbox.
+func datagram(command byte, counter uint16, more bool, mailbox string) []byte {
+	b := le.AppendUint16([]byte{command, 0, 0xEA, 3, 0, 0x10}, uint16(len(mailbox)))
+	if more {
+		b[7] |= 0x80
+	}
+	return le.AppendUint16(append(append(b, 0, 0), mailbox...), counter)
+}
+
+// The messages in the mailboxes of EtherCAT devices, each from one of the two
+// times that a frame passes the recorder.
+func TestMailbox(t *testing.T) {
+	const get, write, readPosition, writePosition, readWrite = 4, 5, 1, 2, 12
+	mail := func(text string, kind byte) string {
+		ams := string(inside(3, 4, text)[16:])
+		return string(le.AppendUint16(nil, uint16(len(ams)))) + "\x00\x00\x00" + string([]byte{kind}) + ams
+	}
+	frame := func(datagrams ...[]byte) []byte {
+		return append(append(make([]byte, 12), 0x88, 0xA4, 0, 0x10), bytes.Join(datagrams, nil)...)
+	}
+	long := mail("long", 0x11)
+	for name, c := range map[string]struct {
+		frame []byte
+		want  string
+	}{
+		"write":               {frame(datagram(write, 0, false, mail("one", 0x11))), "one"},
+		"write, coming back":  {frame(datagram(write, 1, false, mail("one", 0x11))), ""},
+		"read":                {frame(datagram(get, 1, false, mail("one", 1)+"\x00\x00")), "one"},
+		"read, on its way":    {frame(datagram(get, 0, false, mail("one", 1))), ""},
+		"by position":         {frame(datagram(readPosition, 1, true, mail("one", 1)), datagram(writePosition, 0, false, mail("two", 1))), "onetwo"},
+		"another command":     {frame(datagram(readWrite, 1, false, mail("one", 1))), ""},
+		"last one ends it":    {frame(datagram(write, 0, false, mail("one", 1)), datagram(write, 0, false, mail("two", 1))), "one"},
+		"another protocol":    {frame(datagram(write, 0, false, mail("one", 3))), ""},
+		"short mailbox":       {frame(datagram(write, 0, false, "12345")), ""},
+		"mailbox cut":         {frame(datagram(write, 0, false, long[:len(long)-1])), ""},
+		"no AMS":              {frame(datagram(write, 0, false, "\x01\x00\x00\x00\x00\x01x")), ""},
+		"longer than a frame": {frame(datagram(write, 0, false, long)[:20]), ""},
+		"nothing":             {frame(), ""},
+	} {
+		f, got := frameData(t, c.frame)
+		if got != c.want || (c.want == "") != (f.Other["EtherCAT without AMS"] == 1) {
+			t.Errorf("%s: %q, want %q: %+v", name, got, c.want, f)
+		}
+	}
+}
+
+// frameData reads a file with one frame, and returns the data of the messages.
+func frameData(t *testing.T, frame []byte) (*capture.File, string) {
+	t.Helper()
+	f, text := read(t, monitored(1, frame)), ""
+	for _, m := range f.Messages {
+		text += string(m.Data[capture.HeaderLen:])
+	}
+	return f, text
+}
+
 func TestStreams(t *testing.T) {
 	one, two := message("one"), message("twotwo")
 	both := one + two
@@ -373,6 +429,12 @@ func TestLoad(t *testing.T) {
 			}
 			if m, err := capture.LoadExtended(list, dir); len(m.Captures) != len(files) || (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
 				t.Errorf("extended: %v", err)
+			}
+			if err := os.Rename(filepath.Join(list, "extended.json"), filepath.Join(list, "aoe.json")); err != nil {
+				t.Fatal(err)
+			}
+			if m, err := capture.LoadAoE(list, dir); len(m.Captures) != len(files) || (err == nil) != (want == "") {
+				t.Errorf("ADS over EtherCAT: %v", err)
 			}
 		}
 		odd := filepath.Join(t.TempDir(), "[")

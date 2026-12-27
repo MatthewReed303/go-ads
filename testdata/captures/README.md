@@ -43,7 +43,7 @@ Together 8,962 packets, 5,495 AMS messages and 32 discovery datagrams. The origi
 
 ## Not in the repository
 
-[extended.json](extended.json) lists recordings whose terms are not stated, most of them attachments of issues, and one with the name of a computer in it. `make captures-extended` downloads them into a directory outside the repository, checks their SHA-256, and runs the same tests with them. It fails when one is missing. tshark gets each message in a packet of its own there: versions 4.2 and 4.6 do not put a message together that is in several TCP segments, as 5.0 does. The Nightly workflow runs it; `make test` does not need them.
+[extended.json](extended.json) lists recordings whose terms are not stated, most of them attachments of issues, whose terms are not those of the repository, and one with the name of a computer in it. `make captures-extended` downloads them into a directory outside the repository, checks their SHA-256, and runs the same tests with them. It fails when one is missing. tshark gets each message in a packet of its own there: versions 4.2 and 4.6 do not put a message together that is in several TCP segments, as 5.0 does. The Nightly workflow runs it; `make test` does not need them.
 
 | File there | Class | Device | Packets | AMS messages | Has |
 |---|:-:|---|--:|--:|---|
@@ -63,8 +63,21 @@ Together 8,962 packets, 5,495 AMS messages and 32 discovery datagrams. The origi
 | `beckhoff-ads-190/adslib_pc_subscribe.pcapng` | C | TwinCAT on a PC, over the loopback interface | 9 | 1 | A subscription without an answer |
 | `beckhoff-ads-190/adslib_pc_subscribe-no-route.pcapng` | C | TwinCAT on a PC, over the loopback interface | 7 | 1 | The same without a route |
 | `dsian/unknown_twincat3_demo.cap` | C | TwinCAT 3.1.4024, recorded by the ADS Monitor of TwinCAT inside of a PC. Whether the devices are hardware is not known | 710 | 710 | Traffic of the engineering tool with the ports 10, 11, 30, 100, 200, 301, 302, 851 and 10000. Not in the repository since it has the name of a computer |
+| `plc4x-1626/plc4x_twincat3_large-tables.pcapng` | C | TwinCAT 3.1.4020, as the author of the issue says | 467 | 12 | Device information, a value by name, the version of the symbol table, and large symbol and type tables |
+| `home-assistant-38150/adslib_twincat3_subscribe.pcapng` | C | TwinCAT 3 by its AMS port 851; hardware not known | 29 | 16 | Subscriptions with several samples in a frame, one of them for a subscription of an earlier connection; a write and a release of a handle |
+| `home-assistant-38150/adslib_twincat3_subscribe-failing.pcapng` | C | The same | 21 | 9 | A sample between a request and its answer, after which the client stopped |
+| `tf6000-72/twincat-router_beckhoff-dotnet_unanswered.pcapng` | C | TwinCAT 3.1.4024.32 on a PC with a server of Beckhoff.TwinCAT.Ads 6.1.260: software on both ends | 56 | 28 | Requests from the local router to a program that is registered with it, which stops to answer |
 
-Together 5,085 packets and 882 AMS messages.
+Together 5,658 packets and 947 AMS messages.
+
+### ADS over EtherCAT
+
+[aoe.json](aoe.json) lists two recordings of an EtherCAT network, apart from those of TCP. They have the same terms, and `make captures-extended` has them too. go-ads has no such transport: the tests take the AMS messages out of the mailboxes, and check the codecs and what the client sends with them. A frame passes the recorder twice, on its way to the devices and back, and a message that a device took counts once.
+
+| File there | Class | Device | Packets | AMS messages | Has |
+|---|:-:|---|--:|--:|---|
+| `soem-572/twincat_el6224_aoe-init.pcapng` | B | Beckhoff EL6224, an IO-Link terminal, with TwinCAT as the master, as the author of the issue says | 4125 | 4 | ADS over EtherCAT: a Write of the NetID that the terminal gets, with its answer |
+| `soem-572/soem_el6224_aoe-init.pcapng` | B | The same terminal, with SOEM as the master | 6866 | 2 | The same Write, which no device takes: the frame comes back with the working counter 0, so it is there twice |
 
 ## What the tests do
 
@@ -88,11 +101,13 @@ What is different on purpose, and counted:
 | Bytes behind the zero of a device name, and behind the text of a STRING or WSTRING | Left from what was there before. go-ads sends zeros |
 | Symbol and type entries filled with zeros up to a multiple of 8 bytes, by TwinCAT 3 | A reader goes by the length of the entry. go-ads does not add them |
 | Number of a member in its type entry | Newer devices have it, others 0. go-ads writes it |
+| Types with a copy mask are not encoded again | A `DataType` does not keep the mask. The test compares it with the members |
 | The attribute `TcImplements` behind the last one that an entry counts | It is outside of what the count announces. go-ads ignores it |
 
 ## What was not taken
 
 - `beckhoff_ads.pcapng` of nDPI has the messages of ITI's `beckoffiplinktc.pcapng`.
+- The three recordings of the 4SICS laboratory have no ADS.
 - The attachments of the PLC4X issues 845, 1646, 1780 and PLC4X-278 have no ADS.
 - The datagrams and frames in the XML test files of PLC4X: go-ads decodes all 11 datagrams and encodes them to the same bytes. They have credentials, the recordings of ITI have the same services, and the eight frames have no device.
 - [adscodec/testdata/types](../../adscodec/testdata/types/README.md) has tables of a TwinCAT 2.11 and a TwinCAT 3.1.4026 that PLC4X recorded as bytes and not as packets.

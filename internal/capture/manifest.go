@@ -14,7 +14,7 @@ import (
 	"strings"
 )
 
-// Manifest is testdata/captures/manifest.json, or extended.json there.
+// Manifest is testdata/captures/manifest.json, or extended.json or aoe.json there.
 type Manifest struct {
 	Tshark   string    `json:"tshark"` // version that made the reference results
 	Captures []Capture `json:"captures"`
@@ -55,6 +55,12 @@ type Original struct {
 // originals in another directory. Every one must be there.
 func LoadExtended(dir, originals string) (Manifest, error) {
 	return load(filepath.Join(dir, "extended.json"), originals)
+}
+
+// LoadAoE does the same for the captures with ADS over EtherCAT, which are kept
+// apart from those of a TCP connection.
+func LoadAoE(dir, originals string) (Manifest, error) {
+	return load(filepath.Join(dir, "aoe.json"), originals)
 }
 
 // Load reads the manifest in dir, and checks it against the files there: each

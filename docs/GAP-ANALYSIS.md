@@ -116,16 +116,16 @@ The project has no device, so these stay open and are documented as unverified. 
 |---|---|---|---|
 | D1 | Unit of the cycle time and the maximum delay: 1 ms or 100 ns. Two pages of Beckhoff disagree, and so do the clients | Whether every subscription is 10,000 times too slow or too fast | Subscriptions with cycles of 0, 100, 1000 and 4000000, none with two samples |
 | D2 | Handles, types and the counters across an online change and a download | The safety of typed writes | Nothing |
-| D3 | What happens to subscriptions when a connection ends | G1 | Nothing |
+| D3 | What happens to subscriptions when a connection ends | G1 | A sample came for a handle that the connection had not asked for. So a PLC can keep a subscription of another connection from the same AMS address, and for how long is not known |
 | D4 | Layout of method calls | RPC leaves experimental | Nothing |
 | D5 | The transaction contract | Version 1 of it | Nothing |
-| D6 | Type table: base types, `TcEncoding`, unions, bit fields, packing. Whether `LDATE` and `LDT` are signed | G2, G4, T5 | Tables of TwinCAT 3 programs and one of TwinCAT 2.11 decode as a whole. One has `TcEncoding` with UTF-8 at a member, as read here, and one has members of a single bit. None has a base type, or a bit field of more than one bit |
+| D6 | Type table: base types, `TcEncoding`, unions, bit fields, packing. Whether `LDATE` and `LDT` are signed | G2, G4, T5 | Tables of TwinCAT 3 programs and one of TwinCAT 2.11 decode as a whole. One has `TcEncoding` with UTF-8 at a member, as read here, two have members of a single bit, and in one type of Beckhoff members share their place, as in a union. None has a base type, or a bit field of more than one bit |
 | D7 | Sum commands: a failing item, the limit of 500, 0xF084 to 0xF086 | G6, G7, G19 | A sum write with too little data is refused as a whole. No failing item |
 | D8 | Adding and removing routes, and which address is stored | Recommendation for production | A CX1020 accepts a route and answers only after that. No list of routes |
 | D9 | WriteControl: states and data that a runtime takes | `adsctl control` | State 6 and 15 for the ports 200 and 300 of TwinCAT 3.1.4024 are accepted, without data |
 | D10 | Files ([ADR 0009](adr/0009-files-and-system-service.md)), 0xF011, notifications of 0xF008, in context | G8 to G11 | 0xF008 has a first sample. No files |
 | D11 | Secure ADS | G13 | Nothing |
-| D12 | How a program registers with a local TwinCAT router. Beckhoff specifies no wire format for it ([ADR 0008](adr/0008-router-and-reconnection.md)) | The rest of G17 | Nothing |
+| D12 | How a program registers with a local TwinCAT router. Beckhoff specifies no wire format for it ([ADR 0008](adr/0008-router-and-reconnection.md)) | The rest of G17 | Requests from a router to a registered program, not the registration |
 
 ## 7. Only in OT Fabric
 

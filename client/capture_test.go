@@ -202,24 +202,35 @@ type subKey struct {
 	handle uint32
 }
 
-// checkSample compares the last sample that a subscription got with the bytes of
-// a notification with one sample.
-func checkSample(t *testing.T, m capture.Message, subs map[subKey]*call) {
+// checkSamples compares the last sample that each subscription got with the bytes
+// of a notification with one stamp. It returns the number of samples for handles
+// that no subscription of this connection has.
+func checkSamples(t *testing.T, m capture.Message, subs map[subKey]*call) (unknown int) {
 	t.Helper()
 	b := m.Data[capture.HeaderLen:]
-	if binary.LittleEndian.Uint32(b[4:]) != 1 || binary.LittleEndian.Uint32(b[16:]) != 1 {
-		t.Fatalf("frame %d has more than one sample", m.Frame)
-	}
-	c := subs[subKey{[8]byte(m.Data[14:22]), binary.LittleEndian.Uint32(b[20:])}]
-	if c == nil || len(c.samples) == 0 {
-		t.Fatalf("frame %d: no sample", m.Frame)
+	if binary.LittleEndian.Uint32(b[4:]) != 1 {
+		t.Fatalf("frame %d has more than one stamp", m.Frame)
 	}
 	const epoch = 116444736000000000 // of 1970, in 100 ns since 1601
 	ticks := int64(binary.LittleEndian.Uint64(b[8:])) - epoch
-	s, size := c.samples[len(c.samples)-1], binary.LittleEndian.Uint32(b[24:])
-	if !s.Time.Equal(time.Unix(ticks/1e7, ticks%1e7*100)) || !bytes.Equal(s.Data, b[28:28+size]) || s.Lost != 0 {
-		t.Errorf("frame %d: %+v, want %x", m.Frame, s, b)
+	at := 20
+	for range binary.LittleEndian.Uint32(b[16:]) {
+		handle, size := binary.LittleEndian.Uint32(b[at:]), int(binary.LittleEndian.Uint32(b[at+4:]))
+		data := b[at+8 : at+8+size]
+		at += 8 + size
+		c := subs[subKey{[8]byte(m.Data[14:22]), handle}]
+		if c == nil {
+			unknown++
+			continue
+		}
+		if len(c.samples) == 0 {
+			t.Fatalf("frame %d: no sample", m.Frame)
+		}
+		if s := c.samples[len(c.samples)-1]; !s.Time.Equal(time.Unix(ticks/1e7, ticks%1e7*100)) || !bytes.Equal(s.Data, data) || s.Lost != 0 {
+			t.Errorf("frame %d: %+v, want %x", m.Frame, s, data)
+		}
 	}
+	return unknown
 }
 
 // replaySession replays what one AMS address of the tool sent and got on one
@@ -253,11 +264,14 @@ func replaySession(t *testing.T, messages []capture.Message, source ams.Addr, ch
 			d.send(recorded)
 			synctest.Wait()
 			after := cl.Stats()
-			n.unknown += int(after.Unmatched - before.Unmatched)
+			unmatched := int(after.Unmatched - before.Unmatched)
+			n.unknown += unmatched
 			n.malformed += int(after.Malformed - before.Malformed)
 			n.samples += count() - had
-			if after.Malformed == before.Malformed && after.Unmatched == before.Unmatched {
-				checkSample(t, m, subscriptions)
+			if m.Data[22] == byte(adscodec.CmdNotification) && after.Malformed == before.Malformed {
+				if want := checkSamples(t, m, subscriptions); unmatched != want {
+					t.Errorf("frame %d: %d samples are for no subscription, want %d", m.Frame, unmatched, want)
+				}
 			}
 			continue
 		}

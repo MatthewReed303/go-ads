@@ -27,7 +27,7 @@ func TestCaptureServerExtended(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var n struct{ same, denied, other, unanswered int }
+	var n struct{ same, denied, other, unpaired int }
 	for _, c := range m.Captures {
 		f, err := capture.Open(filepath.Join(dir, c.File))
 		if err != nil {
@@ -35,8 +35,8 @@ func TestCaptureServerExtended(t *testing.T) {
 		}
 		all, _ := f.Exchanges()
 		for _, x := range all {
-			if x.Response == nil {
-				n.unanswered++
+			if x.Request == nil || x.Response == nil {
+				n.unpaired++
 				continue
 			}
 			q, a := x.Request.Data, x.Response.Data
@@ -77,7 +77,7 @@ func TestCaptureServerExtended(t *testing.T) {
 			n.same++
 		}
 	}
-	if n != (struct{ same, denied, other, unanswered int }{same: 12, denied: 3, other: 391, unanswered: 4}) {
+	if n != (struct{ same, denied, other, unpaired int }{same: 13, denied: 3, other: 407, unpaired: 32}) {
 		t.Errorf("%+v", n)
 	}
 }

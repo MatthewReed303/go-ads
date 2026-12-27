@@ -43,7 +43,8 @@ type Message struct {
 	UDP      bool
 	Stream   int // number of the TCP connection in the file, from 0
 	Src, Dst netip.AddrPort
-	// Monitor marks a message that was recorded inside of TwinCAT, without TCP.
+	// Monitor marks a message without TCP: recorded inside of TwinCAT, or in the
+	// mailbox of an EtherCAT device.
 	// Data has the header of AMS/TCP in front all the same. Stream is -1, and
 	// there are no IP addresses.
 	Monitor bool
@@ -345,8 +346,8 @@ func (a *assembler) packet(n int, p Packet) {
 	d = d[14:]
 	switch kind {
 	case ipv4:
-	case etherCAT:
-		a.monitor(n, p.Time, d)
+	case typeEtherCAT:
+		a.etherCAT(n, p.Time, d)
 		return
 	default:
 		a.other(fmt.Sprintf("ethertype %#04x", kind))
@@ -379,25 +380,67 @@ func (a *assembler) packet(n int, p Packet) {
 
 // EtherTypes.
 const (
-	ipv4     = 0x0800
-	etherCAT = 0x88A4
+	ipv4         = 0x0800
+	typeEtherCAT = 0x88A4
 )
 
-// monitor reads a frame of the ADS Monitor of TwinCAT: an EtherCAT header with
-// the type for AMS, and one message.
-func (a *assembler) monitor(n int, at time.Time, d []byte) {
-	const head, typeAMS, ams = 2, 2, HeaderLen - 6
-	if len(d) < head || d[1]>>4 != typeAMS {
+// etherCAT reads a frame with that EtherType. The ADS Monitor of TwinCAT writes
+// the type for AMS and one message, a network has the type for datagrams.
+func (a *assembler) etherCAT(n int, at time.Time, d []byte) {
+	const head, typeDatagrams, typeAMS = 2, 1, 2
+	switch {
+	case len(d) >= head && d[1]>>4 == typeAMS:
+		if !a.ams(n, at, d[head:]) {
+			a.other("damaged")
+		}
+	case len(d) >= head && d[1]>>4 == typeDatagrams && a.mailboxes(n, at, d[head:]):
+	default:
 		a.other("EtherCAT without AMS")
-		return
 	}
-	d = d[head:]
+}
+
+// mailboxes reads the AMS messages (AoE) in the datagrams of an EtherCAT frame,
+// and reports whether there are any. A frame passes the recorder twice, on its
+// way to the devices and back. A write is taken from the first and a read from
+// the second: the working counter, behind the data, is 0 until a device has
+// done what the datagram says.
+func (a *assembler) mailboxes(n int, at time.Time, d []byte) (found bool) {
+	const head, counter, mailbox, typeAoE = 10, 2, 6, 1
+	for more := true; more && len(d) >= head+counter; {
+		size := int(binary.LittleEndian.Uint16(d[6:]) & 0x7FF)
+		if size > len(d)-head-counter {
+			break
+		}
+		more = d[7]&0x80 != 0
+		data, done := d[head:head+size], binary.LittleEndian.Uint16(d[head+size:]) != 0
+		var taken bool
+		switch d[0] {
+		case 1, 4: // read by position, by address
+			taken = done
+		case 2, 5: // write
+			taken = !done
+		}
+		d = d[head+size+counter:]
+		if !taken || len(data) < mailbox || data[5]&0xF != typeAoE {
+			continue
+		}
+		if size := int(binary.LittleEndian.Uint16(data)); size <= len(data)-mailbox && a.ams(n, at, data[mailbox:mailbox+size]) {
+			found = true
+		}
+	}
+	return found
+}
+
+// ams takes a message without the header of AMS/TCP. It returns false when d is
+// not one.
+func (a *assembler) ams(n int, at time.Time, d []byte) bool {
+	const ams = HeaderLen - 6
 	if len(d) < ams || uint64(binary.LittleEndian.Uint32(d[20:])) != uint64(len(d)-ams) {
-		a.other("damaged")
-		return
+		return false
 	}
 	frame := binary.LittleEndian.AppendUint32(make([]byte, 2, 6+len(d)), uint32(len(d)))
 	a.f.Messages = append(a.f.Messages, Message{Frame: n, Time: at, Stream: -1, Data: append(frame, d...), Monitor: true})
+	return true
 }
 
 func (a *assembler) udp(n int, at time.Time, src, dst netip.Addr, d []byte) {

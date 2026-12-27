@@ -5,8 +5,10 @@ package capture_test
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/otfabric/go-ads/adscodec"
@@ -24,6 +26,7 @@ type tables struct {
 	// attribute TcImplements, which some types have behind the last one that they
 	// count.
 	same, padded, other int
+	masked              int // types with a copy mask
 }
 
 // TestTables decodes the tables of symbols and types that PLCs sent.
@@ -33,6 +36,14 @@ func TestTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkTables(t, corpus, m, tables{symbols: 28, types: 65, members: 90, attributes: 46, sized: 28, same: 19, padded: 72, other: 2})
+}
+
+func copyMask(t adscodec.DataType) []byte {
+	mask := make([]byte, t.Size)
+	for _, m := range t.Members {
+		copy(mask[m.Offset:], bytes.Repeat([]byte{0xFF}, int(m.Size)))
+	}
+	return mask
 }
 
 func checkTables(t *testing.T, dir string, m capture.Manifest, want tables) {
@@ -76,6 +87,20 @@ func checkTables(t *testing.T, dir string, m capture.Manifest, want tables) {
 					types[one.Name] = one
 					n.members += len(one.Members)
 					n.attributes += len(one.Attributes)
+					if one.Flags&adscodec.TypeFlagCopyMask != 0 {
+						// A DataType does not keep the mask, so it is not encoded. The mask has
+						// a byte for each of the type, 0 where no member is.
+						if _, err := one.Append(nil); !errors.Is(err, adscodec.ErrUnsupportedType) {
+							t.Errorf("%s: type %s: %v", c.File, one.Name, err)
+						}
+						entry := data[:binary.LittleEndian.Uint32(data)]
+						data = data[len(entry):]
+						if mask := copyMask(one); !bytes.Contains(entry, mask) {
+							t.Errorf("%s: type %s: no mask %x", c.File, one.Name, mask)
+						}
+						n.masked++
+						continue
+					}
 					b, err := one.Append(nil)
 					fail(err)
 					again, _, err := adscodec.ParseDataType(b)
@@ -103,7 +128,9 @@ func checkTables(t *testing.T, dir string, m capture.Manifest, want tables) {
 					if typ, ok := types[one.Type]; ok {
 						size, err = int(typ.Size), nil
 					}
-					if err != nil || int(one.Size) != size && one.Flags&adscodec.SymbolFlagBitValue == 0 {
+					if strings.HasPrefix(one.Type, "POINTER TO ") && err != nil {
+						// A PLC lists no entry for some of them. They are not in sized.
+					} else if err != nil || int(one.Size) != size && one.Flags&adscodec.SymbolFlagBitValue == 0 {
 						t.Errorf("%s: symbol of type %s has %d bytes, the type %d, %v", c.File, one.Type, one.Size, size, err)
 					} else {
 						n.sized++

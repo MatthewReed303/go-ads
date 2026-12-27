@@ -19,5 +19,16 @@ func TestCaptureClientExtended(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkClient(t, dir, m, replayed{requests: 409, answers: 406, cancelled: 3, unknown: 53, samples: 12, malformed: 2})
+	checkClient(t, dir, m, replayed{requests: 426, answers: 423, cancelled: 3, unknown: 82, samples: 17, malformed: 2})
+}
+
+// TestAoEExtended has the request that TwinCAT sent to an EtherCAT device. The
+// client has no such transport: this compares the message behind it.
+func TestAoEExtended(t *testing.T) {
+	dir := os.Getenv("ADS_CAPTURES")
+	m, err := capture.LoadAoE(captures, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkClient(t, dir, m, replayed{requests: 4, answers: 2, cancelled: 2})
 }

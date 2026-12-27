@@ -364,6 +364,97 @@
       "unanswered": 0,
       "unrequested": 0,
       "deviceErrors": 0
+    },
+    {
+      "file": "plc4x-1626/plc4x_twincat3_large-tables.pcapng",
+      "sha256": "2a52973875c453bbfad171f9ddf617ebf2d255cdffad8068255d65b3d979d359",
+      "evidence": "C",
+      "device": "TwinCAT 3.1.4020, as the author of the issue says",
+      "date": "2024-09-27",
+      "covers": "Device information, a value by name, the version of the symbol table, and large symbol and type tables",
+      "original": {
+        "url": "https://github.com/user-attachments/files/17168875/1626-fdupont.pcapng.gz",
+        "licence": "none stated: an attachment of an issue",
+        "sha256": "2a52973875c453bbfad171f9ddf617ebf2d255cdffad8068255d65b3d979d359",
+        "bytes": 95554,
+        "packets": 0,
+        "modified": ""
+      },
+      "packets": 467,
+      "messages": 12,
+      "datagrams": 0,
+      "unanswered": 0,
+      "unrequested": 0,
+      "deviceErrors": 0
+    },
+    {
+      "file": "home-assistant-38150/adslib_twincat3_subscribe.pcapng",
+      "sha256": "3d938a89a212104a4ad5c23e3b01a965cd56fd769beefec3e574e5e3d7a27294",
+      "evidence": "C",
+      "device": "TwinCAT 3 by its AMS port 851; hardware not known",
+      "date": "2020-08-27",
+      "covers": "Subscriptions with several samples in a frame, one of them for a subscription of an earlier connection; a write and a release of a handle",
+      "original": {
+        "url": "https://github.com/home-assistant/core/files/5135137/wireshark_ads.zip",
+        "member": "wireshark_ads_working.pcapng",
+        "licence": "none stated: an attachment of an issue",
+        "sha256": "3d938a89a212104a4ad5c23e3b01a965cd56fd769beefec3e574e5e3d7a27294",
+        "bytes": 2951,
+        "packets": 0,
+        "modified": ""
+      },
+      "packets": 29,
+      "messages": 16,
+      "datagrams": 0,
+      "unanswered": 0,
+      "unrequested": 0,
+      "deviceErrors": 0
+    },
+    {
+      "file": "home-assistant-38150/adslib_twincat3_subscribe-failing.pcapng",
+      "sha256": "9f923dac27604e3f3a8cde02f37fef755f4652f4c7372d9889cd73fc8fea2594",
+      "evidence": "C",
+      "device": "The same",
+      "date": "2020-08-27",
+      "covers": "A sample between a request and its answer, after which the client stopped",
+      "original": {
+        "url": "https://github.com/home-assistant/core/files/5135137/wireshark_ads.zip",
+        "member": "wireshark_ads_not-working.pcapng",
+        "licence": "none stated: an attachment of an issue",
+        "sha256": "9f923dac27604e3f3a8cde02f37fef755f4652f4c7372d9889cd73fc8fea2594",
+        "bytes": 2951,
+        "packets": 0,
+        "modified": ""
+      },
+      "packets": 21,
+      "messages": 9,
+      "datagrams": 0,
+      "unanswered": 0,
+      "unrequested": 0,
+      "deviceErrors": 0
+    },
+    {
+      "file": "tf6000-72/twincat-router_beckhoff-dotnet_unanswered.pcapng",
+      "sha256": "0ad281f90258d929d8f93e80d8ee2c084f2d6d4b2332bcefbac79a3fe2122427",
+      "evidence": "C",
+      "device": "TwinCAT 3.1.4024.32 on a PC with a server of Beckhoff.TwinCAT.Ads 6.1.260: software on both ends",
+      "date": "2025-05-14",
+      "covers": "Requests from the local router to a program that is registered with it, which stops to answer",
+      "original": {
+        "url": "https://github.com/user-attachments/files/20207124/27002_fail_beckhoff.zip",
+        "member": "27002_fail_beckhoff.pcapng",
+        "licence": "none stated: an attachment of an issue",
+        "sha256": "0ad281f90258d929d8f93e80d8ee2c084f2d6d4b2332bcefbac79a3fe2122427",
+        "bytes": 1641,
+        "packets": 0,
+        "modified": ""
+      },
+      "packets": 56,
+      "messages": 28,
+      "datagrams": 0,
+      "unanswered": 19,
+      "unrequested": 9,
+      "deviceErrors": 0
     }
   ]
 }

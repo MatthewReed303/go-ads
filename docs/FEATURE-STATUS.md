@@ -68,8 +68,11 @@ What the [recorded traffic](../testdata/captures/README.md) of Beckhoff devices 
 |---|---|
 | Samples of a subscription, also to 0xF008 | TwinCAT 3.1.4024, and controllers with TwinCAT 3, not in the repository |
 | Symbol and type tables, and one value by name (0xF004) | The same |
-| Write by address | CX8190, not in the repository |
+| Write by address, and by handle | CX8190, and a PLC with TwinCAT 3, not in the repository |
+| Several samples in a frame, one of them for no subscription of the connection | A PLC with TwinCAT 3, not in the repository |
 | Refused access: 0x723 | CX with TwinCAT/BSD, not in the repository |
+
+**Another transport:** a Write over EtherCAT (AoE) to an EL6224 terminal and its answer, not in the repository. The codecs read both, and the client makes the same message. go-ads has no EtherCAT transport.
 
 **Only the format of the data:** the tables of TwinCAT 2.11 and 3.1.4026 in [adscodec/testdata/types](../adscodec/testdata/types/README.md), and sum reads with a failing item.
 
