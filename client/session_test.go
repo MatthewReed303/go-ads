@@ -1028,6 +1028,7 @@ func TestSessionRefuses(t *testing.T) {
 			t.Error(err)
 		}
 		p.cut(errRefused)
+		synctest.Wait() // a request that is being written when the cut comes has an unknown outcome
 		if err := try("Main.x", client.SubscribeRequest{}, h); !errors.Is(err, client.ErrNotSent) || !errors.Is(err, client.ErrConnectionLost) {
 			t.Error(err)
 		}
