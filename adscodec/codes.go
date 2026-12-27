@@ -25,8 +25,17 @@ const (
 
 // Index groups of the symbol services.
 const (
-	GroupHandleByName  uint32 = 0xF003 // ReadWrite: name to handle
-	GroupValueByName   uint32 = 0xF004 // ReadWrite: name to value
+	GroupHandleByName uint32 = 0xF003 // ReadWrite: name to handle
+	GroupValueByName  uint32 = 0xF004 // ReadWrite: name to value
+	// The JSON data interface (TF6020), and the JSON document of a device.
+	GroupJSON       uint32 = 0xF070 // ReadWrite: a request to the answer
+	GroupJSONGet    uint32 = 0xF071 // Read: all of it; ReadWrite: a path to that part
+	GroupJSONSet    uint32 = 0xF072 // Write: path, member and value, each with a zero behind it
+	GroupJSONDelete uint32 = 0xF073 // Write: path and member, each with a zero behind it
+	GroupJSONLength uint32 = 0xF074 // Read: 4 bytes, the length with the zero behind it
+	// GroupProperty is in the entry of a symbol without an address, such as a property of a
+	// function block: it is read and written by its name or a handle.
+	GroupProperty      uint32 = 0xF019
 	GroupValueByHandle uint32 = 0xF005 // Read, Write, notifications: the offset is the handle
 	GroupReleaseHandle uint32 = 0xF006 // Write: the data is the handle
 	GroupInfoByName    uint32 = 0xF007 // ReadWrite: name to index group, offset and size
@@ -121,6 +130,8 @@ const (
 	CodeInvalidNotifyHandle    ReturnCode = 0x714
 	CodeNoMoreHandles          ReturnCode = 0x716
 	CodeDeviceTimeout          ReturnCode = 0x719
+	CodeInvalidArrayIndex      ReturnCode = 0x721
+	CodeSymbolNotActive        ReturnCode = 0x722 // after an online change, for example: open the symbol again
 	CodeAccessDenied           ReturnCode = 0x723
 	CodeClientTimeoutElapsed   ReturnCode = 0x745
 	CodeInvalidResponseContent ReturnCode = 0x754
@@ -152,6 +163,8 @@ var codeTexts = map[ReturnCode]string{
 	CodeInvalidNotifyHandle:    "notification handle is invalid",
 	CodeNoMoreHandles:          "no more handles",
 	CodeDeviceTimeout:          "device has a timeout",
+	CodeInvalidArrayIndex:      "invalid array index",
+	CodeSymbolNotActive:        "symbol not active",
 	CodeAccessDenied:           "access denied",
 	CodeClientTimeoutElapsed:   "timeout elapsed",
 	CodeInvalidResponseContent: "invalid response received",
@@ -212,8 +225,6 @@ var codeTexts = map[ReturnCode]string{
 	0x71E:  "request is pending",
 	0x71F:  "request was aborted",
 	0x720:  "warning",
-	0x721:  "invalid array index",
-	0x722:  "symbol not active",
 	0x724:  "license missing",
 	0x725:  "license expired",
 	0x726:  "license exceeded",

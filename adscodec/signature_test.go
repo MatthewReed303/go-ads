@@ -42,7 +42,7 @@ func TestSignatures(t *testing.T) {
 		"elementary as wide":            {{Name: "ULINT", Type: "LREAL", DataType: 21, Size: 8}, {Name: "T", Type: "ULINT", DataType: 21, Size: 8}},
 		"DINT as a REAL":                {{Name: "DINT", Type: "REAL", DataType: 3, Size: 4}, structure("T", 4, item("m", "DINT", 3, 0, 4))},
 		"BYTE as a BOOL":                {{Name: "BYTE", Type: "BOOL", DataType: 17, Size: 1}, structure("T", 1, item("m", "BYTE", 17, 0, 1))},
-		"enumeration of a REAL":         {{Name: "T", Type: "LREAL", DataType: 5, Size: 8, Enum: []EnumValue{{"a", int64(1)}}}},
+		"enumeration of a REAL":         {{Name: "T", Type: "LREAL", DataType: 5, Size: 8, Enum: []EnumValue{{Name: "a", Value: int64(1)}}}},
 		"alias with another ID":         {{Name: "T", Type: "ULINT", DataType: 5, Size: 8}},
 		"alias with another size":       {{Name: "D", Type: "INT", DataType: 2, Size: 8}, {Name: "T", Type: "D", DataType: 21, Size: 8}},
 		"member unknown":                {structure("T", 8, item("m", "Other", 21, 0, 8))},
@@ -236,8 +236,14 @@ func TestAppendKeepsWhatMatters(t *testing.T) {
 	for _, flag := range []uint32{TypeFlagCopyMask, 1 << 28, 1 << 31, TypeFlagMethods, TypeFlagAttributes} {
 		e := structure("S", 2, item("a", "INT", 2, 0, 2))
 		e.Flags = flag
+		unread := uint32(0)
+		if flag == TypeFlagExtended {
+			unread = ExtendedFlagsUnknown
+		}
+		e.ExtendedFlags = unread
 		inside := structure("S", 2, item("a", "INT", 2, 0, 2))
 		inside.Members[0].Flags |= flag
+		inside.Members[0].ExtendedFlags = unread
 		for _, e := range []DataType{e, inside} {
 			if _, err := e.Append(nil); !errors.Is(err, ErrUnsupportedType) {
 				t.Errorf("%#x: %v", flag, err)

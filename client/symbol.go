@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"slices"
@@ -22,7 +23,7 @@ const (
 // Symbols reads the symbol table of the device. It can be large: the answer
 // has to fit one frame, see [Limits].
 func (d *Device) Symbols(ctx context.Context) ([]adscodec.Symbol, error) {
-	info, err := d.uploadInfo(ctx)
+	info, err := d.symbolsInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -43,6 +44,7 @@ func (d *Device) Symbols(ctx context.Context) ([]adscodec.Symbol, error) {
 	return symbols, nil
 }
 
+// uploadInfo reads the numbers and sizes of the symbols and types.
 func (d *Device) uploadInfo(ctx context.Context) (adscodec.UploadInfo, error) {
 	b, err := d.Read(ctx, adscodec.GroupUploadInfo2, 0, adscodec.UploadInfoLen)
 	if err != nil {
@@ -55,18 +57,74 @@ func (d *Device) uploadInfo(ctx context.Context) (adscodec.UploadInfo, error) {
 	return info, nil
 }
 
+// symbolsInfo is uploadInfo for the symbols only, which older devices give as an answer to
+// 0xF00C.
+func (d *Device) symbolsInfo(ctx context.Context) (adscodec.UploadInfo, error) {
+	info, err := d.uploadInfo(ctx)
+	if !noService(err) {
+		return info, err
+	}
+	b, second := d.Read(ctx, adscodec.GroupUploadInfo, 0, 8)
+	if second != nil {
+		if _, ok := errors.AsType[adscodec.ReturnCode](second); ok {
+			return info, err // it has neither
+		}
+		return info, second
+	}
+	if info, err = adscodec.ParseUploadInfo(b); err != nil {
+		return info, d.invalid("read upload information", err)
+	}
+	return info, nil
+}
+
+// noService reports whether err says that the device does not have what was asked for.
+func noService(err error) bool {
+	return errors.Is(err, adscodec.CodeServiceNotSupported) || errors.Is(err, adscodec.CodeInvalidIndexGroup)
+}
+
 // Symbol reads the entry of one symbol. An unknown name gives
 // [adscodec.CodeSymbolNotFound].
+//
+// A device that has no entry for one symbol (0xF009) can still tell where it is (0xF007).
+// The Symbol then has the name that was asked for, the index group and offset, and the
+// size, and an empty Type.
 func (d *Device) Symbol(ctx context.Context, name string) (adscodec.Symbol, error) {
 	request, err := d.nameData(ctx, name)
 	if err != nil {
 		return adscodec.Symbol{}, err
 	}
 	b, err := d.ReadWrite(ctx, adscodec.GroupInfoByNameEx, 0, maxSymbolEntry, request)
+	if noService(err) {
+		return d.place(ctx, name, request, err)
+	}
 	if err != nil {
 		return adscodec.Symbol{}, fmt.Errorf("symbol %q: %w", name, err)
 	}
 	return d.parseSymbol(ctx, name, b)
+}
+
+// place is Symbol for a device that answered the request for the entry with refused.
+func (d *Device) place(ctx context.Context, name string, request []byte, refused error) (adscodec.Symbol, error) {
+	b, err := d.ReadWrite(ctx, adscodec.GroupInfoByName, 0, symbolPlace, request)
+	if noService(err) {
+		err = refused // it has neither
+	}
+	return d.parsePlace(name, b, err)
+}
+
+// symbolPlace is the length of the answer to 0xF007: index group, index offset and size.
+const symbolPlace = 12
+
+// parsePlace returns the symbol for the answer to 0xF007, or for its error.
+func (d *Device) parsePlace(name string, b []byte, err error) (adscodec.Symbol, error) {
+	if err != nil {
+		return adscodec.Symbol{}, fmt.Errorf("symbol %q: %w", name, err)
+	}
+	if len(b) != symbolPlace {
+		return adscodec.Symbol{}, d.invalid("read symbol", fmt.Errorf("symbol %q: a place of %d bytes, want %d", name, len(b), symbolPlace))
+	}
+	le := binary.LittleEndian
+	return adscodec.Symbol{Name: name, Group: le.Uint32(b), Offset: le.Uint32(b[4:]), Size: le.Uint32(b[8:])}, nil
 }
 
 func (d *Device) parseSymbol(ctx context.Context, name string, b []byte) (adscodec.Symbol, error) {
@@ -222,9 +280,10 @@ func (d *Device) askHandle(ctx context.Context, name string, length int) (*Handl
 	return &Handle{d: d, of: of, handle: number, symbol: adscodec.Symbol{Name: name}}, b, nil
 }
 
-// noHandle adds ErrNoHandle to an error that the device answered with.
+// noHandle adds ErrNoHandle to an error that the device answered with. With an outcome
+// that is unknown, the code is that of another item of the same call.
 func noHandle(err error) error {
-	if _, ok := errors.AsType[adscodec.ReturnCode](err); ok {
+	if _, ok := errors.AsType[adscodec.ReturnCode](err); ok && !errors.Is(err, ErrOutcomeUnknown) {
 		return fmt.Errorf("%w: %w", ErrNoHandle, err)
 	}
 	return err

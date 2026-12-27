@@ -42,23 +42,36 @@ var headerNames = map[string]struct {
 	"CmdNotification":       {adscodec.CmdNotification, "ADSSRVID_DEVICENOTE"},
 	"CmdReadWrite":          {adscodec.CmdReadWrite, "ADSSRVID_READWRITE"},
 
-	"GroupHandleByName":  {adscodec.GroupHandleByName, "ADSIGRP_SYM_HNDBYNAME"},
-	"GroupValueByName":   {adscodec.GroupValueByName, "ADSIGRP_SYM_VALBYNAME"},
-	"GroupValueByHandle": {adscodec.GroupValueByHandle, "ADSIGRP_SYM_VALBYHND"},
-	"GroupReleaseHandle": {adscodec.GroupReleaseHandle, "ADSIGRP_SYM_RELEASEHND"},
-	"GroupInfoByName":    {adscodec.GroupInfoByName, "ADSIGRP_SYM_INFOBYNAME"},
-	"GroupSymbolVersion": {adscodec.GroupSymbolVersion, "ADSIGRP_SYM_VERSION"},
-	"GroupDeviceState":   {adscodec.GroupDeviceState, "ADSIGRP_DEVICE_DATA"},
-	"GroupInfoByNameEx":  {adscodec.GroupInfoByNameEx, "ADSIGRP_SYM_INFOBYNAMEEX"},
-	"GroupSymbolUpload":  {adscodec.GroupSymbolUpload, "ADSIGRP_SYM_UPLOAD"},
-	"GroupUploadInfo":    {adscodec.GroupUploadInfo, "ADSIGRP_SYM_UPLOADINFO"},
-	"GroupTypeUpload":    {adscodec.GroupTypeUpload, "ADSIGRP_SYM_DT_UPLOAD"},
-	"GroupUploadInfo2":   {adscodec.GroupUploadInfo2, "ADSIGRP_SYM_UPLOADINFO2"},
-	"GroupSumRead":       {adscodec.GroupSumRead, "ADSIGRP_SUMUP_READ"},
-	"GroupSumWrite":      {adscodec.GroupSumWrite, "ADSIGRP_SUMUP_WRITE"},
-	"GroupSumReadWrite":  {adscodec.GroupSumReadWrite, "ADSIGRP_SUMUP_READWRITE"},
-	"GroupSumReadEx":     {adscodec.GroupSumReadEx, "ADSIGRP_SUMUP_READEX"},
-	"GroupSumReadEx2":    {adscodec.GroupSumReadEx2, "ADSIGRP_SUMUP_READEX2"},
+	"GroupInput":      {adscodec.GroupInput, "ADSIGRP_IOIMAGE_RWIB"},
+	"GroupInputBit":   {adscodec.GroupInputBit, "ADSIGRP_IOIMAGE_RWIX"},
+	"GroupInputSize":  {adscodec.GroupInputSize, "ADSIGRP_IOIMAGE_RISIZE"},
+	"GroupOutput":     {adscodec.GroupOutput, "ADSIGRP_IOIMAGE_RWOB"},
+	"GroupOutputBit":  {adscodec.GroupOutputBit, "ADSIGRP_IOIMAGE_RWOX"},
+	"GroupOutputSize": {adscodec.GroupOutputSize, "ADSIGRP_IOIMAGE_ROSIZE"},
+
+	"GroupInputClear":    {adscodec.GroupInputClear, "ADSIGRP_IOIMAGE_CLEARI"},
+	"GroupOutputClear":   {adscodec.GroupOutputClear, "ADSIGRP_IOIMAGE_CLEARO"},
+	"GroupImageExchange": {adscodec.GroupImageExchange, "ADSIGRP_IOIMAGE_RWIOB"},
+
+	"GroupHandleByName":          {adscodec.GroupHandleByName, "ADSIGRP_SYM_HNDBYNAME"},
+	"GroupValueByName":           {adscodec.GroupValueByName, "ADSIGRP_SYM_VALBYNAME"},
+	"GroupValueByHandle":         {adscodec.GroupValueByHandle, "ADSIGRP_SYM_VALBYHND"},
+	"GroupReleaseHandle":         {adscodec.GroupReleaseHandle, "ADSIGRP_SYM_RELEASEHND"},
+	"GroupInfoByName":            {adscodec.GroupInfoByName, "ADSIGRP_SYM_INFOBYNAME"},
+	"GroupSymbolVersion":         {adscodec.GroupSymbolVersion, "ADSIGRP_SYM_VERSION"},
+	"GroupDeviceState":           {adscodec.GroupDeviceState, "ADSIGRP_DEVICE_DATA"},
+	"GroupInfoByNameEx":          {adscodec.GroupInfoByNameEx, "ADSIGRP_SYM_INFOBYNAMEEX"},
+	"GroupSymbolUpload":          {adscodec.GroupSymbolUpload, "ADSIGRP_SYM_UPLOAD"},
+	"GroupUploadInfo":            {adscodec.GroupUploadInfo, "ADSIGRP_SYM_UPLOADINFO"},
+	"GroupTypeUpload":            {adscodec.GroupTypeUpload, "ADSIGRP_SYM_DT_UPLOAD"},
+	"GroupUploadInfo2":           {adscodec.GroupUploadInfo2, "ADSIGRP_SYM_UPLOADINFO2"},
+	"GroupSumRead":               {adscodec.GroupSumRead, "ADSIGRP_SUMUP_READ"},
+	"GroupSumWrite":              {adscodec.GroupSumWrite, "ADSIGRP_SUMUP_WRITE"},
+	"GroupSumReadWrite":          {adscodec.GroupSumReadWrite, "ADSIGRP_SUMUP_READWRITE"},
+	"GroupSumReadEx":             {adscodec.GroupSumReadEx, "ADSIGRP_SUMUP_READEX"},
+	"GroupSumReadEx2":            {adscodec.GroupSumReadEx2, "ADSIGRP_SUMUP_READEX2"},
+	"GroupSumAddNotification":    {adscodec.GroupSumAddNotification, "ADSIGRP_SUMUP_ADDDEVNOTE"},
+	"GroupSumDeleteNotification": {adscodec.GroupSumDeleteNotification, "ADSIGRP_SUMUP_DELDEVNOTE"},
 
 	"GroupFileOpen":    {adscodec.GroupFileOpen, "SYSTEMSERVICE_FOPEN"},
 	"GroupFileClose":   {adscodec.GroupFileClose, "SYSTEMSERVICE_FCLOSE"},
@@ -118,6 +131,8 @@ var headerNames = map[string]struct {
 	"CodeInvalidNotifyHandle":    {adscodec.CodeInvalidNotifyHandle, "ADSERR_DEVICE_NOTIFYHNDINVALID"},
 	"CodeNoMoreHandles":          {adscodec.CodeNoMoreHandles, "ADSERR_DEVICE_NOMOREHDLS"},
 	"CodeDeviceTimeout":          {adscodec.CodeDeviceTimeout, "ADSERR_DEVICE_TIMEOUT"},
+	"CodeInvalidArrayIndex":      {adscodec.CodeInvalidArrayIndex, "ADSERR_DEVICE_INVALIDARRAYIDX"},
+	"CodeSymbolNotActive":        {adscodec.CodeSymbolNotActive, "ADSERR_DEVICE_SYMBOLNOTACTIVE"},
 	"CodeAccessDenied":           {adscodec.CodeAccessDenied, "ADSERR_DEVICE_ACCESSDENIED"},
 	"CodeClientTimeoutElapsed":   {adscodec.CodeClientTimeoutElapsed, "ADSERR_CLIENT_SYNCTIMEOUT"},
 	"CodeInvalidResponseContent": {adscodec.CodeInvalidResponseContent, "ADSERR_CLIENT_SYNCRESINVALID"},
@@ -132,7 +147,7 @@ var headerNames = map[string]struct {
 
 // notInHeader matches the constants of the wire format that AdsDef.h does not
 // have. docs/STANDARDS.md names their sources.
-var notInHeader = regexp.MustCompile(`^(CodePage\w+|Flag(Response|Command)|GroupTypeByName|Group(Add|Remove)Route|GroupListRoutes|Service\w+|Tag\w+|Status\w+|TypeFlag\w+|SymbolFlagAttributes|GroupTargetDescription|FileMode\w+|FileRoot\w+)$`)
+var notInHeader = regexp.MustCompile(`^(CodePage\w+|Flag(Response|Command)|GroupTypeByName|GroupProperty|GroupJSON\w*|Group(Add|Remove)Route|GroupListRoutes|Service\w+|Tag\w+|Status\w+|TypeFlag\w+|SymbolFlag(Attributes|MethodAccess|MethodDeref|sContext|Static|InitOnReset|Extended)|SymbolExtended\w+|ExtendedFlagsUnknown|GroupTargetDescription|Group(Memory|Retain|Data)(Bit0?|Size)?|GroupImageWatchdog|FileMode\w+|FileRoot\w+)$`)
 
 // TestAdsDef compares the constants with the header of Beckhoff. A new constant
 // has to be in one of the lists above.

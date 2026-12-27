@@ -332,11 +332,11 @@ func TestEncodingIsNotGuessed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = c.DecodeResult(raw[:5])
+	_, _, err = c.DecodeResult(nil, raw[:5])
 	refused("a return value", err)
-	_, err = c.EncodeResult("\u00e9", nil)
+	_, err = c.EncodeResult(nil, "\u00e9", nil)
 	refused("a return value, written", err)
-	if v, _, err := c.DecodeResult([]byte("abc\x00\x00")); err != nil || v != "abc" {
+	if v, _, err := c.DecodeResult(nil, []byte("abc\x00\x00")); err != nil || v != "abc" {
 		t.Error(v, err)
 	}
 }
@@ -403,5 +403,18 @@ func TestUTF8Strings(t *testing.T) {
 	}
 	if b, err := none.EncodeSymbol(s, "\u00e9"); err != nil || string(b[:2]) != "\u00e9" {
 		t.Errorf("%x, %v", b, err)
+	}
+}
+
+// A structure or an array of which only the place is known says nothing about its parts.
+func TestDeclarationPlace(t *testing.T) {
+	types := table(t, structure("S", 4, item("n", "UDINT", 19, 0, 4)))
+	for name, place := range map[string]string{"M.s.n": "M.s", "M.l[1]": "M.l", "l[1]": "l"} {
+		_, err := types.Declaration(Symbol{Type: "UDINT", Size: 4, DataType: 19}, name, func(name string) (Symbol, bool, error) {
+			return Symbol{Name: name, Size: 4}, name == place, nil
+		})
+		if !errors.Is(err, ErrUnsupportedType) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

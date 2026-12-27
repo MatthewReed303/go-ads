@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"slices"
 
 	"github.com/otfabric/go-ads/adscodec"
 )
@@ -25,7 +26,12 @@ import (
 // The answer does not say how many bytes the device had for an item: Data
 // always has the length asked for, also when [Device.Read] would give fewer.
 // [Device.SumReadEx] tells it.
+//
+// With [WithSingleRequests] each item is a [Device.Read], and Data can be shorter.
 func (d *Device) SumRead(ctx context.Context, items []adscodec.ReadRequest) ([]adscodec.SumResult, error) {
+	if d.c.cfg.single {
+		return d.readEach(ctx, "sum read", items)
+	}
 	return d.sum(ctx, "sum read", adscodec.GroupSumRead, len(items), 12*uint64(len(items)), func(b []byte) ([]byte, error) {
 		return adscodec.AppendSumReadRequest(b, items), nil
 	}, adscodec.SumReadAnswerLen(items), func(b []byte) ([]adscodec.SumResult, error) {
@@ -85,9 +91,18 @@ func (d *Device) SumReadEx2(ctx context.Context, items []adscodec.ReadRequest) (
 }
 
 func (d *Device) sumReadEx(ctx context.Context, op string, group uint32, items []adscodec.ReadRequest, parse func([]byte, []adscodec.ReadRequest) ([]adscodec.SumResult, error)) ([]adscodec.SumResult, error) {
+	if d.c.cfg.single {
+		return d.readEach(ctx, op, items)
+	}
 	return d.sum(ctx, op, group, len(items), 12*uint64(len(items)), func(b []byte) ([]byte, error) {
 		return adscodec.AppendSumReadRequest(b, items), nil
 	}, adscodec.SumReadExAnswerLen(items), func(b []byte) ([]adscodec.SumResult, error) { return parse(b, items) })
+}
+
+func (d *Device) readEach(ctx context.Context, op string, items []adscodec.ReadRequest) ([]adscodec.SumResult, error) {
+	return d.eachRead(ctx, op, len(items), func(ctx context.Context, i int) ([]byte, error) {
+		return d.Read(ctx, items[i].Group, items[i].Offset, int(items[i].Length))
+	})
 }
 
 // SumWrite writes to several index groups and offsets with one command
@@ -99,6 +114,15 @@ func (d *Device) sumReadEx(ctx context.Context, op string, group uint32, items [
 // The index group and offset of a symbol can belong to another one after the
 // PLC program changed. [Device.SumWriteHandles] writes symbols by handle.
 func (d *Device) SumWrite(ctx context.Context, items []adscodec.WriteRequest) ([]adscodec.SumResult, error) {
+	if d.c.cfg.single {
+		send := func(ctx context.Context, i int) ([]byte, error) {
+			return nil, d.Write(ctx, items[i].Group, items[i].Offset, items[i].Data)
+		}
+		if slices.ContainsFunc(items, func(r adscodec.WriteRequest) bool { return r.Group != adscodec.GroupReleaseHandle }) {
+			send = untilChanged(send)
+		}
+		return d.eachChange(ctx, "sum write", len(items), send)
+	}
 	size := 12 * uint64(len(items))
 	for _, r := range items {
 		size += uint64(len(r.Data))
@@ -118,6 +142,12 @@ func (d *Device) SumWrite(ctx context.Context, items []adscodec.WriteRequest) ([
 // It can get symbol handles, but those are not counted against [Limits].Handles
 // and the caller has to release them. [Device.SumOpen] does both.
 func (d *Device) SumReadWrite(ctx context.Context, items []adscodec.ReadWriteRequest) ([]adscodec.SumResult, error) {
+	if d.c.cfg.single {
+		return d.eachChange(ctx, "sum read-write", len(items), untilChanged(func(ctx context.Context, i int) ([]byte, error) {
+			r := items[i]
+			return d.ReadWrite(ctx, r.Group, r.Offset, int(r.ReadLength), r.Data)
+		}))
+	}
 	size := 16 * uint64(len(items))
 	for _, r := range items {
 		size += uint64(len(r.Data))
@@ -135,19 +165,7 @@ func (d *Device) sum(ctx context.Context, op string, group uint32, n int, size u
 	if n == 0 {
 		return nil, nil
 	}
-	refuse := func(format string, args ...any) ([]adscodec.SumResult, error) {
-		return nil, fmt.Errorf("%s %s: %w: %w: %s", op, d.addr, ErrNotSent, ErrLimit, fmt.Sprintf(format, args...))
-	}
-	if limit := d.c.cfg.limits.SumItems; n > limit {
-		return refuse("%d items, a sum command has %d", n, limit)
-	}
-	if limit := uint64(d.c.cfg.limits.FrameData); size+16 > limit || length+8 > limit {
-		return refuse("%d bytes to send and %d to receive, a frame has %d", size+16, length+8, limit)
-	}
-	header := adscodec.ReadRequest{Group: group, Offset: uint32(n), Length: uint32(length)}
-	b, err := d.do(ctx, op, adscodec.CmdReadWrite, payload{16 + int(size), func(b []byte) ([]byte, error) {
-		return encode(binary.LittleEndian.AppendUint32(header.Append(b), uint32(size)))
-	}}, uint32(length)+4)
+	b, err := d.sumRequest(ctx, op, group, n, size, encode, length, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -159,4 +177,25 @@ func (d *Device) sum(ctx context.Context, op string, group uint32, n int, size u
 		return nil, d.invalid(op, err)
 	}
 	return results, nil
+}
+
+// sumRequest sends a sum command that is within the limits. See [call] for confirm.
+func (d *Device) sumRequest(ctx context.Context, op string, group uint32, n int, size uint64, encode func([]byte) ([]byte, error), length uint64, confirm func(*call, []byte) error) ([]byte, error) {
+	refuse := func(format string, args ...any) ([]byte, error) {
+		return nil, fmt.Errorf("%s %s: %w: %w: %s", op, d.addr, ErrNotSent, ErrLimit, fmt.Sprintf(format, args...))
+	}
+	if limit := d.c.cfg.limits.SumItems; n > limit {
+		return refuse("%d items, a sum command has %d", n, limit)
+	}
+	if limit := uint64(d.c.cfg.limits.FrameData); size+16 > limit || length+8 > limit {
+		return refuse("%d bytes to send and %d to receive, a frame has %d", size+16, length+8, limit)
+	}
+	header := adscodec.ReadRequest{Group: group, Offset: uint32(n), Length: uint32(length)}
+	b, err := d.c.request(ctx, d.addr, adscodec.CmdReadWrite, payload{16 + int(size), func(b []byte) ([]byte, error) {
+		return encode(binary.LittleEndian.AppendUint32(header.Append(b), uint32(size)))
+	}}, uint32(length)+4, confirm)
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", op, d.addr, err)
+	}
+	return b, nil
 }

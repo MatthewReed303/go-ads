@@ -28,7 +28,7 @@ func TestFlushAfterEnd(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	sub := &subscription{handle: 1, reg: region{0, 2}, cyclic: true, delay: time.Second}
+	sub := &subscription{handle: 1, reg: region{offset: 0, size: 2}, cyclic: true, delay: time.Second}
 	c := testConn(s, ctx, make(chan outFrame, 1), map[uint32]*subscription{1: sub})
 	before := s.memory.Load()
 	c.sample(sub, time.Now())
@@ -57,7 +57,7 @@ func TestBatchMemory(t *testing.T) {
 	const count = 300
 	var clients []*conn
 	for i := range uint16(count) { // all on one connection
-		sub := &subscription{handle: 1, reg: region{0, size}, cyclic: true, delay: time.Hour}
+		sub := &subscription{handle: 1, reg: region{offset: 0, size: size}, cyclic: true, delay: time.Hour}
 		k := newConn(c.link, s, ams.Addr{Port: i})
 		k.subs[1] = sub
 		clients = append(clients, k)
@@ -99,8 +99,8 @@ func TestUnsubscribeInBatch(t *testing.T) {
 	if err := s.AddSymbol(Symbol{Name: "x", Type: "INT"}); err != nil {
 		t.Fatal(err)
 	}
-	one := &subscription{handle: 1, reg: region{0, 2}, cyclic: true, delay: time.Hour}
-	two := &subscription{handle: 2, reg: region{0, 2}, cyclic: true, delay: time.Hour}
+	one := &subscription{handle: 1, reg: region{offset: 0, size: 2}, cyclic: true, delay: time.Hour}
+	two := &subscription{handle: 2, reg: region{offset: 0, size: 2}, cyclic: true, delay: time.Hour}
 	c := testConn(s, t.Context(), make(chan outFrame, 1), map[uint32]*subscription{1: one, 2: two})
 	for range 3 {
 		c.sample(one, time.Now())
@@ -123,7 +123,7 @@ func TestSampleWithoutMemory(t *testing.T) {
 	if err := s.AddSymbol(Symbol{Name: "x", Type: "INT"}); err != nil {
 		t.Fatal(err)
 	}
-	sub := &subscription{handle: 1, reg: region{0, 2}, cyclic: true, delay: time.Hour}
+	sub := &subscription{handle: 1, reg: region{offset: 0, size: 2}, cyclic: true, delay: time.Hour}
 	c := testConn(s, t.Context(), make(chan outFrame, 2), map[uint32]*subscription{1: sub})
 	c.sample(sub, time.Now())
 	others := 4096 - s.memory.Load()
@@ -145,8 +145,8 @@ func TestLargeUnchanged(t *testing.T) {
 	if err := s.AddSymbol(Symbol{Name: "x", Type: "BLOB", Size: batchMemory}); err != nil {
 		t.Fatal(err)
 	}
-	small := &subscription{handle: 1, reg: region{0, 2}, cyclic: true, delay: time.Hour}
-	large := &subscription{handle: 2, reg: region{0, batchMemory}, delay: time.Hour, last: make([]byte, batchMemory)}
+	small := &subscription{handle: 1, reg: region{offset: 0, size: 2}, cyclic: true, delay: time.Hour}
+	large := &subscription{handle: 2, reg: region{offset: 0, size: batchMemory}, delay: time.Hour, last: make([]byte, batchMemory)}
 	c := testConn(s, t.Context(), make(chan outFrame, 2), map[uint32]*subscription{1: small, 2: large})
 	c.sample(small, time.Now())
 	c.sample(large, time.Now())
@@ -164,8 +164,8 @@ func TestLargeSample(t *testing.T) {
 	if err := s.AddSymbol(Symbol{Name: "x", Type: "BLOB", Size: 2 * batchSize}); err != nil {
 		t.Fatal(err)
 	}
-	small := &subscription{handle: 1, reg: region{0, 2}, cyclic: true, delay: time.Hour}
-	large := &subscription{handle: 2, reg: region{0, 2 * batchSize}, cyclic: true, delay: time.Hour}
+	small := &subscription{handle: 1, reg: region{offset: 0, size: 2}, cyclic: true, delay: time.Hour}
+	large := &subscription{handle: 2, reg: region{offset: 0, size: 2 * batchSize}, cyclic: true, delay: time.Hour}
 	c := testConn(s, t.Context(), make(chan outFrame, 2), map[uint32]*subscription{1: small, 2: large})
 	c.sample(small, time.Now())
 	c.sample(large, time.Now())

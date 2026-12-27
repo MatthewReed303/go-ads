@@ -289,28 +289,28 @@ func FuzzReply(f *testing.F) {
 		return c
 	}
 	status, describe := codec(contract.Status), codec(contract.Describe)
-	seed, err := status.EncodeResult(contract.FromReply(model.Reply{Answer: model.AnswerRecord,
+	seed, err := status.EncodeResult(nil, contract.FromReply(model.Reply{Answer: model.AnswerRecord,
 		Record: model.Record{Identity: identity, State: model.StateApplied}}), nil)
 	if err != nil {
 		f.Fatal(err)
 	}
 	f.Add(seed)
-	seed, err = describe.EncodeResult(contract.FromDescription(model.Description{Records: 1}), nil)
+	seed, err = describe.EncodeResult(nil, contract.FromDescription(model.Description{Records: 1}), nil)
 	if err != nil {
 		f.Fatal(err)
 	}
 	f.Add(seed)
 	f.Fuzz(func(t *testing.T, b []byte) {
-		if v, _, err := status.DecodeResult(b); err == nil {
+		if v, _, err := status.DecodeResult(nil, b); err == nil {
 			if r, err := contract.ToReply(v); err == nil {
-				if again, err := status.EncodeResult(contract.FromReply(r), nil); err != nil || !reflect.DeepEqual(again, b) {
+				if again, err := status.EncodeResult(nil, contract.FromReply(r), nil); err != nil || !reflect.DeepEqual(again, b) {
 					t.Errorf("% x, then % x, %v", b, again, err)
 				}
 			}
 		}
-		if v, _, err := describe.DecodeResult(b); err == nil {
+		if v, _, err := describe.DecodeResult(nil, b); err == nil {
 			if d, err := contract.ToDescription(v); err == nil && d.Version == model.Version {
-				if again, err := describe.EncodeResult(contract.FromDescription(d), nil); err != nil || !reflect.DeepEqual(again, b) {
+				if again, err := describe.EncodeResult(nil, contract.FromDescription(d), nil); err != nil || !reflect.DeepEqual(again, b) {
 					t.Errorf("% x, then % x, %v", b, again, err)
 				}
 			}

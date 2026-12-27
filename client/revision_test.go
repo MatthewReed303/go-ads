@@ -205,6 +205,10 @@ func (p *program) answer(t *testing.T, command uint16, b []byte) []byte {
 			}
 			break
 		}
+		if value, there := p.vars[name]; r.Group == adscodec.GroupValueByName && there {
+			answer = counted(value[:min(len(value), int(r.ReadLength))]...)
+			break
+		}
 		code, refused := p.refused[name]
 		if refused && code == 0 {
 			return nil

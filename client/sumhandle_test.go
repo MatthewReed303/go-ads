@@ -259,7 +259,7 @@ func TestErrNoHandle(t *testing.T) {
 		check("handle", err, true)
 		answers(counted(7), counted(7), refused) // the revision comes first
 		check("handle for a write", Write[any](ctx, dev, "a", 1), true)
-		answers(counted(1, 0, 0, 0), refused, ok())
+		answers(counted(1, 0, 0, 0), refused, refused, ok()) // the entry, and the place
 		_, err = dev.Open(ctx, "a")
 		check("entry", err, false)
 		answers(refused)
@@ -274,7 +274,8 @@ func TestErrNoHandle(t *testing.T) {
 		<-done
 		check("sum, entries", err, false)
 		info.answer = both(sumItem(adscodec.CodeInvalidIndexGroup, nil))
-		done = d.play(get, info, release)
+		place := step{adscodec.GroupSumReadWrite, gets(adscodec.GroupInfoByName, symbolPlace, "a"), info.answer}
+		done = d.play(get, info, place, release)
 		got, err := dev.SumOpen(ctx, []string{"a", "b"})
 		<-done
 		if err != nil || len(got) != 2 {

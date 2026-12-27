@@ -20,7 +20,7 @@ func TestCodePage(t *testing.T) {
 	typ := func(s string) DataType {
 		p := Parameter{Name: s, Type: s, Comment: s, Size: 2, DataType: 2, Flags: ParameterFlagIn | ParameterFlagAttributes, Attributes: list(s)}
 		return DataType{Name: s, Type: s, Comment: s, Size: 2, DataType: 2, Flags: TypeFlagDataType | TypeFlagMethods | TypeFlagAttributes | TypeFlagEnum,
-			Methods: []Method{{Name: s, ReturnType: s, Comment: s, Parameters: []Parameter{p}}}, Attributes: list(s), Enum: []EnumValue{{s, int64(1)}},
+			Methods: []Method{{Name: s, ReturnType: s, Comment: s, Parameters: []Parameter{p}}}, Attributes: list(s), Enum: []EnumValue{{Name: s, Value: int64(1)}},
 			Members: []DataType{{Name: s, Type: s, Size: 2, DataType: 2, Flags: TypeFlagDataItem}}}
 	}
 	b, err := page.AppendSymbol(nil, symbol(euro))
@@ -120,7 +120,7 @@ func TestOtherCodePages(t *testing.T) {
 	}
 	// Names that look alike because of that name nothing.
 	types, err := NewTypes([]DataType{{Name: "T\ufffd", Type: "E", DataType: 2, Size: 2}, {Name: "E", Type: "INT", DataType: 2, Size: 2, Flags: TypeFlagEnum,
-		Enum: []EnumValue{{"\ufffd", int64(1)}, {"b", int64(2)}}}}, TypeLimits{})
+		Enum: []EnumValue{{Name: "\ufffd", Value: int64(1)}, {Name: "b", Value: int64(2)}}}}, TypeLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}

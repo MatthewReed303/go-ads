@@ -15,8 +15,9 @@ import (
 )
 
 // SymbolGroup is the index group of the symbols. They follow each other from
-// offset 0, in the order they were added.
-const SymbolGroup uint32 = 0x4020
+// offset 0, in the order they were added. A single bit has its address in the group
+// [adscodec.GroupMemoryBit].
+const SymbolGroup = adscodec.GroupMemory
 
 // Symbol is a variable of the device.
 type Symbol struct {
@@ -35,17 +36,35 @@ type Symbol struct {
 	Data []byte
 }
 
+// supplied is a symbol whose value the application gives.
+type supplied struct {
+	entry        entry
+	read, change Handler
+}
+
+func (t *table) application(name string) *supplied {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.supplied[strings.ToLower(name)]
+}
+
+// maxMemory is how many bytes the symbols can have: each bit of them has an offset.
+const maxMemory = math.MaxUint32 / 8
+
 // table holds the symbols and their memory.
 type table struct {
-	mu      sync.RWMutex
-	frame   int // the limit of the server or its router
-	entries []entry
-	byName  map[string]int // lower case
-	mem     []byte
-	utf8    bool // every STRING is
-	page    adscodec.CodePage
-	upload  []byte
-	version uint8
+	mu       sync.RWMutex
+	frame    int // the limit of the server or its router
+	entries  []entry
+	byName   map[string]int // lower case
+	mem      []byte
+	areas    [len(areaKinds)]area // the first is that of the symbols, and not used
+	streams  map[string]*stream   // of each VARIANT; by its name in lower case
+	supplied map[string]*supplied // symbols of the application; by name in lower case
+	utf8     bool                 // every STRING is
+	page     adscodec.CodePage
+	upload   []byte
+	version  uint8
 
 	types      *adscodec.Types
 	typeUpload []byte
@@ -59,8 +78,13 @@ type entry struct {
 
 func (e entry) same(other entry) bool { return reflect.DeepEqual(e, other) }
 
-// region is a range of the memory that one name stands for.
-type region struct{ offset, size uint32 }
+// region returns where the bytes of the symbol are.
+func (e *entry) region() region {
+	if e.Group == adscodec.GroupMemoryBit {
+		return region{offset: e.Offset / 8, size: 1, mask: 1 << (e.Offset % 8)}
+	}
+	return region{offset: e.Offset, size: e.Size}
+}
 
 // reserved are the characters that no name may have: one ends a name on the
 // wire, the other separates a method from its instance.
@@ -92,10 +116,10 @@ func (s *Server) AddSymbol(sym Symbol) error {
 	}
 
 	key := strings.ToLower(sym.Name)
-	if _, ok := t.byName[key]; ok {
+	if _, ok := t.byName[key]; ok || t.supplied[key] != nil {
 		return fail("exists")
 	}
-	if uint64(len(t.mem))+uint64(size) > math.MaxInt32 {
+	if uint64(len(t.mem))+uint64(size) > maxMemory {
 		return fail("the symbols are too large")
 	}
 	e := entry{adscodec.Symbol{Name: sym.Name, Type: sym.Type, Comment: sym.Comment, Group: SymbolGroup, Offset: uint32(len(t.mem)), Size: uint32(size), DataType: id, Attributes: slices.Clone(sym.Attributes)}, sym.Writable}
@@ -121,6 +145,14 @@ func (s *Server) AddSymbol(sym Symbol) error {
 		return fail("%v", err)
 	}
 	t.upload = upload
+	if t.types.IsVariant(sym.Type) {
+		if t.streams == nil {
+			t.streams = map[string]*stream{}
+		}
+		empty, _ := t.types.EncodeVariant(adscodec.Variant{})
+		t.streams[key] = &stream{value: empty, writable: sym.Writable}
+		t.entries[len(t.entries)-1].writable = false // the address, not the value
+	}
 	if sym.Data != nil {
 		t.mem = append(t.mem, sym.Data...)
 	} else {
@@ -147,7 +179,11 @@ func describe(types *adscodec.Types, typ string) (size int, id, flags uint32, er
 // symbolsHoldLocked reports a symbol that says something else about its type than
 // the type table does.
 func (t *table) symbolsHoldLocked() error {
-	for _, e := range t.entries {
+	all := slices.Clone(t.entries)
+	for _, v := range t.supplied {
+		all = append(all, v.entry)
+	}
+	for _, e := range all {
 		size, id, flags, err := describe(t.types, e.Type)
 		if err != nil {
 			size = int(e.Size) // the table does not describe the type
@@ -250,13 +286,13 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 }
 
 // Value returns a copy of the bytes of a symbol, or of a part of one, such as
-// "Main.motors[1].speed".
+// "Main.motors[1].speed". A bit is a byte with 0 or 1.
 func (s *Server) Value(name string) ([]byte, error) {
 	e, ok := s.table.find(name)
 	if !ok {
 		return nil, fmt.Errorf("%w %q: not found", ErrSymbol, name)
 	}
-	return s.table.appendTo(nil, region{e.Offset, e.Size}), nil
+	return s.table.appendTo(nil, e.region()), nil
 }
 
 // SetValue sets the bytes of a symbol or of a part of one, Writable or not.
@@ -271,7 +307,7 @@ func (s *Server) SetValue(name string, data []byte) error {
 	}
 	s.table.mu.Lock()
 	defer s.table.mu.Unlock()
-	copy(s.table.mem[e.Offset:], data)
+	s.table.setLocked(e.region(), data)
 	return nil
 }
 
@@ -288,39 +324,24 @@ func (t *table) findLocked(name string) (entry, bool) {
 	return t.member(name)
 }
 
-// appendTo appends the bytes of a region, which exists, to b.
-func (t *table) appendTo(b []byte, r region) []byte {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	return append(b, t.mem[r.offset:][:r.size]...)
-}
-
-// at returns the region of n bytes at offset, when it is in the memory.
-func (t *table) at(offset, n uint32) (region, adscodec.ReturnCode) {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	switch end := uint64(offset) + uint64(n); {
-	case uint64(offset) >= uint64(len(t.mem)):
-		return region{}, adscodec.CodeInvalidIndexOffset
-	case n == 0 || end > uint64(len(t.mem)):
-		return region{}, adscodec.CodeInvalidSize
-	}
-	return region{offset, n}, adscodec.CodeOK
-}
-
-// write is the only way a client changes a symbol: every path ends here. All
-// symbols the bytes touch must be writable, or nothing is written.
-func (t *table) write(offset uint32, data []byte) adscodec.ReturnCode {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	end := uint64(offset) + uint64(len(data))
-	switch {
-	case uint64(offset) >= uint64(len(t.mem)):
-		return adscodec.CodeInvalidIndexOffset
-	case len(data) == 0 || end > uint64(len(t.mem)):
+// write is the only way a client changes the memory: every path ends here. All
+// symbols the bytes touch must be writable, or nothing is written. r exists, and data has
+// at most its size.
+func (t *table) write(r region, data []byte) adscodec.ReturnCode {
+	if len(data) == 0 {
 		return adscodec.CodeInvalidSize
 	}
-	first := sort.Search(len(t.entries), func(i int) bool { return t.entries[i].Offset > offset }) - 1
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if r.area != 0 {
+		if !t.areas[r.area].writable {
+			return adscodec.CodeInvalidAccess
+		}
+		t.setLocked(r, data)
+		return adscodec.CodeOK
+	}
+	end := uint64(r.offset) + uint64(len(data))
+	first := sort.Search(len(t.entries), func(i int) bool { return t.entries[i].Offset > r.offset }) - 1
 	for _, e := range t.entries[first:] {
 		if uint64(e.Offset) >= end {
 			break
@@ -329,7 +350,7 @@ func (t *table) write(offset uint32, data []byte) adscodec.ReturnCode {
 			return adscodec.CodeInvalidAccess
 		}
 	}
-	copy(t.mem[offset:], data)
+	t.setLocked(r, data)
 	return adscodec.CodeOK
 }
 

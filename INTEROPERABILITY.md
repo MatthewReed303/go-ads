@@ -2,7 +2,7 @@
 
 `make interop` tests this module against the reference implementations of [ads-interop](https://github.com/otfabric/ads-interop).
 
-**Evidence:** the Interop workflow runs on linux/amd64 and linux/arm64 for every pull request that changes code, and every night. It uses the images of ads-interop v0.9.0, pinned by digest in [interop/interop_test.go](interop/interop_test.go).
+**Evidence:** the Interop workflow runs on linux/amd64 and linux/arm64 for every pull request that changes code, and every night. It uses the images of ads-interop v0.10.0, pinned by digest in [interop/interop_test.go](interop/interop_test.go).
 
 | Implementation | Version |
 |---|---|
@@ -35,7 +35,7 @@ Apart from these runs, the client and the server are tested with [traffic that o
 | Unknown symbol | `CodeSymbolNotFound` |
 | Notifications | Works with `client.WithCompatibility(client.DotNetNotificationLength)`. Without it they are dropped and counted, and the connection stays open |
 | `client.Session` after a lost connection | The subscription comes back after one gap. The server goes on sending the samples of the old subscriptions; they are dropped. Now and then it answers nothing on the new connection: the session then makes another one |
-| Method calls, with `client.AllowUndetectedOnlineChange` because this server has no counter | Works: mixed sizes, outputs between inputs, strings, a structure in and out, no parameters. A refused call is an unknown outcome with the code 1 |
+| Method calls, with `client.AllowUndetectedOnlineChange` because this server has no counter | Works: mixed sizes, outputs between inputs, strings, a structure in and out, arrays in, out and returned, a `VAR_IN_OUT`, no parameters. A refused call is an unknown outcome with the code 1 |
 
 ## Our client's transactions
 
@@ -61,7 +61,7 @@ The package `internal/transaction`, which is [not supported for use](docs/TRANSA
 | Sum read-write (0xF082) | ads-rs | Works, with an error for each item that fails |
 | Sum write by handle: 0xF005 in 0xF081, with a handle from 0xF082 | ads-rs | Works, with an error for the item with an unknown handle. Its only symbol was used, through `SumReadWrite` and `SumWrite` |
 | Release of handles: 0xF006 in 0xF081 | none | ads-rs wants the handle in another place than Beckhoff, see [docs/STANDARDS.md](docs/STANDARDS.md#sum-commands) |
-| Sum read | Beckhoff .NET | It has no sum commands: `CodeServiceNotSupported` |
+| Sum read | Beckhoff .NET | It has no sum commands: `CodeServiceNotSupported`. With `WithSingleRequests`, several variables are read and written there |
 
 The server of ads-rs is the device that the tests of that crate run against.
 
@@ -128,6 +128,18 @@ These tests show that the messages agree, not that a TwinCAT device installs a r
 | | ads-async | Works | Works | It does not understand the answer and reports a timeout, see [LIMITATIONS.md](LIMITATIONS.md) |
 
 Of the route table over ADS, the list was read from Beckhoff's package SystemServer. Adding and removing were not tested against another implementation.
+
+## Unions, bits, properties and VARIANT
+
+The fixture `shapes` of ads-interop, in our server. No server of the other implementations can declare these, so this is the only direction.
+
+| Value | Beckhoff .NET | ads-client |
+|---|---|---|
+| A union | Read as a whole and by member, written by member | The same |
+| A structure with bits | Read. A bit is written by its name | It does not decode a structure with a bit. A bit alone is read and written |
+| `VARIANT` | Reads DINT, BOOL, STRING, an array of INT and an empty one. Writes a string and an empty one | Not supported by it |
+| A property | Read and written by name | Refused: it asks for the index group and offset of the entry, and a property has none |
+| An oversampling array | The element `[T4]` stands for all samples | Not supported by it |
 
 ## Other clients against our server
 

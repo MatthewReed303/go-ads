@@ -132,7 +132,10 @@ func clone(list []adscodec.DataType) []adscodec.DataType {
 	for i := range list {
 		e := &list[i]
 		e.Dimensions, e.Members, e.Enum = slices.Clone(e.Dimensions), clone(e.Members), slices.Clone(e.Enum)
-		e.Methods, e.Attributes = cloneMethods(e.Methods), slices.Clone(e.Attributes)
+		e.Methods, e.Attributes, e.Targets = cloneMethods(e.Methods), slices.Clone(e.Attributes), slices.Clone(e.Targets)
+		for i := range e.Enum {
+			e.Enum[i].Attributes = slices.Clone(e.Enum[i].Attributes)
+		}
 	}
 	return list
 }
@@ -383,7 +386,10 @@ func (d *Device) absent(ctx context.Context, name string) (bool, error) {
 
 // describes checks that the table has the type of the symbol, with its size.
 func (t *Types) describes(s adscodec.Symbol) error {
-	n, err := t.table.SizeOf(s.Type)
+	if t.table.IsVariant(s.Type) {
+		return fmt.Errorf("symbol %q: %w: %w: the value of a VARIANT is for ReadVariant and WriteVariant", s.Name, ErrNotSent, adscodec.ErrUnsupportedType)
+	}
+	n, err := t.table.SizeOfSymbol(s)
 	if err != nil {
 		if t.partial {
 			err = &noType{err}

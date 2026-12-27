@@ -4,6 +4,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/binary"
 	"maps"
 	"slices"
 	"time"
@@ -68,16 +69,104 @@ const subscriptionOverhead = 192
 // the loss unlikely and cannot rule it out.
 const firstSample = 20 * time.Millisecond
 
+// subscribe answers a request for one notification.
 func (c *conn) subscribe(h ams.Header, r adscodec.AddNotificationRequest) {
-	var reg region
-	var own func() []byte
-	code := adscodec.CodeOK
+	sub, code := c.newSubscription(r)
+	if sub == nil {
+		c.answer(h, code, nil)
+		return
+	}
+	b := adscodec.AppendResult(answerHeader(h, 0, 8), adscodec.CodeOK)
+	c.send(outFrame{b: adscodec.AppendHandle(b, sub.handle), starts: []*subscription{sub}})
+}
+
+// subscribeSum answers a request for several notifications: each has a code of
+// its own, and one that is refused does not undo the others.
+func (c *conn) subscribeSum(h ams.Header, r adscodec.ReadWriteRequest) {
+	if !c.sumFits(h, r, 8) {
+		return
+	}
+	items, err := adscodec.ParseSumAddNotificationRequest(r.Data, r.Offset)
+	if err != nil {
+		c.h.stats.malformed.Add(1)
+		c.answer(h, adscodec.CodeInvalidSize, nil)
+		return
+	}
+	results := make([]adscodec.SumHandle, len(items))
+	var made []*subscription
+	for i, item := range items {
+		sub, code := c.newSubscription(item)
+		if results[i].Code = code; sub != nil {
+			results[i].Handle = sub.handle
+			made = append(made, sub)
+		}
+	}
+	size := 8 * len(results)
+	b := adscodec.AppendResult(answerHeader(h, 0, 8+size), adscodec.CodeOK)
+	b = binary.LittleEndian.AppendUint32(b, uint32(size))
+	c.send(outFrame{b: adscodec.AppendSumHandles(b, results), starts: made})
+}
+
+// unsubscribeSum ends several notifications, with a code for each.
+func (c *conn) unsubscribeSum(h ams.Header, r adscodec.ReadWriteRequest) {
+	if !c.sumFits(h, r, 4) {
+		return
+	}
+	handles, err := adscodec.ParseSumDeleteNotificationRequest(r.Data, r.Offset)
+	if err != nil {
+		c.h.stats.malformed.Add(1)
+		c.answer(h, adscodec.CodeInvalidSize, nil)
+		return
+	}
+	var b []byte
+	for _, handle := range handles {
+		b = binary.LittleEndian.AppendUint32(b, uint32(c.unsubscribe(handle)))
+	}
+	c.counted(h, b, r.ReadLength)
+}
+
+// sumFits reports whether a sum command has no more items than allowed, and its
+// answer of size bytes for each has room. If not, it refuses the command.
+func (c *conn) sumFits(h ams.Header, r adscodec.ReadWriteRequest, size uint64) bool {
+	length := uint64(r.Offset) * size
+	if uint64(r.Offset) > uint64(c.h.cfg.limits.SumItems) || length > uint64(r.ReadLength) || length+8 > uint64(c.h.cfg.limits.FrameData) {
+		c.answer(h, adscodec.CodeInvalidSize, nil)
+		return false
+	}
+	return true
+}
+
+// newSubscription makes a subscription that has not started: write starts it
+// behind the answer. It returns nil and a code when the server refuses it.
+func (c *conn) newSubscription(r adscodec.AddNotificationRequest) (*subscription, adscodec.ReturnCode) {
+	reg, own, code := c.watched(r)
+	if code != adscodec.CodeOK {
+		return nil, code
+	}
+	sub := &subscription{conn: c, reg: reg, own: own, cyclic: r.Mode == adscodec.TransCyclic, cycle: max(r.Cycle, c.s.cfg.minCycle), delay: r.MaxDelay,
+		reserved: subscriptionOverhead + int64(reg.size)}
+	if !c.h.reserve(sub.reserved) {
+		return nil, adscodec.CodeNoMemory
+	}
+	c.subMu.Lock()
+	defer c.subMu.Unlock()
+	if c.subs == nil || c.left() || !take(&c.link.subs, c.h.cfg.limits.Subscriptions) { // nil: the client ended, or the device left the router
+		c.h.memory.Add(-sub.reserved)
+		return nil, adscodec.CodeNoMoreHandles
+	}
+	sub.handle = unused(&c.lastSub, c.subs)
+	c.subs[sub.handle] = sub
+	return sub, adscodec.CodeOK
+}
+
+// watched says which value a notification is for: a region of the symbols, or
+// own.
+func (c *conn) watched(r adscodec.AddNotificationRequest) (reg region, own func() []byte, code adscodec.ReturnCode) {
 	switch r.Group {
-	case SymbolGroup:
-		reg, code = c.s.table.at(r.Offset, r.Length)
 	case adscodec.GroupValueByHandle:
 		full, ok := c.byHandle(r.Offset)
-		reg = region{full.offset, r.Length}
+		reg = full
+		reg.size = r.Length
 		if !ok {
 			code = adscodec.CodeSymbolNotFound
 		} else if r.Length == 0 || r.Length > full.size {
@@ -99,7 +188,10 @@ func (c *conn) subscribe(h ams.Header, r adscodec.AddNotificationRequest) {
 		}
 		own = func() []byte { return c.s.State().Append(nil)[r.Offset:][:r.Length] }
 	default:
-		code = adscodec.CodeInvalidIndexGroup
+		var ok bool
+		if reg, code, ok = c.s.table.at(r.Group, r.Offset, r.Length); !ok {
+			code = adscodec.CodeInvalidIndexGroup
+		}
 	}
 	if code == adscodec.CodeOK && r.Mode != adscodec.TransCyclic && r.Mode != adscodec.TransOnChange {
 		code = adscodec.CodeTransModeNotSupported
@@ -107,35 +199,16 @@ func (c *conn) subscribe(h ams.Header, r adscodec.AddNotificationRequest) {
 	if code == adscodec.CodeOK && uint64(reg.size)+adscodec.NotificationOverhead > uint64(c.h.cfg.limits.FrameData) {
 		code = adscodec.CodeInvalidSize // no frame can hold a sample
 	}
-	if code != adscodec.CodeOK {
-		c.answer(h, code, nil)
-		return
-	}
-	sub := &subscription{conn: c, reg: reg, own: own, cyclic: r.Mode == adscodec.TransCyclic, cycle: max(r.Cycle, c.s.cfg.minCycle), delay: r.MaxDelay,
-		reserved: subscriptionOverhead + int64(reg.size)}
-	if !c.h.reserve(sub.reserved) {
-		c.answer(h, adscodec.CodeNoMemory, nil)
-		return
-	}
-	c.subMu.Lock()
-	if c.subs == nil || c.left() || !take(&c.link.subs, c.h.cfg.limits.Subscriptions) { // nil: the client ended, or the device left the router
-		c.subMu.Unlock()
-		c.h.memory.Add(-sub.reserved)
-		c.answer(h, adscodec.CodeNoMoreHandles, nil)
-		return
-	}
-	sub.handle = unused(&c.lastSub, c.subs)
-	c.subs[sub.handle] = sub // not started: write does that behind the answer
-	c.subMu.Unlock()
-	b := adscodec.AppendResult(answerHeader(h, 0, 8), adscodec.CodeOK)
-	c.send(outFrame{b: adscodec.AppendHandle(b, sub.handle), starts: sub})
+	return reg, own, code
 }
 
-// start makes the first sample of sub due. write calls it when the answer with
-// the handle is on the connection.
-func (c *conn) start(sub *subscription) {
+// start makes the first samples of subs due. write calls it when the answer with
+// the handles is on the connection.
+func (c *conn) start(subs []*subscription) {
 	c.subMu.Lock()
-	sub.started, sub.due = true, time.Now().Add(min(sub.cycle, firstSample))
+	for _, sub := range subs {
+		sub.started, sub.due = true, time.Now().Add(min(sub.cycle, firstSample))
+	}
 	c.subMu.Unlock()
 	select {
 	case c.changed <- struct{}{}:

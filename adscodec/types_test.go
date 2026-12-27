@@ -18,7 +18,7 @@ import (
 const (
 	twincat = "testdata/types/plc4x_twincat-3.1.4026_type-upload.bin"
 	dotnet  = "testdata/types/beckhoff-dotnet_symbolic-server-8.0.123_type-upload.bin"
-	methods = "testdata/types/beckhoff-dotnet_symbolic-server-8.0.123_methods_type-upload.bin"
+	methods = "testdata/types/beckhoff-dotnet_symbolic-server-8.0.123_methods-v0.10.0_type-upload.bin"
 )
 
 const (
@@ -76,6 +76,12 @@ func TestRecordedTwinCAT2(t *testing.T) {
 			t.Errorf("TON.%s: offset %#x, want %#x", m.Name, m.Offset, want)
 		}
 	}
+	// A timer of this device cannot be written as a whole, but its members can.
+	timer := Symbol{Name: "MAIN.TN_SAYAC", Type: "TON", Size: ton.Size, DataType: ton.DataType}
+	parts, err := types.Parts(timer, map[string]any{"PT": 5 * time.Second, "IN": true})
+	if want := []Part{{"MAIN.TN_SAYAC.IN", true}, {"MAIN.TN_SAYAC.PT", 5 * time.Second}}; err != nil || !reflect.DeepEqual(parts, want) {
+		t.Errorf("parts %+v, %v, want %+v", parts, err, want)
+	}
 	// It has the elementary types in no table.
 	if _, ok := types.Lookup("BOOL"); ok || len(ton.Members) != 6 {
 		t.Errorf("BOOL is there: %v, %+v", ok, ton)
@@ -98,6 +104,19 @@ func TestTypeOf(t *testing.T) {
 	} {
 		if got := c.types.TypeOf(c.s); got != c.want {
 			t.Errorf("%s: %s, want %s", name, got, c.want)
+		}
+	}
+	for older, name := range olderNames {
+		v, ok := elementary[name]
+		if _, both := elementary[older]; !ok || both {
+			t.Fatalf("%s for %s", older, name)
+		}
+		s := Symbol{Type: older, DataType: v.id, Size: uint32(v.size)}
+		if got := new(Types).TypeOf(s); got != name {
+			t.Errorf("%s: %s, want %s", older, got, name)
+		}
+		if s.DataType = 65; new(Types).TypeOf(s) != older {
+			t.Errorf("%s with another ID is taken for %s", older, name)
 		}
 	}
 	if v, err := own.DecodeSymbol(s, []byte{5, 0}); err != nil || !reflect.DeepEqual(v, map[string]any{"a": int64(5)}) {
@@ -130,7 +149,7 @@ func TestRecordedTwinCAT(t *testing.T) {
 		t.Fatalf("%d types, %+v", len(got), got[0])
 	}
 	e, _ := types.Lookup("e_enum")
-	if want := []EnumValue{{"Disabled", int64(0)}, {"Starting", int64(50)}, {"Running", int64(100)}, {"Stopping", int64(200)}, {"Unknown", int64(-99)}}; !reflect.DeepEqual(e.Enum, want) {
+	if want := []EnumValue{{Name: "Disabled", Value: int64(0)}, {Name: "Starting", Value: int64(50)}, {Name: "Running", Value: int64(100)}, {Name: "Stopping", Value: int64(200)}, {Name: "Unknown", Value: int64(-99)}}; !reflect.DeepEqual(e.Enum, want) {
 		t.Errorf("%+v", e.Enum)
 	}
 	if e, _ := types.Lookup("E_LintEnum"); len(e.Enum) != 3 || e.Enum[0].Value != int64(math.MinInt64) || e.Enum[2].Value != int64(math.MaxInt64) {
@@ -174,9 +193,9 @@ func TestRecordedTwinCAT(t *testing.T) {
 		{"REFERENCE TO ST_StandardTypes", "8877665544332211", uint64(0x1122334455667788), false},
 		{"FB_EmptyBlock", "0102030405060708", []byte{1, 2, 3, 4, 5, 6, 7, 8}, false},
 		{"I_Interface", "0102030405060708", []byte{1, 2, 3, 4, 5, 6, 7, 8}, false},
-		{"U_Union", "4142" + zeros(82), union(true, 0x4241, 0x4241, float64(math.Float32frombits(0x4241)), "AB"), false},
-		{"ARRAY [0..2] OF U_Union", zeros(84) + "4142" + zeros(82) + zeros(84),
-			[]any{union(false, 0, 0, 0, ""), union(true, 0x4241, 0x4241, float64(math.Float32frombits(0x4241)), "AB"), union(false, 0, 0, 0, "")}, false},
+		{"U_Union", "01" + zeros(83), union(true, 1, 1, float64(math.Float32frombits(1)), "\x01"), true},
+		{"ARRAY [0..2] OF U_Union", zeros(84) + "0142" + zeros(82) + zeros(84),
+			[]any{union(false, 0, 0, 0, ""), union(true, 0x4201, 0x4201, float64(math.Float32frombits(0x4201)), "\x01B"), union(false, 0, 0, 0, "")}, true},
 	} {
 		b := unhex(t, c.data)
 		got, err := types.Decode(c.typ, b)
@@ -675,7 +694,7 @@ func TestTypesLookup(t *testing.T) {
 }
 
 func TestDataTypeCodec(t *testing.T) {
-	enum := DataType{Name: "E", Type: "UINT", Comment: "c", DataType: 18, Size: 2, Flags: TypeFlagDataType | TypeFlagEnum, Enum: []EnumValue{{"A", uint64(1)}, {"B", uint64(65535)}}}
+	enum := DataType{Name: "E", Type: "UINT", Comment: "c", DataType: 18, Size: 2, Flags: TypeFlagDataType | TypeFlagEnum, Enum: []EnumValue{{Name: "A", Value: uint64(1)}, {Name: "B", Value: uint64(65535)}}}
 	m := item("m", "INT", 2, 2, 2)
 	m.Flags = TypeFlagDataItem
 	m.Dimensions = []Dimension{{-1, 1}}
@@ -716,10 +735,10 @@ func TestDataTypeCodec(t *testing.T) {
 	long := strings.Repeat("x", 65536)
 	for name, d := range map[string]DataType{
 		"depth": deep, "name": {Name: long}, "text": {Name: "\u20ac"}, "dimensions": {Dimensions: make([]Dimension, 65536)},
-		"enumeration of LREAL": {DataType: 5, Size: 8, Enum: []EnumValue{{"a", 1}}},
-		"enumeration value":    {DataType: 2, Size: 2, Enum: []EnumValue{{"a", 70000}}},
-		"enumeration name":     {DataType: 2, Size: 2, Enum: []EnumValue{{long[:256], 1}}},
-		"enumeration text":     {DataType: 2, Size: 2, Enum: []EnumValue{{"\u20ac", 1}}},
+		"enumeration of LREAL": {DataType: 5, Size: 8, Enum: []EnumValue{{Name: "a", Value: 1}}},
+		"enumeration value":    {DataType: 2, Size: 2, Enum: []EnumValue{{Name: "a", Value: 70000}}},
+		"enumeration name":     {DataType: 2, Size: 2, Enum: []EnumValue{{Name: long[:256], Value: 1}}},
+		"enumeration text":     {DataType: 2, Size: 2, Enum: []EnumValue{{Name: "\u20ac", Value: 1}}},
 	} {
 		if _, err := d.Append(nil); err == nil {
 			t.Errorf("%s: no error", name)
@@ -752,7 +771,7 @@ func TestEnumBehindOtherData(t *testing.T) {
 		"alone":      build(0, names),
 		"everything": build(all, guid+"ffff"+"0100 06000000 aabb"+"0100 01 02 6100 626300"+names),
 	} {
-		if !reflect.DeepEqual(e.Enum, []EnumValue{{"A", int64(7)}}) {
+		if !reflect.DeepEqual(e.Enum, []EnumValue{{Name: "A", Value: int64(7)}}) {
 			t.Errorf("%s: %+v", name, e.Enum)
 		}
 	}

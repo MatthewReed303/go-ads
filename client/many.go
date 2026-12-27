@@ -225,10 +225,14 @@ func closeAll(ctx context.Context, list []*bound, failed func(i int, err error))
 			return
 		}
 		results, err := d.SumClose(ctx, handles[:last-first])
+		some, _ := errors.AsType[*ItemsError](err)
 		for i := first; i < last; i++ {
 			if b := list[i]; b != nil {
 				one := err
-				if err == nil {
+				switch {
+				case some != nil:
+					one = some.Errors[i-first]
+				case err == nil:
 					one = results[i-first].Err()
 				}
 				if one != nil {
@@ -320,7 +324,7 @@ func (d *Device) bindMany(ctx context.Context, types *Types, names []string, fai
 	}
 	// The declarations around the symbols: many have the same ones. describe names those
 	// that it needs, and they are read together.
-	found := map[string]adscodec.SumResult{}
+	found := map[string]namedSymbol{}
 	todo := make([]int, 0, len(names))
 	for i, b := range list {
 		if b != nil {
@@ -342,7 +346,7 @@ func (d *Device) bindMany(ctx context.Context, types *Types, names []string, fai
 					}
 					return adscodec.Symbol{}, false, errWaits
 				}
-				return around(d.sumSymbol(ctx, name, r))
+				return around(r.symbol, r.err)
 			})
 			switch {
 			case waits:
@@ -354,17 +358,16 @@ func (d *Device) bindMany(ctx context.Context, types *Types, names []string, fai
 		}
 		for len(missing) > 0 {
 			n := d.entries(missing)
-			items := make([]adscodec.ReadWriteRequest, n)
+			entries := make([]namedSymbol, n)
 			for i, name := range missing[:n] {
 				data, _ := d.nameData(ctx, name) // a part of a name that was sent already
-				items[i] = adscodec.ReadWriteRequest{Group: adscodec.GroupInfoByNameEx, ReadLength: maxSymbolEntry, Data: data}
+				entries[i] = namedSymbol{name: name, request: data}
 			}
-			results, err := d.SumReadWrite(ctx, items)
-			if err != nil {
+			if err := d.sumSymbols(ctx, entries); err != nil {
 				return fail(err)
 			}
-			for i, r := range results {
-				found[missing[i]] = r
+			for _, s := range entries {
+				found[s.name] = s
 			}
 			missing = missing[n:]
 		}

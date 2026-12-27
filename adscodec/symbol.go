@@ -4,9 +4,11 @@ package adscodec
 
 import (
 	"fmt"
+	"math"
 )
 
-// Symbol flags; a device may set others.
+// Symbol flags; a device may set others. The names of those that Beckhoff's header
+// AdsDef.h does not have come from its .NET packages, by way of ads-client.
 const (
 	SymbolFlagPersistent       uint32 = 1 << 0
 	SymbolFlagBitValue         uint32 = 1 << 1
@@ -14,8 +16,28 @@ const (
 	SymbolFlagTypeGUID         uint32 = 1 << 3
 	SymbolFlagInterfacePointer uint32 = 1 << 4 // the address of a TcCOM interface
 	SymbolFlagReadOnly         uint32 = 1 << 5
+	SymbolFlagMethodAccess     uint32 = 1 << 6  // ADSSYMBOLFLAG_ITFMETHODACCESS
+	SymbolFlagMethodDeref      uint32 = 1 << 7  // ADSSYMBOLFLAG_METHODDEREF
+	SymbolFlagsContext         uint32 = 0xF00   // four bits; see [Symbol.Context]
 	SymbolFlagAttributes       uint32 = 1 << 12 // the entry has attributes
+	SymbolFlagStatic           uint32 = 1 << 13
+	SymbolFlagInitOnReset      uint32 = 1 << 14 // a persistent value that a reset does not restore
+	SymbolFlagExtended         uint32 = 1 << 15 // the entry has ExtendedFlags
 )
+
+// Flags in [Symbol].ExtendedFlags; a device may set others.
+const (
+	SymbolExtendedPointer             uint32 = 1 << 0 // a pointer of the PLC
+	SymbolExtendedRedundancyIgnore    uint32 = 1 << 1 // not compared between redundant controllers
+	SymbolExtendedRefactorInfo        uint32 = 1 << 2 // the entry has earlier names, which this package does not read
+	SymbolExtendedOnlineChangePointer uint32 = 1 << 3 // a pointer or reference that an online change adapts
+	SymbolExtendedVariant             uint32 = 1 << 4 // a VARIANT
+)
+
+// ExtendedFlagsUnknown is in the ExtendedFlags of a [Symbol] or a [DataType] when the
+// device says that there are some, and they could not be read. All the bits are set, so
+// a test for one that matters finds it.
+const ExtendedFlagsUnknown uint32 = math.MaxUint32
 
 // Symbol is an entry of the symbol table of a device.
 type Symbol struct {
@@ -31,26 +53,55 @@ type Symbol struct {
 	// Attributes of the declaration. It is nil when a device sends them in a form
 	// that this package cannot read, although SymbolFlagAttributes is set.
 	Attributes []Attribute
+	// ExtendedFlags are SymbolExtended bits. They are there with SymbolFlagExtended.
+	ExtendedFlags uint32
+}
+
+// Context returns the number of the task context of a symbol, which is in its flags. In
+// Beckhoff's .NET packages, 0 is the default task, and a notification of any other context
+// uses a mode "in context", such as [TransCyclicInContext].
+func (s Symbol) Context() int { return int(s.Flags & SymbolFlagsContext >> 8) }
+
+// address reports whether a flag says that the value is an address.
+func (s Symbol) address() error {
+	if f := s.Flags & symbolFlagsAddress; f != 0 {
+		return unsupported("%s is flagged as an address: %#x", s.Name, f)
+	}
+	switch f := s.ExtendedFlags & (SymbolExtendedPointer | SymbolExtendedOnlineChangePointer); {
+	case s.ExtendedFlags == ExtendedFlagsUnknown:
+		return unsupported("%s can be an address: its extended flags could not be read", s.Name)
+	case f != 0:
+		return unsupported("%s is flagged as an address: extended flags %#x", s.Name, f)
+	}
+	return nil
 }
 
 // symbolFlagsData are the bits that announce data behind the texts: a GUID,
 // attributes, more flags, and in the upper half the number of dimensions of an
 // array.
-const symbolFlagsData = SymbolFlagTypeGUID | SymbolFlagAttributes | 1<<15 | 0xFFFF<<16
+const symbolFlagsData = SymbolFlagTypeGUID | SymbolFlagAttributes | SymbolFlagExtended | 0xFFFF<<16
 
 const symbolFixed = 30
 
 // Append appends the encoded entry to b. Of the data that flags can announce
-// behind the texts, it writes only the GUID of the type and the attributes, and
-// clears the flags of the rest. It fails with [ErrUnsupportedType] for attributes that could not be read.
+// behind the texts, it writes the GUID of the type, the attributes and the extended
+// flags, and clears the flags of the rest. It fails with [ErrUnsupportedType] for
+// attributes or extended flags that could not be read.
 func (s Symbol) Append(b []byte) ([]byte, error) { return s.append(b, 0) }
 
 func (s Symbol) append(b []byte, page CodePage) ([]byte, error) {
 	if s.Flags&SymbolFlagAttributes != 0 && s.Attributes == nil {
 		return nil, fmt.Errorf("%s: %w", s.Name, unsupported("its attributes could not be read"))
 	}
+	if s.ExtendedFlags == ExtendedFlagsUnknown {
+		return nil, fmt.Errorf("%s: %w", s.Name, unsupported("its extended flags could not be read"))
+	}
 	flags := s.Flags &^ symbolFlagsData
-	var guid, attributes []byte
+	var guid, attributes, extended []byte
+	if s.Flags&SymbolFlagExtended != 0 || s.ExtendedFlags != 0 {
+		flags |= SymbolFlagExtended
+		extended = le.AppendUint32(nil, s.ExtendedFlags&^SymbolExtendedRefactorInfo)
+	}
 	if s.TypeGUID != (GUID{}) {
 		flags |= SymbolFlagTypeGUID
 		guid = s.TypeGUID[:]
@@ -63,7 +114,7 @@ func (s Symbol) append(b []byte, page CodePage) ([]byte, error) {
 		}
 	}
 	var texts [3][]byte
-	total := symbolFixed + len(guid) + len(attributes)
+	total := symbolFixed + len(guid) + len(attributes) + len(extended)
 	for i, t := range []string{s.Name, s.Type, s.Comment} {
 		enc, err := page.encode(t)
 		if err != nil {
@@ -84,7 +135,7 @@ func (s Symbol) append(b []byte, page CodePage) ([]byte, error) {
 	for _, t := range texts {
 		b = append(append(b, t...), 0)
 	}
-	return append(append(b, guid...), attributes...), nil
+	return append(append(append(b, guid...), attributes...), extended...), nil
 }
 
 // ParseSymbol decodes the entry at the start of b and returns the bytes after
@@ -122,6 +173,9 @@ func (p CodePage) ParseSymbol(b []byte) (Symbol, []byte, error) {
 	}
 	if s.Flags&SymbolFlagAttributes != 0 {
 		s.Attributes = c.attributes()
+	}
+	if s.Flags&SymbolFlagExtended != 0 {
+		s.ExtendedFlags = c.extended()
 	}
 	return s, rest, nil
 }

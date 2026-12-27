@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -74,7 +75,9 @@ type conn struct {
 // target is what a handle stands for: the bytes of a symbol, or a method.
 type target struct {
 	region
-	method *callee // nil for bytes
+	method   *callee   // nil for bytes
+	stream   *stream   // of a VARIANT, instead of the region
+	supplied *supplied // by the application, instead of the region
 }
 
 type outFrame struct {
@@ -82,9 +85,9 @@ type outFrame struct {
 	reserved     int64
 	control      uint16 // the kind, when it is no AMS command
 	notification bool
-	of           ender         // for whom it is, or nil: dropped when that has ended
-	starts       *subscription // of which this is the answer
-	slot         *slot         // of the handler that this is the answer for
+	of           ender           // for whom it is, or nil: dropped when that has ended
+	starts       []*subscription // of which this is the answer
+	slot         *slot           // of the handler that this is the answer for
 }
 
 // ender is a client or a program, which can end before its connection.
@@ -182,7 +185,7 @@ func (c *link) transmit(f outFrame) {
 		c.h.stats.notifications.Add(1)
 	}
 	if f.starts != nil {
-		f.starts.conn.start(f.starts)
+		f.starts[0].conn.start(f.starts)
 	}
 }
 
@@ -517,7 +520,8 @@ func (c *conn) readRequest(h ams.Header, r adscodec.ReadRequest) bool {
 		c.reply(h, o, r.Length)
 		return false
 	}
-	return c.handle(h, c.s.group(r.Group).read, c.noHandler(r.Group), false, Request{Group: r.Group, Offset: r.Offset, ReadLength: c.readLength(r.Length)})
+	fn, none := c.external(h.Command, r.Group, r.Offset, nil)
+	return c.handle(h, fn, none, false, Request{Group: r.Group, Offset: r.Offset, ReadLength: c.readLength(r.Length)})
 }
 
 // readLength is what a handler may return for a request of n bytes.
@@ -527,14 +531,26 @@ func (c *conn) readLength(n uint32) int { return int(min(n, uint32(c.h.cfg.limit
 // other.
 func (c *conn) readOwn(r adscodec.ReadRequest) (outcome, bool) {
 	t := &c.s.table
-	switch r.Group {
-	case SymbolGroup:
-		reg, code := t.at(r.Offset, r.Length)
+	if reg, code, ok := t.at(r.Group, r.Offset, r.Length); ok {
 		if code != adscodec.CodeOK {
 			return failed(code), true
 		}
 		return c.regionOutcome(reg), true
+	}
+	if n, ok := t.areaSize(r.Group); ok {
+		if r.Offset != 0 {
+			return failed(adscodec.CodeInvalidIndexOffset), true
+		}
+		return bytesOutcome(binary.LittleEndian.AppendUint32(nil, n)), true
+	}
+	switch r.Group {
 	case adscodec.GroupValueByHandle:
+		if v := c.streamByHandle(r.Offset); v != nil {
+			return t.readStream(v, r.Length), true
+		}
+		if c.application(r.Group, r.Offset, nil) != nil {
+			return outcome{}, false
+		}
 		reg, ok := c.byHandle(r.Offset)
 		if !ok {
 			return failed(adscodec.CodeSymbolNotFound), true
@@ -565,12 +581,51 @@ func (c *conn) readOwn(r adscodec.ReadRequest) (outcome, bool) {
 	return outcome{}, false
 }
 
-// byHandle returns the bytes that a handle stands for. That of a method has none.
+// byHandle returns the bytes that a handle stands for. That of a method has none, and
+// neither has that of the value of a VARIANT, or of a symbol of the application.
 func (c *conn) byHandle(handle uint32) (region, bool) {
 	c.handleMu.Lock()
 	defer c.handleMu.Unlock()
 	r, ok := c.handles[handle]
-	return r.region, ok && r.method == nil
+	return r.region, ok && r.method == nil && r.stream == nil && r.supplied == nil
+}
+
+// external returns the handler for a request, and the code to answer without one. b has the
+// name for a request by name.
+func (c *conn) external(command uint16, group, offset uint32, b []byte) (Handler, adscodec.ReturnCode) {
+	reads := command == adscodec.CmdRead
+	if v := c.application(group, offset, b); v != nil {
+		if reads || group == adscodec.GroupValueByName {
+			return v.read, adscodec.CodeInvalidAccess
+		}
+		return v.change, adscodec.CodeInvalidAccess
+	}
+	g := c.s.group(group)
+	if reads {
+		return g.read, c.noHandler(group)
+	}
+	return g.change, c.noHandler(group)
+}
+
+// application returns the symbol of the application that a request is for, or nil.
+func (c *conn) application(group, offset uint32, b []byte) *supplied {
+	switch group {
+	case adscodec.GroupValueByHandle:
+		c.handleMu.Lock()
+		defer c.handleMu.Unlock()
+		return c.handles[offset].supplied
+	case adscodec.GroupValueByName:
+		if name, err := c.s.table.page.DecodeName(b); err == nil {
+			return c.s.table.application(name)
+		}
+	}
+	return nil
+}
+
+func (c *conn) streamByHandle(handle uint32) *stream {
+	c.handleMu.Lock()
+	defer c.handleMu.Unlock()
+	return c.handles[handle].stream
 }
 
 func (c *conn) writeRequest(h ams.Header, r adscodec.WriteRequest) bool {
@@ -578,21 +633,32 @@ func (c *conn) writeRequest(h ams.Header, r adscodec.WriteRequest) bool {
 		c.answer(h, code, nil)
 		return false
 	}
-	return c.handle(h, c.s.group(r.Group).change, c.noHandler(r.Group), true, Request{Group: r.Group, Offset: r.Offset, Data: r.Data})
+	fn, none := c.external(h.Command, r.Group, r.Offset, nil)
+	return c.handle(h, fn, none, true, Request{Group: r.Group, Offset: r.Offset, Data: r.Data})
 }
 
 // writeOwn writes to an index group of the server, and reports it as an event
 // if it can change a symbol. It returns false for any other group.
 func (c *conn) writeOwn(h ams.Header, r adscodec.WriteRequest) (adscodec.ReturnCode, bool) {
 	code := adscodec.CodeSymbolNotFound
+	if reg, code, ok := c.s.table.at(r.Group, r.Offset, uint32(len(r.Data))); ok {
+		if code == adscodec.CodeOK {
+			code = c.s.table.write(reg, r.Data)
+		}
+		c.changeEvent(h, r.Group, r.Offset, code, "")
+		return code, true
+	}
+	if c.application(r.Group, r.Offset, nil) != nil {
+		return 0, false
+	}
 	switch r.Group {
-	case SymbolGroup:
-		code = c.s.table.write(r.Offset, r.Data)
 	case adscodec.GroupValueByHandle:
-		if reg, ok := c.byHandle(r.Offset); ok {
+		if v := c.streamByHandle(r.Offset); v != nil {
+			code = c.s.table.writeStream(v, r.Data)
+		} else if reg, ok := c.byHandle(r.Offset); ok {
 			code = adscodec.CodeInvalidSize
 			if uint64(len(r.Data)) <= uint64(reg.size) {
-				code = c.s.table.write(reg.offset, r.Data)
+				code = c.s.table.write(reg, r.Data)
 			}
 		}
 	case adscodec.GroupReleaseHandle:
@@ -624,6 +690,12 @@ func (c *conn) readWriteRequest(h ams.Header, r adscodec.ReadWriteRequest) bool 
 	switch r.Group {
 	case adscodec.GroupSumRead, adscodec.GroupSumWrite, adscodec.GroupSumReadWrite, adscodec.GroupSumReadEx, adscodec.GroupSumReadEx2:
 		return c.sumRequest(h, r)
+	case adscodec.GroupSumAddNotification:
+		c.subscribeSum(h, r)
+		return false
+	case adscodec.GroupSumDeleteNotification:
+		c.unsubscribeSum(h, r)
+		return false
 	case adscodec.GroupValueByHandle:
 		c.handleMu.Lock()
 		to := c.handles[r.Offset].method
@@ -639,7 +711,8 @@ func (c *conn) readWriteRequest(h ams.Header, r adscodec.ReadWriteRequest) bool 
 		c.reply(h, o, r.ReadLength)
 		return false
 	}
-	return c.handle(h, c.s.group(r.Group).change, c.noHandler(r.Group), true, Request{Group: r.Group, Offset: r.Offset, ReadLength: c.readLength(r.ReadLength), Data: r.Data})
+	fn, none := c.external(h.Command, r.Group, r.Offset, r.Data)
+	return c.handle(h, fn, none, r.Group != adscodec.GroupValueByName, Request{Group: r.Group, Offset: r.Offset, ReadLength: c.readLength(r.ReadLength), Data: r.Data})
 }
 
 // readWriteOwn carries out a ReadWrite to an index group of the server. None of
@@ -665,6 +738,21 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 	}
 	var method *callee
 	e, ok := c.s.table.find(name)
+	value, isValue := c.s.table.stream(name)
+	if isValue && r.Group == adscodec.GroupValueByName {
+		return c.s.table.readStream(value, r.ReadLength), true
+	}
+	if isValue && r.Group == adscodec.GroupHandleByName {
+		all := c.s.table.readStream(value, math.MaxUint32)
+		e.Type, e.Size, ok = adscodec.VariantType, uint32(all.size), true
+	}
+	external := c.s.table.application(name)
+	if external != nil {
+		if r.Group == adscodec.GroupValueByName {
+			return outcome{}, false
+		}
+		e, ok = external.entry, true
+	}
 	if !ok && r.Group == adscodec.GroupHandleByName {
 		if to, found := c.s.table.callee(name); found {
 			method, ok = to, true
@@ -675,7 +763,9 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 	}
 	switch r.Group {
 	case adscodec.GroupValueByName:
-		return c.regionOutcome(region{e.Offset, min(e.Size, r.ReadLength)}), true
+		reg := e.region()
+		reg.size = min(reg.size, r.ReadLength)
+		return c.regionOutcome(reg), true
 	case adscodec.GroupInfoByName:
 		b := binary.LittleEndian.AppendUint32(nil, e.Group)
 		b = binary.LittleEndian.AppendUint32(b, e.Offset)
@@ -698,7 +788,7 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		return failed(adscodec.CodeNoMoreHandles), true
 	}
 	handle := unused(&c.lastHandle, c.handles)
-	c.handles[handle] = target{region{e.Offset, e.Size}, method}
+	c.handles[handle] = target{e.region(), method, value, external}
 	binary.LittleEndian.PutUint32(info, handle)
 	return bytesOutcome(info), true
 }

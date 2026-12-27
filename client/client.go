@@ -96,12 +96,14 @@ type call struct {
 	id        uint32
 	frame     []byte
 	maxAnswer uint32
-	reserved  int64         // of the memory limit
-	of        generation    // of the device, when it is on its way
-	started   atomic.Bool   // the writer has claimed it, and may have sent some of it
-	sub       *Subscription // for an AddNotification request
-	prune     *subKey       // of a notification to delete that nobody here has
-	result    chan result   // gets exactly one, unless the caller gave up
+	reserved  int64       // of the memory limit
+	of        generation  // of the device, when it is on its way
+	started   atomic.Bool // the writer has claimed it, and may have sent some of it
+	// confirm is called by the reader with the data of the answer, before it reads the
+	// next frame: that may have the first sample of a new subscription. Or it is nil.
+	confirm func(*call, []byte) error
+	prune   *subKey     // of a notification to delete that nobody here has
+	result  chan result // gets exactly one, unless the caller gave up
 
 	// Under the mutex of the client. The memory is free when the call is not
 	// pending and neither goroutine uses its buffers.
@@ -418,7 +420,7 @@ func raw(data []byte) payload {
 
 // request sends one request and waits for its answer, whose data after the
 // return code has at most maxAnswer bytes.
-func (c *Client) request(ctx context.Context, target ams.Addr, cmd uint16, data payload, maxAnswer uint32, sub *Subscription) ([]byte, error) {
+func (c *Client) request(ctx context.Context, target ams.Addr, cmd uint16, data payload, maxAnswer uint32, confirm func(*call, []byte) error) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.cfg.timeout)
 	defer cancel()
 	notSent := func(err error) ([]byte, error) { return nil, fmt.Errorf("%w: %w", ErrNotSent, err) }
@@ -429,7 +431,7 @@ func (c *Client) request(ctx context.Context, target ams.Addr, cmd uint16, data 
 	if uint64(data.size) > limit || uint64(maxAnswer)+4 > limit {
 		return notSent(fmt.Errorf("%w: %d bytes to send and %d to receive, a frame has %d", ErrLimit, data.size, maxAnswer, limit))
 	}
-	r := &call{target: target, cmd: cmd, maxAnswer: maxAnswer + 4, reserved: int64(maxAnswer) + 4 + ams.HeaderLen + int64(data.size), sub: sub, result: make(chan result, 1)}
+	r := &call{target: target, cmd: cmd, maxAnswer: maxAnswer + 4, reserved: int64(maxAnswer) + 4 + ams.HeaderLen + int64(data.size), confirm: confirm, result: make(chan result, 1)}
 	if !c.reserve(r.reserved) {
 		return notSent(fmt.Errorf("%w: memory", ErrLimit))
 	}
@@ -771,8 +773,8 @@ func (c *Client) answer(h ams.Header) error {
 		c.count(&c.stats.unmatched, "unmatched", errors.New("answer after its request ended"))
 		return nil
 	}
-	if r.sub != nil && res.err == nil {
-		res.err = c.subscribed(r, res.data)
+	if r.confirm != nil && res.err == nil {
+		res.err = r.confirm(r, res.data)
 	}
 	if errors.Is(res.err, ErrInvalidAnswer) {
 		c.count(&c.stats.malformed, "malformed", res.err)

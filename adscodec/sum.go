@@ -10,6 +10,9 @@ const (
 	GroupSumReadWrite uint32 = 0xF082 // ReadWrite: several ReadWrite requests
 	GroupSumReadEx    uint32 = 0xF083 // ReadWrite: several Read requests, answered with lengths
 	GroupSumReadEx2   uint32 = 0xF084 // ReadWrite: the same, with only the bytes that were read
+
+	GroupSumAddNotification    uint32 = 0xF085 // ReadWrite: several AddDeviceNotification requests
+	GroupSumDeleteNotification uint32 = 0xF086 // ReadWrite: several DeleteDeviceNotification requests
 )
 
 // SumResult is the result of one item of a sum command.

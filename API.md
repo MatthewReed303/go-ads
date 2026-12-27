@@ -12,16 +12,25 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Device.Info`, `Device.State`, `Device.WriteControl` | Name and version, ADS state, a request to change the state |
 | `Device.Read`, `Device.Write`, `Device.ReadWrite` | Access by index group and offset |
 | `Device.SumRead`, `Device.SumWrite`, `Device.SumReadWrite` | Several of them in one command, with a result for each item |
+| `Device.SumSubscribe`, `Device.SumUnsubscribe`, `SubscribeItem`, `SubscribeResult` | Add and remove several subscriptions in one command (0xF085, 0xF086), with a result for each |
 | `Device.SumReadEx`, `Device.SumReadEx2` | Sum reads (0xF083, 0xF084) that tell how many bytes the device had for each item |
 | `Device.SumReadAll` | Any number of reads, in as many commands as they need. The values are then not from one moment |
 | `Device.Routes`, `Device.AddRoute`, `Device.RemoveRoute` | The route table of a TwinCAT device, through its system service (`adscodec.PortSystemService`) |
 | `Device.Symbols`, `Device.Symbol` | The symbol table, or one entry |
+| `Device.ReadAddress`, `Device.WriteAddress` | The bytes at an address of the PLC, such as `%MW10`, `%IX0.3` or `%QD4`, without a symbol. A bit is one byte, 0 or 1 |
+| `Device.AreaSize` | How many bytes an area of the memory or of the process image has |
 | `Device.ReadByName` | The bytes of a symbol in one request, without a handle |
 | `Device.Type` | One entry of the type table, by name |
 | `Read[T]`, `Write[T]` | One access to a symbol by name, as a Go type: a struct for a structure, or `any`. See [Go types](#go-types) |
 | `Open[T]`, `Variable[T]` | Repeated access. The symbol, the types and their revision belong together. `Read`, `ReadInto` and `Write` check the revision each time; `Subscribe` gives a `TypedSample[T]`; `Decode` converts bytes that were read otherwise; `Writable`, `Check`, `Symbol`, `Types`, `Revision`, `Close`; `Raw` is the `Handle` below |
 | `ReadMany[T]`, `WriteMany[T]`, `Elements` | Many symbols by name with a few sum commands, and one check of the revision |
 | `OpenMany[T]`, `CloseMany[T]`, `ReadAll`, `WriteAll`, `Variable.Into`, `Variable.With`, `ReadItem`, `WriteItem` | Repeated access to many variables, of different types too |
+| `WriteMembers` | Writes a structure, a function block or the members of a union one by one, in one sum command: only what the value has. For what `Write` refuses as a whole |
+| `WritePointer` | Writes an address to a pointer or a reference. Nothing else does |
+| `ReadVariant`, `WriteVariant` | The value of a `VARIANT` with its type, as an `adscodec.Variant` |
+| `SizedElements` | The names of the elements of an array whose length another variable has, for `ReadMany` and `WriteMany` |
+| `Device.JSON` | **Experimental.** Sends a request of the JSON data interface (0xF070), and returns the answer |
+| `Device.JSONDocument`, `SetJSONDocument`, `DeleteJSONDocument`, `ClearJSONDocument` | **Experimental.** The JSON document of a device: a part of it by path |
 | `ItemsError` | Which of several variables failed |
 | `Source` | Where the types come from: a `Types`, or a `Device` that reads what one call needs |
 | `Device.Types`, `Types` | The type table of a device, tied to the device, the client and the revision of the program |
@@ -55,11 +64,12 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `RegisterSecure` | **Experimental.** The first route with Secure ADS: sends a user and a password once, after the certificate matched a fingerprint. `Dial` never sends a password |
 | `Session.WatchRestarts`, `RestartWatch`, `Restart`, `DefaultRestartInterval` | Notices that TwinCAT started again while the connection stayed, and ends what came from before: see [Restarts](#restarts) |
 | `Session.Restart` | Asks a device to start TwinCAT again, once, and waits until it did |
+| `WithSingleRequests` | For devices without sum commands: a request for each item instead |
 | `WithPruning` | Deletes notifications of an earlier connection at the device. **Only for the sole user of an AMS address** |
 | `WithLocalAddr`, `WithRequestTimeout`, `WithFrameTimeout`, `WithLimits`, `WithLogger`, `WithDialer` | Options (`Option`, `Limits`) |
 | `WithUTF8Strings` | Take every `STRING` for UTF-8, on a device that does not say so |
 | `WithCompatibility`, `Compatibility`, `DotNetNotificationLength` | Accept a known deviation |
-| `ErrNotSent`, `ErrOutcomeUnknown`, `ErrTimeout`, `ErrClosed`, `ErrConnectionLost`, `ErrLimit`, `ErrInvalidAnswer`, `ErrPortRefused`, `ErrRouterStopped`, `ErrRestarted`, `ErrNoRestartCounter`, `ErrOtherDevice`, `ErrOverflow`, `ErrHandler`, `ErrNoHandle`, `ErrHandleClosed`, `ErrStaleTypes`, `ErrProgramChanged`, `ErrInvalidated`, `ErrNoOnlineChangeDetection`, `ErrMethodResultUnavailable` | See [ERRORS.md](ERRORS.md) |
+| `ErrNotSent`, `ErrOutcomeUnknown`, `ErrSkipped`, `ErrTimeout`, `ErrClosed`, `ErrConnectionLost`, `ErrLimit`, `ErrInvalidAnswer`, `ErrPortRefused`, `ErrRouterStopped`, `ErrRestarted`, `ErrNoRestartCounter`, `ErrOtherDevice`, `ErrOverflow`, `ErrHandler`, `ErrNoHandle`, `ErrHandleClosed`, `ErrStaleTypes`, `ErrProgramChanged`, `ErrInvalidated`, `ErrNoOnlineChangeDetection`, `ErrMethodResultUnavailable` | See [ERRORS.md](ERRORS.md) |
 
 | `DialSession`, `Session`, `Reconnect` | One client after the other for one address: it connects again after a loss |
 | `Session.Client`, `Session.WaitClient` | The client of now, or `ErrNotSent` at once; or wait for one |
@@ -161,6 +171,9 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `New`, `Server` | One ADS device |
 | `WithRoute`, `InsecureAllowAnyClient` | Who may connect; without either, nobody |
 | `AddSymbol`, `Symbol`, `SymbolGroup`, `Value`, `SetValue` | Symbols, all in one index group; a client can write those with `Writable` only |
+| `AddArea`, `ValueAt`, `SetValueAt` | Memory and process image by address: `%M`, `%I`, `%Q` and the retain and data areas. Clients reach the bits too |
+| `HandleSymbol` | A symbol whose value the application gives, without bytes in the memory: a property, or the element of an oversampling array that stands for all samples |
+| `SetVariant`, `Variant` | The value of a symbol that is a `VARIANT` |
 | `AddTypes` | Describe the types of symbols, before the symbols are added: a type that would change what an existing symbol says is refused. Clients can then convert structures, and reach a part such as `Main.motors[1].speed` by name |
 | `HandleRead`, `HandleChange`, `HandleControl`, `Handler`, `Request` | Application code for index groups and for WriteControl |
 | `HandleMethod`, `MethodHandler`, `Call`, `Result` | Application code for a method of a symbol whose type lists it |
@@ -229,9 +242,15 @@ The data of the ADS commands. It does no I/O.
 | `CmdReadDeviceInfo`, `CmdRead`, `CmdWrite`, `CmdReadState`, `CmdWriteControl`, `CmdAddNotification`, `CmdDeleteNotification`, `CmdNotification`, `CmdReadWrite` | Command IDs |
 | `FlagResponse`, `FlagCommand` | State flags of the AMS header |
 | `GroupHandleByName`, `GroupValueByName`, `GroupValueByHandle`, `GroupReleaseHandle`, `GroupInfoByName`, `GroupSymbolVersion`, `GroupDeviceState`, `GroupInfoByNameEx`, `GroupSymbolUpload`, `GroupUploadInfo`, `GroupTypeUpload`, `GroupTypeByName`, `GroupUploadInfo2` | Index groups of the symbol services |
-| `GroupSumRead`, `GroupSumWrite`, `GroupSumReadWrite`, `GroupSumReadEx`, `GroupSumReadEx2` | Index groups of the sum commands |
+| `GroupSumRead`, `GroupSumWrite`, `GroupSumReadWrite`, `GroupSumReadEx`, `GroupSumReadEx2`, `GroupSumAddNotification`, `GroupSumDeleteNotification` | Index groups of the sum commands |
 | `AppendSumReadRequest`, `AppendSumWriteRequest`, `AppendSumReadWriteRequest`, `ParseSumReadRequest`, `ParseSumWriteRequest`, `ParseSumReadWriteRequest` | The items of a sum command |
+| `AppendSumAddNotificationRequest`, `ParseSumAddNotificationRequest`, `AppendSumDeleteNotificationRequest`, `ParseSumDeleteNotificationRequest`, `SumHandle`, `SumHandle.Err`, `AppendSumHandles`, `ParseSumHandles` | The sum commands for notifications |
 | `SumResult`, `SumResult.Err`, `ParseSumReadAnswer`, `ParseSumWriteAnswer`, `ParseSumReadWriteAnswer`, `ParseSumReadExAnswer`, `ParseSumReadEx2Answer`, `SumReadAnswerLen`, `SumReadExAnswerLen`, `SumReadWriteAnswerLen` | The results of its items |
+| `ParseAddress`, `Address`, `Address.Bit` | An address of the PLC such as `%MW10` as an index group, an offset and a size |
+| `GroupMemory`, `GroupMemoryBit`, `GroupMemorySize`, `GroupRetain`, `GroupRetainSize`, `GroupData`, `GroupDataSize`, `GroupDataBit0` | Index groups of the memory of the PLC |
+| `GroupInput`, `GroupInputBit`, `GroupInputSize`, `GroupInputClear`, `GroupOutput`, `GroupOutputBit`, `GroupOutputSize`, `GroupOutputClear`, `GroupImageExchange`, `GroupImageWatchdog` | Index groups of the process image. Nothing here sends the ones that clear or exchange it |
+| `GroupProperty` | In the entry of a symbol without an address |
+| `GroupJSON`, `GroupJSONGet`, `GroupJSONSet`, `GroupJSONDelete`, `GroupJSONLength` | The JSON data interface, and the JSON document of a device |
 | `ReadRequest`, `WriteRequest`, `ReadWriteRequest`, `WriteControlRequest`, `AddNotificationRequest`, `TransMode` | Requests |
 | `ParseReadRequest`, `ParseWriteRequest`, `ParseReadWriteRequest`, `ParseWriteControlRequest`, `ParseAddNotificationRequest`, `AddNotificationLen` | Their decoders |
 | `ParseHandle`, `AppendHandle` | Handles of symbols and notifications |
@@ -242,7 +261,8 @@ The data of the ADS commands. It does no I/O.
 | `ParseNotification`, `Notification`, `Notification.Samples`, `AppendNotification`, `NotificationOverhead`, `Sample` | Notification streams, decoded one sample at a time |
 | `NotificationLength`, `NotificationLengthError`, `NotificationLengthError.Short` | A stream length that does not fit |
 | `Symbol`, `ParseSymbol`, `ParseSymbols` | Symbol tables |
-| `SymbolFlagPersistent`, `SymbolFlagBitValue`, `SymbolFlagReference`, `SymbolFlagTypeGUID`, `SymbolFlagInterfacePointer`, `SymbolFlagReadOnly`, `SymbolFlagAttributes` | Flags of a symbol |
+| `SymbolFlagPersistent`, `SymbolFlagBitValue`, `SymbolFlagReference`, `SymbolFlagTypeGUID`, `SymbolFlagInterfacePointer`, `SymbolFlagReadOnly`, `SymbolFlagMethodAccess`, `SymbolFlagMethodDeref`, `SymbolFlagsContext`, `SymbolFlagAttributes`, `SymbolFlagStatic`, `SymbolFlagInitOnReset`, `SymbolFlagExtended`, `Symbol.Context` | Flags of a symbol, and the task context in them |
+| `SymbolExtendedPointer`, `SymbolExtendedRedundancyIgnore`, `SymbolExtendedRefactorInfo`, `SymbolExtendedOnlineChangePointer`, `SymbolExtendedVariant`, `ExtendedFlagsUnknown` | `Symbol.ExtendedFlags`; the last says that they could not be read, also in `DataType.ExtendedFlags` |
 | `UploadInfo`, `ParseUploadInfo`, `UploadInfoLen`, `UploadFlag64Bit`, `UploadFlagBaseTypes`, `UploadFlagUTF8Strings` | The size of the tables, their code page, and what the device says about itself |
 | `CodePage`, `CodePageWindows1252`, `CodePageUTF8`, `CodePageASCII`, `CodePageUnknown`, `CodePage.ParseSymbol`, `CodePage.ParseSymbols`, `CodePage.ParseDataType`, `CodePage.ParseDataTypes`, `CodePage.AppendSymbol`, `CodePage.AppendDataType`, `CodePage.EncodeName`, `CodePage.DecodeName` | Names, comments and attributes in the code page of the device |
 | `ServiceMessage`, `ServiceMessage.Append`, `ServiceMessage.Tag`, `ParseServiceMessage`, `ServiceMessageLen`, `ServiceIdentify`, `ServiceAddRoute`, `ServiceAnswer` | The datagrams of the system service |
@@ -258,21 +278,26 @@ The data of the ADS commands. It does no I/O.
 | `SystemFlags`, `SystemFlags.Names`, `SystemFlags.Starts`, `SystemRouterOnly`, `SystemInOperation`, `SystemRedundant`, `SystemPrimary`, `SystemActive`, `SystemSuspended`, `SystemDataFolder` | `SystemState.Flags`, with the state of a redundant controller |
 | `GUID`, `GUID.String` | Names a type, in `DataType.GUID` and `Symbol.TypeGUID` |
 | `DataType`, `DataType.Append`, `Attribute`, `Dimension`, `EnumValue`, `OffsetNone`, `ParseDataType`, `ParseDataTypes` | Type tables |
-| `TypeFlagDataType`, `TypeFlagDataItem`, `TypeFlagBitValues`, `TypeFlagProperty`, `TypeFlagGUID`, `TypeFlagCopyMask`, `TypeFlagMethods`, `TypeFlagAttributes`, `TypeFlagEnum`, `TypeFlagStatic` | Flags of a type or a member |
+| `TypeFlagDataType`, `TypeFlagDataItem`, `TypeFlagOversampling`, `TypeFlagBitValues`, `TypeFlagProperty`, `TypeFlagGUID`, `TypeFlagCopyMask`, `TypeFlagMethods`, `TypeFlagAttributes`, `TypeFlagEnum`, `TypeFlagStatic`, `TypeFlagAnySize`, `TypeFlagRefactor`, `TypeFlagTargets`, `TypeFlagEnumInfo`, `TypeFlagExtended` | Flags of a type or a member |
+| `AttributeArrayLength` | The attribute `TcArrayLengthIs` of a pointer to an array |
 | `NewTypes`, `Types`, `TypeLimits` | A table that converts values |
 | `Bind[T]`, `Binding[T]`, `ErrMapping` | Compares a Go type with a symbol, and converts between them: `Decode`, `DecodeInto`, `Encode`, `Writable`. The client uses it; it needs no connection |
 | `Types.Find` | The symbols, members and elements whose names match a pattern, one by one |
 | `Types.Decode`, `Types.DecodeSymbol`, `Types.Encode`, `Types.EncodeSymbol`, `Types.WithUTF8Strings`, `Types.WithUnknownStrings`, `Types.Declaration`, `Types.EnumName`, `Types.SizeOf`, `Types.TypeOf`, `Types.Lookup`, `Types.Composed`, `Types.AddressFlags`, `Types.CheckElementary`, `Types.List` | Its methods. Use `EncodeSymbol` for a value that is written to a symbol: the type alone does not tell that a member is an address. For a symbol of TwinCAT 2, set its type to the result of `TypeOf` first: `client` does that itself |
+| `Types.SizeOfSymbol` | The size of the value of a symbol, also when the device gives 0 |
+| `Types.EncodePointer` | An address for a pointer or a reference, which `Encode` refuses |
+| `Types.Parts`, `Part` | Takes the value of a structure or a function block apart into members that can be written one by one |
+| `VariantType`, `VariantName`, `Variant`, `Types.IsVariant`, `Types.CheckVariant`, `Types.DecodeVariant`, `Types.EncodeVariant` | A `VARIANT`: the value, its type, and the name under which a device gives it |
 | `Method`, `Parameter`, `DataType.Methods` | The methods that a type lists |
 | `MethodFlagPLCCall`, `MethodFlagCallUnlocked`, `MethodFlagNotCallable`, `MethodFlagAttributes` | `Method.Flags` |
-| `ParameterFlagIn`, `ParameterFlagOut`, `ParameterFlagReference`, `ParameterFlagAttributes` | `Parameter.Flags` |
+| `ParameterFlagIn`, `ParameterFlagOut`, `ParameterFlagReference`, `ParameterFlagOutPointer`, `ParameterFlagAttributes` | `Parameter.Flags` |
 | `Types.Method`, `ErrNoMethod` | Finds a method by name |
-| `Types.MethodCodec`, `MethodCodec` | Checks that the values of a method can be converted safely, and converts them: `EncodeInputs`, `DecodeInputs`, `EncodeResult`, `DecodeResult`, `InputSize`, `ResultSize`, `Memory`, `Method` |
+| `Types.MethodCodec`, `MethodCodec` | Checks that the values of a method can be converted safely, and converts them: `EncodeInputs`, `DecodeInputs`, `EncodeResult`, `DecodeResult`, `InputSize`, `ResultSize`, `Memory`, `Method`. `Counted` tells that an input has the length of another parameter: then `Sizes` has the sizes of one call |
 | `MethodAddress`, `SplitMethodAddress` | The name `instance#method` of a method, and its parts |
 | `EncodeValue`, `DecodeValue`, `SizeOf`, `DataTypeID` | IEC 61131-3 elementary types and strings. `TIME`, `LTIME` and the times of day are `time.Duration`; the dates are `time.Time` in UTC and show the clock of the device, whose time zone is not known |
 | `ErrMalformed`, `ErrUnsupportedType`, `ErrValue`, `ErrTypeLimit` | See [ERRORS.md](ERRORS.md) |
 
-`Types.Decode` gives a structure as `map[string]any`, an array as `[]any` and an enumeration as its number. `Types.Encode` takes the same, every member and element included, and enumerations by name too. It refuses pointers (`PVOID` too), unions, function blocks and structures with bytes that no member explains: see [LIMITATIONS.md](LIMITATIONS.md#behaviour-to-know-about).
+`Types.Decode` gives a structure as `map[string]any`, an array as `[]any` and an enumeration as its number. `Types.Encode` takes the same, every member and element included, and enumerations by name too. For a union it takes one member that fills it. It refuses pointers (`PVOID` too), function blocks and structures with bytes that no member explains: see [LIMITATIONS.md](LIMITATIONS.md#behaviour-to-know-about).
 
 ## Package `tmc`
 

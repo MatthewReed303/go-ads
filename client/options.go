@@ -75,6 +75,7 @@ type config struct {
 	compatible Compatibility
 	utf8       bool // every STRING is
 	pruning    bool
+	single     bool // no sum commands
 	logger     *slog.Logger
 	tls        *secure.Client
 	dial       func(ctx context.Context, network, address string) (net.Conn, error)

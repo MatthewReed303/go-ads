@@ -50,6 +50,7 @@ func TestOneAddressTwice(t *testing.T) {
 		// The next connection, with the same address, gets nothing of the last one. What
 		// that one had ends before the first request of the next.
 		shut(t, first)
+		synctest.Wait() // until the router has seen it: the address is busy before that
 		again := r.client(t)
 		h, err = again.Device(helper).Open(t.Context(), "Main.x")
 		if err != nil {

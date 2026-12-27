@@ -129,6 +129,33 @@ func testGoTypes(t *testing.T, ctx context.Context, d *client.Device, types *cli
 	}
 }
 
+// The server has no sum commands, so each item is a request of its own.
+func testSingleRequests(t *testing.T, ctx context.Context, d *client.Device) {
+	names := []string{"Types.int", "Types.nope", "Types.uint"}
+	before, err := client.ReadMany[any](ctx, d, names)
+	items, isItems := errors.AsType[*client.ItemsError](err)
+	if !isItems || items.Errors[0] != nil || items.Errors[2] != nil || !errors.Is(items.Errors[1], adscodec.CodeSymbolNotFound) {
+		t.Fatal(before, err)
+	}
+	both := []string{names[0], names[2]}
+	was := []any{before[0], before[2]}
+	if err := client.WriteMany(ctx, d, both, []any{int64(-5), uint64(6)}); err != nil {
+		t.Error(err)
+	}
+	if got, err := client.ReadMany[any](ctx, d, both); err != nil || !reflect.DeepEqual(got, []any{int64(-5), uint64(6)}) {
+		t.Error(got, err)
+	}
+	if err := client.WriteMany(ctx, d, both, was); err != nil {
+		t.Error(err)
+	}
+	// It knows no notifications by address: the second one is asked for all the same.
+	watch := client.SubscribeItem{SubscribeRequest: client.SubscribeRequest{Group: adscodec.GroupValueByName, Length: 2}, Handler: func(client.Sample) {}}
+	made, err := d.SumSubscribe(ctx, []client.SubscribeItem{watch, watch})
+	if err != nil || made[0].Err == nil || made[1].Err == nil || errors.Is(made[1].Err, client.ErrSkipped) {
+		t.Error("a subscription to no handle:", made, err)
+	}
+}
+
 func asGoType[T any](t *testing.T, ctx context.Context, types *client.Types, name string, value, before T, same any) {
 	t.Helper()
 	v, err := client.Open[T](ctx, types, name)
@@ -253,6 +280,12 @@ func testTypesClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 				t.Errorf("a cycle of %v: the samples are %v apart", cycle, apart)
 			}
 		}
+	})
+	t.Run("single requests", func(t *testing.T) {
+		_ = c.Close() // the server answers one connection of a NetID
+		<-c.Done()
+		one := dial(t, net, id, local, client.WithCompatibility(client.DotNetNotificationLength), client.WithSingleRequests())
+		testSingleRequests(t, ctx, one.Device(target))
 	})
 }
 
@@ -605,7 +638,7 @@ func testOperations(t *testing.T, r *report, p peer, can capabilities, d *client
 		t.Fatal(err)
 	}
 	at := fmt.Sprintf("%d:%d", e.Group, e.Offset)
-	const unknown, unsupported = "ads-error 1808", "ads-error 1793"
+	const unknown = "ads-error 1808"
 	v := f.DeviceVersion
 	info := fmt.Sprintf(`{"name":"Types.int","type":"INT","size":2,"indexGroup":%d,"indexOffset":%d}`, e.Group, e.Offset)
 	for _, c := range []struct {
@@ -633,8 +666,9 @@ func testOperations(t *testing.T, r *report, p peer, can capabilities, d *client
 		{"sum read", "sum-read", `{"items":[{"adsError":0,"data":"0080"},{"adsError":1794,"data":""}]}`, []string{"--items", at + ":2,1:0:2"}},
 		{"sum read ex", "sum-read-ex", `{"items":[{"adsError":0,"data":"0080"},{"adsError":1794,"data":""}]}`, []string{"--items", at + ":2,1:0:2"}},
 		{"sum read ex 2", "sum-read-ex2", `{"items":[{"adsError":0,"data":"0080"},{"adsError":1794,"data":""}]}`, []string{"--items", at + ":2,1:0:2"}},
-		// What this server does not have, see LIMITATIONS.md.
-		{"sum notify", "sum-notify", unsupported, []string{"--items", at + ":2,1:0:2"}},
+		{"sum notify", "sum-notify", `{"items":[{"adsError":0},{"adsError":1794}],"removed":[{"adsError":0}]}`, []string{"--items", at + ":2,1:0:2"}},
+		// The .NET client subscribes to handles only, and the adapter gets none before.
+		{"sum notify, unknown handles", "sum-notify", `{"items":[{"adsError":1808},{"adsError":1808}],"removed":[]}`, []string{"--items", "61445:98:2,61445:99:2"}},
 		{"unknown", "subscribe", unknown, []string{"--symbol", "Types.nope", "--mode", "cyclic", "--cycle-ms", "50", "--max-delay-ms", "0", "--count", "1"}},
 	} {
 		if c.op == "device-info" && !slices.Contains(can.Client, c.op) {

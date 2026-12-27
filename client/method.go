@@ -178,20 +178,24 @@ func (m *MethodHandle) Call(ctx context.Context, inputs map[string]any) (MethodR
 		return MethodResult{}, err
 	}
 	defer done()
-	b, err := m.codec.EncodeInputs(inputs)
+	sent, err := m.codec.EncodeInputs(inputs)
+	size := 0
+	if err == nil {
+		_, size, err = m.codec.Sizes(sent)
+	}
 	if err != nil {
 		return MethodResult{}, fmt.Errorf("call %s: %w: %w", m.name(), ErrNotSent, limit(err))
 	}
 	if m.check != nil {
-		if err := m.check(slices.Clone(b)); err != nil {
+		if err := m.check(slices.Clone(sent)); err != nil {
 			return MethodResult{}, fmt.Errorf("call %s: %w: %w", m.name(), ErrNotSent, err)
 		}
 	}
 	if err := m.Check(ctx); err != nil {
 		return MethodResult{}, &notDone{"call " + m.name(), "check the types", err}
 	}
-	d, r := m.t.h.d, adscodec.ReadWriteRequest{Group: adscodec.GroupValueByHandle, Offset: m.t.h.handle, ReadLength: uint32(m.codec.ResultSize()), Data: b}
-	b, err = d.do(m.t.h.of.in(ctx), "call "+m.name(), adscodec.CmdReadWrite, payload{16 + len(b), r.Append}, r.ReadLength+4)
+	d, r := m.t.h.d, adscodec.ReadWriteRequest{Group: adscodec.GroupValueByHandle, Offset: m.t.h.handle, ReadLength: uint32(size), Data: sent}
+	b, err := d.do(m.t.h.of.in(ctx), "call "+m.name(), adscodec.CmdReadWrite, payload{16 + len(sent), r.Append}, r.ReadLength+4)
 	if err != nil {
 		if !errors.Is(err, ErrNotSent) && !errors.Is(err, ErrOutcomeUnknown) {
 			err = fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
@@ -207,7 +211,7 @@ func (m *MethodHandle) Call(ctx context.Context, inputs map[string]any) (MethodR
 		return lost(err)
 	}
 	var out MethodResult
-	if out.Return, out.Outputs, err = m.codec.DecodeResult(b); err != nil {
+	if out.Return, out.Outputs, err = m.codec.DecodeResult(sent, b); err != nil {
 		return lost(limit(err))
 	}
 	return out, nil

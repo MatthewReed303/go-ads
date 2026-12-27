@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: MIT
+
+package adscodec
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"math"
+	"reflect"
+	"testing"
+)
+
+// The streams are those that Beckhoff.TwinCAT.Ads 8.0.123 wrote or read on 2026-12-27; see
+// docs/STANDARDS.md.
+func TestVariant(t *testing.T) {
+	number := func(n byte) GUID { return GUID{0x95, 0x19, 0x07, 0x18, 15: n} }
+	own := GUID{4, 3, 2, 1, 6, 5, 8, 7, 9, 10, 11, 12, 13, 14, 15, 16}
+	types, err := NewTypes([]DataType{
+		{Name: "INT", DataType: 2, Size: 2, GUID: number(6)}, {Name: "BOOL", Type: "BYTE", DataType: 33, Size: 1, GUID: number(0x30)}, {Name: "LREAL", DataType: 5, Size: 8},
+		{Name: "ST_P", DataType: 65, Size: 4, GUID: own, Members: []DataType{{Name: "a", Type: "INT", DataType: 2, Size: 2}, {Name: "b", Type: "INT", DataType: 2, Size: 2, Offset: 2}}},
+		{Name: "VARIANTTYPE", DataType: 65, Size: 24}, {Name: "T_Any", Type: "VARIANTTYPE", DataType: 65, Size: 24},
+		{Name: "ST_Node", DataType: 65, Size: 32, GUID: GUID{1}, Members: []DataType{{Name: "next", Type: "POINTER TO ST_Node", DataType: 65, Size: 8}, {Name: "v", Type: "T_Any", DataType: 65, Size: 24, Offset: 8}}},
+		{Name: "ST_List", DataType: 65, Size: 8, GUID: GUID{3}, Members: []DataType{{Name: "next", Type: "PLIST", DataType: 65, Size: 8}}},
+		{Name: "POINTER TO ST_List", Type: "ST_List", DataType: 65, Size: 8, Flags: 1 << 23},
+		{Name: "PLIST", Type: "POINTER TO ST_List", DataType: 65, Size: 8},
+		{Name: "ARRAY [0..1] OF INT", Type: "INT", DataType: 2, Size: 4, GUID: GUID{2}, Dimensions: []Dimension{{Length: 2}}},
+		{Name: "ST_Huge", DataType: 65, Size: maxSize + 1, GUID: GUID{5}},
+		{Name: "ST_Flags", DataType: 65, Size: 20, GUID: GUID{6}, Members: []DataType{{Name: "a", Type: "ARRAY [0..19] OF BOOL", DataType: 33, Size: 20}}},
+		{Name: "ARRAY [0..19] OF BOOL", Type: "BOOL", DataType: 33, Size: 20, Dimensions: []Dimension{{Length: 20}}},
+		{Name: "ST_Odd", DataType: 1000, Size: 2, GUID: GUID{4}, Members: []DataType{{Name: "a", Type: "INT", DataType: 2, Size: 2}}},
+	}, TypeLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const integer, bits, structure = "95190718000000000000000000000006", "95190718000000000000000000000030", "0403020106050807090a0b0c0d0e0f10"
+	const text, none = "951907180000000000000001000000", "00000000000000000000000000000000"
+	for name, c := range map[string]struct {
+		v      Variant
+		stream string
+	}{
+		"nothing":       {Variant{}, none + "0000000000000000" + "0000000000000000"},
+		"a text":        {Variant{Type: "STRING(5)", Value: "hello"}, text + "05" + "0600000000001e00" + "68656c6c6f000000"},
+		"a longer one":  {Variant{Type: "STRING(10)", Value: "0123456789"}, text + "0a" + "0b00000000001e00" + "3031323334353637383900"},
+		"a number":      {Variant{Type: "INT", Value: int64(0x1234)}, integer + "0200000000000200" + "3412000000000000"},
+		"three numbers": {Variant{Type: "INT", Value: []any{int64(1), int64(2), int64(3)}, Array: true}, integer + "0600000003000200" + "0100020003000000"},
+		"one in a list": {Variant{Type: "INT", Value: []any{int64(1)}, Array: true}, integer + "0200000001000200" + "0100000000000000"},
+		"a bit":         {Variant{Type: "BOOL", Value: true}, bits + "0100000000000b00" + "0100000000000000"},
+		"a structure":   {Variant{Type: "ST_P", Value: map[string]any{"a": int64(1), "b": int64(2)}}, structure + "0400000000004100" + "0100020000000000"},
+		"two of them": {Variant{Type: "ST_P", Value: []any{map[string]any{"a": int64(1), "b": int64(2)}, map[string]any{"a": int64(1), "b": int64(2)}}, Array: true},
+			structure + "0800000002004100" + "0100020001000200"},
+	} {
+		want, err := hex.DecodeString(c.stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, err := types.EncodeVariant(c.v); err != nil || !bytes.Equal(b, want) {
+			t.Errorf("%s: %x, %v, want %x", name, b, err, want)
+		}
+		if v, err := types.DecodeVariant(want); err != nil || !reflect.DeepEqual(v, c.v) {
+			t.Errorf("%s: %+v, %v", name, v, err)
+		}
+	}
+
+	// Without a table, the number of the type is enough.
+	for stream, want := range map[string]Variant{
+		none + "0800000000000500" + "0000000000000440":        {Type: "LREAL", Value: 2.5},
+		none + "0300000003000b00" + "0100010000000000":        {Type: "BOOL", Value: []any{true, false, true}, Array: true},
+		none + "0300000000001e00" + "6162000000000000":        {Type: "STRING(2)", Value: "ab"},
+		integer + "02000000000002ff" + "3412000000000000":     {Type: "INT", Value: int64(0x1234)}, // whatever the flags are
+		text + "00" + "0300000000001e00" + "6162000000000000": {Type: "STRING(2)", Value: "ab"},
+	} {
+		b, _ := hex.DecodeString(stream)
+		if v, err := (*Types)(nil).DecodeVariant(b); err != nil || !reflect.DeepEqual(v, want) {
+			t.Errorf("%s: %+v, %v", stream, v, err)
+		}
+	}
+
+	for stream, want := range map[string]error{
+		integer + "0200000000000200" + "3412":                                                                                        ErrMalformed,
+		integer + "0900000000000200" + "3412000000000000":                                                                            ErrMalformed,
+		integer + "0400000000000200" + "3412000000000000":                                                                            ErrMalformed,
+		integer + "0400000003000200" + "3412000000000000":                                                                            ErrMalformed,
+		none + "0200000000002100" + "3412000000000000":                                                                               ErrUnsupportedType,
+		"09000000000000000000000000000000" + "0200000000000200" + "3412000000000000":                                                 nil, // the number is enough
+		"09000000000000000000000000000000" + "0200000000004100" + "3412000000000000":                                                 ErrUnsupportedType,
+		"05000000000000000000000000000000" + "0200000000004100" + "3412000000000000":                                                 ErrTypeLimit,
+		none + "0100000000001e00" + "0000000000000000":                                                                               ErrUnsupportedType,
+		"01000000000000000000000000000000" + "2000000000004100" + "0000000000000000000000000000000000000000000000000000000000000000": ErrUnsupportedType,
+		"03000000000000000000000000000000" + "0800000002004100" + "0000000000000000":                                                 ErrMalformed,
+	} {
+		b, _ := hex.DecodeString(stream)
+		if v, err := types.DecodeVariant(b); !errors.Is(err, want) || want != nil && v.Value != nil {
+			t.Errorf("%s: %+v, %v", stream, v, err)
+		}
+	}
+	for name, c := range map[string]struct {
+		v    Variant
+		want error
+	}{
+		"a value alone":       {Variant{Value: 1}, ErrValue},
+		"no list":             {Variant{Type: "INT", Value: 1, Array: true}, ErrValue},
+		"an empty list":       {Variant{Type: "INT", Value: []int{}, Array: true}, ErrValue},
+		"too long a list":     {Variant{Type: "INT", Value: make([]int, 1<<16), Array: true}, ErrValue},
+		"a wrong element":     {Variant{Type: "INT", Value: []any{1, "x"}, Array: true}, ErrValue},
+		"an unknown type":     {Variant{Type: "ST_X", Value: 1}, ErrUnsupportedType},
+		"no GUID":             {Variant{Type: "LREAL", Value: 1.5}, ErrUnsupportedType},
+		"an array type":       {Variant{Type: "ARRAY [0..1] OF INT", Value: []int{1, 2}}, ErrUnsupportedType},
+		"another in it":       {Variant{Type: "ST_Node", Value: 1}, ErrUnsupportedType},
+		"a pointer":           {Variant{Type: "ST_List", Value: map[string]any{"next": 1}}, ErrUnsupportedType},
+		"a strange type":      {Variant{Type: "ST_Odd", Value: map[string]any{"a": 1}}, ErrUnsupportedType},
+		"more than there may": {Variant{Type: "STRING(1000000)", Value: make([]string, 1<<15), Array: true}, ErrTypeLimit},
+	} {
+		if b, err := types.EncodeVariant(c.v); !errors.Is(err, c.want) || b != nil {
+			t.Errorf("%s: %x, %v", name, b, err)
+		}
+	}
+	// The limits are for all elements together. A look at the header needs no memory for them.
+	many := make([]byte, variantHeader+20*math.MaxUint16)
+	many[0], many[20], many[21] = 6, 0xFF, 0xFF
+	binary.LittleEndian.PutUint32(many[16:], 20*math.MaxUint16)
+	if v, err := types.DecodeVariant(many); !errors.Is(err, ErrTypeLimit) || v.Value != nil {
+		t.Errorf("many values: %v", err)
+	}
+	if err := types.CheckVariant(many); err != nil {
+		t.Error(err)
+	}
+	if err := types.CheckVariant(many[:100]); !errors.Is(err, ErrMalformed) {
+		t.Error(err)
+	}
+	texts, err := types.EncodeVariant(Variant{Type: "STRING(1)", Value: []string{"a", "é"}, Array: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := types.WithUnknownStrings().DecodeVariant(texts); !errors.Is(err, ErrUnsupportedType) || v.Value != nil {
+		t.Errorf("an unknown encoding: %+v, %v", v, err)
+	}
+	for typ, want := range map[string]bool{"VariantType": true, "T_Any": true, "INT": false, "ST_Node": false, "nothing": false, "ARRAY [0..1] OF INT": false} {
+		if types.IsVariant(typ) != want {
+			t.Error(typ)
+		}
+	}
+}
+
+// What is encoded can be decoded with the same limits, and what is not is refused by both.
+func TestVariantLimits(t *testing.T) {
+	entries := []DataType{
+		{Name: "INT", DataType: 2, Size: 2, GUID: GUID{1}},
+		{Name: "ST", DataType: 65, Size: 4, GUID: GUID{2}, Members: []DataType{{Name: "a", Type: "INT", DataType: 2, Size: 2}, {Name: "b", Type: "INT", DataType: 2, Size: 2, Offset: 2}}},
+	}
+	all := table(t, entries...)
+	pair := map[string]any{"a": 1, "b": 2}
+	for name, c := range map[string]struct {
+		limits  TypeLimits
+		v       Variant
+		refused bool
+	}{
+		"as many bytes":      {TypeLimits{Bytes: 6}, Variant{Type: "INT", Value: []int{1, 2, 3}, Array: true}, false},
+		"more bytes":         {TypeLimits{Bytes: 5}, Variant{Type: "INT", Value: []int{1, 2, 3}, Array: true}, true},
+		"as many values":     {TypeLimits{Values: 3}, Variant{Type: "INT", Value: []int{1, 2, 3}, Array: true}, false},
+		"more values":        {TypeLimits{Values: 2}, Variant{Type: "INT", Value: []int{1, 2, 3}, Array: true}, true},
+		"as many parts":      {TypeLimits{Values: 6}, Variant{Type: "ST", Value: []any{pair, pair}, Array: true}, false},
+		"more parts":         {TypeLimits{Values: 5}, Variant{Type: "ST", Value: []any{pair, pair}, Array: true}, true},
+		"one of many bytes":  {TypeLimits{Bytes: 3}, Variant{Type: "ST", Value: pair}, true},
+		"a text that fits":   {TypeLimits{Bytes: 4}, Variant{Type: "STRING(3)", Value: "abc"}, false},
+		"a text too long":    {TypeLimits{Bytes: 4}, Variant{Type: "STRING(4)", Value: "abc"}, true},
+		"texts for no table": {TypeLimits{}, Variant{Type: "STRING(4)", Value: []string{"a", "b"}, Array: true}, false},
+	} {
+		stream, err := all.EncodeVariant(c.v)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		types, err := NewTypes(entries, c.limits)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if name == "texts for no table" {
+			types = nil
+		}
+		b, encoding := types.EncodeVariant(c.v)
+		_, decoding := types.DecodeVariant(stream)
+		if !c.refused {
+			if encoding != nil || decoding != nil || !bytes.Equal(b, stream) {
+				t.Errorf("%s: %x, %v, %v", name, b, encoding, decoding)
+			}
+		} else if b != nil || !errors.Is(encoding, ErrTypeLimit) || !errors.Is(decoding, ErrTypeLimit) {
+			t.Errorf("%s: %x, %v, %v", name, b, encoding, decoding)
+		}
+	}
+}
+
+func FuzzDecodeVariant(f *testing.F) {
+	types, err := NewTypes([]DataType{{Name: "INT", DataType: 2, Size: 2, GUID: GUID{1}}, {Name: "ST", DataType: 65, Size: 2, GUID: GUID{2}, Members: []DataType{{Name: "a", Type: "INT", DataType: 2, Size: 2}}}}, TypeLimits{})
+	if err != nil {
+		f.Fatal(err)
+	}
+	for _, v := range []Variant{{}, {Type: "INT", Value: 1}, {Type: "STRING(5)", Value: "x"}, {Type: "ST", Value: []any{map[string]any{"a": 1}}, Array: true}} {
+		b, err := types.EncodeVariant(v)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(b)
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		v, err := types.DecodeVariant(b)
+		if err != nil {
+			return
+		}
+		if v.Type != "" && v.Type != "INT" && v.Type != "ST" {
+			return // written with a GUID that only the device knows
+		}
+		again, err := types.EncodeVariant(v)
+		if err != nil {
+			t.Fatalf("%+v: %v", v, err)
+		}
+		if got, err := types.DecodeVariant(again); err != nil || !reflect.DeepEqual(got, v) {
+			t.Fatalf("%+v, %v, want %+v", got, err, v)
+		}
+	})
+}

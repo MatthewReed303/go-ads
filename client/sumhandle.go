@@ -58,7 +58,8 @@ func (d *Device) sumOpen(ctx context.Context, names []string, seen func(error) e
 	got, err := d.SumReadWrite(ctx, get)
 	if err != nil {
 		d.c.releaseHandles(len(names))
-		return nil, noHandle(err)
+		d.releaseGot(ctx, got)
+		return nil, noHandle(whole(err))
 	}
 	out := make([]OpenResult, len(names))
 	var opened []*Handle
@@ -78,35 +79,76 @@ func (d *Device) sumOpen(ctx context.Context, names []string, seen func(error) e
 		out[i].Handle = &Handle{d: d, of: of, handle: handle}
 		opened, at = append(opened, out[i].Handle), append(at, i)
 	}
-	info := make([]adscodec.ReadWriteRequest, len(at))
+	named := make([]namedSymbol, len(at))
 	for i, place := range at {
-		info[i] = adscodec.ReadWriteRequest{Group: adscodec.GroupInfoByNameEx, ReadLength: maxSymbolEntry, Data: get[place].Data}
+		named[i] = namedSymbol{name: names[place], request: get[place].Data}
 	}
-	if got, err = d.SumReadWrite(ctx, info); err != nil {
+	if err := d.sumSymbols(ctx, named); err != nil {
 		d.sumRelease(ctx, opened, seen)
 		return nil, err
 	}
 	var failed []*Handle
-	for i, r := range got {
-		place := at[i]
-		symbol, err := d.sumSymbol(ctx, names[place], r)
-		if err != nil {
+	for i, s := range named {
+		if s.err != nil {
 			failed = append(failed, opened[i])
-			out[place] = OpenResult{Err: err}
+			out[at[i]] = OpenResult{Err: s.err}
 			continue
 		}
-		opened[i].symbol = symbol
+		opened[i].symbol = s.symbol
 	}
 	d.sumRelease(ctx, failed, seen)
 	return out, nil
 }
 
-// sumSymbol returns the entry of a symbol from the result r of its item.
-func (d *Device) sumSymbol(ctx context.Context, name string, r adscodec.SumResult) (adscodec.Symbol, error) {
-	if err := r.Err(); err != nil {
-		return adscodec.Symbol{}, fmt.Errorf("symbol %q: %w", name, err)
+// namedSymbol is a name, encoded for a request too, and what [Device.Symbol] returns for it.
+type namedSymbol struct {
+	name    string
+	request []byte
+	symbol  adscodec.Symbol
+	err     error
+}
+
+// sumSymbols is [Device.Symbol] for all of list, also for those of which the device tells
+// only the place. An error is for all of them.
+func (d *Device) sumSymbols(ctx context.Context, list []namedSymbol) error {
+	ask := func(group, length uint32, at []int) ([]adscodec.SumResult, error) {
+		items := make([]adscodec.ReadWriteRequest, len(at))
+		for i, place := range at {
+			items[i] = adscodec.ReadWriteRequest{Group: group, ReadLength: length, Data: list[place].request}
+		}
+		got, err := d.SumReadWrite(ctx, items)
+		return got, whole(err)
 	}
-	return d.parseSymbol(ctx, name, r.Data)
+	all := make([]int, len(list))
+	for i := range all {
+		all[i] = i
+	}
+	got, err := ask(adscodec.GroupInfoByNameEx, maxSymbolEntry, all)
+	if err != nil {
+		return err
+	}
+	var places []int
+	for i, r := range got {
+		s := &list[i]
+		if s.err = r.Err(); s.err == nil {
+			s.symbol, s.err = d.parseSymbol(ctx, s.name, r.Data)
+			continue
+		}
+		if noService(s.err) {
+			places = append(places, i)
+		}
+		s.err = fmt.Errorf("symbol %q: %w", s.name, s.err)
+	}
+	if got, err = ask(adscodec.GroupInfoByName, symbolPlace, places); err != nil {
+		return err
+	}
+	for i, r := range got {
+		s := &list[places[i]]
+		if err := r.Err(); !noService(err) { // else it has neither
+			s.symbol, s.err = d.parsePlace(s.name, r.Data, err)
+		}
+	}
+	return nil
 }
 
 // SumReadHandles reads several open symbols with one command; see
@@ -210,12 +252,25 @@ func (d *Device) SumClose(ctx context.Context, handles []*Handle) ([]adscodec.Su
 		return out, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, itemsAt(err, at, len(handles))
 	}
 	for i, r := range got {
 		out[at[i]] = r
 	}
 	return out, nil
+}
+
+// releaseGot releases the handles in the answers to single requests, after one had none.
+func (d *Device) releaseGot(ctx context.Context, got []adscodec.SumResult) {
+	var items []adscodec.WriteRequest
+	for _, r := range got {
+		if len(r.Data) == 4 {
+			items = append(items, adscodec.WriteRequest{Group: adscodec.GroupReleaseHandle, Data: r.Data})
+		}
+	}
+	if _, err := d.SumWrite(context.WithoutCancel(ctx), items); err != nil {
+		d.c.logRelease(err)
+	}
 }
 
 // sumRelease closes handles that the caller never saw, even when ctx ended.

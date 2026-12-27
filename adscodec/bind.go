@@ -63,7 +63,7 @@ func Bind[T any](t *Types, s Symbol) (*Binding[T], error) {
 	if isAny(g) {
 		return b, nil
 	}
-	size, err := t.SizeOf(s.Type)
+	size, err := t.SizeOfSymbol(s)
 	if err != nil {
 		return nil, err
 	}
@@ -81,8 +81,8 @@ func Bind[T any](t *Types, s Symbol) (*Binding[T], error) {
 	if b.root, err = c.value(s.Type, 0, s.encoding(), size, g); err != nil {
 		return nil, fmt.Errorf("%s: %w", s.Name, err)
 	}
-	if s.Flags&symbolFlagsAddress != 0 {
-		c.refuse(unsupported("%s is flagged as an address: %#x", s.Name, s.Flags&symbolFlagsAddress))
+	if err := s.address(); err != nil {
+		c.refuse(err)
 	} else if _, err := t.signature(false).value(s.Type, 0, uint64(size), 0); err != nil {
 		c.refuse(err)
 	}
@@ -194,6 +194,7 @@ type node struct {
 	lower   int32
 
 	fields []field
+	union  string // its name, when it is one
 }
 
 type bounds struct {
@@ -265,6 +266,9 @@ func (b *binder) value(typ string, id uint32, enc encoding, size int, g reflect.
 		return n, b.leaf(n, name, enc, g)
 	}
 	e := &b.list[r.entry]
+	if err := variantEntry(e); err != nil {
+		return nil, err
+	}
 	if uint64(e.Size) != uint64(size) {
 		return nil, malformed("%s of %d bytes, want %d", typ, size, e.Size)
 	}
@@ -283,7 +287,11 @@ func (b *binder) value(typ string, id uint32, enc encoding, size int, g reflect.
 			return nil, err
 		}
 	default:
-		name, _ = native(b.resolve(e.Name).platform, e.DataType, size)
+		id := e.DataType
+		if b.flags(r.entry)&typeFlagsAddress != 0 {
+			id = map[int]uint32{4: 19, 8: 21}[size]
+		}
+		name, _ = native(b.resolve(e.Name).platform, id, size)
 		if err := b.leaf(n, name, enc, g); err != nil {
 			return nil, err
 		}
@@ -423,6 +431,9 @@ func (b *binder) structure(n *node, index int, g reflect.Type) error {
 		return err
 	}
 	n.kind = nodeStruct
+	if b.union(index) {
+		n.union = e.Name
+	}
 	for i := range e.Members {
 		if !all.partial && !e.Members[i].inline() {
 			if err := b.add(n, 1, 1, 0); err != nil { // Decode counts them too
@@ -778,9 +789,21 @@ func (n *node) encode(c *conversion, v reflect.Value, out []byte) error {
 			}
 		}
 	case nodeStruct:
+		u := unionValue{typ: n.union, out: out}
 		for i := range n.fields {
 			f := &n.fields[i]
 			from := v.FieldByIndex(f.index)
+			if n.union != "" {
+				b := make([]byte, f.node.size)
+				err := f.node.encode(c, from, b)
+				if err != nil {
+					return fmt.Errorf("%s: %w", f.name, err)
+				}
+				if err := u.add(f.name, b); err != nil {
+					return err
+				}
+				continue
+			}
 			if f.mask != 0 {
 				on, ok := from.Interface().(bool)
 				if from.Kind() == reflect.Bool {

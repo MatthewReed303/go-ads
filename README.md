@@ -12,7 +12,7 @@ A Go implementation of ADS (Automation Device Specification) and AMS, the protoc
 
 **Status: v0, the API may change.** The client and the server work over TCP. They are tested against five other implementations, Beckhoff's own among them, but not against a TwinCAT runtime or a real device: see [INTEROPERABILITY.md](INTEROPERABILITY.md). [LIMITATIONS.md](LIMITATIONS.md) lists what is missing.
 
-- `client`: a session that reconnects and can notice a restart of the device, a program on a local router (experimental), device information and state, reads and writes by address or symbol name, several of them in one command, symbol table, structures and arrays, notifications, the route table, calls of PLC methods (experimental), and files of the device (experimental)
+- `client`: a session that reconnects and can notice a restart of the device, a program on a local router (experimental), device information and state, reads and writes by address or symbol name, several of them in one command, symbol table, structures, unions and arrays, notifications, the route table, calls of PLC methods (experimental), and files of the device (experimental)
 - `discovery`: finds devices over UDP and adds routes to them
 - `connect`: reaches a device by its address alone, and adds a route when you permit it (experimental)
 - `server`: one or several devices, or a program on a local router, with symbols, handlers for index groups and methods, files of a directory, notifications, and an allow list of clients

@@ -2,6 +2,7 @@
 
 - Status: Accepted (maintainer, 2026-12-25), with the amendments of the review. Decisions 1, 6, 12 and 13 were made more precise after the review of the implementation
 - Date: 2026-12-25
+- Amended 2026-12-27: decision 6 now lets arrays, `VAR_IN_OUT`, and pointers to bytes with a length through. The evidence that it asked for was found, see there
 
 ## Context
 
@@ -85,9 +86,8 @@ Three observations with the .NET server shape the decision:
 
 6. The library refuses what it cannot send or read safely. It looks at the inputs, the outputs and the return value when the method is opened, so nothing runs whose result it could not read:
    - a method flagged as not callable
-   - pointers, references, interfaces and `VAR_IN_OUT`, also inside a structure or an array in one
-   - parameters whose length is in another one (`TcRpcLengthIs`)
-   - an array as a parameter or return value, not inside a structure. The author of ads-client advises against them, and no source shows their bytes
+   - pointers, references and interfaces, also inside a structure or an array in one
+   - parameters whose length is in another one (`TcRpcLengthIs`), unless they point to one-byte types and an input in front of them has the length
    - a type that `Types.Encode` refuses, for an output too
    - a type that the table does not describe down to its elementary types. An ADS data type ID alone is not enough: an interface can have that of an integer
    - a flag of a type or of a member that says that there is an address, such as 0x400 for an interface pointer, and every flag that is not known to be harmless
@@ -95,6 +95,8 @@ Three observations with the .NET server shape the decision:
    - a parameter whose size differs from that of its type in the table
 
    The descriptions are checked themselves, on every level. That a value of zeros can be converted there and back does not show that it is safe. More types follow when there is enough evidence for them.
+
+   **Amendment of 2026-12-27.** The first version refused arrays, `VAR_IN_OUT` and `TcRpcLengthIs` as a whole, because no source showed their bytes. They were then observed with Beckhoff.TwinCAT.Ads 8.0.123: arrays have all their elements inline, as client and server, and ads-client 2.2.0 sends the same. A `VAR_IN_OUT` is with the inputs and again with the outputs. A pointer with a length has that many bytes inline. The server uses the length that the caller sent, checks it against its limits, and gives a handler exactly those bytes. No TwinCAT device was asked.
 7. A call is not an item of a sum command.
 8. On a device without a counter of online changes, a call needs an explicit opt-in: `OpenMethod` and `CallMethod` fail with `ErrNoOnlineChangeDetection` and `ErrNotSent`, unless the application passes `AllowUndetectedOnlineChange()`. Typed reads and writes have no such rule. A call does, because an outdated description runs code with wrong inputs.
 9. A `MethodHandle` follows the rules of a `TypedHandle`: it holds a `Handle`, `Close` waits for calls that are running, and what it learns about a change counts for everything with the same `Types`.
@@ -145,7 +147,7 @@ Three observations with the .NET server shape the decision:
 - **A method as a `TypedHandle`.** `Read` and `Write` have no meaning for a method.
 - **Any ADS error means that the method did not run**, or only 0x701, 0x702, 0x710 and 0x711, as the first draft had it. Simple for callers, but no source says so. The caller would repeat a call that may have run.
 - **No check after the call.** Saves eight requests. A result could then be converted with the types of another program, which `TypedHandle.Read` does not allow either.
-- **Accept arrays because the bytes are probably the elements in order.** To be revisited with evidence from a device.
+- **Accept arrays because the bytes are probably the elements in order.** Rejected at first. Accepted when two implementations were seen to do it (decision 6).
 - **Wait for a TwinCAT device before starting.** The layout is supported by two independent implementations, and the checks above limit what a mistake can do. The missing evidence is stated instead.
 
 ## Open questions for a device

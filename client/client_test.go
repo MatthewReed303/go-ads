@@ -33,7 +33,8 @@ var (
 type device struct {
 	t testing.TB
 	*transport.TCP
-	raw net.Conn
+	raw       net.Conn
+	answering chan struct{} // closed when the last call of answers has ended
 }
 
 // run gives the test a client and the device it is connected to, in a bubble:
@@ -47,7 +48,7 @@ func run(t *testing.T, opts []Option, test func(t *testing.T, c *Client, d *devi
 		if err != nil {
 			t.Fatal(err)
 		}
-		d := &device{t, transport.NewTCP(b, 1<<20, time.Hour), b}
+		d := &device{t, transport.NewTCP(b, 1<<20, time.Hour), b, nil}
 		test(t, c, d)
 		_ = c.Close()
 		_ = c.Close()
@@ -386,7 +387,7 @@ func TestLimits(t *testing.T) {
 			_, err := dev.Symbols(ctx)
 			want(t, err, ErrLimit)
 		}
-		if !c.takeHandles(1) || c.takeHandles(1) || c.takeSubscription() != nil || !errors.Is(c.takeSubscription(), ErrLimit) {
+		if !c.takeHandles(1) || c.takeHandles(1) || c.takeSubscriptions(1) != nil || !errors.Is(c.takeSubscriptions(1), ErrLimit) {
 			t.Error("limits of handles and subscriptions")
 		}
 		_, err = dev.Subscribe(ctx, SubscribeRequest{Length: 1}, func(Sample) {})
@@ -673,7 +674,7 @@ func TestBlockedLogger(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		d := &device{t, transport.NewTCP(b, 1<<20, time.Hour), b}
+		d := &device{t, transport.NewTCP(b, 1<<20, time.Hour), b, nil}
 		for range 70 {
 			d.notify(1) // no subscription
 			time.Sleep(time.Second)
