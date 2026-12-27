@@ -8,8 +8,9 @@ One file per decision that is hard to reverse, numbered in order. The maintainer
 | [0002](0002-connections-and-retries.md) | One connection for each router, and no implicit retry | Accepted |
 | [0003](0003-security-defaults.md) | Secure defaults for a protocol without security | Accepted |
 | [0004](0004-bounded-input-and-callbacks.md) | Limits on input, strict decoding, and callbacks outside protocol workers | Accepted |
-| [0005](0005-secure-ads-tls.md) | Secure ADS: modern TLS first, support claimed only with evidence | Accepted |
+| [0005](0005-secure-ads-tls.md) | Secure ADS: modern TLS first, support claimed only with evidence | Accepted, in part replaced by 0010 |
 | [0006](0006-remote-method-calls.md) | Remote method calls: opened with the types, never repeated, and what each error says about the method | Accepted |
 | [0007](0007-plc-side-transactions.md) | Transactions that the PLC program applies, with an outcome for each and no fallback to a sum write | Accepted |
 | [0008](0008-router-and-reconnection.md) | Several devices behind one address, and a session that reconnects and reports every gap | Accepted |
 | [0009](0009-files-and-system-service.md) | Remote files: a new file is compared before it replaces the old one, and every failure says what is known about the target | Accepted |
+| [0010](0010-secure-ads-transport.md) | Secure ADS: what follows the TLS handshake, which TwinCAT settings can work, and who is trusted | Accepted |
