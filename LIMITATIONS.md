@@ -89,6 +89,7 @@
 - A sum write is not atomic: an item that fails does not undo the others.
 - `SumWrite` with the index groups and offsets of symbols can write to other symbols after an online change. `SumWriteHandles` uses handles, which the device can refuse then. Neither protects a structure whose layout changed.
 - On a device without sum commands every function that takes one fails, until the client has `WithSingleRequests`. The values are then from different moments, and a write takes as many round trips as it has items.
+- A device that has no entries for single symbols (0xF009) can still tell where one is (0xF007). `Open`, `SumOpen` and `Symbol` then work, without the type: only the bytes can be read and written, and a function that converts values gives `adscodec.ErrUnsupportedType`.
 - `Handle.Close` waits for the operations that use the handle.
 - The server looks at values once in each cycle, so a value that changes twice within a cycle gives one sample.
 - The server collects samples for the maximum delay that a client asks for, and sends them in one frame. It sends them sooner when the frame has 4 KiB, when the batches of a connection take 1 MiB, or when memory is short. A larger sample goes alone, and at once.

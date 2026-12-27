@@ -27,7 +27,8 @@ import (
 //     first item was sent, the error is for all and matches [ErrNotSent].
 //
 // Functions that write also stop when the device refuses an item because the PLC program
-// changed ([adscodec.CodeSymbolVersionInvalid]). The rest is [ErrSkipped].
+// changed ([adscodec.CodeSymbolVersionInvalid]). The rest is [ErrSkipped]. Only when
+// there is nothing but handles to release do they go on.
 //
 // [Limits].SumItems applies too.
 func WithSingleRequests() Option { return func(c *config) { c.single = true } }

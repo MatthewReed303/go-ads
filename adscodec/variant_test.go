@@ -143,6 +143,53 @@ func TestVariant(t *testing.T) {
 	}
 }
 
+// What is encoded can be decoded with the same limits, and what is not is refused by both.
+func TestVariantLimits(t *testing.T) {
+	entries := []DataType{
+		{Name: "INT", DataType: 2, Size: 2, GUID: GUID{1}},
+		{Name: "ST", DataType: 65, Size: 4, GUID: GUID{2}, Members: []DataType{{Name: "a", Type: "INT", DataType: 2, Size: 2}, {Name: "b", Type: "INT", DataType: 2, Size: 2, Offset: 2}}},
+	}
+	all := table(t, entries...)
+	pair := map[string]any{"a": 1, "b": 2}
+	for name, c := range map[string]struct {
+		limits  TypeLimits
+		v       Variant
+		refused bool
+	}{
+		"as many bytes":      {TypeLimits{Bytes: 6}, Variant{Type: "INT", Value: []int{1, 2, 3}, Array: true}, false},
+		"more bytes":         {TypeLimits{Bytes: 5}, Variant{Type: "INT", Value: []int{1, 2, 3}, Array: true}, true},
+		"as many values":     {TypeLimits{Values: 3}, Variant{Type: "INT", Value: []int{1, 2, 3}, Array: true}, false},
+		"more values":        {TypeLimits{Values: 2}, Variant{Type: "INT", Value: []int{1, 2, 3}, Array: true}, true},
+		"as many parts":      {TypeLimits{Values: 6}, Variant{Type: "ST", Value: []any{pair, pair}, Array: true}, false},
+		"more parts":         {TypeLimits{Values: 5}, Variant{Type: "ST", Value: []any{pair, pair}, Array: true}, true},
+		"one of many bytes":  {TypeLimits{Bytes: 3}, Variant{Type: "ST", Value: pair}, true},
+		"a text that fits":   {TypeLimits{Bytes: 4}, Variant{Type: "STRING(3)", Value: "abc"}, false},
+		"a text too long":    {TypeLimits{Bytes: 4}, Variant{Type: "STRING(4)", Value: "abc"}, true},
+		"texts for no table": {TypeLimits{}, Variant{Type: "STRING(4)", Value: []string{"a", "b"}, Array: true}, false},
+	} {
+		stream, err := all.EncodeVariant(c.v)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		types, err := NewTypes(entries, c.limits)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if name == "texts for no table" {
+			types = nil
+		}
+		b, encoding := types.EncodeVariant(c.v)
+		_, decoding := types.DecodeVariant(stream)
+		if !c.refused {
+			if encoding != nil || decoding != nil || !bytes.Equal(b, stream) {
+				t.Errorf("%s: %x, %v, %v", name, b, encoding, decoding)
+			}
+		} else if b != nil || !errors.Is(encoding, ErrTypeLimit) || !errors.Is(decoding, ErrTypeLimit) {
+			t.Errorf("%s: %x, %v, %v", name, b, encoding, decoding)
+		}
+	}
+}
+
 func FuzzDecodeVariant(f *testing.F) {
 	types, err := NewTypes([]DataType{{Name: "INT", DataType: 2, Size: 2, GUID: GUID{1}}, {Name: "ST", DataType: 65, Size: 2, GUID: GUID{2}, Members: []DataType{{Name: "a", Type: "INT", DataType: 2, Size: 2}}}}, TypeLimits{})
 	if err != nil {

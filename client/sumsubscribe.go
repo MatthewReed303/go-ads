@@ -3,6 +3,7 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -96,23 +97,49 @@ func (d *Device) subscribeEach(ctx context.Context, op string, items []Subscribe
 	if limit := d.c.cfg.limits.SumItems; len(items) > limit {
 		return nil, fmt.Errorf("%s %s: %w: %w: %d items, at most %d", op, d.addr, ErrNotSent, ErrLimit, len(items), limit)
 	}
+	subs := make([]*Subscription, len(items))
+	wire := make([][]byte, len(items))
 	for i, item := range items {
-		if _, _, err := item.prepare(item.Handler); err != nil {
+		r, w, err := item.prepare(item.Handler)
+		if err == nil {
+			if wire[i], err = w.Append(nil); err != nil {
+				err = fmt.Errorf("%w: %w", ErrNotSent, err)
+			}
+		}
+		if err != nil {
 			return nil, fmt.Errorf("%s %s: item %d: %w", op, d.addr, i, err)
 		}
+		subs[i] = d.c.newSubscription(r, item.Handler)
+	}
+	// All are taken at once, so that a limit is met before anything is sent.
+	if err := d.c.takeSubscriptions(len(items)); err != nil {
+		return nil, fmt.Errorf("%s %s: %w: %w", op, d.addr, ErrNotSent, err)
 	}
 	out := make([]SubscribeResult, len(items))
-	var stop error
-	for i, item := range items {
+	var stop, kept error
+	for i, s := range subs {
 		if stop != nil {
 			out[i].Err = &skipped{stop}
+			d.c.releaseSubscriptions(1)
 			continue
 		}
-		var code adscodec.ReturnCode
-		if out[i].Subscription, out[i].Err = d.Subscribe(ctx, item.SubscribeRequest, item.Handler); out[i].Err != nil && !errors.As(out[i].Err, &code) {
+		unknown, err := d.addTaken(ctx, 1, func(ctx context.Context) error {
+			if err := d.c.open(); err != nil { // Shutdown waits for this function
+				return fmt.Errorf("%w: %w", ErrNotSent, err)
+			}
+			return d.adding(s, wire[i])(ctx)
+		})
+		if err == nil {
+			out[i].Subscription = s
+			continue
+		}
+		kept = cmp.Or(kept, unknown)
+		out[i].Err = fmt.Errorf("subscribe %s: %w", d.addr, err)
+		if _, ok := errors.AsType[adscodec.ReturnCode](err); !ok {
 			stop = out[i].Err
 		}
 	}
+	d.c.changed(kept)
 	return out, nil
 }
 

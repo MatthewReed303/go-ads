@@ -105,15 +105,23 @@ func (d *Device) Symbol(ctx context.Context, name string) (adscodec.Symbol, erro
 
 // place is Symbol for a device that answered the request for the entry with refused.
 func (d *Device) place(ctx context.Context, name string, request []byte, refused error) (adscodec.Symbol, error) {
-	b, err := d.ReadWrite(ctx, adscodec.GroupInfoByName, 0, 12, request)
+	b, err := d.ReadWrite(ctx, adscodec.GroupInfoByName, 0, symbolPlace, request)
 	if noService(err) {
 		err = refused // it has neither
 	}
+	return d.parsePlace(name, b, err)
+}
+
+// symbolPlace is the length of the answer to 0xF007: index group, index offset and size.
+const symbolPlace = 12
+
+// parsePlace returns the symbol for the answer to 0xF007, or for its error.
+func (d *Device) parsePlace(name string, b []byte, err error) (adscodec.Symbol, error) {
 	if err != nil {
 		return adscodec.Symbol{}, fmt.Errorf("symbol %q: %w", name, err)
 	}
-	if len(b) != 12 {
-		return adscodec.Symbol{}, d.invalid("read symbol", fmt.Errorf("symbol %q: a place of %d bytes, want 12", name, len(b)))
+	if len(b) != symbolPlace {
+		return adscodec.Symbol{}, d.invalid("read symbol", fmt.Errorf("symbol %q: a place of %d bytes, want %d", name, len(b), symbolPlace))
 	}
 	le := binary.LittleEndian
 	return adscodec.Symbol{Name: name, Group: le.Uint32(b), Offset: le.Uint32(b[4:]), Size: le.Uint32(b[8:])}, nil

@@ -160,7 +160,8 @@ func (t *Types) variant(b []byte) (v Variant, count int, data []byte, err error)
 
 // EncodeVariant converts a value to the bytes that a device takes for a VARIANT. The type
 // has to be in t with a GUID, or be a STRING with a length: a device tells the type by its
-// GUID. What [Types.Encode] refuses is refused here too.
+// GUID. What [Types.Encode] refuses is refused here too, and the [TypeLimits] are for all
+// elements together, as in DecodeVariant.
 func (t *Types) EncodeVariant(v Variant) ([]byte, error) {
 	if v.Type == "" {
 		if v.Value != nil || v.Array {
@@ -171,36 +172,48 @@ func (t *Types) EncodeVariant(v Variant) ([]byte, error) {
 	if t.holdsVariant(v.Type) {
 		return nil, unsupported("a VARIANT inside %s in a VARIANT", v.Type)
 	}
-	values, count := []any{v.Value}, 0
+	count, list := 0, reflect.Value{}
 	if v.Array {
-		list := reflect.ValueOf(v.Value)
+		list = reflect.ValueOf(v.Value)
 		if list.Kind() != reflect.Slice && list.Kind() != reflect.Array {
 			return nil, fmt.Errorf("%w: %T for an array of %s", ErrValue, v.Value, v.Type)
 		}
 		if count = list.Len(); count == 0 || count > math.MaxUint16 {
 			return nil, fmt.Errorf("%w: an array of %d elements in a VARIANT", ErrValue, count)
 		}
-		values = make([]any, count)
-		for i := range values {
-			values[i] = list.Index(i).Interface()
-		}
 	}
-	id, number, err := t.variantType(v.Type)
+	id, number, each, err := t.variantType(v.Type)
 	if err != nil {
 		return nil, err
 	}
-	b := append(id[:], 0, 0, 0, 0, byte(count), byte(count>>8), number, 0)
-	for _, e := range values {
-		data, err := t.Encode(v.Type, e)
-		if err != nil {
+	n, c := max(count, 1), t.conversion() // one for all elements, as in DecodeVariant
+	if t == nil {
+		c.left = n
+	}
+	if most := min(c.bytes, maxSize-variantHeader); uint64(each)*uint64(n) > uint64(most) {
+		return nil, fmt.Errorf("%w: %d of %s in a VARIANT, which can have %d bytes", ErrTypeLimit, n, v.Type, most)
+	}
+	if n > c.left {
+		return nil, fmt.Errorf("%w: a VARIANT with %d values, the limit is %d", ErrTypeLimit, n, c.left)
+	}
+	if _, err := t.signature(false).value(v.Type, 0, uint64(each), 0); err != nil {
+		return nil, err
+	}
+	b := make([]byte, variantHeader+max(each*n, variantData))
+	copy(b, id[:])
+	binary.LittleEndian.PutUint32(b[16:], uint32(each*n))
+	binary.LittleEndian.PutUint16(b[20:], uint16(count))
+	b[22] = number
+	for i := range n {
+		e := v.Value
+		if v.Array {
+			e = list.Index(i).Interface()
+		}
+		if err := c.encode(v.Type, 0, encodingDefault, e, b[variantHeader+i*each:][:each]); err != nil {
 			return nil, err
 		}
-		if b = append(b, data...); len(b) > maxSize {
-			return nil, fmt.Errorf("%w: a VARIANT of more than %d bytes", ErrTypeLimit, maxSize)
-		}
 	}
-	binary.LittleEndian.PutUint32(b[16:], uint32(len(b)-variantHeader))
-	return append(b, make([]byte, max(0, variantHeader+variantData-len(b)))...), nil
+	return b, nil
 }
 
 // byGUID returns the name of the type with a GUID, or none.
@@ -239,11 +252,11 @@ func variantName(number byte, size int) string {
 	return variantNames[number]
 }
 
-// variantType returns the GUID and the number of a type.
-func (t *Types) variantType(typ string) (id GUID, number byte, err error) {
-	size, err := t.SizeOf(typ)
+// variantType returns the GUID, the number and the size of a type.
+func (t *Types) variantType(typ string) (id GUID, number byte, size int, err error) {
+	size, err = t.SizeOf(typ)
 	if err != nil {
-		return id, 0, err
+		return id, 0, 0, err
 	}
 	e, _ := t.Lookup(typ)
 	id = e.GUID
@@ -260,13 +273,13 @@ func (t *Types) variantType(typ string) (id GUID, number byte, err error) {
 		binary.BigEndian.PutUint32(id[12:], uint32(size-1))
 	}
 	if len(e.Dimensions) > 0 {
-		return id, 0, unsupported("%s in a VARIANT: give the type of the elements, and set Array", typ)
+		return id, 0, 0, unsupported("%s in a VARIANT: give the type of the elements, and set Array", typ)
 	}
 	if id == (GUID{}) {
-		return id, 0, unsupported("%s in a VARIANT: the device does not give the GUID of the type", typ)
+		return id, 0, 0, unsupported("%s in a VARIANT: the device does not give the GUID of the type", typ)
 	}
 	if kind > math.MaxUint8 {
-		return id, 0, unsupported("%s in a VARIANT: its data type ID is %d", typ, kind)
+		return id, 0, 0, unsupported("%s in a VARIANT: its data type ID is %d", typ, kind)
 	}
-	return id, byte(kind), nil
+	return id, byte(kind), size, nil
 }

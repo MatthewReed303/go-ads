@@ -308,3 +308,153 @@ func TestSingleRequestsAfterChange(t *testing.T) {
 		}
 	})
 }
+
+// Where the releases of handles stand among the writes makes no difference.
+func TestSingleWritesOfTwoKinds(t *testing.T) {
+	run(t, single(4), func(t *testing.T, c *Client, d *device) {
+		changed := []byte{0x11, 7, 0, 0} // CodeSymbolVersionInvalid
+		release := adscodec.WriteRequest{Group: adscodec.GroupReleaseHandle, Data: []byte{1, 0, 0, 0}}
+		write := adscodec.WriteRequest{Group: adscodec.GroupValueByHandle, Offset: 1, Data: []byte{1}}
+		for name, items := range map[string][]adscodec.WriteRequest{
+			"release first":  {release, write, write},
+			"release second": {write, release, write},
+			"release last":   {write, write, release},
+			"two releases":   {release, release, write},
+		} {
+			for at := range 2 { // the item that tells of the change
+				answers := [][]byte{changed}
+				if at == 1 {
+					answers = [][]byte{ok(), changed}
+				}
+				commands := d.answers(t, answers...)
+				_, err := c.Device(plcAddr).SumWrite(t.Context(), items)
+				got, isItems := errors.AsType[*ItemsError](err)
+				if !isItems {
+					t.Fatalf("%s, change at %d: %v", name, at, err)
+				}
+				for i, err := range got.Errors {
+					if want := []error{nil, adscodec.CodeSymbolVersionInvalid, ErrSkipped}[1+max(-1, min(1, i-at))]; !errors.Is(err, want) {
+						t.Errorf("%s, change at %d, item %d: %v, want %v", name, at, i, err, want)
+					}
+				}
+				if n := len(commands()); n != at+1 {
+					t.Errorf("%s, change at %d: %d requests", name, at, n)
+				}
+			}
+		}
+	})
+}
+
+// One by one or together: there is room for all of them, or nothing is sent.
+func TestSubscriptionsTakenTogether(t *testing.T) {
+	for name, opts := range map[string][]Option{"single": {WithSingleRequests()}, "sum": nil} {
+		t.Run(name, func(t *testing.T) {
+			run(t, append(opts, WithLimits(Limits{Subscriptions: 2})), func(t *testing.T, c *Client, d *device) {
+				dev, ctx := c.Device(plcAddr), t.Context()
+				late := ignored(2)
+				late[1].Cycle = 1 << 62
+				for name, items := range map[string][]SubscribeItem{"too many": ignored(3), "the last is wrong": late} {
+					got, err := dev.SumSubscribe(ctx, items)
+					want(t, err, ErrNotSent)
+					if got != nil || errors.Is(err, ErrLimit) != (name == "too many") {
+						t.Errorf("%s: %v, %v", name, got, err)
+					}
+				}
+				if s := c.Stats(); s.Subscriptions != 0 || s.Requests != 0 {
+					t.Errorf("%+v", s)
+				}
+			})
+		})
+	}
+	// While two are being added one by one, nobody else gets the place of the second.
+	run(t, append(single(4), WithLimits(Limits{Subscriptions: 2})), func(t *testing.T, c *Client, d *device) {
+		dev, ctx := c.Device(plcAddr), t.Context()
+		type result struct {
+			got []SubscribeResult
+			err error
+		}
+		done := make(chan result)
+		go func() { got, err := dev.SumSubscribe(ctx, ignored(2)); done <- result{got, err} }()
+		h, _ := d.next()
+		if n := c.taken(); n != 2 {
+			t.Error(n, "subscriptions taken")
+		}
+		_, err := dev.Subscribe(ctx, SubscribeRequest{Length: 1}, func(Sample) {})
+		want(t, err, ErrLimit, ErrNotSent)
+		_, err = dev.SumSubscribe(ctx, ignored(1))
+		want(t, err, ErrLimit, ErrNotSent)
+		d.send(answerTo(h), refusal)
+		h, _ = d.next() // the place of the first is free again
+		if n := c.taken(); n != 1 {
+			t.Error(n, "subscriptions after a refusal")
+		}
+		d.send(answerTo(h), ok(8, 0, 0, 0))
+		if r := <-done; r.err != nil || !errors.Is(r.got[0].Err, adscodec.CodeInvalidIndexGroup) || r.got[1].Err != nil {
+			t.Error(r)
+		}
+
+		// What was not used is free after the end of the context too.
+		d.answers(t, ok())
+		if err := c.unsubscribeOne(t); err != nil {
+			t.Error(err)
+		}
+		ended, cancel := context.WithCancel(ctx)
+		cancel()
+		got, err := dev.SumSubscribe(ended, ignored(2))
+		if err != nil || !errors.Is(got[0].Err, context.Canceled) || !errors.Is(got[1].Err, ErrSkipped) {
+			t.Error(got, err)
+		}
+		synctest.Wait()
+		if n := c.taken(); n != 0 {
+			t.Error(n, "subscriptions at the end")
+		}
+	})
+}
+
+func (c *Client) taken() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.subCount
+}
+
+// unsubscribeOne ends one subscription of the client.
+func (c *Client) unsubscribeOne(t *testing.T) error {
+	c.mu.Lock()
+	var one *Subscription
+	for _, one = range c.subs {
+	}
+	c.mu.Unlock()
+	return one.Unsubscribe(t.Context())
+}
+
+// Shutdown waits for the subscription that is being added, and no other one follows.
+func TestShutdownBetweenSubscriptions(t *testing.T) {
+	run(t, single(4), func(t *testing.T, c *Client, d *device) {
+		done := make(chan []SubscribeResult, 1)
+		go func() {
+			got, err := c.Device(plcAddr).SumSubscribe(context.Background(), ignored(3))
+			if err != nil {
+				t.Error(err)
+			}
+			done <- got
+		}()
+		add, _ := d.next()
+		ended := shutdown(t.Context(), c)
+		synctest.Wait()
+		d.send(answerTo(add), ok(7, 0, 0, 0))
+		h, _ := d.next()
+		if h.Command != adscodec.CmdDeleteNotification {
+			t.Fatal("command", h.Command)
+		}
+		d.send(answerTo(h), ok())
+		if err := <-ended; err != nil {
+			t.Error(err)
+		}
+		got := <-done
+		if got[0].Err != nil {
+			t.Error(got[0].Err)
+		}
+		want(t, got[1].Err, ErrClosed, ErrNotSent)
+		want(t, got[2].Err, ErrClosed, ErrSkipped)
+	})
+}

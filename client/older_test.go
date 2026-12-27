@@ -89,3 +89,78 @@ func TestOlderSymbols(t *testing.T) {
 		}
 	})
 }
+
+// Every way to open a symbol works on a device that tells only its place, and none gives
+// its bytes a type.
+func TestOpenOlderSymbols(t *testing.T) {
+	place := counted(0x20, 0x40, 0, 0, 6, 0, 0, 0, 2, 0, 0, 0)
+	wants := adscodec.Symbol{Name: "Main.x", Group: 0x4020, Offset: 6, Size: 2}
+	table, err := adscodec.NewTypes(nil, adscodec.TypeLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, single(9), func(t *testing.T, c *Client, d *device) {
+		dev, ctx := c.Device(plcAddr), t.Context()
+		for name, code := range map[string][]byte{"no service": noSuchService, "no group": refusal} {
+			d.answers(t, counted(1, 0, 0, 0), code, place)
+			one, err := dev.Open(ctx, "Main.x")
+			if err != nil || !reflect.DeepEqual(one.Symbol(), wants) {
+				t.Fatalf("%s: %+v, %v", name, one, err)
+			}
+			d.answers(t, counted(2, 0, 0, 0), counted(3, 0, 0, 0), code, code, place, noSuchSymbol, ok())
+			got, err := dev.SumOpen(ctx, []string{"Main.x", "Main.y"})
+			if err != nil || got[0].Err != nil || !reflect.DeepEqual(got[0].Handle.Symbol(), wants) || !errors.Is(got[1].Err, adscodec.CodeSymbolNotFound) {
+				t.Fatalf("%s: %+v, %v", name, got, err)
+			}
+			d.answers(t, counted(5, 6))
+			if b, err := got[0].Handle.Read(ctx); err != nil || !reflect.DeepEqual(b, []byte{5, 6}) {
+				t.Errorf("%s: %x, %v", name, b, err)
+			}
+			d.answers(t, ok(), ok())
+			if _, err := dev.SumClose(ctx, []*Handle{one, got[0].Handle}); err != nil {
+				t.Error(err)
+			}
+		}
+		// A device with neither, and answers that make no sense or do not come.
+		for name, c := range map[string]struct {
+			second []byte
+			all    bool
+			want   error
+		}{"neither": {refusal, false, adscodec.CodeServiceNotSupported}, "nonsense": {counted(1, 2, 3), false, ErrInvalidAnswer}, "no answer": {nil, true, ErrTimeout}} {
+			d.answers(t, counted(1, 0, 0, 0), noSuchService, c.second, ok())
+			got, err := dev.SumOpen(ctx, []string{"Main.x"})
+			if !c.all && err == nil {
+				err = got[0].Err
+			}
+			if (got == nil) != c.all || !errors.Is(err, c.want) || errors.Is(err, ErrNoHandle) {
+				t.Errorf("%s: %+v, %v", name, got, err)
+			}
+		}
+		// Values need the type.
+		types := &Types{d: *dev, table: table}
+		d.answers(t, counted(1, 0, 0, 0), noSuchService, place, ok())
+		_, err := dev.bind(ctx, types, "Main.x")
+		want(t, err, adscodec.ErrUnsupportedType)
+		d.answers(t, counted(1, 0, 0, 0), noSuchService, place, ok())
+		var many error
+		if _, err := dev.bindMany(ctx, types, []string{"Main.x"}, func(_ int, err error) { many = err }); err != nil {
+			t.Error(err)
+		}
+		want(t, many, adscodec.ErrUnsupportedType)
+		if n := c.Stats().Handles; n != 0 {
+			t.Error(n, "handles")
+		}
+	})
+	// With sum commands, but without the entries.
+	run(t, nil, func(t *testing.T, c *Client, d *device) {
+		done := d.play(
+			step{adscodec.GroupSumReadWrite, gets(adscodec.GroupHandleByName, 4, "Main.x"), both(sumItem(0, number(1)))},
+			step{adscodec.GroupSumReadWrite, gets(adscodec.GroupInfoByNameEx, maxSymbolEntry, "Main.x"), both(sumItem(adscodec.CodeServiceNotSupported, nil))},
+			step{adscodec.GroupSumReadWrite, gets(adscodec.GroupInfoByName, symbolPlace, "Main.x"), both(sumItem(0, place[8:]))})
+		got, err := c.Device(plcAddr).SumOpen(t.Context(), []string{"Main.x"})
+		<-done
+		if err != nil || got[0].Err != nil || !reflect.DeepEqual(got[0].Handle.Symbol(), wants) {
+			t.Errorf("%+v, %v", got, err)
+		}
+	})
+}

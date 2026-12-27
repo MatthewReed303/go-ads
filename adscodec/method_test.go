@@ -497,6 +497,34 @@ func TestMethodCodecObserved(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// The limit is for all inputs together, with those of a fixed size: 10 bytes, and one more.
+	last, err := small.MethodCodec(method(n, p(in), param("r", "DINT", 3, 4, in)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for bytes, want := range map[int]error{3: nil, 4: nil, 5: ErrTypeLimit} { // of 10, for p
+		b, err := last.EncodeInputs(values{"n": bytes, "p": make([]byte, bytes), "r": 1})
+		if !errors.Is(err, want) || err == nil && len(b) != 6+bytes {
+			t.Errorf("%d bytes and 6: %x, %v", bytes, b, err)
+		}
+		b = append([]byte{byte(bytes), 0}, make([]byte, bytes+4)...)
+		if in, _, err := last.Sizes(b); !errors.Is(err, want) || err == nil && in != len(b) {
+			t.Errorf("sizes of %d bytes and 6: %d, %v", bytes, in, err)
+		}
+		if _, err := last.DecodeInputs(b); !errors.Is(err, want) {
+			t.Errorf("%d bytes and 6 decoded: %v", bytes, err)
+		}
+	}
+	for bytes, want := range map[int]error{4: nil, 5: ErrTypeLimit} { // for p and for q
+		v := values{"n": bytes, "p": make([]byte, bytes), "q": make([]byte, bytes)}
+		if _, err := in2.EncodeInputs(v); !errors.Is(err, want) {
+			t.Errorf("twice %d bytes and 2: %v", bytes, err)
+		}
+		b := append([]byte{byte(bytes), 0}, make([]byte, 2*bytes)...)
+		if _, err := in2.DecodeInputs(b); !errors.Is(err, want) {
+			t.Errorf("twice %d bytes and 2 decoded: %v", bytes, err)
+		}
+	}
 	small.limits.Values = -1
 	if _, _, err := in2.Sizes([]byte{1, 0, 1, 1}); !errors.Is(err, ErrTypeLimit) {
 		t.Error(err)

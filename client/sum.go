@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"slices"
 
 	"github.com/otfabric/go-ads/adscodec"
 )
@@ -117,7 +118,7 @@ func (d *Device) SumWrite(ctx context.Context, items []adscodec.WriteRequest) ([
 		send := func(ctx context.Context, i int) ([]byte, error) {
 			return nil, d.Write(ctx, items[i].Group, items[i].Offset, items[i].Data)
 		}
-		if len(items) > 0 && items[0].Group != adscodec.GroupReleaseHandle {
+		if slices.ContainsFunc(items, func(r adscodec.WriteRequest) bool { return r.Group != adscodec.GroupReleaseHandle }) {
 			send = untilChanged(send)
 		}
 		return d.eachChange(ctx, "sum write", len(items), send)

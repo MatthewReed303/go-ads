@@ -106,7 +106,15 @@ func (d *Device) Subscribe(ctx context.Context, r SubscribeRequest, handler func
 		return fail(fmt.Errorf("%w: %w", ErrNotSent, err))
 	}
 	s := d.c.newSubscription(r, handler)
-	err = d.subscribing(ctx, 1, func(ctx context.Context) error {
+	if err := d.subscribing(ctx, 1, d.adding(s, data)); err != nil {
+		return fail(err)
+	}
+	return s, nil
+}
+
+// adding returns the function that sends the encoded request for s.
+func (d *Device) adding(s *Subscription, data []byte) func(context.Context) error {
+	return func(ctx context.Context) error {
 		_, err := d.c.request(ctx, d.addr, adscodec.CmdAddNotification, raw(data), 4, func(r *call, data []byte) error {
 			handle, err := adscodec.ParseHandle(data)
 			if err != nil {
@@ -115,11 +123,7 @@ func (d *Device) Subscribe(ctx context.Context, r SubscribeRequest, handler func
 			return d.c.subscribed(r, []*Subscription{s}, []uint32{handle})
 		})
 		return err
-	})
-	if err != nil {
-		return fail(err)
 	}
-	return s, nil
 }
 
 // prepare fills in what the caller left out, and returns the request to send.
@@ -142,22 +146,28 @@ func (c *Client) newSubscription(r SubscribeRequest, handler func(Sample)) *Subs
 // subscribing sends one request that adds n subscriptions, all or none of which
 // the client then has.
 func (d *Device) subscribing(ctx context.Context, n int, send func(context.Context) error) error {
-	ctx, g := d.hold(ctx)
 	if err := d.c.takeSubscriptions(n); err != nil {
 		return fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
+	kept, err := d.addTaken(ctx, n, send)
+	d.c.changed(kept)
+	return err
+}
+
+// addTaken is subscribing after takeSubscriptions. Those that the client does not have
+// then are no longer taken. kept is why the device may have them.
+func (d *Device) addTaken(ctx context.Context, n int, send func(context.Context) error) (kept, err error) {
+	ctx, g := d.hold(ctx)
 	made := d.c.holdPruning(g, d.addr)
-	err := send(ctx)
+	err = send(ctx)
 	made(!errors.Is(err, ErrOutcomeUnknown))
-	var kept error
 	if err != nil {
 		d.c.releaseSubscriptions(n)
 		if errors.Is(err, ErrOutcomeUnknown) && !errors.Is(err, ErrRestarted) {
 			kept = err
 		}
 	}
-	d.c.changed(kept)
-	return err
+	return kept, err
 }
 
 // StateSample is one state of a device, see [Device.SubscribeState].
@@ -216,6 +226,16 @@ func (c *Client) changed(kept error) {
 		close(c.quiet)
 		c.quiet = nil
 	}
+}
+
+// open returns [ErrClosed] when [Client.Shutdown] or Close was called.
+func (c *Client) open() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ending {
+		return ErrClosed
+	}
+	return nil
 }
 
 func (c *Client) releaseSubscriptions(n int) {

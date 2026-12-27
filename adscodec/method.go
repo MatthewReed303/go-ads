@@ -438,6 +438,9 @@ func (c *MethodCodec) lengths(b []byte) (lengths []int, end int, err error) {
 	lengths = make([]int, len(c.inputs))
 	for i, a := range c.inputs {
 		n := a.size(lengths)
+		if n > c.limit-end {
+			return nil, 0, c.tooLong(a)
+		}
 		if n > len(b)-end {
 			return nil, 0, malformed("the inputs of %s end after %d bytes, inside %s", c.method.Name, len(b), a.Name)
 		}
@@ -449,6 +452,11 @@ func (c *MethodCodec) lengths(b []byte) (lengths []int, end int, err error) {
 		end += n
 	}
 	return lengths, end, nil
+}
+
+// tooLong is the error for an argument that ends behind the limit of all together.
+func (c *MethodCodec) tooLong(a argument) error {
+	return fmt.Errorf("%s: %w: the values have more than %d bytes", a.Name, ErrTypeLimit, c.limit)
 }
 
 func (c *MethodCodec) isLength(input int) bool {
@@ -564,12 +572,16 @@ func (c *MethodCodec) encode(conv *conversion, b []byte, list []argument, values
 			if n := lengths[a.length]; !ok || len(raw) != n {
 				return nil, fmt.Errorf("%w: %s takes a []byte with the %d bytes that %s says, not %T with %d", ErrValue, a.Name, n, c.inputs[a.length].Name, v, len(raw))
 			}
-			if b = append(b, raw...); len(b) > c.limit {
-				return nil, fmt.Errorf("%s: %w: the values have more than %d bytes", a.Name, ErrTypeLimit, c.limit)
+			if len(raw) > c.limit-len(b) {
+				return nil, c.tooLong(a)
 			}
+			b = append(b, raw...)
 			continue
 		}
 		start := len(b)
+		if int(a.Size) > c.limit-start {
+			return nil, c.tooLong(a)
+		}
 		b = append(b, make([]byte, a.Size)...)
 		err := conv.encode(a.Type, a.DataType, a.encoding(), v, b[start:])
 		if err == nil && inputs == nil && c.counted && c.isLength(i) {
