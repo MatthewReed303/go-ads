@@ -220,7 +220,7 @@ func (s *Session) Restart(ctx context.Context, id ams.NetID, config bool) (adsco
 	if !before.CountsStarts() {
 		return fail(fmt.Errorf("%w: %w", ErrNotSent, ErrNoRestartCounter))
 	}
-	if err := c.SystemService(id).Device().WriteControl(ctx, ask, 0, nil); err != nil && !errors.Is(err, ErrOutcomeUnknown) {
+	if err := c.SystemService(id).Device().WriteControl(ctx, ask, 0, nil); err != nil && !errors.Is(noAnswer(err), ErrOutcomeUnknown) {
 		return fail(err)
 	}
 	err = nil

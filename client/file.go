@@ -267,6 +267,7 @@ func (f *Files) open(ctx context.Context, path string, mode adscodec.FileMode) (
 		}
 		err = f.d.invalid("open file", err)
 	}
+	err = noAnswer(err)
 	if errors.Is(err, ErrOutcomeUnknown) && !errors.Is(err, ErrRestarted) {
 		err = fmt.Errorf("%w: %w", ErrFileOpen, err)
 	}
@@ -383,7 +384,7 @@ func (f *Files) search(ctx context.Context, pattern string) ([]adscodec.FileEntr
 		if errors.Is(err, adscodec.CodeNotFound) {
 			return entries, nil
 		}
-		if err != nil {
+		if err = noAnswer(err); err != nil {
 			if n > 0 || errors.Is(err, ErrOutcomeUnknown) {
 				err = fmt.Errorf("%w: %w", ErrSearchOpen, err)
 			}

@@ -64,8 +64,18 @@ func (r *Realtime) Settings(ctx context.Context) (adscodec.ProcessorSettings, er
 // Latency reads how late the real-time system starts on a processor core; see
 // [adscodec.ProcessorSettings.Processors].
 func (r *Realtime) Latency(ctx context.Context, processor uint32) (adscodec.Latency, error) {
-	const op = "real-time latency"
-	b, err := r.d.ReadWrite(ctx, adscodec.GroupRealtime, adscodec.OffsetRealtimeLatency, adscodec.LatencyLen, binary.LittleEndian.AppendUint32(nil, processor))
+	return r.latency(ctx, "real-time latency", adscodec.OffsetRealtimeLatency, processor)
+}
+
+// ResetLatency starts the maximum of [Realtime.Latency] anew, also for others who read
+// it, and returns what the device answers.
+func (r *Realtime) ResetLatency(ctx context.Context, processor uint32) (adscodec.Latency, error) {
+	l, err := r.latency(ctx, "reset the real-time latency", adscodec.OffsetRealtimeLatencyReset, processor)
+	return l, noAnswer(err)
+}
+
+func (r *Realtime) latency(ctx context.Context, op string, offset, processor uint32) (adscodec.Latency, error) {
+	b, err := r.d.ReadWrite(ctx, adscodec.GroupRealtime, offset, adscodec.LatencyLen, binary.LittleEndian.AppendUint32(nil, processor))
 	if err != nil {
 		return adscodec.Latency{}, fmt.Errorf("%s: %w", op, err)
 	}
@@ -93,6 +103,12 @@ func (t *Task) Counters(ctx context.Context) (adscodec.TaskCounters, error) {
 // Exceeded reads how often the task took longer than its cycle time.
 func (t *Task) Exceeded(ctx context.Context) (uint32, error) {
 	return readAs(ctx, t.d, "exceeded cycles", adscodec.GroupTask, adscodec.OffsetTaskExceeded, 4, parseUint32)
+}
+
+// ResetExceeded sets the counter of [Task.Exceeded] to 0, also for others who read it.
+// One other implementation, tc-otel, is all that is known about the request.
+func (t *Task) ResetExceeded(ctx context.Context) error {
+	return changing("reset the exceeded cycles", t.d.Write(ctx, adscodec.GroupTask, adscodec.OffsetTaskExceeded, make([]byte, 4)))
 }
 
 // TaskLoad is what a task did between two readings of its counters.

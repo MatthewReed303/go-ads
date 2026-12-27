@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: MIT
+
+package adscodec
+
+import (
+	"bytes"
+	"fmt"
+)
+
+// Index groups of the system service (AMS port [PortSystemService]) that are about
+// the computer. The names of the last four are in Beckhoff's documentation, and
+// the bytes are from AdsLib, tcads-rs and recordings.
+const (
+	GroupProductVersion uint32 = 160  // Read: a [ProductVersion]
+	GroupStartProgram   uint32 = 500  // Write: a [ProgramStart]; offset 0, or [OffsetStartHidden]
+	GroupHostName       uint32 = 702  // Read: text
+	GroupSharedCores    uint32 = 1200 // Write: 4 bytes, the number of cores; all bits set give them back
+
+	OffsetStartHidden uint32 = 0x10000
+)
+
+// Device states of a write control to the system service with [StateShutdown],
+// whose data is the time to wait in seconds, in 4 bytes. tcads-rs is the only source.
+const (
+	DeviceStateShutDown uint16 = 0
+	DeviceStateRestart  uint16 = 1
+)
+
+// ProductVersionLen is the length of an encoded [ProductVersion].
+const ProductVersionLen = 8
+
+// ProductVersion is a version of TwinCAT, such as 3.1.4024.11.
+type ProductVersion struct{ Major, Minor, Build, Revision uint16 }
+
+func (v ProductVersion) String() string {
+	return fmt.Sprintf("%d.%d.%d.%d", v.Major, v.Minor, v.Build, v.Revision)
+}
+
+// Append appends the encoded version. Each half has its lower part first, as in
+// the version resource of a program for Windows.
+func (v ProductVersion) Append(b []byte) []byte {
+	b = le.AppendUint16(le.AppendUint16(b, v.Minor), v.Major)
+	return le.AppendUint16(le.AppendUint16(b, v.Revision), v.Build)
+}
+
+// ParseProductVersion decodes a version.
+func ParseProductVersion(b []byte) (ProductVersion, error) {
+	if len(b) < ProductVersionLen {
+		return ProductVersion{}, malformed("product version of %d bytes, want %d", len(b), ProductVersionLen)
+	}
+	return ProductVersion{Minor: le.Uint16(b), Major: le.Uint16(b[2:]), Revision: le.Uint16(b[4:]), Build: le.Uint16(b[6:])}, nil
+}
+
+// ProgramStart is a program to start on a device.
+type ProgramStart struct{ Path, Directory, Arguments string }
+
+// MaxProgramStart is the most bytes of the texts of a [ProgramStart] together. It is a
+// limit of this package.
+const MaxProgramStart = 32 << 10
+
+// Append appends the three texts, each with a zero byte.
+func (p ProgramStart) Append(b []byte) ([]byte, error) {
+	if p.Path == "" || len(p.Path)+len(p.Directory)+len(p.Arguments) > MaxProgramStart {
+		return nil, fmt.Errorf("%w: a program without a path, or with texts of more than %d bytes", ErrValue, MaxProgramStart)
+	}
+	for _, s := range []string{p.Path, p.Directory, p.Arguments} {
+		if !plainText(s) {
+			return nil, fmt.Errorf("%w: a program has ASCII texts without a zero byte", ErrValue)
+		}
+		b = append(append(b, s...), 0)
+	}
+	return b, nil
+}
+
+// ParseProgramStart decodes the texts.
+func ParseProgramStart(b []byte) (ProgramStart, error) {
+	parts := bytes.Split(b, []byte{0})
+	if len(parts) != 4 || len(parts[3]) > 0 || len(parts[0]) == 0 {
+		return ProgramStart{}, malformed("a program to start without three texts that each end with a zero byte")
+	}
+	return ProgramStart{string(parts[0]), string(parts[1]), string(parts[2])}, nil
+}

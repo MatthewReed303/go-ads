@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MIT
+
+package adscodec_test
+
+import (
+	"bytes"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/otfabric/go-ads/adscodec"
+)
+
+func TestProductVersion(t *testing.T) {
+	// The bytes of a test in tcads-rs.
+	raw := []byte{2, 0, 3, 0, 5, 0, 0xB9, 0x0F}
+	v, err := adscodec.ParseProductVersion(append(raw, 0, 0))
+	if err != nil || v.String() != "3.2.4025.5" || !bytes.Equal(v.Append(nil), raw) {
+		t.Errorf("%v, %v", v, err)
+	}
+	if _, err := adscodec.ParseProductVersion(raw[:7]); !errors.Is(err, adscodec.ErrMalformed) {
+		t.Error(err)
+	}
+}
+
+func TestProgramStart(t *testing.T) {
+	p := adscodec.ProgramStart{Path: `C:\a.exe`, Arguments: "-v"}
+	b, err := p.Append(nil)
+	if err != nil || string(b) != "C:\\a.exe\x00\x00-v\x00" {
+		t.Fatalf("%q, %v", b, err)
+	}
+	if got, err := adscodec.ParseProgramStart(b); err != nil || got != p {
+		t.Errorf("%+v, %v", got, err)
+	}
+	for name, p := range map[string]adscodec.ProgramStart{"no path": {}, "not ASCII": {Path: "é"}, "a zero byte": {Path: "a", Arguments: "\x00"}, "long": {Path: "a", Arguments: strings.Repeat("x", adscodec.MaxProgramStart)}} {
+		if _, err := p.Append(nil); !errors.Is(err, adscodec.ErrValue) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, s := range []string{"", "a\x00b\x00", "a\x00b\x00c", "\x00b\x00c\x00", "a\x00b\x00c\x00d\x00"} {
+		if _, err := adscodec.ParseProgramStart([]byte(s)); !errors.Is(err, adscodec.ErrMalformed) {
+			t.Errorf("%q: %v", s, err)
+		}
+	}
+}
+
+func TestClockStatistics(t *testing.T) {
+	s := adscodec.ClockStatistics{Count: 1, Positive: 2, Negative: 3, MaxDifference: 4}
+	for i := range s.PositiveClasses {
+		s.PositiveClasses[i], s.NegativeClasses[i] = uint32(10+i), uint32(20+i)
+	}
+	b := s.Append(nil)
+	if got, err := adscodec.ParseClockStatistics(b); err != nil || got != s || len(b) != adscodec.ClockStatisticsLen {
+		t.Errorf("%+v, %v", got, err)
+	}
+	if _, err := adscodec.ParseClockStatistics(b[1:]); !errors.Is(err, adscodec.ErrMalformed) {
+		t.Error(err)
+	}
+}
+
+func TestEtherCATCommand(t *testing.T) {
+	// The command with which AdsLib counts the slaves, and an answer to it.
+	c := adscodec.EtherCATCommand{Type: adscodec.EtherCATAPRD}
+	b := c.Append(nil)
+	if !bytes.Equal(b, []byte{1, 0xFF, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0}) {
+		t.Errorf("% x", b)
+	}
+	b[2], b[7], b[14] = 3, 0x40, 3 // three slaves; a flag next to the length
+	c.Position, c.Counter = 3, 3
+	if got, err := adscodec.ParseEtherCATCommand(b); err != nil || got != c {
+		t.Errorf("%+v, %v", got, err)
+	}
+	b[6] = 5
+	for _, bad := range [][]byte{b, b[:15]} {
+		if _, err := adscodec.ParseEtherCATCommand(bad); !errors.Is(err, adscodec.ErrMalformed) {
+			t.Error(err)
+		}
+	}
+	for c := range adscodec.EtherCATCommandType(20) {
+		if want := c == 1 || c == 4 || c == 7 || c == 10; c.OnlyReads() != want {
+			t.Errorf("type %d only reads: %v", c, !want)
+		}
+	}
+}

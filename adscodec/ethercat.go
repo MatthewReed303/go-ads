@@ -36,8 +36,9 @@ const (
 	GroupEtherCATIdentity      uint32 = 0x11 // Read, offset: the address of a slave; a [SlaveIdentity]
 	GroupEtherCATErrorCounters uint32 = 0x12 // Read, offset 0: 4 bytes for each slave; or the address of one: 4 bytes for each port
 
-	GroupCoE uint32 = 0xF302 // at a slave; see [CoEOffset]
-	GroupSoE uint32 = 0xF420 // at a slave; see [SoEOffset]
+	GroupCoE     uint32 = 0xF302 // at a slave; see [CoEOffset]
+	GroupCoEList uint32 = 0xF3FC // at a slave, offset: type of list << 16; Read: the type, and an index for each object, 2 bytes each
+	GroupSoE     uint32 = 0xF420 // at a slave; see [SoEOffset]
 
 	OffsetEtherCATMasterState uint32 = 0x100
 )
@@ -226,4 +227,117 @@ func SoEOffset(drive uint8, element SoEElement, idn uint16) (uint32, error) {
 // ParseSoEOffset returns what [SoEOffset] was made of.
 func ParseSoEOffset(o uint32) (drive uint8, element SoEElement, idn uint16) {
 	return uint8(o>>24) & MaxSoEDrive, SoEElement(o >> 16), uint16(o)
+}
+
+// Index groups of an EtherCAT master for its distributed clocks and for commands of
+// the caller, from the source of AdsLib.
+const (
+	GroupEtherCATCommand uint32 = 0x2C // ReadWrite: an [EtherCATCommand], both ways
+	GroupEtherCATClocks  uint32 = 0x2F // Read, offset 0: [ClockStatistics]; Write, with the offsets below
+
+	OffsetClocksClear uint32 = 0
+	OffsetClocksStart uint32 = 1
+	OffsetClocksStop  uint32 = 2
+)
+
+const clockClasses = 10
+
+// ClockStatisticsLen is the length of encoded [ClockStatistics].
+const ClockStatisticsLen = 16 + 2*4*clockClasses
+
+// ClockStatistics is how far the distributed clocks were apart. AdsLib shows the limits
+// of the classes as 1, 2, 5, 10, 20, 50, 100, 200 and 500, and the last class is for all
+// above; it gives no unit.
+type ClockStatistics struct {
+	Count              uint32
+	Positive, Negative uint32
+	MaxDifference      uint32
+	PositiveClasses    [clockClasses]uint32
+	NegativeClasses    [clockClasses]uint32
+}
+
+// Append appends the encoded statistics.
+func (s ClockStatistics) Append(b []byte) []byte {
+	b = le.AppendUint32(le.AppendUint32(b, s.Count), s.Positive)
+	b = le.AppendUint32(le.AppendUint32(b, s.Negative), s.MaxDifference)
+	for _, classes := range [][clockClasses]uint32{s.PositiveClasses, s.NegativeClasses} {
+		for _, n := range classes {
+			b = le.AppendUint32(b, n)
+		}
+	}
+	return b
+}
+
+// ParseClockStatistics decodes the statistics.
+func ParseClockStatistics(b []byte) (ClockStatistics, error) {
+	if len(b) < ClockStatisticsLen {
+		return ClockStatistics{}, malformed("clock statistics of %d bytes, want %d", len(b), ClockStatisticsLen)
+	}
+	s := ClockStatistics{Count: le.Uint32(b), Positive: le.Uint32(b[4:]), Negative: le.Uint32(b[8:]), MaxDifference: le.Uint32(b[12:])}
+	for i := range clockClasses {
+		s.PositiveClasses[i], s.NegativeClasses[i] = le.Uint32(b[16+4*i:]), le.Uint32(b[16+4*(clockClasses+i):])
+	}
+	return s, nil
+}
+
+// EtherCATCommandType is the type of an EtherCAT datagram.
+type EtherCATCommandType uint8
+
+// Types of EtherCAT datagrams, from the EtherCAT protocol.
+const (
+	EtherCATAPRD EtherCATCommandType = 1 // read by position
+	EtherCATAPWR EtherCATCommandType = 2
+	EtherCATAPRW EtherCATCommandType = 3
+	EtherCATFPRD EtherCATCommandType = 4 // read by address
+	EtherCATFPWR EtherCATCommandType = 5
+	EtherCATFPRW EtherCATCommandType = 6
+	EtherCATBRD  EtherCATCommandType = 7 // read from all
+	EtherCATBWR  EtherCATCommandType = 8
+	EtherCATBRW  EtherCATCommandType = 9
+	EtherCATLRD  EtherCATCommandType = 10 // read by logical address
+	EtherCATLWR  EtherCATCommandType = 11
+	EtherCATLRW  EtherCATCommandType = 12
+)
+
+// OnlyReads reports whether a command changes nothing in a slave. An unknown type
+// does not only read.
+func (t EtherCATCommandType) OnlyReads() bool {
+	return t == EtherCATAPRD || t == EtherCATFPRD || t == EtherCATBRD || t == EtherCATLRD
+}
+
+// EtherCATCommandLen is the length of an encoded [EtherCATCommand].
+const EtherCATCommandLen = 16
+
+const (
+	etherCATDataLen  = 4
+	etherCATExternal = 0xFF // the index that AdsLib gives a command from outside
+)
+
+// EtherCATCommand is an EtherCAT datagram with 4 bytes of data, the only length that
+// a known implementation sends.
+type EtherCATCommand struct {
+	Type     EtherCATCommandType
+	Position uint16 // ADP: position or address of the slave, or the lower half of a logical address
+	Offset   uint16 // ADO: register, or the upper half of a logical address
+	Data     [etherCATDataLen]byte
+	Counter  uint16 // the working counter; 0 in a request
+}
+
+// Append appends the encoded command.
+func (c EtherCATCommand) Append(b []byte) []byte {
+	b = append(b, uint8(c.Type), etherCATExternal)
+	b = le.AppendUint16(le.AppendUint16(b, c.Position), c.Offset)
+	b = le.AppendUint16(le.AppendUint16(b, etherCATDataLen), 0)
+	return le.AppendUint16(append(b, c.Data[:]...), c.Counter)
+}
+
+// ParseEtherCATCommand decodes a command.
+func ParseEtherCATCommand(b []byte) (EtherCATCommand, error) {
+	if len(b) < EtherCATCommandLen {
+		return EtherCATCommand{}, malformed("EtherCAT command of %d bytes, want %d", len(b), EtherCATCommandLen)
+	}
+	if n := le.Uint16(b[6:]) & 0x7FF; n != etherCATDataLen { // the upper bits are flags
+		return EtherCATCommand{}, malformed("EtherCAT command with %d bytes of data, want %d", n, etherCATDataLen)
+	}
+	return EtherCATCommand{EtherCATCommandType(b[0]), le.Uint16(b[2:]), le.Uint16(b[4:]), [etherCATDataLen]byte(b[10:14]), le.Uint16(b[14:])}, nil
 }
