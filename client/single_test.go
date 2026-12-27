@@ -84,6 +84,48 @@ func TestSingleRequests(t *testing.T) {
 	})
 }
 
+// Some codes say that no answer came. A router sends them for a device that it could not
+// ask, so they end a series of writes like a timeout here. For reads they are the result of
+// that item.
+func TestSingleRequestsTimeoutOfRouter(t *testing.T) {
+	for code, name := range map[uint16]string{0x719: "device", 0x745: "client", 10053: "aborted", 10054: "reset", 10060: "connection"} {
+		t.Run(name, func(t *testing.T) {
+			run(t, single(9), func(t *testing.T, c *Client, d *device) {
+				dev, ctx := c.Device(plcAddr), t.Context()
+				silent := binary.LittleEndian.AppendUint32(nil, uint32(code))
+				check := func(call string, done int, err error, commands func() []uint16) {
+					t.Helper()
+					items, ok := errors.AsType[*ItemsError](err)
+					if !ok || len(items.Errors) != 3 || done != 1 || items.Errors[0] != nil {
+						t.Fatalf("%s: %d done, %v", call, done, err)
+					}
+					want(t, items.Errors[1], ErrOutcomeUnknown, adscodec.ReturnCode(code))
+					want(t, items.Errors[2], ErrSkipped, adscodec.ReturnCode(code))
+					if n := len(commands()); n != 2 {
+						t.Errorf("%s: %d requests, want 2", call, n)
+					}
+				}
+				commands := d.answers(t, ok(), silent)
+				got, err := dev.SumWrite(ctx, make([]adscodec.WriteRequest, 3))
+				check("SumWrite", len(got), err, commands)
+				commands = d.answers(t, counted(), silent)
+				got, err = dev.SumReadWrite(ctx, make([]adscodec.ReadWriteRequest, 3))
+				check("SumReadWrite", len(got), err, commands)
+
+				d.answers(t, silent)
+				if _, err := dev.SumWrite(ctx, make([]adscodec.WriteRequest, 1)); !errors.Is(err, ErrOutcomeUnknown) || !errors.Is(err, adscodec.ReturnCode(code)) {
+					t.Errorf("a single write: %v", err)
+				}
+				d.answers(t, silent, counted(7))
+				read, err := dev.SumRead(ctx, []adscodec.ReadRequest{{Length: 1}, {Length: 1}})
+				if err != nil || read[0].Code != adscodec.ReturnCode(code) || !reflect.DeepEqual(read[1].Data, []byte{7}) {
+					t.Errorf("reads: %v, %v", read, err)
+				}
+			})
+		})
+	}
+}
+
 // A request without an answer ends the rest, and each item tells what is known of it.
 func TestSingleRequestsStop(t *testing.T) {
 	run(t, single(9), func(t *testing.T, c *Client, d *device) {
