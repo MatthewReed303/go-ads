@@ -48,6 +48,7 @@ var headerNames = map[string]struct {
 	"GroupReleaseHandle": {adscodec.GroupReleaseHandle, "ADSIGRP_SYM_RELEASEHND"},
 	"GroupInfoByName":    {adscodec.GroupInfoByName, "ADSIGRP_SYM_INFOBYNAME"},
 	"GroupSymbolVersion": {adscodec.GroupSymbolVersion, "ADSIGRP_SYM_VERSION"},
+	"GroupDeviceState":   {adscodec.GroupDeviceState, "ADSIGRP_DEVICE_DATA"},
 	"GroupInfoByNameEx":  {adscodec.GroupInfoByNameEx, "ADSIGRP_SYM_INFOBYNAMEEX"},
 	"GroupSymbolUpload":  {adscodec.GroupSymbolUpload, "ADSIGRP_SYM_UPLOAD"},
 	"GroupUploadInfo":    {adscodec.GroupUploadInfo, "ADSIGRP_SYM_UPLOADINFO"},
@@ -131,7 +132,7 @@ var headerNames = map[string]struct {
 
 // notInHeader matches the constants of the wire format that AdsDef.h does not
 // have. docs/STANDARDS.md names their sources.
-var notInHeader = regexp.MustCompile(`^(Flag(Response|Command)|GroupTypeByName|Group(Add|Remove)Route|GroupListRoutes|Service\w+|Tag\w+|Status\w+|TypeFlag\w+|SymbolFlagAttributes|GroupTargetDescription|FileMode\w+|FileRoot\w+)$`)
+var notInHeader = regexp.MustCompile(`^(CodePage\w+|Flag(Response|Command)|GroupTypeByName|Group(Add|Remove)Route|GroupListRoutes|Service\w+|Tag\w+|Status\w+|TypeFlag\w+|SymbolFlagAttributes|GroupTargetDescription|FileMode\w+|FileRoot\w+)$`)
 
 // TestAdsDef compares the constants with the header of Beckhoff. A new constant
 // has to be in one of the lists above.

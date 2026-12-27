@@ -813,7 +813,7 @@ func TestAddSymbolRefused(t *testing.T) {
 	run(t, nil, func(t *testing.T, b *bench) {
 		for _, s := range []server.Symbol{
 			{Type: "INT"}, {Name: "a\x00", Type: "INT"}, {Name: "MAIN.RO", Type: "INT"}, {Name: "a", Type: "INT", Size: 4}, {Name: "a", Type: "ST_Y"},
-			{Name: "a", Type: "INT", Data: []byte{1}}, {Name: "\u20ac", Type: "INT"}, {Name: "a", Type: "X", Size: 1 << 30},
+			{Name: "a", Type: "INT", Data: []byte{1}}, {Name: "\u4e2d", Type: "INT"}, {Name: "a", Type: "X", Size: 1 << 30},
 		} {
 			if err := b.AddSymbol(s); !errors.Is(err, server.ErrSymbol) {
 				t.Errorf("%+v: %v", s, err)

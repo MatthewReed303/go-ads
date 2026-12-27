@@ -5,7 +5,12 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"sync"
+	"unicode/utf8"
+
+	"github.com/otfabric/go-ads/adscodec"
 )
 
 // programState is what a client has seen of the PLC program of one device. All type
@@ -17,6 +22,11 @@ type programState struct {
 	news  uint64 // one more with each record below
 	last  Revision
 	known bool // last is from this state
+
+	// text is how the device writes text, asked for in the state textState - 1 while
+	// last was known. Without a revision, nothing would notice that it is old.
+	text      encodings
+	textState uint64
 }
 
 func (d *Device) program() *programState {
@@ -84,4 +94,103 @@ func (d *Device) observe(ctx context.Context) (Revision, uint64, error) {
 			return r, state, nil
 		}
 	}
+}
+
+// stringEncoding is that of a STRING without an attribute.
+type stringEncoding uint8
+
+const (
+	stringsLatin1 stringEncoding = iota
+	stringsUTF8
+	stringsUnknown // the device does not let anyone ask
+)
+
+// encodings are how a device writes text.
+type encodings struct {
+	strings stringEncoding
+	names   adscodec.CodePage
+}
+
+// names returns the code page of names.
+func (d *Device) names(ctx context.Context) (adscodec.CodePage, error) {
+	e, err := d.encodings(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("the code page of names: %w", err)
+	}
+	return e.names, nil
+}
+
+// parseText parses an entry with names. Only when one is not ASCII, it asks for the
+// code page.
+func parseText[T any](ctx context.Context, d *Device, b []byte, parse func(adscodec.CodePage) (T, error)) (T, error) {
+	v, err := parse(adscodec.CodePageASCII)
+	if err == nil {
+		return v, nil
+	}
+	if !ascii(b) {
+		page, unknown := d.names(ctx)
+		if unknown != nil {
+			return v, unknown
+		}
+		if v, err = parse(page); err == nil {
+			return v, nil
+		}
+	}
+	return v, d.invalid("read an entry", err)
+}
+
+func ascii(b []byte) bool {
+	return !slices.ContainsFunc(b, func(c byte) bool { return c >= utf8.RuneSelf })
+}
+
+// encodings asks once for each state of the program with a known revision, and
+// otherwise each time.
+func (d *Device) encodings(ctx context.Context) (encodings, error) {
+	p := d.program()
+	p.mu.Lock()
+	text, state := p.text, p.state
+	seen, cached := p.known, p.textState == state+1
+	p.mu.Unlock()
+	if cached {
+		return text, nil
+	}
+	text, err := d.askEncodings(ctx)
+	if err != nil {
+		return encodings{}, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if seen && p.state == state {
+		p.text, p.textState = text, state+1
+	}
+	return text, nil
+}
+
+func (d *Device) askEncodings(ctx context.Context) (encodings, error) {
+	info, err := d.uploadInfo(ctx)
+	switch {
+	case errors.Is(err, adscodec.CodeServiceNotSupported) || errors.Is(err, adscodec.CodeInvalidIndexGroup):
+		return encodings{}, nil // it is older than what it would say
+	case errors.Is(err, adscodec.CodeInvalidAccess):
+		return encodings{stringsUnknown, adscodec.CodePageUnknown}, nil
+	}
+	return encodings{encodingIn(info), info.CodePage}, err
+}
+
+func encodingIn(info adscodec.UploadInfo) stringEncoding {
+	if info.Flags&adscodec.UploadFlagUTF8Strings != 0 {
+		return stringsUTF8
+	}
+	return stringsLatin1
+}
+
+// table gives a type table the encoding.
+func (e stringEncoding) table(t *adscodec.Types) *adscodec.Types {
+	switch e {
+	case stringsUTF8:
+		return t.WithUTF8Strings()
+	case stringsUnknown:
+		return t.WithUnknownStrings()
+	}
+	return t
 }

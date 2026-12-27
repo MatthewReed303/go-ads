@@ -18,7 +18,7 @@ type subscription struct {
 	handle   uint32
 	client   ams.Addr
 	reg      region
-	version  bool // of the symbol table, in place of the bytes of reg
+	own      func() []byte // the value, when it is not the bytes of reg
 	cyclic   bool
 	cycle    time.Duration
 	delay    time.Duration // how long a sample can wait for others
@@ -70,6 +70,7 @@ const firstSample = 20 * time.Millisecond
 
 func (c *conn) subscribe(h ams.Header, r adscodec.AddNotificationRequest) {
 	var reg region
+	var own func() []byte
 	code := adscodec.CodeOK
 	switch r.Group {
 	case SymbolGroup:
@@ -88,6 +89,15 @@ func (c *conn) subscribe(h ams.Header, r adscodec.AddNotificationRequest) {
 		} else if r.Length != 1 {
 			code = adscodec.CodeInvalidSize
 		}
+		own = func() []byte { return []byte{c.s.table.currentVersion()} }
+	case adscodec.GroupDeviceState:
+		reg.size = r.Length
+		if r.Offset != 0 && r.Offset != 2 {
+			code = adscodec.CodeInvalidIndexOffset
+		} else if r.Length != 2 && r.Length+r.Offset != 4 {
+			code = adscodec.CodeInvalidSize
+		}
+		own = func() []byte { return c.s.State().Append(nil)[r.Offset:][:r.Length] }
 	default:
 		code = adscodec.CodeInvalidIndexGroup
 	}
@@ -101,7 +111,7 @@ func (c *conn) subscribe(h ams.Header, r adscodec.AddNotificationRequest) {
 		c.answer(h, code, nil)
 		return
 	}
-	sub := &subscription{conn: c, client: h.Source, reg: reg, version: r.Group == adscodec.GroupSymbolVersion, cyclic: r.Mode == adscodec.TransCyclic, cycle: max(r.Cycle, c.s.cfg.minCycle), delay: r.MaxDelay,
+	sub := &subscription{conn: c, client: h.Source, reg: reg, own: own, cyclic: r.Mode == adscodec.TransCyclic, cycle: max(r.Cycle, c.s.cfg.minCycle), delay: r.MaxDelay,
 		reserved: subscriptionOverhead + int64(reg.size)}
 	if !c.h.reserve(sub.reserved) {
 		c.answer(h, adscodec.CodeNoMemory, nil)
@@ -314,8 +324,8 @@ func (c *conn) sample(sub *subscription, now time.Time) {
 		return
 	}
 	var value []byte
-	if sub.version {
-		value = []byte{c.s.table.currentVersion()}
+	if sub.own != nil {
+		value = sub.own()
 	} else {
 		value = c.s.table.appendTo(make([]byte, 0, sub.reg.size), sub.reg)
 	}

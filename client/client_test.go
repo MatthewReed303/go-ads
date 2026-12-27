@@ -756,7 +756,7 @@ func TestSymbolRequestsFail(t *testing.T) {
 
 func TestSymbolArguments(t *testing.T) {
 	run(t, nil, func(t *testing.T, c *Client, _ *device) {
-		for _, name := range []string{"", "\u20ac"} {
+		for _, name := range []string{"", "a\x00"} {
 			_, err := c.Device(plcAddr).Open(t.Context(), name)
 			want(t, err, ErrNotSent)
 			_, err = c.Device(plcAddr).Symbol(t.Context(), name)

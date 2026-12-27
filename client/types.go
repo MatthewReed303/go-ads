@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/otfabric/go-ads/adscodec"
 )
@@ -28,6 +29,9 @@ type Types struct {
 	// partial: the table is not that of the device. A type that it does not have
 	// can be there.
 	partial bool
+	// plain is set when the table does not say how a STRING is encoded: it is asked
+	// for the first symbol that has one, and added to plain.
+	plain *adscodec.Types
 }
 
 func newTypes(table *adscodec.Types, d *Device, r Revision, state uint64) *Types {
@@ -137,7 +141,9 @@ func (d *Device) Types(ctx context.Context) (*Types, error) {
 
 // ElementaryTypes returns a table with the elementary types and strings only,
 // for [Device.OpenTyped]. It reads the revision of the program and no type table,
-// so it is fast. [Types.List] is empty then. For a symbol of the type INT16, which
+// so it is fast. How the program stores a STRING is asked when a symbol with one is
+// opened; [Types.Decode] and [Types.Encode] of this table refuse a STRING that is not
+// ASCII, unless [WithUTF8Strings] is set. [Types.List] is empty. For a symbol of the type INT16, which
 // is INT in TwinCAT 2, opening it asks the device whether the program has a type
 // with that name.
 func (d *Device) ElementaryTypes(ctx context.Context) (*Types, error) {
@@ -149,8 +155,11 @@ func (d *Device) ElementaryTypes(ctx context.Context) (*Types, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := newTypes(table, d, revision, state)
+	t := newTypes(table.WithUTF8Strings(), d, revision, state)
 	t.partial = true
+	if !d.c.cfg.utf8 {
+		t.table, t.plain = table.WithUnknownStrings(), table
+	}
 	return t, nil
 }
 
@@ -239,7 +248,7 @@ func (d *Device) typeTable(ctx context.Context) (*adscodec.Types, error) {
 		if err != nil {
 			return nil, err
 		}
-		if list, err = adscodec.ParseDataTypes(b, info.Types); err != nil {
+		if list, err = info.CodePage.ParseDataTypes(b, info.Types); err != nil {
 			return nil, d.invalid("read types", err)
 		}
 	}
@@ -250,7 +259,10 @@ func (d *Device) typeTable(ctx context.Context) (*adscodec.Types, error) {
 	if err != nil {
 		return nil, d.invalid("read types", err)
 	}
-	return types, nil
+	if d.c.cfg.utf8 {
+		return types.WithUTF8Strings(), nil
+	}
+	return encodingIn(info).table(types), nil
 }
 
 // limit adds ErrLimit to an error about a limit of the codec.
@@ -267,6 +279,24 @@ func (t *Types) from(d *Device, symbol string) error {
 		return fmt.Errorf("symbol %q: %w: %w: the table is not from this connection to %s", symbol, ErrNotSent, ErrStaleTypes, d.addr)
 	}
 	return nil
+}
+
+// forSymbol returns the table for the values of a symbol.
+func (t *Types) forSymbol(ctx context.Context, s adscodec.Symbol) (*adscodec.Types, error) {
+	if t.plain == nil || !hasString(s.Type) {
+		return t.table, nil
+	}
+	e, err := t.d.encodings(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("symbol %q: %w: how the device encodes a STRING: %w", s.Name, ErrNotSent, err)
+	}
+	return e.strings.table(t.plain), nil
+}
+
+// hasString reports whether the name of an elementary type, or of an array of one, is
+// that of a STRING. A WSTRING is always UTF-16.
+func hasString(typ string) bool {
+	return strings.Contains(strings.ReplaceAll(strings.ToUpper(typ), "WSTRING", ""), "STRING")
 }
 
 // identify gives a symbol the name of its type that the codec takes; see

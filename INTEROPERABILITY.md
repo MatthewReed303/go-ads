@@ -170,6 +170,9 @@ Values that depend on their declaration, with types and symbols of the test serv
 | A `STRING` with the attribute only in the entry of its type | Latin-1. Refused here, unless it is ASCII | the same |
 | A type that extends another one, whose entry has all members | All members, as here | the same |
 | The same, whose entry has only its own members | Only those: the adapter shows the member list of the library, which leaves the base out | All members, as here |
+| A `STRING` of a program that is UTF-8 as a whole | Latin-1: the library looks at the flag, but too late for the first symbols that the adapter loads | Latin-1: the library shows the flag only |
+| A name with `€` in the code page 65001, in the symbol list | UTF-8, as here | the same |
+| The same name in a request | UTF-8, as here | Windows-1252: the symbol is not found |
 
 This shows how clients read such entries, and not what a TwinCAT device sends.
 

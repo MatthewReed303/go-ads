@@ -4,8 +4,10 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,14 +152,14 @@ func TestTypesRefused(t *testing.T) {
 	}
 	bits := adscodec.DataType{Name: "b", Type: "BIT", DataType: 33, Offset: 15, Size: 1, Flags: adscodec.TypeFlagBitValues}
 	for name, e := range map[string]adscodec.DataType{
-		"no name":     {},
-		"zero byte":   {Name: "a\x00"},
-		"exists":      {Name: "t"},
-		"member":      {Name: "a", Size: 2, Members: []adscodec.DataType{{Name: "m", Offset: 1, Size: 2}}},
-		"bit":         {Name: "a", Size: 1, Members: []adscodec.DataType{bits}},
-		"not Latin-1": {Name: "\u20ac"},
-		"itself":      {Name: "a", Type: "b", Dimensions: []adscodec.Dimension{{Length: 1}}, Members: nil},
-		"too large":   {Name: "a", Comment: strings.Repeat("x", 3000)},
+		"no name":   {},
+		"zero byte": {Name: "a\x00"},
+		"exists":    {Name: "t"},
+		"member":    {Name: "a", Size: 2, Members: []adscodec.DataType{{Name: "m", Offset: 1, Size: 2}}},
+		"bit":       {Name: "a", Size: 1, Members: []adscodec.DataType{bits}},
+		"not 1252":  {Name: "\u4e2d"},
+		"itself":    {Name: "a", Type: "b", Dimensions: []adscodec.Dimension{{Length: 1}}, Members: nil},
+		"too large": {Name: "a", Comment: strings.Repeat("x", 3000)},
 	} {
 		list := []adscodec.DataType{e}
 		if name == "itself" {
@@ -242,5 +244,102 @@ func TestDeclarations(t *testing.T) {
 		if err := d.WriteValue(ctx, "R.plain", text); !errors.Is(err, adscodec.ErrValue) || !errors.Is(err, client.ErrNotSent) {
 			t.Error(err)
 		}
+	})
+}
+
+// A server says that every STRING is UTF-8, and a client reads and writes it as that:
+// symbols, members, and the values of a method.
+func TestUTF8Strings(t *testing.T) {
+	const text = "\u20ac\u00e9"
+	for _, utf8 := range []bool{true, false} {
+		opts, want := []server.Option(nil), "\u00e2\u0082\u00ac\u00c3\u00a9"
+		if utf8 {
+			opts, want = []server.Option{server.WithUTF8Strings()}, text
+		}
+		run(t, opts, func(t *testing.T, b *bench) {
+			echo := adscodec.Method{Name: "Echo", ReturnType: "STRING(9)", ReturnSize: 10, ReturnDataType: 30,
+				Parameters: []adscodec.Parameter{{Name: "s", Type: "STRING(9)", Size: 10, DataType: 30, Flags: adscodec.ParameterFlagIn}}}
+			if err := b.AddTypes(adscodec.DataType{Name: "FB", DataType: 65, Size: 10, Flags: adscodec.TypeFlagMethods, Methods: []adscodec.Method{echo},
+				Members: []adscodec.DataType{{Name: "s", Type: "STRING(9)", DataType: 30, Size: 10}}}); err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range []server.Symbol{{Name: "M.s", Type: "STRING(9)", Data: []byte(text + "\x00\x00\x00\x00\x00")}, {Name: "M.fb", Type: "FB", Writable: true}} {
+				if err := b.AddSymbol(s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d, ctx := dial(t, b), t.Context()
+			if v, err := d.ReadValue(ctx, "M.s"); err != nil || v != want {
+				t.Errorf("%q, %v", v, err)
+			}
+			err := d.WriteValue(ctx, "M.fb.s", text)
+			if !utf8 {
+				if !errors.Is(err, client.ErrNotSent) { // the structure is not known, or no Latin-1
+					t.Error(err)
+				}
+				return
+			}
+			if got, _ := b.Value("M.fb.s"); err != nil || string(got[:5]) != text {
+				t.Errorf("%x, %v", got, err)
+			}
+			var got any
+			if err := b.HandleMethod("M.fb", "Echo", func(_ context.Context, call server.Call) (server.Result, error) {
+				got = call.Inputs["s"]
+				return server.Result{Return: got}, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			types, err := d.Types(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r, err := d.CallMethod(ctx, types, "M.fb", "Echo", map[string]any{"s": text}, undetected); err != nil || got != text || r.Return != text {
+				t.Errorf("%v, %v, %v", got, r, err)
+			}
+		})
+	}
+}
+
+// Names, comments and attributes in UTF-8, and in Windows-1252 without the option.
+func TestUTF8Names(t *testing.T) {
+	const euro = "\u20ac"
+	run(t, nil, func(t *testing.T, b *bench) {
+		if err := b.AddSymbol(server.Symbol{Name: "M.\u4e2d", Type: "INT"}); !errors.Is(err, server.ErrSymbol) {
+			t.Error(err)
+		}
+		if err := b.AddSymbol(server.Symbol{Name: "M." + euro, Type: "INT", Comment: euro}); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := dial(t, b).Symbol(t.Context(), "M."+euro); err != nil || s.Name != "M."+euro || s.Comment != euro {
+			t.Errorf("%+v, %v", s, err)
+		}
+		if err := b.AddSymbol(server.Symbol{Name: "M.\u00e9", Type: "INT"}); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := dial(t, b).Symbol(t.Context(), "M.\u00c9"); err != nil || s.Name != "M.\u00e9" {
+			t.Errorf("%+v, %v", s, err)
+		}
+	})
+	run(t, []server.Option{server.WithUTF8Names()}, func(t *testing.T, b *bench) {
+		list := []adscodec.Attribute{{Name: "unit", Value: euro}}
+		if err := errors.Join(b.AddTypes(adscodec.DataType{Name: "T_" + euro, Type: "INT", DataType: 2, Size: 2}),
+			b.AddSymbol(server.Symbol{Name: "M." + euro, Type: "T_" + euro, Comment: euro, Attributes: list}), b.AddSymbol(server.Symbol{Name: "N." + euro, Type: "INT", Writable: true})); err != nil {
+			t.Fatal(err)
+		}
+		d, ctx := dial(t, b), t.Context()
+		if s, err := d.Symbol(ctx, "m."+euro); err != nil || s.Name != "M."+euro || s.Type != "T_"+euro || s.Comment != euro || !slices.Equal(s.Attributes, list) {
+			t.Errorf("%+v, %v", s, err)
+		}
+		if all, err := d.Symbols(ctx); err != nil || all[len(all)-1].Name != "N."+euro {
+			t.Errorf("%+v, %v", all, err)
+		}
+		if err := d.WriteValue(ctx, "N."+euro, 7); err != nil {
+			t.Error(err)
+		}
+		if v, err := d.ReadValue(ctx, "N."+euro); err != nil || v != int64(7) {
+			t.Errorf("%v, %v", v, err)
+		}
+		_, err := d.ReadWrite(ctx, adscodec.GroupHandleByName, 0, 4, []byte{'M', '.', 0xff, 0})
+		code(t, "no UTF-8", err, adscodec.CodeSymbolNotFound)
 	})
 }

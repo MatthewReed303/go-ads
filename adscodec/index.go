@@ -154,6 +154,9 @@ func (t *Types) enumName(i int, neg bool, abs uint64) (string, bool) {
 }
 
 func (t *Types) enumValue(i int, name string) (any, bool) {
+	if undecoded(name) {
+		return nil, false
+	}
 	list, x := t.list[i].Enum, t.enums[i]
 	at, ok := slices.BinarySearchFunc(x.byName, name, func(place uint32, name string) int {
 		return strings.Compare(list[place].Name, name)

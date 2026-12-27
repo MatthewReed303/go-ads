@@ -39,7 +39,7 @@ type HandleWrite struct {
 func (d *Device) SumOpen(ctx context.Context, names []string) ([]OpenResult, error) {
 	get := make([]adscodec.ReadWriteRequest, len(names))
 	for i, name := range names {
-		data, err := nameData(name)
+		data, err := d.nameData(ctx, name)
 		if err != nil {
 			return nil, fmt.Errorf("symbol %d: %w", i, err)
 		}
@@ -82,7 +82,7 @@ func (d *Device) SumOpen(ctx context.Context, names []string) ([]OpenResult, err
 	var failed []*Handle
 	for i, r := range got {
 		place := at[i]
-		symbol, err := d.sumSymbol(names[place], r)
+		symbol, err := d.sumSymbol(ctx, names[place], r)
 		if err != nil {
 			failed = append(failed, opened[i])
 			out[place] = OpenResult{Err: err}
@@ -95,15 +95,11 @@ func (d *Device) SumOpen(ctx context.Context, names []string) ([]OpenResult, err
 }
 
 // sumSymbol returns the entry of a symbol from the result r of its item.
-func (d *Device) sumSymbol(name string, r adscodec.SumResult) (adscodec.Symbol, error) {
+func (d *Device) sumSymbol(ctx context.Context, name string, r adscodec.SumResult) (adscodec.Symbol, error) {
 	if err := r.Err(); err != nil {
 		return adscodec.Symbol{}, fmt.Errorf("symbol %q: %w", name, err)
 	}
-	s, _, err := adscodec.ParseSymbol(r.Data)
-	if err != nil {
-		return s, fmt.Errorf("symbol %q: %w", name, d.invalid("read symbol", err))
-	}
-	return s, nil
+	return d.parseSymbol(ctx, name, r.Data)
 }
 
 // SumReadHandles reads several open symbols with one command; see
