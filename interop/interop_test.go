@@ -181,6 +181,7 @@ func testAll(t *testing.T, net lan) {
 	t.Run("declarations", func(t *testing.T) { t.Parallel(); testDeclarations(t, net) })
 	t.Run("UTF-8", func(t *testing.T) { t.Parallel(); testUTF8(t, net) })
 	t.Run("types", func(t *testing.T) { t.Parallel(); testTypes(t, net) })
+	t.Run("shapes", func(t *testing.T) { t.Parallel(); testShapes(t, net) })
 	t.Run("files", func(t *testing.T) { t.Parallel(); testFiles(t, net, f, target, raw) })
 	t.Run("transactions", func(t *testing.T) { t.Parallel(); testTransactions(t, net) })
 }
@@ -860,11 +861,11 @@ func testSum(t *testing.T, net lan, f Fixture, target ams.Addr) {
 	})
 }
 
-// peerOf runs the client of an adapter against a server of this module with symbols
-// that the fixture does not have, and returns what one command answers.
-func peerOf(t *testing.T, net lan, adapter string, host, from int, flags ...string) func(name string, args ...string) answer {
+// peerOf runs the client of an adapter against a server of this module with a fixture,
+// or with symbols that it does not have, and returns what one command answers.
+func peerOf(t *testing.T, net lan, adapter, name string, host, from int, flags ...string) func(name string, args ...string) answer {
 	t.Helper()
-	f, raw := fixture(t, "baseline")
+	f, raw := fixture(t, name)
 	at, client := fmt.Sprintf("%s%d", net.subnet, host), fmt.Sprintf("%s%d", net.subnet, from)
 	local := fmt.Sprintf("192.0.2.%d.1.1", from)
 	id := container(t, slices.Concat([]string{"--ip", at}, serverArgs(t, net, raw), []string{"-dotnet", "-route", local + "=" + client}, flags)...)
@@ -910,13 +911,15 @@ func testDeclarations(t *testing.T, net lan) {
 				// refuses to guess.
 				"alias": `"\u00e2\u201a\u00ac"`,
 				"all":   `{"a":1,"b":2}`, "own": `{"a":1,"b":2}`,
+				"samples": `[1,2,3,4]`,
 			}
 			if adapter == "ads-client" {
 				want["list"] = `["\u00e2\u201a\u00ac","\u00e2\u201a\u00ac"]` // it does not give the encoding to the elements
 			} else {
+				want["samples[T4]"] = `9`
 				want["own"] = `{"b":2}` // its members without those of the base, which the library has in another list
 			}
-			reads(t, peerOf(t, net, adapter, 100+i, 102+i, "-declarations"), "Declared.", want)
+			reads(t, peerOf(t, net, adapter, "baseline", 100+i, 102+i, "-declarations"), "Declared.", want)
 		})
 	}
 }
@@ -930,7 +933,7 @@ func testUTF8(t *testing.T, net lan) {
 	for i, adapter := range net.only([]string{"beckhoff-dotnet", "ads-client"}, secureClients) {
 		t.Run(adapter, func(t *testing.T) {
 			t.Parallel()
-			client := peerOf(t, net, adapter, 104+i, 106+i, "-utf8")
+			client := peerOf(t, net, adapter, "baseline", 104+i, 106+i, "-utf8")
 			if a := client("write-value", "--symbol", "Text.scratch", "--value", `"\u00e9"`); !a.OK {
 				t.Errorf("write: %+v", a.Error)
 			}

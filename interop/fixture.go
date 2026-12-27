@@ -34,14 +34,18 @@ type Fixture struct {
 	Symbols     []Symbol `json:"symbols"`
 	Types       []Type   `json:"types"`
 
+	// Properties are the symbols without an address: the properties of the function
+	// blocks among the symbols.
+	Properties []Symbol `json:"-"`
+
 	// DataTypes describes the types of the symbols, and Table converts them.
 	DataTypes []adscodec.DataType `json:"-"`
 	Table     *adscodec.Types     `json:"-"`
-	values    *adscodec.Types     // the same without methods, which encodes function blocks too
+	values    *adscodec.Types     // the same without methods and properties, which encodes function blocks too
 }
 
 // Symbol is a symbol of a [Fixture]. The value is what
-// [adscodec.Types.Decode] gives for it.
+// [adscodec.Types.Decode] gives for it, or an [adscodec.Variant].
 type Symbol struct {
 	Name  string `json:"name"`
 	Type  string `json:"type"`
@@ -55,8 +59,9 @@ type Type struct {
 	Kind    string `json:"kind"`
 	Base    string `json:"base"`
 	Members []struct {
-		Name string `json:"name"`
-		Type string `json:"type"`
+		Name     string `json:"name"`
+		Type     string `json:"type"`
+		Property bool   `json:"property"`
 	} `json:"members"`
 	Values  map[string]json.Number `json:"values"`
 	Methods []Method               `json:"methods"`
@@ -98,11 +103,20 @@ func ParseFixture(b []byte) (Fixture, error) {
 	}
 	for i := range f.Symbols {
 		s := &f.Symbols[i]
+		if s.Type == "VARIANT" {
+			if err := s.variant(); err != nil {
+				return f, err
+			}
+			continue
+		}
 		text, err := json.Marshal(s.Value)
 		if err != nil {
 			return f, err
 		}
 		s.JSON = string(text)
+		if err := f.properties(*s); err != nil {
+			return f, err
+		}
 		data, err := f.values.Encode(s.Type, plain(s.Value))
 		if err != nil {
 			return f, fmt.Errorf("%s: %w", s.Name, err)
@@ -125,6 +139,51 @@ func ParseFixture(b []byte) (Fixture, error) {
 		}
 	}
 	return f, nil
+}
+
+// variant takes the value of a VARIANT apart. The JSON is that without the type.
+func (s *Symbol) variant() error {
+	s.Type, s.JSON = adscodec.VariantType, "null"
+	value, _ := s.Value.(map[string]any)
+	if s.Value = (adscodec.Variant{}); value == nil {
+		return nil
+	}
+	text, err := json.Marshal(value["value"])
+	if err != nil {
+		return err
+	}
+	v := adscodec.Variant{Type: fmt.Sprint(value["type"]), Value: plain(value["value"])}
+	if m := arrayName.FindStringSubmatch(v.Type); m != nil {
+		v.Type, v.Array = m[2], true
+	}
+	s.JSON, s.Value = string(text), v
+	return nil
+}
+
+// properties moves the values of the properties of a symbol out of its value.
+func (f *Fixture) properties(s Symbol) error {
+	value, _ := s.Value.(map[string]any)
+	for _, t := range f.Types {
+		if t.Name != s.Type {
+			continue
+		}
+		for _, m := range t.Members {
+			if !m.Property {
+				continue
+			}
+			text, err := json.Marshal(value[m.Name])
+			if err != nil {
+				return err
+			}
+			p := Symbol{Name: s.Name + "." + m.Name, Type: m.Type, JSON: string(text)}
+			if p.Value, _, err = f.Convert(m.Type, p.JSON); err != nil {
+				return err
+			}
+			f.Properties = append(f.Properties, p)
+			delete(value, m.Name)
+		}
+	}
+	return nil
 }
 
 // Codec returns the conversion of a method of the fixture.
@@ -221,7 +280,7 @@ func (f *Fixture) describe() error {
 	for _, t := range f.Types {
 		d := adscodec.DataType{Name: t.Name, Type: t.Base, DataType: 65}
 		var err error
-		if t.Kind != "struct" && t.Kind != "function-block" {
+		if t.Base != "" {
 			if d.Size, aligns[t.Name], d.DataType, err = layout(t.Base); err != nil {
 				return err
 			}
@@ -234,17 +293,31 @@ func (f *Fixture) describe() error {
 			d.Enum = append(d.Enum, adscodec.EnumValue{Name: name, Value: n})
 		}
 		slices.SortFunc(d.Enum, func(a, b adscodec.EnumValue) int { return cmp.Compare(a.Value.(int64), b.Value.(int64)) })
-		align := uint32(1)
+		align, end, bits := uint32(1), uint32(0), uint32(0)
 		for _, m := range t.Members {
+			if m.Type == "BIT" { // those in a row share bytes
+				d.Members = append(d.Members, adscodec.DataType{Name: m.Name, Type: m.Type, DataType: 33, Offset: d.Size*8 + bits, Size: 1, Flags: adscodec.TypeFlagBitValues})
+				bits++
+				continue
+			}
+			d.Size, bits = d.Size+(bits+7)/8, 0
 			n, a, id, err := layout(m.Type)
 			if err != nil {
 				return err
 			}
+			if m.Property {
+				d.Members = append(d.Members, adscodec.DataType{Name: m.Name, Type: m.Type, DataType: id, Offset: adscodec.OffsetNone, Size: n, Flags: adscodec.TypeFlagProperty})
+				continue
+			}
+			if t.Kind == "union" { // all at the start
+				d.Size = 0
+			}
 			d.Size = (d.Size + a - 1) / a * a
 			d.Members = append(d.Members, adscodec.DataType{Name: m.Name, Type: m.Type, DataType: id, Offset: d.Size, Size: n})
 			d.Size += n
-			align = max(align, a)
+			align, end = max(align, a), max(end, d.Size)
 		}
+		d.Size = max(d.Size, end) + (bits+7)/8
 		if len(t.Members) > 0 {
 			d.Size, aligns[t.Name] = (d.Size+align-1)/align*align, align
 		}
@@ -262,8 +335,11 @@ func (f *Fixture) describe() error {
 					return err
 				}
 				flags := adscodec.ParameterFlagIn
-				if p.Direction == "out" {
+				switch p.Direction {
+				case "out":
 					flags = adscodec.ParameterFlagOut
+				case "in-out":
+					flags = adscodec.ParameterFlagIn | adscodec.ParameterFlagOut
 				}
 				method.Parameters = append(method.Parameters, adscodec.Parameter{Name: p.Name, Type: p.Type, Size: n, Align: min(n, 8), DataType: id, Flags: flags})
 			}
@@ -272,6 +348,12 @@ func (f *Fixture) describe() error {
 		f.DataTypes = append(f.DataTypes, d)
 	}
 	for _, s := range f.Symbols {
+		if s.Type == "VARIANT" {
+			if err := f.variants(); err != nil {
+				return err
+			}
+			continue
+		}
 		if _, _, err := size(s.Type); err != nil {
 			return err
 		}
@@ -288,9 +370,28 @@ func (f *Fixture) describe() error {
 	values := slices.Clone(f.DataTypes)
 	for i := range values {
 		values[i].Methods, values[i].Flags = nil, values[i].Flags&^adscodec.TypeFlagMethods
+		values[i].Members = slices.DeleteFunc(slices.Clone(values[i].Members), func(m adscodec.DataType) bool { return m.Flags&adscodec.TypeFlagProperty != 0 })
 	}
 	f.values, err = adscodec.NewTypes(values, adscodec.TypeLimits{})
 	return err
+}
+
+// variants describes the types that a VARIANT names by their GUID: those that TwinCAT gives
+// to the elementary types. See testdata/types of package adscodec.
+func (f *Fixture) variants() error {
+	if slices.ContainsFunc(f.DataTypes, func(d adscodec.DataType) bool { return d.Name == adscodec.VariantType }) {
+		return nil
+	}
+	f.DataTypes = append(f.DataTypes, adscodec.DataType{Name: adscodec.VariantType, DataType: 65, Size: 24})
+	for name, last := range map[string]byte{"INT": 0x06, "DINT": 0x09, "BOOL": 0x30} {
+		n, err1 := adscodec.SizeOf(name)
+		id, err2 := adscodec.DataTypeID(name)
+		if err := errors.Join(err1, err2); err != nil {
+			return err
+		}
+		f.DataTypes = append(f.DataTypes, adscodec.DataType{Name: name, DataType: id, Size: uint32(n), Flags: adscodec.TypeFlagDataType | adscodec.TypeFlagGUID, GUID: adscodec.GUID{0x95, 0x19, 0x07, 0x18, 15: last}})
+	}
+	return nil
 }
 
 // plain turns the numbers of a JSON document into Go numbers.

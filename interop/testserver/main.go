@@ -125,12 +125,28 @@ func run() error {
 		return err
 	}
 	for _, sym := range f.Symbols {
+		if v, ok := sym.Value.(adscodec.Variant); ok {
+			if err := errors.Join(s.AddSymbol(server.Symbol{Name: sym.Name, Type: sym.Type, Writable: true}), s.SetVariant(sym.Name, v)); err != nil {
+				return err
+			}
+			continue
+		}
 		data, err := f.Data(sym)
 		if err != nil {
 			return err
 		}
 		name := strings.ToLower(sym.Name)
-		if err := s.AddSymbol(server.Symbol{Name: sym.Name, Type: sym.Type, Data: data, Writable: strings.Contains(name, "scratch") || strings.Contains(name, "watched") || strings.HasPrefix(name, "types.")}); err != nil {
+		if err := s.AddSymbol(server.Symbol{Name: sym.Name, Type: sym.Type, Data: data, Writable: strings.Contains(name, "scratch") || strings.Contains(name, "watched") || strings.HasPrefix(name, "types.") || strings.HasPrefix(name, "shapes.")}); err != nil {
+			return err
+		}
+	}
+	for _, p := range f.Properties {
+		data, err := f.Data(p)
+		if err != nil {
+			return err
+		}
+		if err := s.HandleSymbol(p.Name, p.Type, func(context.Context, server.Request) ([]byte, error) { return data, nil },
+			func(_ context.Context, r server.Request) ([]byte, error) { data = r.Data; return nil, nil }); err != nil {
 			return err
 		}
 	}
@@ -307,7 +323,8 @@ func addSecond(r *server.Router, first ams.Addr, opts []server.Option) error {
 }
 
 // addDeclarations adds strings with an encoding, and a structure that extends
-// another one: once with all members in its entry, and once with its own only.
+// another one: once with all members in its entry, and once with its own only. An array of
+// samples has an element that stands for all of them.
 func addDeclarations(s *server.Server) error {
 	utf8 := []adscodec.Attribute{{Name: "TcEncoding", Value: "UTF-8"}}
 	number := func(name string, offset uint32) adscodec.DataType {
@@ -319,7 +336,8 @@ func addDeclarations(s *server.Server) error {
 	text := adscodec.DataType{Name: "text", Type: "STRING(7)", DataType: 30, Size: 8, Attributes: utf8}
 	plain := adscodec.DataType{Name: "plain", Type: "STRING(7)", DataType: 30, Offset: 8, Size: 8}
 	list := adscodec.DataType{Name: "ARRAY [0..1] OF STRING(7)", Type: "STRING(7)", DataType: 30, Size: 16, Dimensions: []adscodec.Dimension{{Lower: 0, Length: 2}}}
-	if err := s.AddTypes(adscodec.DataType{Name: "INT", DataType: 2, Size: 2}, adscodec.DataType{Name: "STRING(7)", DataType: 30, Size: 8},
+	samples := adscodec.DataType{Name: "ARRAY [0..3] OF INT", Type: "INT", DataType: 2, Size: 8, Flags: adscodec.TypeFlagOversampling, Dimensions: []adscodec.Dimension{{Lower: 0, Length: 4}}}
+	if err := s.AddTypes(samples, adscodec.DataType{Name: "INT", DataType: 2, Size: 2}, adscodec.DataType{Name: "STRING(7)", DataType: 30, Size: 8},
 		list,
 		adscodec.DataType{Name: "T_Text", Type: "STRING(7)", DataType: 30, Size: 8, Attributes: utf8},
 		structure("ST_Texts", "", 16, text, plain), structure("ST_Holder", "", 16, adscodec.DataType{Name: "list", Type: list.Name, DataType: 30, Size: 16, Attributes: utf8}), structure("ST_Base", "", 2, number("a", 0)),
@@ -334,12 +352,13 @@ func addDeclarations(s *server.Server) error {
 		{Name: "Declared.alias", Type: "T_Text", Data: euro},
 		{Name: "Declared.holder", Type: "ST_Holder", Data: append(append([]byte{}, euro...), euro...)},
 		{Name: "Declared.own", Type: "ST_Own", Data: []byte{1, 0, 2, 0}}, {Name: "Declared.all", Type: "ST_All", Data: []byte{1, 0, 2, 0}},
+		{Name: "Declared.samples", Type: samples.Name, Data: []byte{1, 0, 2, 0, 3, 0, 4, 0}},
 	} {
 		if err := s.AddSymbol(sym); err != nil {
 			return err
 		}
 	}
-	return nil
+	return s.HandleSymbol("Declared.samples[T4]", "INT", func(context.Context, server.Request) ([]byte, error) { return []byte{9, 0}, nil }, nil)
 }
 
 // addTexts adds strings without an attribute whose text is UTF-8.
