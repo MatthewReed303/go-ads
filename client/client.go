@@ -749,7 +749,7 @@ func (c *Client) loseFrame(source ams.Addr) {
 func (c *Client) answer(h ams.Header) error {
 	c.mu.Lock()
 	r := c.pending[h.InvokeID]
-	ours := r != nil && r.cmd == h.Command && r.target == h.Source && r.started.Load()
+	ours := r != nil && !r.oneWay && r.cmd == h.Command && r.target == h.Source && r.started.Load()
 	if ours {
 		r.reading = true
 	}

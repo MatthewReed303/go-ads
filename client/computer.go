@@ -35,10 +35,25 @@ func (s *SystemService) ProductVersion(ctx context.Context) (adscodec.ProductVer
 	return readAs(ctx, s.d, "product version", adscodec.GroupProductVersion, 0, adscodec.ProductVersionLen, adscodec.ParseProductVersion)
 }
 
+// Platform reads the platform of the device, such as the name of its processor
+// architecture. ads-rs is the source of this request and of the one of [SystemService.Project].
+func (s *SystemService) Platform(ctx context.Context) (string, error) {
+	return s.text(ctx, "platform", adscodec.GroupTargetDescription, adscodec.OffsetTargetPlatform)
+}
+
+// Project reads the name of the TwinCAT project that is active.
+func (s *SystemService) Project(ctx context.Context) (string, error) {
+	return s.text(ctx, "project", adscodec.GroupTargetDescription, adscodec.OffsetTargetProject)
+}
+
 // HostName reads the name of the computer. Beckhoff names the request and not its
 // answer, which was seen in recordings.
 func (s *SystemService) HostName(ctx context.Context) (string, error) {
-	return readAs(ctx, s.d, "host name", adscodec.GroupHostName, 0, 1<<10, func(b []byte) (string, error) {
+	return s.text(ctx, "host name", adscodec.GroupHostName, 0)
+}
+
+func (s *SystemService) text(ctx context.Context, op string, group, offset uint32) (string, error) {
+	return readAs(ctx, s.d, op, group, offset, 1<<10, func(b []byte) (string, error) {
 		b, _, _ = bytes.Cut(b, []byte{0})
 		return string(b), nil
 	})

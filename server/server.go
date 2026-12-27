@@ -38,12 +38,18 @@ type Server struct {
 	deviceMu sync.Mutex
 	groups   map[uint32]group
 	control  Handler
+	shutDown Handler // for the control commands with that state
+	log      logger
 	files    *served
 
 	table table
 }
 
-type group struct{ read, change Handler }
+type group struct {
+	read, change Handler
+	service      string                   // that it belongs to; empty for a group of the application
+	looks        func(offset uint32) bool // see [service]
+}
 
 // New returns a server for the device at addr. It has the ADS state Run.
 func New(addr ams.Addr, opts ...Option) (*Server, error) {
@@ -171,6 +177,9 @@ func (s *Server) setGroup(id uint32, set func(*group)) error {
 		}
 	}
 	g := s.groups[id]
+	if g.service != "" {
+		return fmt.Errorf("ads: index group %#x is one of the %s", id, g.service)
+	}
 	set(&g)
 	s.groups[id] = g
 	return nil

@@ -19,6 +19,7 @@ type subscription struct {
 	handle   uint32
 	reg      region
 	own      func() []byte // the value, when it is not the bytes of reg
+	log      *logCursor    // for messages of the log in place of a value
 	cyclic   bool
 	cycle    time.Duration
 	delay    time.Duration // how long a sample can wait for others
@@ -143,7 +144,11 @@ func (c *conn) newSubscription(r adscodec.AddNotificationRequest) (*subscription
 	if code != adscodec.CodeOK {
 		return nil, code
 	}
-	sub := &subscription{conn: c, reg: reg, own: own, cyclic: r.Mode == adscodec.TransCyclic, cycle: max(r.Cycle, c.s.cfg.minCycle), delay: r.MaxDelay,
+	var messages *logCursor
+	if c.s.log.serves(r.Group) {
+		messages = c.s.log.follow()
+	}
+	sub := &subscription{conn: c, reg: reg, own: own, log: messages, cyclic: r.Mode == adscodec.TransCyclic, cycle: max(r.Cycle, c.s.cfg.minCycle), delay: r.MaxDelay,
 		reserved: subscriptionOverhead + int64(reg.size)}
 	if !c.h.reserve(sub.reserved) {
 		return nil, adscodec.CodeNoMemory
@@ -188,6 +193,14 @@ func (c *conn) watched(r adscodec.AddNotificationRequest) (reg region, own func(
 		}
 		own = func() []byte { return c.s.State().Append(nil)[r.Offset:][:r.Length] }
 	default:
+		if c.s.log.serves(r.Group) {
+			if reg.size = r.Length; r.Offset != adscodec.OffsetLog {
+				code = adscodec.CodeInvalidIndexOffset
+			} else if r.Length < minLogSample {
+				code = adscodec.CodeInvalidSize
+			}
+			break
+		}
 		var ok bool
 		if reg, code, ok = c.s.table.at(r.Group, r.Offset, r.Length); !ok {
 			code = adscodec.CodeInvalidIndexGroup
@@ -352,7 +365,11 @@ func (c *conn) sendDue(now time.Time) time.Duration {
 			continue
 		}
 		if !sub.due.After(now) {
-			c.sample(sub, now)
+			if sub.log == nil {
+				c.sample(sub, now)
+			} else {
+				c.messages(sub, now)
+			}
 			sub.due = now.Add(sub.cycle)
 		}
 		if sub.due.Before(next) {
@@ -383,6 +400,25 @@ func (c *conn) release(h held) {
 // memory is short, the sample is put off to the next cycle, which takes the value
 // of that time.
 func (c *conn) sample(sub *subscription, now time.Time) {
+	c.add(sub, now, func() []byte {
+		if sub.own != nil {
+			return sub.own()
+		}
+		return c.s.table.appendTo(make([]byte, 0, sub.reg.size), sub.reg)
+	})
+}
+
+// messages adds what the log got since the last time.
+func (c *conn) messages(sub *subscription, now time.Time) {
+	entries, lost := c.s.log.since(sub.log)
+	c.h.stats.delayed.Add(lost)
+	for _, e := range entries {
+		sub.last = nil // two equal messages are two
+		c.add(sub, now, func() []byte { return fitLog(e, int(sub.reg.size)) })
+	}
+}
+
+func (c *conn) add(sub *subscription, now time.Time, get func() []byte) {
 	reserved := heldOverhead + int64(sub.reg.size)
 	alone := adscodec.NotificationOverhead+int64(sub.reg.size) >= batchSize // it never waits in a batch
 	full := c.held.Load()+reserved > batchMemory && !alone
@@ -395,12 +431,7 @@ func (c *conn) sample(sub *subscription, now time.Time) {
 		c.h.stats.delayed.Add(1)
 		return
 	}
-	var value []byte
-	if sub.own != nil {
-		value = sub.own()
-	} else {
-		value = c.s.table.appendTo(make([]byte, 0, sub.reg.size), sub.reg)
-	}
+	value := get()
 	if !sub.cyclic && sub.last != nil && bytes.Equal(value, sub.last) {
 		c.h.memory.Add(-reserved)
 		return

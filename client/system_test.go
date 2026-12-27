@@ -170,8 +170,10 @@ func TestReadsOfTheSystem(t *testing.T) {
 		back := read
 		back.Position, back.Counter = 3, 3
 		for name, x := range map[string]serviceCall{
-			"version": {10000, r, readRequest(160, 0, 8), []byte{1, 0, 3, 0, 11, 0, 0xB8, 0x0F}, version, asAny(s.ProductVersion), false},
-			"name":    {10000, r, readRequest(702, 0, 1024), []byte("CX_01\x00"), "CX_01", asAny(s.HostName), true},
+			"version":  {10000, r, readRequest(160, 0, 8), []byte{1, 0, 3, 0, 11, 0, 0xB8, 0x0F}, version, asAny(s.ProductVersion), false},
+			"name":     {10000, r, readRequest(702, 0, 1024), []byte("CX_01\x00"), "CX_01", asAny(s.HostName), true},
+			"platform": {10000, r, readRequest(700, 4, 1024), []byte("x64\x00"), "x64", asAny(s.Platform), true},
+			"project":  {10000, r, readRequest(700, 7, 1024), []byte("Press\x00"), "Press", asAny(s.Project), true},
 			// As it was recorded, but for the length: a value without its type.
 			"registry data": {10000, rw, readWriteRequest(200, 0, 1<<16, []byte("Software\\X\x00n\x00")...), []byte{5}, []byte{5}, asAny(func(ctx context.Context) ([]byte, error) {
 				return s.Registry().Data(ctx, adscodec.RegistryLocalMachine, `Software\X`, "n")

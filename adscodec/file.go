@@ -23,7 +23,10 @@ const (
 	GroupFileRename        uint32 = 132 // offset: a [FileMode]; data: see [AppendFileRename]
 	GroupFileFind          uint32 = 133 // offset: a [FileRoot] and data: a pattern, then the handle and no data; answer: a [FileEntry]
 	GroupSystemState       uint32 = 240 // Read: a [SystemState]
-	GroupTargetDescription uint32 = 700 // Read, offset 1: XML text; seen, not published
+	GroupTargetDescription uint32 = 700 // Read, offset 1: XML text, and the offsets below; seen, not published
+
+	OffsetTargetPlatform uint32 = 4 // text; from ads-rs, as the next one
+	OffsetTargetProject  uint32 = 7 // text, the name of the project that is active
 )
 
 // FileRoot says what a path is relative to.
