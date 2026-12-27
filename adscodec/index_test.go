@@ -61,6 +61,8 @@ func TestEnumDuplicates(t *testing.T) {
 func FuzzEnum(f *testing.F) {
 	f.Add("a,B,b,\u00b5,\u00df,,a", "\u00b5", []byte{3, 0, 3, 255, 1}, int64(3))
 	f.Add("K,\u212a,s,\u017f", "S", []byte{0, 0, 0, 0}, int64(-1))
+	f.Add("\xe7,\ufffd", "\xe7", []byte{48, 1}, int64(48))
+	f.Add("a\ufffd", "A\ufffd", []byte{1}, int64(1))
 	f.Fuzz(func(t *testing.T, names, name string, numbers []byte, n int64) {
 		var values []EnumValue
 		for i, s := range strings.Split(names, ",") {
@@ -84,7 +86,8 @@ func FuzzEnum(f *testing.F) {
 		}
 		for _, same := range []func(a, b string) bool{func(a, b string) bool { return a == b }, strings.EqualFold} {
 			for _, v := range values {
-				if !foundValue && same(v.Name, name) {
+				// A name that was not decoded can stand for several.
+				if !foundValue && !undecoded(name) && same(v.Name, name) {
 					wantValue, foundValue = v.Value, true
 				}
 			}

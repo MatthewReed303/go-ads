@@ -3,6 +3,8 @@
 package server_test
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -253,6 +255,58 @@ func TestVersionNotifications(t *testing.T) {
 		} {
 			_, err := d.Subscribe(t.Context(), r, func(client.Sample) {})
 			code(t, "refused", err, want)
+		}
+	})
+}
+
+// A client can follow the state of the device, whole or one half of it.
+func TestStateNotifications(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		d := dial(t, b)
+		b.SetState(adscodec.DeviceState{ADS: adscodec.StateRun, Device: 7})
+		got := make(chan client.StateSample, 10)
+		s, err := d.SubscribeState(t.Context(), func(s client.StateSample) { got <- s })
+		if err != nil {
+			t.Fatal(err)
+		}
+		half := make(chan []byte, 10)
+		if _, err := d.Subscribe(t.Context(), client.SubscribeRequest{Group: adscodec.GroupDeviceState, Offset: 2, Length: 2}, func(s client.Sample) { half <- s.Data }); err != nil {
+			t.Fatal(err)
+		}
+		if s := <-got; s.Unknown || s.State != (adscodec.DeviceState{ADS: adscodec.StateRun, Device: 7}) || s.Time.IsZero() {
+			t.Errorf("%+v", s)
+		}
+		if b := <-half; !bytes.Equal(b, []byte{7, 0}) {
+			t.Errorf("%x", b)
+		}
+		time.Sleep(time.Second)
+		b.SetState(adscodec.DeviceState{ADS: adscodec.StateStop, Device: 7})
+		if s := <-got; s.State.ADS != adscodec.StateStop {
+			t.Errorf("%+v", s)
+		}
+		time.Sleep(time.Second)
+		if len(got) != 0 || len(half) != 0 {
+			t.Error("a sample without a change")
+		}
+		if err := s.Unsubscribe(t.Context()); err != nil {
+			t.Error(err)
+		}
+		for offset, want := range map[uint32][]byte{0: {6, 0, 7, 0}, 2: {7, 0}} {
+			if b, err := d.Read(t.Context(), adscodec.GroupDeviceState, offset, len(want)); err != nil || !bytes.Equal(b, want) {
+				t.Errorf("offset %d: %x, %v", offset, b, err)
+			}
+		}
+		_, err = d.Read(t.Context(), adscodec.GroupDeviceState, 1, 2)
+		code(t, "read", err, adscodec.CodeInvalidIndexOffset)
+		for want, r := range map[adscodec.ReturnCode]client.SubscribeRequest{
+			adscodec.CodeInvalidSize:        {Group: adscodec.GroupDeviceState, Offset: 2, Length: 4},
+			adscodec.CodeInvalidIndexOffset: {Group: adscodec.GroupDeviceState, Offset: 1, Length: 2},
+		} {
+			_, err := d.Subscribe(t.Context(), r, func(client.Sample) {})
+			code(t, "refused", err, want)
+		}
+		if _, err := d.SubscribeState(t.Context(), nil); !errors.Is(err, client.ErrNotSent) {
+			t.Error(err)
 		}
 	})
 }

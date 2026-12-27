@@ -28,17 +28,17 @@ func (c *cursor) attributes() []Attribute {
 	return out
 }
 
-func appendAttributes(b []byte, list []Attribute) ([]byte, error) {
+func appendAttributes(b []byte, list []Attribute, page CodePage) ([]byte, error) {
 	if len(list) > math.MaxUint16 {
 		return nil, malformed("%d attributes, want 65535 or less", len(list))
 	}
 	b = le.AppendUint16(b, uint16(len(list)))
 	for _, a := range list {
-		name, err := latin1(a.Name)
+		name, err := page.encode(a.Name)
 		if err != nil {
 			return nil, err
 		}
-		value, err := latin1(a.Value)
+		value, err := page.encode(a.Value)
 		if err != nil {
 			return nil, err
 		}
@@ -55,7 +55,8 @@ func appendAttributes(b []byte, list []Attribute) ([]byte, error) {
 type encoding uint8
 
 const (
-	encodingLatin1 encoding = iota // what a STRING is without an attribute
+	encodingDefault encoding = iota // no attribute: that of the program, see [Types.WithUTF8Strings]
+	encodingLatin1
 	encodingUTF8
 	encodingUnknown // an attribute says something that is not understood
 )
@@ -66,7 +67,7 @@ func encodingOf(list []Attribute, flagged bool) encoding {
 	if flagged && list == nil {
 		return encodingUnknown
 	}
-	e := encodingLatin1
+	e := encodingDefault
 	for _, a := range list {
 		if strings.EqualFold(a.Name, "TcEncoding") {
 			if !strings.EqualFold(a.Value, "UTF-8") {
@@ -78,12 +79,12 @@ func encodingOf(list []Attribute, flagged bool) encoding {
 	return e
 }
 
-// of returns the encoding of a value with this declaration and a type whose own
-// entry says typ. Only the declaration of a variable is known to count: the clients
+// declared returns the encoding of a value whose declaration says e, and the entry of
+// its type typ. Only the declaration of a variable is known to count: the clients
 // of Beckhoff and of others read over an attribute of the type (observed). So when
 // only the type has one, nothing is clear.
-func (e encoding) of(typ encoding) encoding {
-	if typ == encodingLatin1 || typ == e {
+func (t *Types) declared(e, typ encoding) encoding {
+	if typ == encodingDefault || typ == t.textOf(e) {
 		return e
 	}
 	return encodingUnknown
@@ -132,7 +133,8 @@ func (t *Types) Declaration(s Symbol, name string, find func(name string) (Symbo
 			s.within(t, DataType{Type: array.Type}, true)
 		}
 	}
-	if unclear && s.encoding() == encodingLatin1 {
+	// When every STRING is UTF-8, the structure can only say the same.
+	if unclear && t.textOf(s.encoding()) == encodingLatin1 {
 		s.unread()
 	}
 	return s, nil
@@ -152,7 +154,7 @@ func (s *Symbol) within(t *Types, item DataType, element bool) {
 		if !ok {
 			return
 		}
-		if s.encoding().of(t.encodings[i]) == encodingUnknown {
+		if t.declared(s.encoding(), t.encodings[i]) == encodingUnknown {
 			s.unread()
 		}
 		if name, ok = t.under(i); !ok || len(t.list[i].Members) > 0 {
@@ -175,6 +177,40 @@ func (s *Symbol) attribute(list []Attribute, flagged bool) {
 	if unread {
 		s.unread()
 	}
+}
+
+// WithUTF8Strings returns the table for a PLC program whose STRING values are all
+// UTF-8, by a setting of its project: a device says so with [UploadFlagUTF8Strings].
+// Without it, a STRING is Latin-1 unless its declaration says something else. A nil
+// *Types gives one with the elementary types and strings.
+func (t *Types) WithUTF8Strings() *Types {
+	if t == nil {
+		t, _ = NewTypes(nil, TypeLimits{})
+	}
+	out := *t
+	out.text = encodingUTF8
+	return &out
+}
+
+// WithUnknownStrings returns the table for a PLC program that does not tell how it
+// stores a STRING. Text that is not ASCII is then an error, unless its declaration says
+// how it is encoded: [ErrUnsupportedType]. A nil *Types gives one with the elementary
+// types and strings.
+func (t *Types) WithUnknownStrings() *Types {
+	out := *t.WithUTF8Strings()
+	out.text = encodingUnknown
+	return &out
+}
+
+// textOf returns the encoding of a STRING whose declaration says e.
+func (t *Types) textOf(e encoding) encoding {
+	switch {
+	case e != encodingDefault:
+		return e
+	case t != nil && t.text != encodingDefault:
+		return t.text
+	}
+	return encodingLatin1
 }
 
 // decodeAs is decode for a STRING with an encoding. For other types it does not
@@ -220,5 +256,5 @@ func ascii(s string) bool {
 }
 
 func unknownEncoding(typ string) error {
-	return unsupported("%s with characters that are not ASCII, and with attributes that do not say clearly how it is encoded", typ)
+	return unsupported("%s with characters that are not ASCII, and neither its declaration nor the device says clearly how it is encoded", typ)
 }

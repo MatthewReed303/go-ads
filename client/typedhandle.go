@@ -24,6 +24,7 @@ import (
 type TypedHandle struct {
 	h     *Handle
 	types *Types
+	table *adscodec.Types // that of types, with the encoding of a STRING
 	// declared is the symbol with what the declarations around it say.
 	declared adscodec.Symbol
 }
@@ -77,7 +78,9 @@ func (d *Device) bind(ctx context.Context, types *Types, name string) (*TypedHan
 	} else if t.declared, err = types.identify(ctx, h.symbol); err != nil {
 		err = types.seen(err)
 	} else if err = types.describes(t.declared); err == nil {
-		t.declared, err = types.declared(ctx, t.declared, name)
+		if t.declared, err = types.declared(ctx, t.declared, name); err == nil {
+			t.table, err = types.forSymbol(ctx, t.declared)
+		}
 		err = types.seen(err)
 	}
 	if err != nil {
@@ -94,7 +97,7 @@ func (t *TypedHandle) Symbol() adscodec.Symbol { return t.h.Symbol() }
 // [TypedHandle.Raw]; see [adscodec.Types.DecodeSymbol]. It sends nothing and does not
 // check whether the types are stale.
 func (t *TypedHandle) Decode(b []byte) (any, error) {
-	return t.types.codec().DecodeSymbol(t.declared, b)
+	return t.table.DecodeSymbol(t.declared, b)
 }
 
 // Raw returns the handle below, for access to the bytes: fast reads,
@@ -172,7 +175,7 @@ func (t *TypedHandle) Write(ctx context.Context, v any) error {
 		return err
 	}
 	defer done()
-	b, err := t.types.codec().EncodeSymbol(t.declared, v)
+	b, err := t.table.EncodeSymbol(t.declared, v)
 	if err != nil {
 		return fmt.Errorf("symbol %q: %w: %w", t.h.symbol.Name, ErrNotSent, limit(err))
 	}

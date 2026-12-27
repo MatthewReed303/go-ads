@@ -177,6 +177,7 @@ func testAll(t *testing.T, net lan) {
 	}
 	t.Run("methods", func(t *testing.T) { t.Parallel(); testMethods(t, net) })
 	t.Run("declarations", func(t *testing.T) { t.Parallel(); testDeclarations(t, net) })
+	t.Run("UTF-8", func(t *testing.T) { t.Parallel(); testUTF8(t, net) })
 	t.Run("types", func(t *testing.T) { t.Parallel(); testTypes(t, net) })
 	t.Run("files", func(t *testing.T) { t.Parallel(); testFiles(t, net, f, target, raw) })
 	t.Run("transactions", func(t *testing.T) { t.Parallel(); testTransactions(t, net) })
@@ -861,18 +862,50 @@ func testSum(t *testing.T, net lan, f Fixture, target ams.Addr) {
 	})
 }
 
+// peerOf runs the client of an adapter against a server of this module with symbols
+// that the fixture does not have, and returns what one command answers.
+func peerOf(t *testing.T, net lan, adapter string, host, from int, flags ...string) func(name string, args ...string) answer {
+	t.Helper()
+	f, raw := fixture(t, "baseline")
+	at, client := fmt.Sprintf("%s%d", net.subnet, host), fmt.Sprintf("%s%d", net.subnet, from)
+	local := fmt.Sprintf("192.0.2.%d.1.1", from)
+	id := container(t, slices.Concat([]string{"--ip", at}, serverArgs(t, net, raw), []string{"-dotnet", "-route", local + "=" + client}, flags)...)
+	eventually(t, "the server runs", func() bool { return docker(t, "inspect", "-f", "{{.State.Running}}", id) == "true" })
+	return func(name string, args ...string) (a answer) {
+		t.Helper()
+		cmd := exec.Command("docker", slices.Concat([]string{"run", "--rm"}, net.at(client), []string{image(adapter), "client", name,
+			"--host", at, "--target-netid", f.NetID, "--target-port", fmt.Sprint(f.Port), "--local-netid", local}, args, net.clientFlags())...)
+		out, _ := cmd.Output()
+		if err := json.Unmarshal(out, &a); err != nil {
+			t.Fatalf("%s %q: %q, %v", name, args, out, err)
+		}
+		return a
+	}
+}
+
+// reads checks what a client makes of symbols.
+func reads(t *testing.T, client func(name string, args ...string) answer, prefix string, want map[string]string) {
+	t.Helper()
+	for name, text := range want {
+		a := client("read-value", "--symbol", prefix+name)
+		var got struct{ Value any }
+		_ = json.Unmarshal(a.Result, &got)
+		var value any
+		if err := json.Unmarshal([]byte(text), &value); err != nil {
+			t.Fatal(err)
+		}
+		if !a.OK || !reflect.DeepEqual(got.Value, value) {
+			t.Errorf("%s: %s, %+v; want %s", name, a.Result, a.Error, text)
+		}
+	}
+}
+
 // testDeclarations has two clients decode values of package server whose meaning
 // is not in the type alone. Where they differ from this module, the text says so.
 func testDeclarations(t *testing.T, net lan) {
-	f, raw := fixture(t, "baseline")
-	args := serverArgs(t, net, raw)
 	for i, adapter := range net.only([]string{"beckhoff-dotnet", "ads-client"}, secureClients) {
 		t.Run(adapter, func(t *testing.T) {
 			t.Parallel()
-			host, from := fmt.Sprintf("%s%d", net.subnet, 100+i), fmt.Sprintf("%s%d", net.subnet, 102+i)
-			local := fmt.Sprintf("192.0.2.%d.1.1", 102+i)
-			id := container(t, append(append([]string{"--ip", host}, args...), "-dotnet", "-declarations", "-route", local+"="+from)...)
-			eventually(t, "the server runs", func() bool { return docker(t, "inspect", "-f", "{{.State.Running}}", id) == "true" })
 			want := map[string]string{
 				"text": `"€"`, "plain": `"é"`, "texts": `{"text":"€","plain":"é"}`, "holder": `{"list":["€","€"]}`, "list": `["€","€"]`,
 				// Only the type has the attribute. Both read Latin-1, and this module
@@ -885,24 +918,41 @@ func testDeclarations(t *testing.T, net lan) {
 			} else {
 				want["own"] = `{"b":2}` // its members without those of the base, which the library has in another list
 			}
-			for name, text := range want {
-				cmd := exec.Command("docker", slices.Concat([]string{"run", "--rm"}, net.at(from), []string{image(adapter), "client", "read-value",
-					"--host", host, "--target-netid", f.NetID, "--target-port", fmt.Sprint(f.Port), "--local-netid", local, "--symbol", "Declared." + name}, net.clientFlags())...)
-				out, _ := cmd.Output()
-				var a answer
-				if err := json.Unmarshal(out, &a); err != nil {
-					t.Fatalf("%s: %q, %v", name, out, err)
-				}
-				var got struct{ Value any }
-				_ = json.Unmarshal(a.Result, &got)
-				var value any
-				if err := json.Unmarshal([]byte(text), &value); err != nil {
-					t.Fatal(err)
-				}
-				if !a.OK || !reflect.DeepEqual(got.Value, value) {
-					t.Errorf("%s: %s, %+v; want %s", name, a.Result, a.Error, text)
-				}
+			reads(t, peerOf(t, net, adapter, 100+i, 102+i, "-declarations"), "Declared.", want)
+		})
+	}
+}
+
+// testUTF8 has two clients read and write the text of a program whose project makes
+// every STRING UTF-8, as the server says in its upload information. Neither gets it
+// right here. The one of Beckhoff looks at the flag, but too late for the symbols of the
+// first loader on a connection, and the adapter has no other: with a second loader, or
+// after a look at AdsClient.DefaultValueEncoding, it reads the text (tried by hand).
+func testUTF8(t *testing.T, net lan) {
+	for i, adapter := range net.only([]string{"beckhoff-dotnet", "ads-client"}, secureClients) {
+		t.Run(adapter, func(t *testing.T) {
+			t.Parallel()
+			client := peerOf(t, net, adapter, 104+i, 106+i, "-utf8")
+			if a := client("write-value", "--symbol", "Text.scratch", "--value", `"\u00e9"`); !a.OK {
+				t.Errorf("write: %+v", a.Error)
 			}
+			wrong := `"\u00e2\u201a\u00ac\u00c3\u00a9"` // UTF-8 taken for Windows-1252
+			reads(t, client, "Text.", map[string]string{"plain": wrong, "holder": `{"text":` + wrong + `}`, "list": `[` + wrong + `,` + wrong + `]`, "scratch": `"\u00e9"`})
+			if a := client("read-by-name", "--symbol", "Text.scratch", "--length", "8"); !a.OK || !strings.Contains(string(a.Result), `"e900000000000000"`) {
+				t.Errorf("wrote %s, %+v", a.Result, a.Error)
+			}
+			if a := client("symbols"); !a.OK || !strings.Contains(string(a.Result), `"Text.€"`) {
+				t.Errorf("a name in the list: %.300s, %+v", a.Result, a.Error)
+			}
+			a := client("symbol-info", "--symbol", "Text.€")
+			if adapter == "ads-client" { // it reads names in UTF-8, and sends them in Windows-1252
+				if a.String() != "ads-error 1808" {
+					t.Errorf("a name in a request: %s", a)
+				}
+			} else if !strings.Contains(a.String(), `"Text.€"`) {
+				t.Errorf("a name in a request: %s", a)
+			}
+
 		})
 	}
 }
@@ -1030,6 +1080,7 @@ type listed struct {
 }
 
 type answer struct {
+	failed string          // no answer at all: why
 	OK     bool            `json:"ok"`
 	Result json.RawMessage `json:"result"`
 	Error  *struct {

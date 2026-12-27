@@ -195,6 +195,10 @@ func TestOpenOrder(t *testing.T) {
 			typ := "DINT"
 			for {
 				h, b := d.next()
+				if bytes.HasPrefix(b, number(adscodec.GroupUploadInfo2)) {
+					d.send(answerTo(h), codeOnly(adscodec.CodeServiceNotSupported))
+					continue
+				}
 				if h.Command == adscodec.CmdRead { // the symbol version, which does not show the change
 					d.send(answerTo(h), counted(7))
 					continue
@@ -253,7 +257,7 @@ func TestErrNoHandle(t *testing.T) {
 		answers(refused)
 		_, err := dev.Open(ctx, "a")
 		check("handle", err, true)
-		answers(counted(7), counted(7), refused)
+		answers(counted(7), counted(7), refused) // the revision comes first
 		check("handle for a write", dev.WriteValue(ctx, "a", 1), true)
 		answers(counted(1, 0, 0, 0), refused, ok())
 		_, err = dev.Open(ctx, "a")

@@ -72,6 +72,7 @@ type config struct {
 	ioTimeout  time.Duration
 	limits     Limits
 	compatible Compatibility
+	utf8       bool // every STRING is
 	logger     *slog.Logger
 	tls        *secure.Client
 	dial       func(ctx context.Context, network, address string) (net.Conn, error)
@@ -110,6 +111,12 @@ func WithLogger(l *slog.Logger) Option { return func(c *config) { c.logger = l }
 // TLS. The time of [WithFrameTimeout] limits the TLS handshake, and what follows it
 // before the first request.
 func WithTLS(s secure.Client) Option { return func(c *config) { c.tls = &s } }
+
+// WithUTF8Strings takes every STRING for UTF-8, whatever the device says: for PLC
+// programs with the project setting "UTF8 Encoding for STRING" on a device that does not
+// report it. TwinCAT does from 3.1.4026 on, and then this option is not needed. It is
+// for all devices of the client.
+func WithUTF8Strings() Option { return func(c *config) { c.utf8 = true } }
 
 // WithDialer sets the function that opens the TCP connection. [Dial] calls it
 // once, with its own context.
