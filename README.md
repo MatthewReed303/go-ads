@@ -80,7 +80,8 @@ result, err := plc.CallMethod(ctx, types, "Main.pump", "Start", map[string]any{"
 | [LIMITATIONS.md](LIMITATIONS.md) | What is missing or unverified |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Planned releases |
 | [docs/TRANSACTIONS.md](docs/TRANSACTIONS.md) | Transactions applied by the PLC program: in development, internal and not supported |
-| [docs/GAP-ANALYSIS.md](docs/GAP-ANALYSIS.md) | What is missing or unproven before v1.0.0, a proposal for review |
+| [docs/GAP-ANALYSIS.md](docs/GAP-ANALYSIS.md) | What is missing or unproven before v1.0.0 |
+| [docs/DEVICE-VALIDATION.md](docs/DEVICE-VALIDATION.md) | Tests for somebody with a TwinCAT device, and what each result decides |
 | [docs/STANDARDS.md](docs/STANDARDS.md) | Sources of the wire format |
 | [docs/adr/](docs/adr/README.md) | Architecture decisions |
 | [TESTING.md](TESTING.md) | How to test |
