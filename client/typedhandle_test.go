@@ -435,7 +435,7 @@ func TestElementaryTypes(t *testing.T) {
 			})
 			dev := cl.Device(plcAddr)
 			types, err := dev.ElementaryTypes(t.Context())
-			if err != nil || p.asked != 9 || len(types.List()) != 0 || !types.Revision().HasOnlineChanges {
+			if err != nil || p.asked != 8 || len(types.List()) != 0 || !types.Revision().HasOnlineChanges {
 				t.Fatalf("%v, %d requests, %v", err, p.asked, types.List())
 			}
 			h, err := dev.OpenTyped(t.Context(), types, "x")

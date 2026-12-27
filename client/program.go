@@ -23,7 +23,8 @@ type programState struct {
 	last  Revision
 	known bool // last is from this state
 
-	// text is how the device writes text, asked for in the state textState - 1.
+	// text is how the device writes text, asked for in the state textState - 1 while
+	// last was known. Without a revision, nothing would notice that it is old.
 	text      encodings
 	textState uint64
 }
@@ -101,6 +102,7 @@ type stringEncoding uint8
 const (
 	stringsLatin1 stringEncoding = iota
 	stringsUTF8
+	stringsUnknown // the device does not let anyone ask
 )
 
 // encodings are how a device writes text.
@@ -109,21 +111,8 @@ type encodings struct {
 	names   adscodec.CodePage
 }
 
-// strings returns how the device stores a STRING.
-func (d *Device) strings(ctx context.Context) (stringEncoding, error) {
-	if d.c.cfg.utf8 {
-		return stringsUTF8, nil
-	}
-	e, err := d.encodings(ctx)
-	return e.strings, err
-}
-
-// names returns the code page for names of which text is one, or has some. For ASCII
-// it does not matter, and nothing is asked.
-func (d *Device) names(ctx context.Context, text []byte) (adscodec.CodePage, error) {
-	if !slices.ContainsFunc(text, func(b byte) bool { return b >= utf8.RuneSelf }) {
-		return 0, nil
-	}
+// names returns the code page of names.
+func (d *Device) names(ctx context.Context) (adscodec.CodePage, error) {
 	e, err := d.encodings(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("the code page of names: %w", err)
@@ -131,14 +120,38 @@ func (d *Device) names(ctx context.Context, text []byte) (adscodec.CodePage, err
 	return e.names, nil
 }
 
-// encodings asks once for each state of the program.
+// parseText parses an entry with names. Only when one is not ASCII, it asks for the
+// code page.
+func parseText[T any](ctx context.Context, d *Device, b []byte, parse func(adscodec.CodePage) (T, error)) (T, error) {
+	v, err := parse(adscodec.CodePageASCII)
+	if err == nil {
+		return v, nil
+	}
+	if !ascii(b) {
+		page, unknown := d.names(ctx)
+		if unknown != nil {
+			return v, unknown
+		}
+		if v, err = parse(page); err == nil {
+			return v, nil
+		}
+	}
+	return v, d.invalid("read an entry", err)
+}
+
+func ascii(b []byte) bool {
+	return !slices.ContainsFunc(b, func(c byte) bool { return c >= utf8.RuneSelf })
+}
+
+// encodings asks once for each state of the program with a known revision, and
+// otherwise each time.
 func (d *Device) encodings(ctx context.Context) (encodings, error) {
 	p := d.program()
 	p.mu.Lock()
 	text, state := p.text, p.state
-	known := p.textState == state+1
+	seen, cached := p.known, p.textState == state+1
 	p.mu.Unlock()
-	if known {
+	if cached {
 		return text, nil
 	}
 	text, err := d.askEncodings(ctx)
@@ -147,7 +160,7 @@ func (d *Device) encodings(ctx context.Context) (encodings, error) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.state == state {
+	if seen && p.state == state {
 		p.text, p.textState = text, state+1
 	}
 	return text, nil
@@ -155,8 +168,11 @@ func (d *Device) encodings(ctx context.Context) (encodings, error) {
 
 func (d *Device) askEncodings(ctx context.Context) (encodings, error) {
 	info, err := d.uploadInfo(ctx)
-	if errors.Is(err, adscodec.CodeServiceNotSupported) || errors.Is(err, adscodec.CodeInvalidIndexGroup) || errors.Is(err, adscodec.CodeInvalidAccess) {
-		return encodings{}, nil // it is older than what it would say, or does not let anyone ask
+	switch {
+	case errors.Is(err, adscodec.CodeServiceNotSupported) || errors.Is(err, adscodec.CodeInvalidIndexGroup):
+		return encodings{}, nil // it is older than what it would say
+	case errors.Is(err, adscodec.CodeInvalidAccess):
+		return encodings{stringsUnknown, adscodec.CodePageUnknown}, nil
 	}
 	return encodings{encodingIn(info), info.CodePage}, err
 }
@@ -170,8 +186,11 @@ func encodingIn(info adscodec.UploadInfo) stringEncoding {
 
 // table gives a type table the encoding.
 func (e stringEncoding) table(t *adscodec.Types) *adscodec.Types {
-	if e == stringsUTF8 {
+	switch e {
+	case stringsUTF8:
 		return t.WithUTF8Strings()
+	case stringsUnknown:
+		return t.WithUnknownStrings()
 	}
 	return t
 }

@@ -3,11 +3,14 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/otfabric/go-ads/adscodec"
 )
@@ -18,7 +21,8 @@ import (
 type definition struct {
 	symbol adscodec.Symbol // without what does not describe the bytes
 	types  map[string]adscodec.DataType
-	text   stringEncoding // of the program
+	text   stringEncoding // of the program, when it has a STRING
+	asked  bool           // text is known
 	gap    string         // what the device does not describe; then nothing can be compared
 }
 
@@ -51,15 +55,27 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 	if elementary(s.Type) && !text {
 		return def, nil
 	}
-	var err error
-	if d.c.cfg.utf8 {
-		def.text = stringsUTF8
-	} else if e, err := d.askEncodings(ctx); err != nil {
-		return def, fmt.Errorf("type %s: %w", s.Type, err)
-	} else {
-		def.text = e.strings
+	ask := func() error {
+		if d.c.cfg.utf8 {
+			def.text, def.asked = stringsUTF8, true
+		}
+		if def.asked {
+			return nil
+		}
+		e, err := d.askEncodings(ctx)
+		if err != nil {
+			return fmt.Errorf("type %s: %w", s.Type, err)
+		}
+		def.text, def.asked = e.strings, true
+		if e.strings == stringsUnknown {
+			def.gap = "how the device encodes a STRING"
+		}
+		return nil
 	}
 	if text {
+		if err := ask(); err != nil {
+			return def, err
+		}
 		if s.Flags&adscodec.SymbolFlagAttributes != 0 && s.Attributes == nil {
 			def.gap = "its attributes, which can say how the text is encoded"
 		}
@@ -74,6 +90,11 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 	for todo := []adscodec.DataType{{Type: s.Type, DataType: s.DataType, Size: s.Size}}; len(todo) > 0 && def.gap == ""; {
 		use := todo[0]
 		todo = todo[1:]
+		if hasString(use.Type) && elementary(use.Type) {
+			if err := ask(); err != nil {
+				return def, err
+			}
+		}
 		key := strings.ToUpper(use.Type)
 		if _, known := def.types[key]; known || elementary(use.Type) {
 			continue
@@ -110,7 +131,7 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 		if err != nil {
 			return def, err
 		}
-		def.gap = undescribed(e)
+		def.gap = cmp.Or(def.gap, undescribed(e))
 		def.types[key] = meaning(e)
 		todo = append(todo, e)
 		todo = append(todo, e.Members...)
@@ -153,14 +174,21 @@ func undescribed(e adscodec.DataType) string {
 	}
 	// Only a size and a data type ID: no other type, no members and no names of values.
 	opaque := e.Size > 0 && (e.Type == "" || strings.EqualFold(e.Type, e.Name)) && len(e.Members) == 0 && len(e.Enum) == 0
-	missing := opaque || unread(&e)
+	missing := opaque || unread(&e) || undecoded(&e)
 	for i := range e.Members {
-		missing = missing || unread(&e.Members[i])
+		missing = missing || unread(&e.Members[i]) || undecoded(&e.Members[i])
 	}
 	if missing {
 		return "all of type " + e.Name
 	}
 	return ""
+}
+
+// undecoded reports whether an entry has a name with a character that the code page did
+// not tell: another name can look the same.
+func undecoded(e *adscodec.DataType) bool {
+	lost := func(name string) bool { return strings.ContainsRune(name, utf8.RuneError) }
+	return lost(e.Name) || lost(e.Type) || slices.ContainsFunc(e.Enum, func(v adscodec.EnumValue) bool { return lost(v.Name) })
 }
 
 // meaning leaves out of an entry what says nothing about the bytes.

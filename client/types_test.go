@@ -255,10 +255,6 @@ func TestWriteFailsBeforeIt(t *testing.T) {
 							h, _ := d.next() // the revision before opening
 							d.send(answerTo(h), counted(7))
 						}
-						if !typed { // how the program stores a STRING
-							h, _ := d.next()
-							d.send(answerTo(h), codeOnly(adscodec.CodeInvalidIndexGroup))
-						}
 						for i := 0; i <= stage; i++ {
 							h, _ := d.next()
 							if a := good[i]; i < stage {

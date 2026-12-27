@@ -149,7 +149,7 @@ The data of the ADS commands. It does no I/O.
 | `Symbol`, `ParseSymbol`, `ParseSymbols` | Symbol tables |
 | `SymbolFlagPersistent`, `SymbolFlagBitValue`, `SymbolFlagReference`, `SymbolFlagTypeGUID`, `SymbolFlagInterfacePointer`, `SymbolFlagReadOnly`, `SymbolFlagAttributes` | Flags of a symbol |
 | `UploadInfo`, `ParseUploadInfo`, `UploadInfoLen`, `UploadFlag64Bit`, `UploadFlagBaseTypes`, `UploadFlagUTF8Strings` | The size of the tables, their code page, and what the device says about itself |
-| `CodePage`, `CodePageUTF8`, `CodePage.ParseSymbol`, `CodePage.ParseSymbols`, `CodePage.ParseDataType`, `CodePage.ParseDataTypes`, `CodePage.AppendSymbol`, `CodePage.AppendDataType`, `CodePage.EncodeName`, `CodePage.DecodeName` | Names, comments and attributes in the code page of the device |
+| `CodePage`, `CodePageWindows1252`, `CodePageUTF8`, `CodePageASCII`, `CodePageUnknown`, `CodePage.ParseSymbol`, `CodePage.ParseSymbols`, `CodePage.ParseDataType`, `CodePage.ParseDataTypes`, `CodePage.AppendSymbol`, `CodePage.AppendDataType`, `CodePage.EncodeName`, `CodePage.DecodeName` | Names, comments and attributes in the code page of the device |
 | `ServiceMessage`, `ServiceMessage.Append`, `ServiceMessage.Tag`, `ParseServiceMessage`, `ServiceMessageLen`, `ServiceIdentify`, `ServiceAddRoute`, `ServiceAnswer` | The datagrams of the system service |
 | `ServiceTag`, `ServiceTag.Text`, `TextTag`, `TagID`, `OSVersion`, `ParseOSVersion` | Their tags; the IDs are the `Tag` constants |
 | `RouteEntry`, `RouteEntry.Append`, `ParseRouteEntry`, `AppendRouteName`, `RouteTransportTCP`, `RouteFlagTemporary` | An entry of the route table |
@@ -163,7 +163,7 @@ The data of the ADS commands. It does no I/O.
 | `DataType`, `DataType.Append`, `Attribute`, `Dimension`, `EnumValue`, `OffsetNone`, `ParseDataType`, `ParseDataTypes` | Type tables |
 | `TypeFlagDataType`, `TypeFlagDataItem`, `TypeFlagBitValues`, `TypeFlagProperty`, `TypeFlagGUID`, `TypeFlagCopyMask`, `TypeFlagMethods`, `TypeFlagAttributes`, `TypeFlagEnum`, `TypeFlagStatic` | Flags of a type or a member |
 | `NewTypes`, `Types`, `TypeLimits` | A table that converts values |
-| `Types.Decode`, `Types.DecodeSymbol`, `Types.Encode`, `Types.EncodeSymbol`, `Types.WithUTF8Strings`, `Types.Declaration`, `Types.EnumName`, `Types.SizeOf`, `Types.TypeOf`, `Types.Lookup`, `Types.Composed`, `Types.AddressFlags`, `Types.CheckElementary`, `Types.List` | Its methods. Use `EncodeSymbol` for a value that is written to a symbol: the type alone does not tell that a member is an address. For a symbol of TwinCAT 2, set its type to the result of `TypeOf` first: `client` does that itself |
+| `Types.Decode`, `Types.DecodeSymbol`, `Types.Encode`, `Types.EncodeSymbol`, `Types.WithUTF8Strings`, `Types.WithUnknownStrings`, `Types.Declaration`, `Types.EnumName`, `Types.SizeOf`, `Types.TypeOf`, `Types.Lookup`, `Types.Composed`, `Types.AddressFlags`, `Types.CheckElementary`, `Types.List` | Its methods. Use `EncodeSymbol` for a value that is written to a symbol: the type alone does not tell that a member is an address. For a symbol of TwinCAT 2, set its type to the result of `TypeOf` first: `client` does that itself |
 | `Method`, `Parameter`, `DataType.Methods` | The methods that a type lists |
 | `MethodFlagPLCCall`, `MethodFlagCallUnlocked`, `MethodFlagNotCallable`, `MethodFlagAttributes` | `Method.Flags` |
 | `ParameterFlagIn`, `ParameterFlagOut`, `ParameterFlagReference`, `ParameterFlagAttributes` | `Parameter.Flags` |

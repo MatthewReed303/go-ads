@@ -70,13 +70,12 @@ func (d *Device) Symbol(ctx context.Context, name string) (adscodec.Symbol, erro
 }
 
 func (d *Device) parseSymbol(ctx context.Context, name string, b []byte) (adscodec.Symbol, error) {
-	page, err := d.names(ctx, b)
+	s, err := parseText(ctx, d, b, func(page adscodec.CodePage) (adscodec.Symbol, error) {
+		s, _, err := page.ParseSymbol(b)
+		return s, err
+	})
 	if err != nil {
-		return adscodec.Symbol{}, fmt.Errorf("symbol %q: %w", name, err)
-	}
-	s, _, err := page.ParseSymbol(b)
-	if err != nil {
-		return s, fmt.Errorf("symbol %q: %w", name, d.invalid("read symbol", err))
+		return s, fmt.Errorf("symbol %q: %w", name, err)
 	}
 	return s, nil
 }
@@ -112,13 +111,12 @@ func (d *Device) Type(ctx context.Context, name string) (adscodec.DataType, erro
 	if err != nil {
 		return adscodec.DataType{}, fmt.Errorf("type %q: %w", name, err)
 	}
-	page, err := d.names(ctx, b)
+	t, err := parseText(ctx, d, b, func(page adscodec.CodePage) (adscodec.DataType, error) {
+		t, _, err := page.ParseDataType(b)
+		return t, err
+	})
 	if err != nil {
-		return adscodec.DataType{}, fmt.Errorf("type %q: %w", name, err)
-	}
-	t, _, err := page.ParseDataType(b)
-	if err != nil {
-		return t, d.invalid("read type", err)
+		return t, fmt.Errorf("type %q: %w", name, err)
 	}
 	return t, nil
 }
@@ -128,9 +126,12 @@ func (d *Device) nameData(ctx context.Context, name string) ([]byte, error) {
 	if name == "" {
 		return nil, fmt.Errorf("%w: empty name", ErrNotSent)
 	}
-	page, err := d.names(ctx, []byte(name))
-	if err != nil {
-		return nil, fmt.Errorf("symbol %q: %w", name, err)
+	page := adscodec.CodePageASCII
+	if !ascii([]byte(name)) {
+		var err error
+		if page, err = d.names(ctx); err != nil {
+			return nil, fmt.Errorf("symbol %q: %w: %w", name, ErrNotSent, err)
+		}
 	}
 	b, err := page.EncodeName(name)
 	if err != nil {

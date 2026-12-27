@@ -26,10 +26,13 @@ type program struct {
 	types   []byte
 	single  adscodec.ReturnCode // the answer to a request for one type, if not 0
 	noTable bool
-	denied  bool   // the code for noTable is 0x704
-	upload  uint32 // the flags of the upload information
-	page    adscodec.CodePage
-	version byte
+	denied  bool // the code for noTable is 0x704
+	busy    bool // the upload information gives an error
+	// uploadAsked is called for each request of it; nil for nothing.
+	uploadAsked func()
+	upload      uint32 // the flags of the upload information
+	page        adscodec.CodePage
+	version     byte
 
 	names   []string         // the name of each handle, from 1
 	open    int              // handles that were not released
@@ -76,6 +79,13 @@ func (p *program) run(t *testing.T, d *device, before func(n int)) {
 				p.reads = append(p.reads, "version")
 				answer = counted(p.version)
 			case adscodec.GroupUploadInfo2:
+				if p.uploadAsked != nil {
+					p.uploadAsked()
+				}
+				if p.busy {
+					answer = codeOnly(adscodec.CodeBusy)
+					break
+				}
 				if p.noTable {
 					if p.denied {
 						answer = codeOnly(adscodec.CodeInvalidAccess)
@@ -487,13 +497,12 @@ func TestUTF8Strings(t *testing.T) {
 		"flag":            {nil, flag, false, true},
 		"no flag":         {nil, 3, false, false},
 		"no information":  {nil, flag, true, false},
-		"denied":          {nil, flag, true, false},
 		"option":          {[]Option{WithUTF8Strings()}, 0, false, true},
 		"option, no info": {[]Option{WithUTF8Strings()}, 0, true, true},
 	} {
 		run(t, c.opts, func(t *testing.T, cl *Client, d *device) {
 			p := newProgram(t)
-			p.upload, p.noTable, p.denied = c.upload, c.none, name == "denied"
+			p.upload, p.noTable = c.upload, c.none
 			p.entry.Type, p.entry.Size, p.entry.DataType = "STRING(3)", 4, 30
 			p.vars["x"] = []byte{0xc3, 0xa9, 0, 0}
 			go p.run(t, d, nil)
@@ -540,13 +549,18 @@ func TestUTF8Strings(t *testing.T) {
 func TestUTF8StringsNotKnown(t *testing.T) {
 	run(t, nil, func(t *testing.T, cl *Client, d *device) {
 		p := newProgram(t)
-		p.fail = func(n int) bool { return n == 0 || n == 9 }
+		p.entry.Type, p.entry.Size, p.entry.DataType = "STRING(3)", 4, 30
+		p.fail = func(n int) bool { return n == 0 || n == 11 }
 		go p.run(t, d, nil)
 		dev := cl.Device(plcAddr)
 		_, err := dev.define(t.Context(), adscodec.Symbol{Name: "x", Type: "STRING(3)", Size: 4})
 		want(t, err, adscodec.CodeBusy)
-		_, err = dev.ElementaryTypes(t.Context()) // after the eight requests of the revision
+		err = dev.WriteValue(t.Context(), "x", "a") // after the eight requests of the revision, the handle and the entry
 		want(t, err, adscodec.CodeBusy)
+		want(t, err, ErrNotSent)
+		if len(p.written) != 0 || p.open != 0 {
+			t.Errorf("wrote %x, %d handles open", p.written, p.open)
+		}
 	})
 }
 
@@ -561,9 +575,123 @@ func TestUTF8StringsOfOldState(t *testing.T) {
 				dev.program().changed(dev.program().now())
 			}
 		})
-		if e, err := dev.strings(t.Context()); err != nil || e != stringsUTF8 || dev.program().textState != 0 {
+		dev.program().known = true
+		if e, err := dev.encodings(t.Context()); err != nil || e.strings != stringsUTF8 || dev.program().textState != 0 {
 			t.Error(e, err)
 		}
+	})
+}
+
+// What was asked before a revision was known is of no use for typed access: nothing
+// tells that the program is still the same. Both for a STRING and for names.
+func TestEncodingFromBeforeTheRevision(t *testing.T) {
+	const name = "M.\u00e9"
+	run(t, nil, func(t *testing.T, cl *Client, d *device) {
+		p := newProgram(t)
+		p.page = adscodec.CodePageWindows1252
+		p.entry = adscodec.Symbol{Name: "x", Type: "STRING(3)", Size: 4, DataType: 30, Comment: "\u00e9"}
+		p.vars["x"] = make([]byte, 4)
+		p.vars[name], p.vars["M.\xe9"] = p.vars["x"], p.vars["x"]
+		go p.run(t, d, nil)
+		dev, ctx := cl.Device(plcAddr), t.Context()
+		if s, err := dev.Symbol(ctx, "x"); err != nil || s.Comment != "\u00e9" {
+			t.Fatalf("%+v, %v", s, err)
+		}
+		p.version, p.upload, p.page = 8, adscodec.UploadFlagUTF8Strings, adscodec.CodePageUTF8 // a download
+		if err := dev.WriteValue(ctx, name, "\u00e9"); err != nil || len(p.written) != 1 || !bytes.Equal(p.written[0], []byte{0xc3, 0xa9, 0, 0}) {
+			t.Errorf("wrote %x, %v", p.written, err)
+		}
+		if !slices.Contains(p.names, name) || slices.Contains(p.names, "M.\xe9") {
+			t.Errorf("asked for %q", p.names)
+		}
+		// The next download is seen, and what is known is asked for again.
+		p.version, p.upload, p.page = 9, 0, adscodec.CodePageWindows1252
+		if err := dev.WriteValue(ctx, name, "\u00e9"); err != nil || len(p.written) != 2 || !bytes.Equal(p.written[1], []byte{0xe9, 0, 0, 0}) {
+			t.Errorf("wrote %x, %v", p.written, err)
+		}
+		if !slices.Contains(p.names, "M.\xe9") {
+			t.Errorf("asked for %q", p.names)
+		}
+	})
+}
+
+// A device that refuses to say how it writes text is not one that is too old to know:
+// nothing is guessed. Numbers do not depend on it.
+func TestEncodingRefused(t *testing.T) {
+	const name = "M.\u00e9"
+	run(t, nil, func(t *testing.T, cl *Client, d *device) {
+		p := newProgram(t)
+		p.noTable, p.denied, p.page = true, true, adscodec.CodePageUTF8
+		text := adscodec.Symbol{Name: "s", Type: "STRING(3)", Size: 4, DataType: 30}
+		declared := text
+		declared.Flags, declared.Attributes = adscodec.SymbolFlagAttributes, []adscodec.Attribute{{Name: "TcEncoding", Value: "UTF-8"}}
+		p.around = map[string]adscodec.Symbol{"n": {Name: "n", Type: "INT", Size: 2, DataType: 2, Comment: "\u00e9"}, "s": text, "u": declared}
+		p.vars["n"], p.vars["s"], p.vars["u"] = []byte{1, 0}, []byte{0xc3, 0xa9, 0, 0}, []byte{0xc3, 0xa9, 0, 0}
+		go p.run(t, d, nil)
+		dev, ctx := cl.Device(plcAddr), t.Context()
+		if v, err := dev.ReadValue(ctx, "n"); err != nil || v != int64(1) {
+			t.Errorf("a number: %v, %v", v, err)
+		}
+		if s, err := dev.Symbol(ctx, "n"); err != nil || s.Comment != "\ufffd\ufffd" {
+			t.Errorf("its comment: %+v, %v", s, err)
+		}
+		_, err := dev.ReadValue(ctx, "s")
+		want(t, err, adscodec.ErrUnsupportedType)
+		err = dev.WriteValue(ctx, "s", "\u00e9")
+		want(t, err, adscodec.ErrUnsupportedType)
+		want(t, err, ErrNotSent)
+		_, err = dev.Open(ctx, name)
+		want(t, err, adscodec.ErrUnsupportedType)
+		want(t, err, ErrNotSent)
+		if len(p.written) != 0 || slices.Contains(p.names, name) {
+			t.Errorf("wrote %x, asked for %q", p.written, p.names)
+		}
+		if err := dev.WriteValue(ctx, "s", "abc"); err != nil || len(p.written) != 1 || !bytes.Equal(p.written[0], []byte("abc\x00")) {
+			t.Errorf("ASCII: %x, %v", p.written, err)
+		}
+		if v, err := dev.ReadValue(ctx, "u"); err != nil || v != "\u00e9" {
+			t.Errorf("a declaration that says it: %v, %v", v, err)
+		}
+		types, err := dev.ElementaryTypes(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = types.Encode("STRING(3)", "\u00e9")
+		want(t, err, adscodec.ErrUnsupportedType)
+		if def, err := dev.define(ctx, text); err != nil || def.gap == "" {
+			t.Errorf("a subscription to text: %+v, %v", def, err)
+		}
+	})
+}
+
+// A number needs nothing about text: no request for it, and no failure of one.
+func TestNumbersDoNotAskForText(t *testing.T) {
+	run(t, nil, func(t *testing.T, cl *Client, d *device) {
+		p := newProgram(t)
+		p.entry = adscodec.Symbol{Name: "x", Type: "INT", Size: 2, DataType: 2, Group: 0x4040, Offset: 0xf0}
+		p.vars["x"] = []byte{1, 0}
+		asked := 0
+		p.uploadAsked = func() { asked++ }
+		go p.run(t, d, nil)
+		dev, ctx := cl.Device(plcAddr), t.Context()
+		if err := dev.WriteValue(ctx, "x", 5); err != nil || asked != 0 {
+			t.Errorf("%v, asked %d times", err, asked)
+		}
+		if def, err := dev.define(ctx, adscodec.Symbol{Name: "y", Type: "S", Size: 4, DataType: 65}); err != nil || def.gap != "" || asked != 0 {
+			t.Errorf("a structure without text: %+v, %v, asked %d times", def, err, asked)
+		}
+		p.types = typeTable(t, adscodec.DataType{Name: "S", DataType: 65, Size: 4, Members: []adscodec.DataType{{Name: "a", Type: "STRING(3)", DataType: 30, Size: 4}, {Name: "b", Type: "STRING(3)", DataType: 30, Size: 4}}})
+		if def, err := dev.define(ctx, adscodec.Symbol{Name: "y", Type: "S", Size: 4, DataType: 65}); err != nil || def.gap != "" || !def.asked || asked != 1 {
+			t.Errorf("a structure with text: %+v, %v, asked %d times", def, err, asked)
+		}
+		p.noTable, p.denied = true, true
+		if def, err := dev.define(ctx, adscodec.Symbol{Name: "y", Type: "S", Size: 4, DataType: 65}); err != nil || def.gap == "" {
+			t.Errorf("refused: %+v, %v", def, err)
+		}
+		p.denied = false
+		p.uploadAsked = func() { asked++; p.busy = true }
+		_, err := dev.define(ctx, adscodec.Symbol{Name: "y", Type: "S", Size: 4, DataType: 65})
+		want(t, err, adscodec.CodeBusy)
 	})
 }
 
@@ -589,11 +717,19 @@ func TestNamesInUTF8(t *testing.T) {
 		want(t, err, adscodec.CodeBusy)
 		_, err = dev.Open(ctx, name)
 		want(t, err, adscodec.CodeBusy)
-		if s, err := dev.Symbol(ctx, name); err != nil || s.Name != name || s.Comment != "\u00e9" || p.asked != 5 {
+		// Without a known revision, it is asked each time: for the name, and for the entry.
+		if s, err := dev.Symbol(ctx, name); err != nil || s.Name != name || p.asked != 3+3 {
+			t.Errorf("%+v, %v, %d requests", s, err, p.asked)
+		}
+		if _, err := dev.Revision(ctx); err != nil {
+			t.Fatal(err)
+		}
+		p.asked, p.names = 0, nil
+		if s, err := dev.Symbol(ctx, name); err != nil || s.Name != name || s.Comment != "\u00e9" || p.asked != 2 {
 			t.Errorf("%+v, %v, %d requests", s, err, p.asked)
 		}
 		h, err := dev.Open(ctx, name)
-		if err != nil || p.names[0] != name || p.asked != 7 {
+		if err != nil || p.names[0] != name || p.asked != 4 {
 			t.Fatalf("%v, %q, %d requests", err, p.names, p.asked)
 		}
 		if err := h.Close(ctx); err != nil {

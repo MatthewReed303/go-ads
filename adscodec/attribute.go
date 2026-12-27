@@ -192,6 +192,16 @@ func (t *Types) WithUTF8Strings() *Types {
 	return &out
 }
 
+// WithUnknownStrings returns the table for a PLC program that does not tell how it
+// stores a STRING. Text that is not ASCII is then an error, unless its declaration says
+// how it is encoded: [ErrUnsupportedType]. A nil *Types gives one with the elementary
+// types and strings.
+func (t *Types) WithUnknownStrings() *Types {
+	out := *t.WithUTF8Strings()
+	out.text = encodingUnknown
+	return &out
+}
+
 // textOf returns the encoding of a STRING whose declaration says e.
 func (t *Types) textOf(e encoding) encoding {
 	switch {
@@ -246,5 +256,5 @@ func ascii(s string) bool {
 }
 
 func unknownEncoding(typ string) error {
-	return unsupported("%s with characters that are not ASCII, and with attributes that do not say clearly how it is encoded", typ)
+	return unsupported("%s with characters that are not ASCII, and neither its declaration nor the device says clearly how it is encoded", typ)
 }

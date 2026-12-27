@@ -257,7 +257,7 @@ func TestErrNoHandle(t *testing.T) {
 		answers(refused)
 		_, err := dev.Open(ctx, "a")
 		check("handle", err, true)
-		answers(counted(7), counted(7), refused, refused) // the revision, and how text is stored
+		answers(counted(7), counted(7), refused) // the revision comes first
 		check("handle for a write", dev.WriteValue(ctx, "a", 1), true)
 		answers(counted(1, 0, 0, 0), refused, ok())
 		_, err = dev.Open(ctx, "a")

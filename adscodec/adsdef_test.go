@@ -132,7 +132,7 @@ var headerNames = map[string]struct {
 
 // notInHeader matches the constants of the wire format that AdsDef.h does not
 // have. docs/STANDARDS.md names their sources.
-var notInHeader = regexp.MustCompile(`^(CodePageUTF8|Flag(Response|Command)|GroupTypeByName|Group(Add|Remove)Route|GroupListRoutes|Service\w+|Tag\w+|Status\w+|TypeFlag\w+|SymbolFlagAttributes|GroupTargetDescription|FileMode\w+|FileRoot\w+)$`)
+var notInHeader = regexp.MustCompile(`^(CodePage\w+|Flag(Response|Command)|GroupTypeByName|Group(Add|Remove)Route|GroupListRoutes|Service\w+|Tag\w+|Status\w+|TypeFlag\w+|SymbolFlagAttributes|GroupTargetDescription|FileMode\w+|FileRoot\w+)$`)
 
 // TestAdsDef compares the constants with the header of Beckhoff. A new constant
 // has to be in one of the lists above.

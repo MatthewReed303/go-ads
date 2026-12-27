@@ -7,24 +7,27 @@ Each release gets a section here before it is made. The Release workflow publish
 **Date:** 2026-12-27
 **Previous release:** v0.15.0
 
-Texts of a PLC program in UTF-8, and the state of a device by notification. The API has additions only.
+Texts of a PLC program in UTF-8, names in Windows-1252, and the state of a device by notification.
 
 ### Added
 
 - `Device.SubscribeState` calls a function with the state of a device: the one of now, and each change, such as from Run to Stop. The server has it too, for each `Server.SetState`. It was not tested with a TwinCAT device or with another implementation.
 - `client.WithUTF8Strings`, for a device whose program has UTF-8 in every `STRING` and that does not say so. `server.WithUTF8Strings` and `server.WithUTF8Names` for the server.
-- `adscodec.CodePage` reads and writes the symbol and type tables in the code page of a device.
+- `adscodec.CodePage` reads and writes the symbol and type tables in the code page of a device: Windows-1252, UTF-8 or ASCII. `Types.WithUnknownStrings` is a table for a program that does not tell how it stores a `STRING`.
 - `adscodec.UploadInfo` has the number of invalid dynamic symbols, the code page and the flags of the device.
 - Each return code in Beckhoff's list has a text.
 
 ### Changed
 
-- The error for a name that is not Latin-1 comes from the device now, and not before a request is sent, when the names of the device are in another code page.
+- **A device that refuses to say how it stores text (0x704) is no longer taken for one with Latin-1.** A `STRING` that is not ASCII is then neither read nor written: `adscodec.ErrUnsupportedType`. Set `client.WithUTF8Strings` if you know that it is UTF-8, or read and write the bytes with a `Handle`. Numbers are not affected.
+- With a code page other than 1252 and 65001, a character that is not ASCII is read as U+FFFD, and a name with one is not sent. It was taken for Latin-1.
+- `Types.Decode` and `Types.Encode` of the table of `Device.ElementaryTypes` refuse a `STRING` that is not ASCII. Values of a symbol are not affected.
+- The server takes names with all characters of Windows-1252. It took those of Latin-1 only.
 
 ### Fixed
 
-- **A `STRING` of a PLC project with the setting "UTF8 Encoding for STRING" was read and written as Latin-1**, without an error: `é` became `Ã©`. TwinCAT reports the setting from 3.1.4026 on, and the client uses it now. It asks once for each state of the program.
-- Names, comments and attributes are read as UTF-8 when the device reports the code page 65001, and names are sent as that.
+- **A `STRING` of a PLC project with the setting "UTF8 Encoding for STRING" was read and written as Latin-1**, without an error: `é` became `Ã©`. TwinCAT reports the setting from 3.1.4026 on, and the client uses it now. It asks when the first `STRING` is opened, and again when the program changed.
+- Names, comments and attributes are read in the code page that the device reports, and names are sent in it: UTF-8 with 65001, and Windows-1252 with 1252. `€` in a comment was a control character.
 
 ### Tests
 

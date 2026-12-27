@@ -145,8 +145,7 @@ func WithUTF8Strings() Option {
 }
 
 // WithUTF8Names writes the names, comments and attributes of symbols and types in UTF-8,
-// and says so to clients. The default is the code page 1252, of which only the
-// characters of Latin-1 can be used. It is no matter of values: see [WithUTF8Strings].
+// and says so to clients. The default is Windows-1252. It is no matter of values: see [WithUTF8Strings].
 func WithUTF8Names() Option {
 	return func(c *config) { c.page, c.ofDevice = adscodec.CodePageUTF8, append(c.ofDevice, "WithUTF8Names") }
 }

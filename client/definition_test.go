@@ -19,6 +19,7 @@ type typed struct {
 	version  func(n int) byte    // of the nth question, from 0; nil: always 1
 	flags    uint32              // of the upload information
 	noSingle adscodec.ReturnCode // the answer to a question for one type, if not 0
+	page     adscodec.CodePage   // of the upload information
 	noTable  bool
 	raw      []byte // in place of the entry of a type
 }
@@ -50,7 +51,7 @@ func (p typed) serve(d *device) {
 					table, _ = e.Append(table)
 				}
 				if reply = counted(table...); r.Group == adscodec.GroupUploadInfo2 {
-					info := adscodec.UploadInfo{Types: uint32(len(p.types)), TypeBytes: uint32(len(table)), Flags: p.flags}
+					info := adscodec.UploadInfo{Types: uint32(len(p.types)), TypeBytes: uint32(len(table)), Flags: p.flags, CodePage: p.page}
 					reply = counted(info.Append(nil)...)
 				}
 				if p.noTable {
@@ -110,6 +111,9 @@ func TestDefinition(t *testing.T) {
 	}
 	baseless := typeEntry("T_Number", "", 3, 4)
 	baseless.Enum = []adscodec.EnumValue{{Name: "on", Value: int64(1)}}
+	text := typed{types: outer(typeEntry("a", "STRING(3)", 30, 4))}
+	foreign := enum(adscodec.EnumValue{Name: "\u00e9", Value: int64(1)})
+	foreign.page = 1250
 	named := typed{types: append(outer(number), baseless)}
 	list := func(length uint32) typed {
 		a := typeEntry("ARRAY", "INT", 2, 4)
@@ -131,7 +135,9 @@ func TestDefinition(t *testing.T) {
 		same     bool
 	}{
 		"the same":                                 {base, base, true},
-		"another encoding of every STRING":         {base, typed{types: base.types, flags: adscodec.UploadFlagUTF8Strings}, false},
+		"another encoding of every STRING":         {text, typed{types: text.types, flags: adscodec.UploadFlagUTF8Strings}, false},
+		"the same, without a STRING":               {base, typed{types: base.types, flags: adscodec.UploadFlagUTF8Strings}, true},
+		"a name that cannot be read":               {foreign, foreign, false},
 		"another comment":                          {base, typed{types: append(outer(number), commented)}, true},
 		"read as a whole table":                    {base, typed{types: base.types, noSingle: adscodec.CodeServiceNotSupported}, true},
 		"another table":                            {base, typed{types: append(outer(number), typeEntry("T_Number", "REAL", 4, 4)), noSingle: adscodec.CodeInvalidIndexGroup}, false},

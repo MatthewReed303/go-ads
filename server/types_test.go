@@ -152,14 +152,14 @@ func TestTypesRefused(t *testing.T) {
 	}
 	bits := adscodec.DataType{Name: "b", Type: "BIT", DataType: 33, Offset: 15, Size: 1, Flags: adscodec.TypeFlagBitValues}
 	for name, e := range map[string]adscodec.DataType{
-		"no name":     {},
-		"zero byte":   {Name: "a\x00"},
-		"exists":      {Name: "t"},
-		"member":      {Name: "a", Size: 2, Members: []adscodec.DataType{{Name: "m", Offset: 1, Size: 2}}},
-		"bit":         {Name: "a", Size: 1, Members: []adscodec.DataType{bits}},
-		"not Latin-1": {Name: "\u20ac"},
-		"itself":      {Name: "a", Type: "b", Dimensions: []adscodec.Dimension{{Length: 1}}, Members: nil},
-		"too large":   {Name: "a", Comment: strings.Repeat("x", 3000)},
+		"no name":   {},
+		"zero byte": {Name: "a\x00"},
+		"exists":    {Name: "t"},
+		"member":    {Name: "a", Size: 2, Members: []adscodec.DataType{{Name: "m", Offset: 1, Size: 2}}},
+		"bit":       {Name: "a", Size: 1, Members: []adscodec.DataType{bits}},
+		"not 1252":  {Name: "\u4e2d"},
+		"itself":    {Name: "a", Type: "b", Dimensions: []adscodec.Dimension{{Length: 1}}, Members: nil},
+		"too large": {Name: "a", Comment: strings.Repeat("x", 3000)},
 	} {
 		list := []adscodec.DataType{e}
 		if name == "itself" {
@@ -300,12 +300,18 @@ func TestUTF8Strings(t *testing.T) {
 	}
 }
 
-// Names, comments and attributes in UTF-8, and in Latin-1 without the option.
+// Names, comments and attributes in UTF-8, and in Windows-1252 without the option.
 func TestUTF8Names(t *testing.T) {
 	const euro = "\u20ac"
 	run(t, nil, func(t *testing.T, b *bench) {
-		if err := b.AddSymbol(server.Symbol{Name: "M." + euro, Type: "INT"}); !errors.Is(err, server.ErrSymbol) {
+		if err := b.AddSymbol(server.Symbol{Name: "M.\u4e2d", Type: "INT"}); !errors.Is(err, server.ErrSymbol) {
 			t.Error(err)
+		}
+		if err := b.AddSymbol(server.Symbol{Name: "M." + euro, Type: "INT", Comment: euro}); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := dial(t, b).Symbol(t.Context(), "M."+euro); err != nil || s.Name != "M."+euro || s.Comment != euro {
+			t.Errorf("%+v, %v", s, err)
 		}
 		if err := b.AddSymbol(server.Symbol{Name: "M.\u00e9", Type: "INT"}); err != nil {
 			t.Fatal(err)

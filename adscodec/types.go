@@ -108,8 +108,8 @@ func (t *Types) Lookup(name string) (DataType, bool) {
 }
 
 func (t *Types) find(name string) (int, bool) {
-	if t == nil {
-		return 0, false
+	if t == nil || undecoded(name) {
+		return 0, false // undecoded: it could be another type
 	}
 	i, ok := t.exact[name]
 	if !ok {
