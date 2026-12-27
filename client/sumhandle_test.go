@@ -222,7 +222,7 @@ func TestOpenOrder(t *testing.T) {
 				typ = "REAL" // the program changes after the request for the handle
 			}
 		}()
-		if err := c.Device(plcAddr).WriteValue(t.Context(), "x", 1); err != nil {
+		if err := Write[any](t.Context(), c.Device(plcAddr), "x", 1); err != nil {
 			t.Fatal(err)
 		}
 		if b := <-sent; !bytes.Equal(b, []byte{0, 0, 0x80, 0x3F}) {
@@ -258,7 +258,7 @@ func TestErrNoHandle(t *testing.T) {
 		_, err := dev.Open(ctx, "a")
 		check("handle", err, true)
 		answers(counted(7), counted(7), refused) // the revision comes first
-		check("handle for a write", dev.WriteValue(ctx, "a", 1), true)
+		check("handle for a write", Write[any](ctx, dev, "a", 1), true)
 		answers(counted(1, 0, 0, 0), refused, ok())
 		_, err = dev.Open(ctx, "a")
 		check("entry", err, false)

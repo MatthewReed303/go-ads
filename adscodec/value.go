@@ -198,14 +198,12 @@ func (t valueType) encode(typ string, v any) ([]byte, error) {
 			le.PutUint64(out, math.Float64bits(f))
 		}
 	default:
-		bits := 8 * t.size
 		neg, abs, ok := toInteger(v)
 		if t.unit != 0 && !ok {
 			abs, ok = t.timeNumber(v)
 		}
 		switch {
-		case !ok, t.kind != kindInt && (neg || bits < 64 && abs >= 1<<bits),
-			t.kind == kindInt && !neg && abs >= 1<<(bits-1), t.kind == kindInt && neg && abs > 1<<(bits-1):
+		case !ok, !t.fits(neg, abs):
 			return nil, bad()
 		}
 		if neg {
@@ -214,6 +212,18 @@ func (t valueType) encode(typ string, v any) ([]byte, error) {
 		le.PutUint64(out, abs)
 	}
 	return out[:t.size:t.size], nil
+}
+
+// fits reports whether an integer is in the range of an integer type.
+func (t valueType) fits(neg bool, abs uint64) bool {
+	bits := 8 * t.size
+	switch {
+	case t.kind != kindInt:
+		return !neg && (bits == 64 || abs < 1<<bits)
+	case neg:
+		return abs <= 1<<(bits-1)
+	}
+	return abs < 1<<(bits-1)
 }
 
 func encodeString(t valueType, v any, bad func() error) ([]byte, error) {

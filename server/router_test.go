@@ -107,14 +107,14 @@ func TestRouter(t *testing.T) {
 		defer shut(t, c)
 		ctx := t.Context()
 		for i, addr := range []ams.Addr{plc, second, another} {
-			if v, err := c.Device(addr).ReadValue(ctx, "Main.x"); err != nil || v != int64(i+1) {
+			if v, err := client.Read[any](ctx, c.Device(addr), "Main.x"); err != nil || v != int64(i+1) {
 				t.Errorf("%s: %v, %v", addr, v, err)
 			}
 		}
-		if err := c.Device(second).WriteValue(ctx, "Main.x", 7); err != nil {
+		if err := client.Write[any](ctx, c.Device(second), "Main.x", 7); err != nil {
 			t.Fatal(err)
 		}
-		if v, err := c.Device(plc).ReadValue(ctx, "Main.x"); err != nil || v != int64(1) {
+		if v, err := client.Read[any](ctx, c.Device(plc), "Main.x"); err != nil || v != int64(1) {
 			t.Errorf("a write to another device changed it: %v, %v", v, err)
 		}
 		synctest.Wait()
@@ -295,7 +295,7 @@ func TestRouterRemove(t *testing.T) {
 		if err := r.Add(gone); err != nil {
 			t.Fatal(err)
 		}
-		if v, err := c.Device(second).ReadValue(ctx, "Main.x"); err != nil || v != int64(2) {
+		if v, err := client.Read[any](ctx, c.Device(second), "Main.x"); err != nil || v != int64(2) {
 			t.Error(v, err)
 		}
 	})

@@ -149,23 +149,23 @@ func TestSymbols(t *testing.T) {
 		_, err = d.Open(ctx, "Main.nope")
 		code(t, "unknown symbol", err, adscodec.CodeSymbolNotFound)
 		for _, v := range []any{int64(-7), int64(9)} {
-			if err := d.WriteValue(ctx, "Main.rw", v); err != nil {
+			if err := client.Write[any](ctx, d, "Main.rw", v); err != nil {
 				t.Error(err)
 			}
-			if got, err := d.ReadValue(ctx, "Main.rw"); err != nil || got != v {
+			if got, err := client.Read[any](ctx, d, "Main.rw"); err != nil || got != v {
 				t.Error(got, err)
 			}
 		}
-		if err := d.WriteValue(ctx, "Main.text", "abc"); err != nil {
+		if err := client.Write[any](ctx, d, "Main.text", "abc"); err != nil {
 			t.Error(err)
 		}
 		if got, _ := b.Value("main.text"); !bytes.Equal(got, []byte("abc\x00\x00\x00\x00\x00\x00\x00")) {
 			t.Errorf("%q", got)
 		}
-		if err := d.WriteValue(ctx, "Main.rw", 1<<20); !errors.Is(err, adscodec.ErrValue) || !errors.Is(err, client.ErrNotSent) {
+		if err := client.Write[any](ctx, d, "Main.rw", 1<<20); !errors.Is(err, adscodec.ErrValue) || !errors.Is(err, client.ErrNotSent) {
 			t.Error(err)
 		}
-		if _, err := d.ReadValue(ctx, "Main.other"); !errors.Is(err, adscodec.ErrUnsupportedType) {
+		if _, err := client.Read[any](ctx, d, "Main.other"); !errors.Is(err, adscodec.ErrUnsupportedType) {
 			t.Error(err)
 		}
 		h, err := d.Open(ctx, "Main.rw2")

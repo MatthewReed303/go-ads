@@ -36,7 +36,7 @@ Support means that a library has it. **What a TwinCAT device does was not tested
 | G44 | Many symbols by name in one call, an error for each, split at the limit (`sum.split`); some members of a structure without the others (`symbol.write-partial`), as a sum of members and not as read, change and write; a range of an array (`symbol.array-range`); a decoded value by subscription on a plain `Client` (`notification.by-symbol`) | .NET, pyads, ads-client, PLC4X, each some | No new bytes | Sum reads, yes | Cases for a range and for members | `read` with many names, `MAIN.a[1..4]` | M, G43 | v0.17.0 |
 | G25 | Texts of a project with "UTF8 Encoding for STRING" (`type-table.string-encoding`), and names in the code page of the device | .NET, ads-client | B, H, O | The flags and the code page, both without UTF-8 | The .NET adapter has to ask for the encoding first: otherwise its first symbol loader ignores the flag | `info`, and right texts everywhere | M | v0.16.0 |
 | G41 | A text for each return code (`command.error-texts`): 26 have one | .NET, ads-rs, ads-client, pyads | B | – | – | Better messages | S | v0.16.0 |
-| G39 | Search by pattern (`symbol.pattern-search`), and the tables in parts (`symbol.upload-chunked`) | .NET; RuneRoven for parts | Parts: O, one source | No | A table over the frame limit | `symbols 'MAIN.*.speed'` | S | v0.17.0 |
+| G39 | Search by pattern (`symbol.pattern-search`) | .NET | No new bytes | – | – | `symbols 'MAIN.*.speed'` | S | v0.17.0 |
 
 ### Connections and routes
 
@@ -122,6 +122,7 @@ What is missing for each. Reports and recordings that fill a line are welcome, s
 | Levels of software protection (`type-table.protection-levels`) | The layout. .NET has names in an internal class. The entry is skipped until then |
 | Event logger, port 110 (`service.event-logger`) | Any request. Every implementation has the number of the port at most |
 | Time of the device (`service.time`) | The index groups behind the function blocks of Beckhoff's PLC library |
+| The symbol and type tables in parts (`symbol.upload-chunked`) | What the index offset of 0xF00B and 0xF00E means. RuneRoven takes it for a position in bytes, did not see it work on TwinCAT 2, and nobody else uses it |
 | Bit fields of more than one bit | How TwinCAT places them |
 | The address of a handle, a value with a mask (`symbol.address-by-handle`, `value-by-handle-masked`), pointer support, forwarded access, symbols by download, XAF objects, FoE, the sums of CoE | Names and numbers only, in .NET and PLC4X |
 | ADS over UDP | Framing |

@@ -54,13 +54,15 @@ func parseInteger(s string) (integer, bool) {
 	return integer{neg && n > 0, n}, err == nil
 }
 
+func (r subrange) has(i integer) bool { return !i.less(r.low) && !r.high.less(i) }
+
 // holds checks a value before it is written. The device is not known to do it.
 func (r subrange) holds(typ string, v any) error {
 	if !r.known {
 		return unsupported("the bounds of %q are not known", typ)
 	}
 	neg, abs, ok := toInteger(v)
-	if i := (integer{neg, abs}); ok && (i.less(r.low) || r.high.less(i)) {
+	if i := (integer{neg, abs}); ok && !r.has(i) {
 		return fmt.Errorf("%w: %v is outside %s", ErrValue, v, typ)
 	}
 	return nil // what is no integer is refused where it is converted

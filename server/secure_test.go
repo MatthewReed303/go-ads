@@ -122,16 +122,16 @@ func TestSecure(t *testing.T) {
 				var wg sync.WaitGroup
 				for i := range 20 {
 					wg.Go(func() {
-						if err := d.WriteValue(ctx, "Main.rw2", i); err != nil {
+						if err := client.Write[any](ctx, d, "Main.rw2", i); err != nil {
 							t.Error(err)
 						}
-						if _, err := d.ReadValue(ctx, "Main.ro"); err != nil {
+						if _, err := client.Read[any](ctx, d, "Main.ro"); err != nil {
 							t.Error(err)
 						}
 					})
 				}
 				wg.Wait()
-				if err := d.WriteValue(ctx, "Main.rw", 5); err != nil {
+				if err := client.Write[any](ctx, d, "Main.rw", 5); err != nil {
 					t.Error(err)
 				}
 				if v := <-samples; !bytes.Equal(v, []byte{5, 0}) {

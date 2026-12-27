@@ -74,7 +74,7 @@ func TestMethods(t *testing.T) {
 		if len(got) != 1 || got[0].Symbol != "Main.pump" || got[0].Method != "Start" || got[0].Request.Command != adscodec.CmdReadWrite || !reflect.DeepEqual(got[0].Inputs, map[string]any{"speed": int64(1200)}) {
 			t.Errorf("%+v", got)
 		}
-		if v, err := d.ReadTyped(ctx, types, "Main.pump.speed"); err != nil || v != int64(1200) {
+		if v, err := client.Read[any](ctx, types, "Main.pump.speed"); err != nil || v != int64(1200) {
 			t.Error(v, err)
 		}
 		if r, err := call("Stop", nil); err != nil || r.Return != nil || len(r.Outputs) != 0 || stops != 1 {

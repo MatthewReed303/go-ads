@@ -11,28 +11,41 @@
 //	}
 //	defer c.Close()
 //	plc := c.Device(ams.Addr{NetID: netID, Port: 851})
-//	v, err := plc.ReadValue(ctx, "Main.counter")
+//	n, err := client.Read[int32](ctx, plc, "Main.counter")
 //
-// [Device.ReadValue] converts elementary types and strings. Structures, arrays
-// and enumerations need the type table of the device:
+// # Values
+//
+// [Read], [Write] and [Open] access a variable by name as a Go type. A structure of the
+// PLC is a struct of Go, whose fields have the names of the members:
+//
+//	type Motor struct {
+//		Speed float64
+//		On    bool `ads:"bEnabled"`
+//	}
 //
 //	types, err := plc.Types(ctx)
 //	if err != nil {
 //		return err
 //	}
-//	motor, err := plc.OpenTyped(ctx, types, "Main.motor")
+//	motor, err := client.Open[Motor](ctx, types, "Main.motor")
 //	if err != nil {
 //		return err
 //	}
 //	defer motor.Close(ctx)
-//	v, err := motor.Read(ctx) // map[string]any
+//	v, err := motor.Read(ctx) // a Motor
 //
-// The [TypedHandle] checks for each read and before each write that the PLC
-// program is still the one the types are from. When it changed, the error matches [ErrStaleTypes]:
-// read the types and open the symbol again. That is best effort and no
-// transaction, see [TypedHandle.Write]. [Device.ReadValue] and
-// [Device.WriteValue] do the same for one access, and [Handle] gives the bytes
-// without any check.
+// The Go type is compared with the type table of the device before anything else is sent,
+// and one that does not fit is refused: see [adscodec.Bind]. With any as the type, a
+// structure is a map[string]any and an array is a []any. Keep the types: reading them is
+// the expensive part, and with a [Device] in their place each call reads what it needs.
+//
+// A [Variable] checks for each read and before each write that the PLC program is still
+// the one the types are from. When it changed, the error matches [ErrStaleTypes]: read the
+// types and open the symbol again. That is best effort and no transaction, see
+// [Variable.Write]. [Handle] gives the bytes without any check.
+//
+// [ReadMany] and [WriteMany] take many names, and [ReadAll] and [WriteAll] many open
+// variables, with a few requests for all of them and an error for each.
 //
 // # Method calls
 //

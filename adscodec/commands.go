@@ -199,6 +199,45 @@ func ParseHandle(b []byte) (uint32, error) {
 // AppendHandle appends an encoded handle to b.
 func AppendHandle(b []byte, handle uint32) []byte { return le.AppendUint32(b, handle) }
 
+// HandleInfo is the long answer to a request for a handle, which a device gives when
+// the request has room for more than the 4 bytes of the handle.
+type HandleInfo struct {
+	Handle     uint32
+	Size       uint32 // of the value in bytes
+	Decoration uint32 // called "type decoration"; its meaning is not published
+	Type       string
+}
+
+const handleInfoLen = 14
+
+// ParseHandleInfo decodes the long answer with the names in the code page p.
+func (p CodePage) ParseHandleInfo(b []byte) (HandleInfo, error) {
+	if len(b) < handleInfoLen {
+		return HandleInfo{}, malformed("handle with its type in %d bytes, want %d", len(b), handleInfoLen)
+	}
+	h := HandleInfo{Handle: le.Uint32(b), Size: le.Uint32(b[4:]), Decoration: le.Uint32(b[8:])}
+	n, b := int(le.Uint16(b[12:])), b[handleInfoLen:]
+	if len(b) != n+1 || b[n] != 0 {
+		return HandleInfo{}, malformed("type name of %d bytes in %d bytes", n, len(b))
+	}
+	var err error
+	h.Type, err = p.DecodeName(b)
+	return h, err
+}
+
+// AppendHandleInfo appends the long answer with the names in the code page p.
+func (p CodePage) AppendHandleInfo(b []byte, h HandleInfo) ([]byte, error) {
+	name, err := p.EncodeName(h.Type)
+	if err != nil {
+		return nil, err
+	}
+	if len(name)-1 > math.MaxUint16 {
+		return nil, malformed("type name of %d bytes", len(name)-1)
+	}
+	b = le.AppendUint32(le.AppendUint32(le.AppendUint32(b, h.Handle), h.Size), h.Decoration)
+	return append(le.AppendUint16(b, uint16(len(name)-1)), name...), nil
+}
+
 // DeviceInfo is what a device says about itself.
 type DeviceInfo struct {
 	Name         string // at most 16 bytes

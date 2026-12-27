@@ -198,13 +198,13 @@ func TestAddressIsNotWritten(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, name := range []string{"Main.face", "Main.s.pointer", "Main.s.list[1]", "Main.s.types[0]", "Main.s.inner.n", "Main.s.alias", "Main.rows[1].pointer", "Main.rows[0].list[0]", "Main.rows[1].inner.n"} {
-			if err := d.WriteTyped(t.Context(), all, name, 123); !errors.Is(err, client.ErrNotSent) || !errors.Is(err, adscodec.ErrUnsupportedType) {
+			if err := client.Write[any](t.Context(), all, name, 123); !errors.Is(err, client.ErrNotSent) || !errors.Is(err, adscodec.ErrUnsupportedType) {
 				t.Errorf("%s: %v", name, err)
 			}
-			if err := d.WriteValue(t.Context(), name, 123); !errors.Is(err, client.ErrNotSent) || !errors.Is(err, adscodec.ErrUnsupportedType) {
+			if err := client.Write[any](t.Context(), d, name, 123); !errors.Is(err, client.ErrNotSent) || !errors.Is(err, adscodec.ErrUnsupportedType) {
 				t.Errorf("%s, elementary: %v", name, err)
 			}
-			if v, err := d.ReadTyped(t.Context(), all, name); err != nil || v != uint64(0) {
+			if v, err := client.Read[any](t.Context(), all, name); err != nil || v != uint64(0) {
 				t.Errorf("%s: %v, %v", name, v, err)
 			}
 		}
@@ -213,7 +213,7 @@ func TestAddressIsNotWritten(t *testing.T) {
 			t.Errorf("events %v", got)
 		}
 		for _, name := range []string{"Main.s.number", "Main.rows[1].number"} {
-			if err := d.WriteTyped(t.Context(), all, name, 123); err != nil {
+			if err := client.Write[any](t.Context(), all, name, 123); err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
@@ -231,7 +231,7 @@ func TestAddressIsNotWritten(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, err := range []error{d.WriteTyped(t.Context(), all, "Main.n", 123), d.WriteValue(t.Context(), "Main.n", 123)} {
+		for _, err := range []error{client.Write[any](t.Context(), all, "Main.n", 123), client.Write[any](t.Context(), d, "Main.n", 123)} {
 			if !errors.Is(err, client.ErrNotSent) || !errors.Is(err, adscodec.ErrUnsupportedType) {
 				t.Error(err)
 			}
@@ -503,10 +503,10 @@ func TestLaterTypesKeepSymbols(t *testing.T) {
 			t.Fatal(err)
 		}
 		d := dial(t, b)
-		if err := d.WriteValue(t.Context(), "Main.n", 1); err != nil {
+		if err := client.Write[any](t.Context(), d, "Main.n", 1); err != nil {
 			t.Error(err)
 		}
-		if err := d.WriteValue(t.Context(), "Main.s.p", 1); !errors.Is(err, client.ErrNotSent) || !errors.Is(err, adscodec.ErrUnsupportedType) {
+		if err := client.Write[any](t.Context(), d, "Main.s.p", 1); !errors.Is(err, client.ErrNotSent) || !errors.Is(err, adscodec.ErrUnsupportedType) {
 			t.Error(err)
 		}
 	})

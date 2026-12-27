@@ -33,7 +33,7 @@ The API may still change in each of these, where that makes it simpler.
 
 | | |
 |---|---|
-| Deliverables | G43: values and structures of the PLC as Go types, checked against the type table before the first use. G44: many names in one call, members, ranges, decoded subscriptions. G32, G39 |
+| Deliverables | G43: values and structures of the PLC as Go types, checked against the type table before the first use. G44: many names in one call, members, ranges, decoded subscriptions. G32, G39 without tables in parts: that waits for a second source of the offset, see section 3 of the gap analysis |
 | Needs | v0.16.0. An ADR for the mapping first |
 | Done when | The structures of all fixtures are read and written as Go structs with .NET. A struct that does not fit is refused by name, size and type of the member before a byte is sent. 1000 names are read with one call. A decode into a struct allocates less than one into a map, shown by a benchmark |
 

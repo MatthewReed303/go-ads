@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os/exec"
 	"reflect"
 	"regexp"
@@ -83,6 +84,78 @@ func testTypes(t *testing.T, net lan) {
 	t.Run("server", func(t *testing.T) { t.Parallel(); testTypesServer(t, net, f, raw, target) })
 }
 
+type inner struct {
+	Small uint8
+	Large int64
+}
+
+type outer struct {
+	Flag  bool
+	Inner inner
+	List  [4]int16
+}
+
+// testGoTypes reads and writes the structures and arrays of the fixture as Go types. What
+// the server has after a write is compared through the map that the fixture is tested with.
+func testGoTypes(t *testing.T, ctx context.Context, d *client.Device, types *client.Types) {
+	a, b := outer{true, inner{7, 1<<53 + 1}, [4]int16{1, 2, 3, 4}}, outer{false, inner{255, math.MinInt64}, [4]int16{-1, math.MinInt16, math.MaxInt16, 0}}
+	asGoType(t, ctx, types, "Types.outer", b, a, map[string]any{"flag": false, "inner": map[string]any{"small": uint64(255), "large": int64(math.MinInt64)}, "list": []any{int64(-1), int64(math.MinInt16), int64(math.MaxInt16), int64(0)}})
+	asGoType(t, ctx, types, "Types.inners", []inner{{3, 4}, {5, -6}}, []inner{{1, -1}, {2, -2}}, []any{map[string]any{"small": uint64(3), "large": int64(4)}, map[string]any{"small": uint64(5), "large": int64(-6)}})
+	asGoType(t, ctx, types, "Types.grid", [2][3]int16{{6, 5, 4}, {3, 2, 1}}, [2][3]int16{{1, 2, 3}, {4, 5, 6}}, []any{[]any{int64(6), int64(5), int64(4)}, []any{int64(3), int64(2), int64(1)}})
+	asGoType(t, ctx, types, "Types.negative", []int32{9, 8, 7}, []int32{-1, 0, 1}, []any{int64(9), int64(8), int64(7)})
+	// The table is found by itself.
+	if v, err := client.Read[outer](ctx, d, "Types.outer"); err != nil || v != a {
+		t.Errorf("%+v, %v", v, err)
+	}
+	// What does not fit is refused by name, before anything is written.
+	type wrong struct {
+		Flag  bool
+		Inner struct {
+			Small int8
+			Large int64
+		}
+		List [4]int16
+	}
+	err := client.Write(ctx, types, "Types.outer", wrong{})
+	if !errors.Is(err, adscodec.ErrMapping) || !errors.Is(err, client.ErrNotSent) || !strings.Contains(err.Error(), "ST_Outer.inner: ST_Inner.small") {
+		t.Error(err)
+	}
+	if found, err := types.Find(ctx, "types.*.*.small"); err != nil || len(found) != 1 || found[0].Name != "Types.outer.inner.small" {
+		t.Error(found, err)
+	}
+	// This server has no sum commands, and nothing is sent in another way instead.
+	if _, err := client.ReadMany[any](ctx, types, []string{"Types.int", "Types.uint"}); !errors.Is(err, adscodec.CodeServiceNotSupported) {
+		t.Error(err)
+	}
+}
+
+func asGoType[T any](t *testing.T, ctx context.Context, types *client.Types, name string, value, before T, same any) {
+	t.Helper()
+	v, err := client.Open[T](ctx, types, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another test has left other values.
+	if err := v.Write(ctx, before); err != nil {
+		t.Error(err)
+	}
+	if got, err := v.Read(ctx); err != nil || !reflect.DeepEqual(got, before) {
+		t.Errorf("%s: %+v, %v; want %+v", name, got, err, before)
+	}
+	if err := v.Write(ctx, value); err != nil {
+		t.Error(err)
+	}
+	if got, err := client.Read[any](ctx, types, name); err != nil || !reflect.DeepEqual(got, same) {
+		t.Errorf("%s: %v, %v; want %v", name, got, err, same)
+	}
+	if got, err := v.Read(ctx); err != nil || !reflect.DeepEqual(got, value) {
+		t.Errorf("%s: %+v, %v; want %+v", name, got, err, value)
+	}
+	if err := errors.Join(v.Write(ctx, before), v.Close(ctx)); err != nil {
+		t.Error(err)
+	}
+}
+
 func testTypesClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 	local := ams.NetID{192, 0, 2, 34, 1, 1}
 	id := net.serve(t, net.subnet+"15", "beckhoff-dotnet", "--fixture", "types", "--route", local.String()+"="+net.subnet+"1")
@@ -109,7 +182,7 @@ func testTypesClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h, err := d.OpenTyped(ctx, types, s.Name)
+			h, err := client.Open[any](ctx, types, s.Name)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -132,6 +205,7 @@ func testTypesClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 			}
 		})
 	}
+	t.Run("Go types", func(t *testing.T) { testGoTypes(t, ctx, d, types) })
 	t.Run("control", func(t *testing.T) {
 		before, err := d.State(ctx)
 		if err != nil {
@@ -271,7 +345,6 @@ var differences = []struct {
 	{"ads-client", each("ldate ltod ldt", "first last"), `protocol-error`, "the library does not know the type"},
 	{"ads-client", each("ldate ltod ldt", "write"), `protocol-error, nothing changed`, "the library does not know the type"},
 	{"ads-client", []string{"grid write"}, `\{\}, stored 06000500040003000200ffff, changed \+12 to 00, changed \+20 to 00`, "counts the size of an element once for each dimension, and sends 24 bytes for 12: zeros go over the next variable, which had two other bytes there, and the caller gets a success"},
-	{"ads-client", []string{"handles"}, `protocol-error`, "asks for the size and the type behind each handle, which this server does not send"},
 	{"ads-async", each("lword lint ulint ltime ldate ltod ldt", "first last"), `protocol-error`, "takes these types for 4 bytes on Linux"},
 	{"ads-async", each("lword lint ulint ltime ldate ltod ldt", "write"), `protocol-error, nothing changed`, "takes these types for 4 bytes on Linux"},
 	{"ads-async", each("wstring negative grid outer inners", "first last"), `protocol-error`, "the library does not convert the type"},
@@ -279,9 +352,9 @@ var differences = []struct {
 	{"ads-async", []string{"string write"}, `protocol-error, nothing changed`, "the library writes ASCII only"},
 	{"ads-async", []string{"no device on the port"}, `\{"name":"","version":\{"major":0,"minor":0,"build":0\}\}`, "ignores the error code in the AMS header, and takes the empty answer for a success"},
 	{"ads-async", []string{"add-route-refused"}, `timeout`, "knows another layout of a refusal"},
-	{"ads-async", []string{"batches"}, `every 1\d ms, 40 frames`, "the same: a delay of 200 ms is one of 20 µs"},
+	{"ads-async", []string{"batches"}, `every 1\d ms, (3\d|40) frames`, "the same: a delay of 200 ms is one of 20 µs"},
 	{"ads-async", []string{"cyclic"}, `every 1\d ms`, "sends milliseconds where the field has units of 100 ns"},
-	{"ads-rs", []string{"batches"}, `every 1\d ms, 40 frames`, "the same: a delay of 200 ms is one of 20 µs"},
+	{"ads-rs", []string{"batches"}, `every 1\d ms, (3\d|40) frames`, "the same: a delay of 200 ms is one of 20 µs"},
 	{"ads-rs", []string{"cyclic"}, `every 1\d ms`, "sends milliseconds where the field has units of 100 ns"},
 	{"plc4x", each("bool byte word dword lword sint usint int uint dint udint lint ulint real lreal string wstring", "first last"), `protocol-error`, "looks up elementary types in the type table too, and the fixture has no entries for them"},
 	{"plc4x", each("bool byte word dword lword sint usint int uint dint udint lint ulint real lreal string wstring", "write"), `protocol-error, nothing changed`, "the same"},

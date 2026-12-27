@@ -141,7 +141,7 @@ func (d *Device) nameData(ctx context.Context, name string) ([]byte, error) {
 }
 
 // Handle is a symbol opened for repeated access to its bytes. It does not convert
-// values and does not check whether the PLC program changed: [TypedHandle] does. The device keeps it until
+// values and does not check whether the PLC program changed: [Variable] does. The device keeps it until
 // Close or, on most devices, the end of the connection. It belongs to the
 // connection of its client and cannot be used on another.
 //
@@ -173,26 +173,49 @@ func (d *Device) Open(ctx context.Context, name string) (*Handle, error) {
 	return h, nil
 }
 
-// getHandle returns a handle without the entry of its symbol.
-func (d *Device) getHandle(ctx context.Context, name string) (*Handle, error) {
-	request, err := d.nameData(ctx, name)
+// OpenHandle is [Device.Open] with one request: the entry of the symbol then has only
+// its name, its size and its type. A device that answers with the handle alone gives
+// [ErrInvalidAnswer], and the handle is released: use Open there.
+func (d *Device) OpenHandle(ctx context.Context, name string) (*Handle, error) {
+	h, b, err := d.askHandle(ctx, name, maxSymbolEntry)
 	if err != nil {
 		return nil, err
 	}
+	info, err := parseText(ctx, d, b, func(p adscodec.CodePage) (adscodec.HandleInfo, error) { return p.ParseHandleInfo(b) })
+	if err != nil {
+		h.release(ctx)
+		return nil, err
+	}
+	h.symbol.Size, h.symbol.Type = info.Size, info.Type
+	return h, nil
+}
+
+// getHandle returns a handle without the entry of its symbol.
+func (d *Device) getHandle(ctx context.Context, name string) (*Handle, error) {
+	h, _, err := d.askHandle(ctx, name, 4)
+	return h, err
+}
+
+// askHandle also returns the answer, which has at least the handle.
+func (d *Device) askHandle(ctx context.Context, name string, length int) (*Handle, []byte, error) {
+	request, err := d.nameData(ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
 	if !d.c.takeHandles(1) {
-		return nil, fmt.Errorf("symbol %q: %w: %w: open handles", name, ErrNotSent, ErrLimit)
+		return nil, nil, fmt.Errorf("symbol %q: %w: %w: open handles", name, ErrNotSent, ErrLimit)
 	}
-	b, err := d.ReadWrite(ctx, adscodec.GroupHandleByName, 0, 4, request)
+	b, err := d.ReadWrite(ctx, adscodec.GroupHandleByName, 0, length, request)
 	if err != nil {
 		d.c.releaseHandles(1)
-		return nil, fmt.Errorf("symbol %q: %w", name, noHandle(err))
+		return nil, nil, fmt.Errorf("symbol %q: %w", name, noHandle(err))
 	}
-	number, err := adscodec.ParseHandle(b)
+	number, err := adscodec.ParseHandle(b[:min(4, len(b))])
 	if err != nil {
 		d.c.releaseHandles(1)
-		return nil, d.invalid("open symbol", err)
+		return nil, nil, d.invalid("open symbol", err)
 	}
-	return &Handle{d: d, handle: number, symbol: adscodec.Symbol{Name: name}}, nil
+	return &Handle{d: d, handle: number, symbol: adscodec.Symbol{Name: name}}, b, nil
 }
 
 // noHandle adds ErrNoHandle to an error that the device answered with.

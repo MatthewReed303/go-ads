@@ -70,111 +70,166 @@ func (p *program) run(t *testing.T, d *device, before func(n int)) {
 			d.send(answerTo(h), codeOnly(adscodec.CodeSymbolVersionInvalid))
 			continue
 		}
-		answer := number(uint32(adscodec.CodeInvalidIndexGroup))
-		switch h.Command {
-		case adscodec.CmdRead:
-			r, _ := adscodec.ParseReadRequest(b)
-			switch r.Group {
-			case adscodec.GroupSymbolVersion:
-				p.reads = append(p.reads, "version")
-				answer = counted(p.version)
-			case adscodec.GroupUploadInfo2:
-				if p.uploadAsked != nil {
-					p.uploadAsked()
-				}
-				if p.busy {
-					answer = codeOnly(adscodec.CodeBusy)
-					break
-				}
-				if p.noTable {
-					if p.denied {
-						answer = codeOnly(adscodec.CodeInvalidAccess)
-					}
-					break
-				}
-				count := uint32(0)
-				for rest := p.types; len(rest) >= 4; count++ {
-					rest = rest[min(len(rest), max(4, int(binary.LittleEndian.Uint32(rest)))):]
-				}
-				answer = counted(adscodec.UploadInfo{Types: count, TypeBytes: uint32(len(p.types)), Flags: p.upload, CodePage: p.page}.Append(nil)...)
-			case adscodec.GroupTypeUpload:
-				answer = counted(p.types...)
-			case adscodec.GroupValueByHandle:
-				name := p.names[r.Offset-1]
-				p.reads = append(p.reads, name)
-				if answer = counted(p.vars[name]...); p.broken[name] != 0 {
-					answer = number(uint32(p.broken[name]))
-				}
-			}
-		case adscodec.CmdReadWrite:
-			r, _ := adscodec.ParseReadWriteRequest(b)
-			if r.Group == adscodec.GroupValueByHandle {
-				p.called = append(p.called, r.Data)
-				if answer = p.result(); len(answer) == 0 {
-					continue
-				}
-				break
-			}
-			name := string(bytes.TrimSuffix(r.Data, []byte{0}))
-			if r.Group == adscodec.GroupTypeByName {
-				if answer = codeOnly(adscodec.CodeSymbolNotFound); p.single != 0 {
-					answer = codeOnly(p.single)
-					break
-				}
-				for rest := p.types; len(rest) > 0; {
-					e, tail, err := p.page.ParseDataType(rest)
-					if err != nil {
-						t.Error(err)
-						break
-					}
-					if e.Name == name {
-						answer = counted(rest[:len(rest)-len(tail)]...)
-					}
-					rest = tail
-				}
-				break
-			}
-			if r.Group == adscodec.GroupInfoByNameEx {
-				symbol, ok := p.around[name]
-				if p.around == nil {
-					symbol, ok = p.entry, true
-				}
-				e, _ := p.page.AppendSymbol(nil, symbol)
-				if answer = counted(e...); !ok {
-					answer = codeOnly(adscodec.CodeSymbolNotFound)
-				}
-				if c := p.entries[name]; c != 0 {
-					answer = codeOnly(c)
-				}
-				break
-			}
-			code, refused := p.refused[name]
-			if refused && code == 0 {
-				continue
-			}
-			if _, ok := p.vars[name]; !ok && !refused {
-				code = adscodec.CodeSymbolNotFound
-			}
-			if answer = number(uint32(code)); code == 0 {
-				p.names = append(p.names, name)
-				p.open++
-				answer = counted(number(uint32(len(p.names)))...)
-			}
-		case adscodec.CmdWrite:
-			r, _ := adscodec.ParseWriteRequest(b)
-			if answer = ok(); r.Group == adscodec.GroupReleaseHandle {
-				p.open--
-				if number, _ := adscodec.ParseHandle(r.Data); p.stuck[p.names[number-1]] != 0 {
-					answer = codeOnly(p.stuck[p.names[number-1]])
-				}
-			} else {
-				p.written = append(p.written, r.Data)
-			}
-		default:
-			t.Errorf("request %d", h.Command)
+		if answer := p.answer(t, h.Command, b); answer != nil {
+			d.send(answerTo(h), answer)
 		}
-		d.send(answerTo(h), answer)
 	}
+}
+
+// sum answers a sum command as the single requests in it.
+func (p *program) sum(t *testing.T, r adscodec.ReadWriteRequest) []byte {
+	one := func(command uint16, b []byte) adscodec.SumResult {
+		b = p.answer(t, command, b)
+		if code := adscodec.ReturnCode(binary.LittleEndian.Uint32(b)); code != 0 || command == adscodec.CmdWrite {
+			return adscodec.SumResult{Code: code}
+		}
+		return adscodec.SumResult{Data: b[8:]}
+	}
+	switch r.Group {
+	case adscodec.GroupSumRead:
+		items, err := adscodec.ParseSumReadRequest(r.Data, r.Offset)
+		if err != nil {
+			t.Error(err)
+		}
+		var head, data []byte
+		for _, i := range items {
+			got := one(adscodec.CmdRead, i.Append(nil))
+			head, data = append(head, number(uint32(got.Code))...), append(data, append(got.Data, make([]byte, int(i.Length)-len(got.Data))...)...)
+		}
+		return counted(append(head, data...)...)
+	case adscodec.GroupSumWrite:
+		items, err := adscodec.ParseSumWriteRequest(r.Data, r.Offset)
+		if err != nil {
+			t.Error(err)
+		}
+		var out []uint32
+		for _, i := range items {
+			b, _ := i.Append(nil)
+			out = append(out, uint32(one(adscodec.CmdWrite, b).Code))
+		}
+		return codes(out...)
+	}
+	items, err := adscodec.ParseSumReadWriteRequest(r.Data, r.Offset)
+	if err != nil {
+		t.Error(err)
+	}
+	var out []adscodec.SumResult
+	for _, i := range items {
+		b, _ := i.Append(nil)
+		out = append(out, one(adscodec.CmdReadWrite, b))
+	}
+	return both(out...)
+}
+
+// answer is nil for no answer at all.
+func (p *program) answer(t *testing.T, command uint16, b []byte) []byte {
+	answer := number(uint32(adscodec.CodeInvalidIndexGroup))
+	switch command {
+	case adscodec.CmdRead:
+		r, _ := adscodec.ParseReadRequest(b)
+		switch r.Group {
+		case adscodec.GroupSymbolVersion:
+			p.reads = append(p.reads, "version")
+			answer = counted(p.version)
+		case adscodec.GroupUploadInfo2:
+			if p.uploadAsked != nil {
+				p.uploadAsked()
+			}
+			if p.busy {
+				answer = codeOnly(adscodec.CodeBusy)
+				break
+			}
+			if p.noTable {
+				if p.denied {
+					answer = codeOnly(adscodec.CodeInvalidAccess)
+				}
+				break
+			}
+			count := uint32(0)
+			for rest := p.types; len(rest) >= 4; count++ {
+				rest = rest[min(len(rest), max(4, int(binary.LittleEndian.Uint32(rest)))):]
+			}
+			answer = counted(adscodec.UploadInfo{Types: count, TypeBytes: uint32(len(p.types)), Flags: p.upload, CodePage: p.page}.Append(nil)...)
+		case adscodec.GroupTypeUpload:
+			answer = counted(p.types...)
+		case adscodec.GroupValueByHandle:
+			name := p.names[r.Offset-1]
+			p.reads = append(p.reads, name)
+			if answer = counted(p.vars[name]...); p.broken[name] != 0 {
+				answer = number(uint32(p.broken[name]))
+			}
+		}
+	case adscodec.CmdReadWrite:
+		r, _ := adscodec.ParseReadWriteRequest(b)
+		if r.Group == adscodec.GroupSumRead || r.Group == adscodec.GroupSumWrite || r.Group == adscodec.GroupSumReadWrite {
+			return p.sum(t, r)
+		}
+		if r.Group == adscodec.GroupValueByHandle {
+			p.called = append(p.called, r.Data)
+			if answer = p.result(); len(answer) == 0 {
+				return nil
+			}
+			break
+		}
+		name := string(bytes.TrimSuffix(r.Data, []byte{0}))
+		if r.Group == adscodec.GroupTypeByName {
+			if answer = codeOnly(adscodec.CodeSymbolNotFound); p.single != 0 {
+				answer = codeOnly(p.single)
+				break
+			}
+			for rest := p.types; len(rest) > 0; {
+				e, tail, err := p.page.ParseDataType(rest)
+				if err != nil {
+					t.Error(err)
+					break
+				}
+				if e.Name == name {
+					answer = counted(rest[:len(rest)-len(tail)]...)
+				}
+				rest = tail
+			}
+			break
+		}
+		if r.Group == adscodec.GroupInfoByNameEx {
+			symbol, ok := p.around[name]
+			if p.around == nil {
+				symbol, ok = p.entry, true
+			}
+			e, _ := p.page.AppendSymbol(nil, symbol)
+			if answer = counted(e...); !ok {
+				answer = codeOnly(adscodec.CodeSymbolNotFound)
+			}
+			if c := p.entries[name]; c != 0 {
+				answer = codeOnly(c)
+			}
+			break
+		}
+		code, refused := p.refused[name]
+		if refused && code == 0 {
+			return nil
+		}
+		if _, ok := p.vars[name]; !ok && !refused {
+			code = adscodec.CodeSymbolNotFound
+		}
+		if answer = number(uint32(code)); code == 0 {
+			p.names = append(p.names, name)
+			p.open++
+			answer = counted(number(uint32(len(p.names)))...)
+		}
+	case adscodec.CmdWrite:
+		r, _ := adscodec.ParseWriteRequest(b)
+		if answer = ok(); r.Group == adscodec.GroupReleaseHandle {
+			p.open--
+			if number, _ := adscodec.ParseHandle(r.Data); p.stuck[p.names[number-1]] != 0 {
+				answer = codeOnly(p.stuck[p.names[number-1]])
+			}
+		} else {
+			p.written = append(p.written, r.Data)
+		}
+	default:
+		t.Errorf("request %d", command)
+	}
+	return answer
 }
 
 func codeOnly(c adscodec.ReturnCode) []byte { return number(uint32(c)) }
@@ -284,7 +339,7 @@ func TestOnlineChangeBeforeWrite(t *testing.T) {
 					t.Errorf("%v", r)
 				}
 				start, p.reads = last+1, nil
-				err = dev.WriteTyped(t.Context(), types, "x", value)
+				err = Write[any](t.Context(), types, "x", value)
 				if noticed {
 					refusals++
 					want(t, err, ErrNotSent)
@@ -319,7 +374,7 @@ func TestReleaseRefusedBeforeWrite(t *testing.T) {
 				t.Fatal(err)
 			}
 			p.stuck = map[string]adscodec.ReturnCode{name: adscodec.CodeSymbolVersionInvalid}
-			err = dev.WriteTyped(t.Context(), types, "x", map[string]any{"a": 5, "b": 6})
+			err = Write[any](t.Context(), types, "x", map[string]any{"a": 5, "b": 6})
 			want(t, err, ErrNotSent, adscodec.CodeSymbolVersionInvalid)
 			if len(p.written) != 0 {
 				t.Errorf("%s: wrote %x", name, p.written)
@@ -423,7 +478,7 @@ func TestIntOfTwinCAT2(t *testing.T) {
 		types    []adscodec.DataType
 		single   adscodec.ReturnCode // the answer to a question for one type, if not 0
 		noTable  bool
-		elements error // what access without the table gives; nil when it works
+		elements error // what access with a table of the elementary types gives; nil when it works
 		whole    error
 	}{
 		"no such type":                           {nil, 0, false, nil, nil},
@@ -454,10 +509,19 @@ func TestIntOfTwinCAT2(t *testing.T) {
 						t.Errorf("%s: %x, %v, want %v", how, p.written, err, want)
 					}
 				}
-				check("without the table", func() error { return dev.WriteValue(t.Context(), "x", 7) }, c.elements)
-				if v, err := dev.ReadValue(t.Context(), "x"); !errors.Is(err, c.elements) || err == nil && v != int64(5) {
+				elements, err := dev.ElementaryTypes(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				check("elementary types", func() error { return Write[any](t.Context(), elements, "x", 7) }, c.elements)
+				if v, err := Read[any](t.Context(), elements, "x"); !errors.Is(err, c.elements) || err == nil && v != int64(5) {
 					t.Errorf("%v, %v", v, err)
 				}
+				device := c.elements
+				if errors.Is(device, adscodec.ErrUnsupportedType) {
+					device = c.whole // the whole table was read
+				}
+				check("without types", func() error { return Write[any](t.Context(), dev, "x", 7) }, device)
 				types, err := dev.Types(t.Context())
 				if c.noTable {
 					if !errors.Is(err, c.whole) {
@@ -468,8 +532,8 @@ func TestIntOfTwinCAT2(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				check("with the table", func() error { return dev.WriteTyped(t.Context(), types, "x", 7) }, c.whole)
-				h, err := dev.OpenTyped(t.Context(), types, "x")
+				check("with the table", func() error { return Write[any](t.Context(), types, "x", 7) }, c.whole)
+				h, err := Open[any](t.Context(), types, "x")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -509,7 +573,7 @@ func TestUTF8Strings(t *testing.T) {
 			dev, ctx := cl.Device(plcAddr), t.Context()
 			read := func(utf8 bool) {
 				t.Helper()
-				if v, err := dev.ReadValue(ctx, "x"); err != nil || v != text[utf8] {
+				if v, err := Read[any](ctx, dev, "x"); err != nil || v != text[utf8] {
 					t.Errorf("%s: %q, %v", name, v, err)
 				}
 			}
@@ -519,7 +583,7 @@ func TestUTF8Strings(t *testing.T) {
 			if first := p.asked - asked; len(c.opts) == 0 && asked != first+1 {
 				t.Errorf("%s: %d requests, then %d", name, asked, first)
 			}
-			if err := dev.WriteValue(ctx, "x", "\u00e9"); err != nil {
+			if err := Write[any](ctx, dev, "x", "\u00e9"); err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
 			if want := map[bool][]byte{true: {0xc3, 0xa9, 0, 0}, false: {0xe9, 0, 0, 0}}[c.utf8]; len(p.written) != 1 || !bytes.Equal(p.written[0], want) {
@@ -555,7 +619,7 @@ func TestUTF8StringsNotKnown(t *testing.T) {
 		dev := cl.Device(plcAddr)
 		_, err := dev.define(t.Context(), adscodec.Symbol{Name: "x", Type: "STRING(3)", Size: 4})
 		want(t, err, adscodec.CodeBusy)
-		err = dev.WriteValue(t.Context(), "x", "a") // after the eight requests of the revision, the handle and the entry
+		err = Write[any](t.Context(), dev, "x", "a") // after the eight requests of the revision, the handle and the entry
 		want(t, err, adscodec.CodeBusy)
 		want(t, err, ErrNotSent)
 		if len(p.written) != 0 || p.open != 0 {
@@ -598,7 +662,7 @@ func TestEncodingFromBeforeTheRevision(t *testing.T) {
 			t.Fatalf("%+v, %v", s, err)
 		}
 		p.version, p.upload, p.page = 8, adscodec.UploadFlagUTF8Strings, adscodec.CodePageUTF8 // a download
-		if err := dev.WriteValue(ctx, name, "\u00e9"); err != nil || len(p.written) != 1 || !bytes.Equal(p.written[0], []byte{0xc3, 0xa9, 0, 0}) {
+		if err := Write[any](ctx, dev, name, "\u00e9"); err != nil || len(p.written) != 1 || !bytes.Equal(p.written[0], []byte{0xc3, 0xa9, 0, 0}) {
 			t.Errorf("wrote %x, %v", p.written, err)
 		}
 		if !slices.Contains(p.names, name) || slices.Contains(p.names, "M.\xe9") {
@@ -606,7 +670,7 @@ func TestEncodingFromBeforeTheRevision(t *testing.T) {
 		}
 		// The next download is seen, and what is known is asked for again.
 		p.version, p.upload, p.page = 9, 0, adscodec.CodePageWindows1252
-		if err := dev.WriteValue(ctx, name, "\u00e9"); err != nil || len(p.written) != 2 || !bytes.Equal(p.written[1], []byte{0xe9, 0, 0, 0}) {
+		if err := Write[any](ctx, dev, name, "\u00e9"); err != nil || len(p.written) != 2 || !bytes.Equal(p.written[1], []byte{0xe9, 0, 0, 0}) {
 			t.Errorf("wrote %x, %v", p.written, err)
 		}
 		if !slices.Contains(p.names, "M.\xe9") {
@@ -629,15 +693,15 @@ func TestEncodingRefused(t *testing.T) {
 		p.vars["n"], p.vars["s"], p.vars["u"] = []byte{1, 0}, []byte{0xc3, 0xa9, 0, 0}, []byte{0xc3, 0xa9, 0, 0}
 		go p.run(t, d, nil)
 		dev, ctx := cl.Device(plcAddr), t.Context()
-		if v, err := dev.ReadValue(ctx, "n"); err != nil || v != int64(1) {
+		if v, err := Read[any](ctx, dev, "n"); err != nil || v != int64(1) {
 			t.Errorf("a number: %v, %v", v, err)
 		}
 		if s, err := dev.Symbol(ctx, "n"); err != nil || s.Comment != "\ufffd\ufffd" {
 			t.Errorf("its comment: %+v, %v", s, err)
 		}
-		_, err := dev.ReadValue(ctx, "s")
+		_, err := Read[any](ctx, dev, "s")
 		want(t, err, adscodec.ErrUnsupportedType)
-		err = dev.WriteValue(ctx, "s", "\u00e9")
+		err = Write[any](ctx, dev, "s", "\u00e9")
 		want(t, err, adscodec.ErrUnsupportedType)
 		want(t, err, ErrNotSent)
 		_, err = dev.Open(ctx, name)
@@ -646,10 +710,10 @@ func TestEncodingRefused(t *testing.T) {
 		if len(p.written) != 0 || slices.Contains(p.names, name) {
 			t.Errorf("wrote %x, asked for %q", p.written, p.names)
 		}
-		if err := dev.WriteValue(ctx, "s", "abc"); err != nil || len(p.written) != 1 || !bytes.Equal(p.written[0], []byte("abc\x00")) {
+		if err := Write[any](ctx, dev, "s", "abc"); err != nil || len(p.written) != 1 || !bytes.Equal(p.written[0], []byte("abc\x00")) {
 			t.Errorf("ASCII: %x, %v", p.written, err)
 		}
-		if v, err := dev.ReadValue(ctx, "u"); err != nil || v != "\u00e9" {
+		if v, err := Read[any](ctx, dev, "u"); err != nil || v != "\u00e9" {
 			t.Errorf("a declaration that says it: %v, %v", v, err)
 		}
 		types, err := dev.ElementaryTypes(ctx)
@@ -674,7 +738,7 @@ func TestNumbersDoNotAskForText(t *testing.T) {
 		p.uploadAsked = func() { asked++ }
 		go p.run(t, d, nil)
 		dev, ctx := cl.Device(plcAddr), t.Context()
-		if err := dev.WriteValue(ctx, "x", 5); err != nil || asked != 0 {
+		if err := Write[any](ctx, dev, "x", 5); err != nil || asked != 0 {
 			t.Errorf("%v, asked %d times", err, asked)
 		}
 		if def, err := dev.define(ctx, adscodec.Symbol{Name: "y", Type: "S", Size: 4, DataType: 65}); err != nil || def.gap != "" || asked != 0 {

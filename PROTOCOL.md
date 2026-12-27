@@ -110,7 +110,7 @@ People use names, such as `Main.counter`. A PLC variable that can be reached by 
 3. Write      group 0xF006             the handle      →  the device forgets the handle
 ```
 
-`ReadValue` does this for you. A program that reads the same symbol again and again keeps the handle: that is what `Open` and `OpenTyped` are for.
+`client.Read` does this for you. A program that reads the same symbol again and again keeps the handle: that is what `client.Open` is for.
 
 A device can also list its symbols, with their types and sizes. `Device.Symbols` reads that list.
 
@@ -126,11 +126,11 @@ ADS carries bytes, and the type of the symbol tells what they mean. The types ar
 | `REAL`, `LREAL` | 4, 8 | Floating-point numbers |
 | `STRING(80)` | 81 | Text, with a zero byte at the end |
 
-A program also declares structures, arrays and enumerations. The device describes them in a table, which `Device.Types` reads. With that table, `OpenTyped` gives a structure as a `map[string]any` and an array as a `[]any`.
+A program also declares structures, arrays and enumerations. The device describes them in a table, which `Device.Types` reads. With that table, `client.Read` fills a Go struct for a structure and a slice for an array.
 
 ## Several values at once
 
-A **sum command** puts up to 500 reads or writes into one request. That saves time on the network, but it is not a transaction: each item has its own return code, and one that fails does not undo the others.
+A **sum command** puts up to 500 reads or writes into one request. That saves time on the network, but it is not a transaction: each item has its own return code, and one that fails does not undo the others. `client.ReadMany` and `client.WriteMany` use it.
 
 ## Notifications
 
@@ -144,7 +144,7 @@ A PLC program can offer a method of a function block for calls from outside, wit
 
 An engineer can load a changed program while the PLC runs: an **online change**. A handle can become invalid then, and a structure can get another layout. Bytes that were right a minute ago can end up in the wrong variable.
 
-Handles from `OpenTyped` look for such a change before each read and write, and fail with `ErrStaleTypes` when they find one. This is best effort and not a guarantee: [LIMITATIONS.md](LIMITATIONS.md#behaviour-to-know-about) says what can go unnoticed.
+Variables from `client.Open` look for such a change before each read and write, and fail with `ErrStaleTypes` when they find one. This is best effort and not a guarantee: [LIMITATIONS.md](LIMITATIONS.md#behaviour-to-know-about) says what can go unnoticed.
 
 ## Security
 
