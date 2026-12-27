@@ -17,16 +17,21 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/internal/events"
+	"github.com/otfabric/go-ads/internal/handshake"
 	"github.com/otfabric/go-ads/internal/transport"
 )
 
 // DefaultAddress is where ListenAndServe listens without an address.
 const DefaultAddress = "127.0.0.1:48898"
 
+// DefaultSecureAddress is the same with [WithTLS].
+const DefaultSecureAddress = "127.0.0.1:8016"
+
 // host is the network side of a [Server] or a [Router]: the listeners, the
 // connections, and what bounds them. It has the devices that answer.
 type host struct {
 	cfg config
+	tls *handshake.Server // nil without TLS
 
 	memory   atomic.Int64
 	stats    counters
@@ -44,6 +49,7 @@ type host struct {
 	stopped   bool // the queue of events
 	nextConn  uint64
 	links     map[*link]struct{}
+	shaking   int // TLS handshakes that run
 	listeners map[net.Listener]struct{}
 	devices   map[ams.Addr]*Server
 }
@@ -66,6 +72,11 @@ func newHost(opts []Option) (*host, error) {
 	}
 	h := &host{cfg: cfg, handlers: make(chan struct{}, cfg.limits.Handlers), done: make(chan struct{}),
 		links: map[*link]struct{}{}, listeners: map[net.Listener]struct{}{}, devices: map[ams.Addr]*Server{}}
+	if cfg.tls != nil {
+		if h.tls, err = handshake.NewServer(*cfg.tls); err != nil {
+			return nil, err
+		}
+	}
 	h.ctx, h.cancel = context.WithCancel(context.Background())
 	if cfg.events != nil {
 		h.running++
@@ -75,11 +86,15 @@ func newHost(opts []Option) (*host, error) {
 }
 
 // ListenAndServe listens on a TCP address and serves until Close, which makes
-// it return [ErrClosed]. With an empty address it listens on [DefaultAddress].
+// it return [ErrClosed]. With an empty address it listens on [DefaultAddress],
+// or [DefaultSecureAddress] with [WithTLS].
 // An address without a host, such as ":48898", means every interface.
 func (h *host) ListenAndServe(address string) error {
 	if address == "" {
 		address = DefaultAddress
+		if h.tls != nil {
+			address = DefaultSecureAddress
+		}
 	}
 	ln, err := new(net.ListenConfig).Listen(h.ctx, "tcp", address)
 	if err != nil {
@@ -151,7 +166,7 @@ func (h *host) accept(nc net.Conn) {
 		h.mu.Unlock()
 		refuse(id, "server closed")
 		return
-	case len(h.links) >= h.cfg.limits.Connections:
+	case len(h.links)+h.shaking >= h.cfg.limits.Connections:
 		h.mu.Unlock()
 		refuse(id, "connection limit")
 		return
@@ -159,9 +174,40 @@ func (h *host) accept(nc net.Conn) {
 		h.mu.Unlock()
 		refuse(id, "no route for this address")
 		return
+	case h.tls != nil && h.shaking >= h.cfg.limits.Handshakes:
+		h.mu.Unlock()
+		refuse(id, "handshake limit")
+		return
+	case h.tls != nil:
+		h.shaking++
+		h.goLocked(true, func() {
+			// Close ends h.ctx, and with it the handshake.
+			c, about, err := h.tls.Accept(h.ctx, nc, h.cfg.ioTimeout, func(id ams.NetID) bool { return h.allowed(id, remote.Addr()) })
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.shaking--
+			if err == nil && h.closed {
+				err = ErrClosed
+				_ = nc.Close()
+			}
+			if err != nil {
+				h.stats.refused.Add(1)
+				h.event(Event{Kind: ConnectionRefused, ConnID: id, Remote: remote, Reason: err.Error()})
+				return
+			}
+			h.linkLocked(id, remote, transport.NewBare(c, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout), &about.Router)
+		})
+		h.mu.Unlock()
+		return
 	}
-	l := &link{h: h, id: id, remote: remote, t: transport.NewTCP(nc, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout),
-		out: make(chan outFrame, 32), conns: map[*Server]*conn{}}
+	h.linkLocked(id, remote, transport.NewTCP(nc, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout), nil)
+	h.mu.Unlock()
+}
+
+// linkLocked starts to answer a connection. router is who proved to be at the other
+// end, with TLS. h.mu is held.
+func (h *host) linkLocked(id uint64, remote netip.AddrPort, t transport.Conn, router *ams.NetID) {
+	l := &link{h: h, id: id, remote: remote, router: router, t: t, out: make(chan outFrame, 32), conns: map[*Server]*conn{}}
 	l.ctx, l.cancel = context.WithCancel(h.ctx)
 	h.links[l] = struct{}{}
 	h.stats.accepted.Add(1)
@@ -169,7 +215,6 @@ func (h *host) accept(nc net.Conn) {
 	for _, fn := range []func(){l.read, l.write} {
 		h.goLocked(true, fn)
 	}
-	h.mu.Unlock()
 }
 
 func remoteAddr(c net.Conn) netip.AddrPort {

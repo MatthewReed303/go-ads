@@ -44,8 +44,9 @@ const (
 	readBuffer = 4096
 )
 
-// TCP is a [Conn] on a TCP connection.
+// TCP is a [Conn] on a TCP connection, or on TLS.
 type TCP struct {
+	head    int // bytes before the AMS header
 	conn    net.Conn
 	r       *bufio.Reader
 	max     uint32
@@ -58,7 +59,15 @@ type TCP struct {
 // timeout, and one to send has to leave within it; waiting for a frame to
 // begin has no limit.
 func NewTCP(c net.Conn, maxData uint32, timeout time.Duration) *TCP {
-	return &TCP{conn: c, r: bufio.NewReaderSize(c, readBuffer), max: maxData, timeout: timeout}
+	return &TCP{head: tcpHeaderLen, conn: c, r: bufio.NewReaderSize(c, readBuffer), max: maxData, timeout: timeout}
+}
+
+// NewBare is NewTCP for frames without the AMS/TCP header, as Secure ADS has them:
+// only the AMS header says how long a frame is.
+func NewBare(c net.Conn, maxData uint32, timeout time.Duration) *TCP {
+	t := NewTCP(c, maxData, timeout)
+	t.head = 0
+	return t
 }
 
 // Next implements [Conn].
@@ -78,18 +87,19 @@ func (t *TCP) Next() (ams.Header, error) {
 	if err := t.conn.SetReadDeadline(time.Now().Add(t.timeout)); err != nil {
 		return ams.Header{}, err
 	}
-	var b [tcpHeaderLen + ams.HeaderLen]byte
-	if _, err := io.ReadFull(t.r, b[:]); err != nil {
+	var room [tcpHeaderLen + ams.HeaderLen]byte
+	b := room[:t.head+ams.HeaderLen]
+	if _, err := io.ReadFull(t.r, b); err != nil {
 		return ams.Header{}, truncated(err)
 	}
-	if kind := binary.LittleEndian.Uint16(b[:]); kind != 0 {
+	if kind := binary.LittleEndian.Uint16(b); t.head > 0 && kind != 0 {
 		return ams.Header{}, fmt.Errorf("%w: AMS/TCP header starts with %#x, want 0", ErrFraming, kind)
 	}
-	h, err := ams.ParseHeader(b[tcpHeaderLen:])
+	h, err := ams.ParseHeader(b[t.head:])
 	if err != nil {
 		return ams.Header{}, err
 	}
-	if n := binary.LittleEndian.Uint32(b[2:]); uint64(n) != ams.HeaderLen+uint64(h.Length) {
+	if n := binary.LittleEndian.Uint32(b[2:]); t.head > 0 && uint64(n) != ams.HeaderLen+uint64(h.Length) {
 		return ams.Header{}, fmt.Errorf("%w: AMS/TCP length %d, AMS length %d", ErrFraming, n, h.Length)
 	}
 	if h.Length > t.max {
@@ -127,13 +137,16 @@ func truncated(err error) error {
 	return err
 }
 
-// Write implements [Conn]. The six bytes of the AMS/TCP header count.
+// Write implements [Conn]. The AMS/TCP header counts.
 func (t *TCP) Write(frame []byte) (int, error) {
 	if uint64(len(frame)) > ams.HeaderLen+uint64(t.max) {
 		return 0, fmt.Errorf("%w: frame of %d bytes is over the limit", ErrFraming, len(frame))
 	}
 	if err := t.conn.SetWriteDeadline(time.Now().Add(t.timeout)); err != nil {
 		return 0, err
+	}
+	if t.head == 0 {
+		return t.conn.Write(frame)
 	}
 	var head [tcpHeaderLen]byte
 	binary.LittleEndian.PutUint32(head[2:], uint32(len(frame)))

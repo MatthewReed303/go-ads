@@ -26,6 +26,7 @@ type link struct {
 	h      *host
 	id     uint64
 	remote netip.AddrPort
+	router *ams.NetID // the only source of requests, with TLS; nil without
 	t      transport.Conn
 	ctx    context.Context // ends with the connection
 	cancel context.CancelFunc
@@ -251,6 +252,9 @@ func (c *link) read() {
 
 // request handles one frame. An error ends the connection.
 func (c *link) request(h ams.Header) error {
+	if c.router != nil && h.Source.NetID != *c.router {
+		return fmt.Errorf("AMS NetID %s on the connection of %s", h.Source.NetID, *c.router)
+	}
 	if !c.h.allowed(h.Source.NetID, c.remote.Addr()) {
 		return fmt.Errorf("no route for AMS NetID %s", h.Source.NetID)
 	}

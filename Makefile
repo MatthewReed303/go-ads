@@ -18,7 +18,7 @@ GOFMT_CI = $(shell GOTOOLCHAIN=go$(GO_MOD_VERSION).0 go env GOROOT)/bin/gofmt
 TEST_PKGS := $(shell go list ./... | grep -v '/examples')
 # Coverage counts production packages only. Exclusions are justified in
 # TESTING.md ("Coverage policy"); never exclude production code.
-COVER_PKGS := $(shell go list ./... | grep -v -e '/examples' -e '/internal/cmd' -e '/e2e' -e '/interop' -e '/internal/leakcheck' -e '/internal/pipe' | paste -sd, -)
+COVER_PKGS := $(shell go list ./... | grep -v -e '/examples' -e '/internal/cmd' -e '/e2e' -e '/interop' -e '/internal/leakcheck' -e '/internal/pipe' -e '/internal/testcert' | paste -sd, -)
 COVER_MIN := 90
 # Per-package floor (TEST-012); needs -coverpkg coverage.out from `make coverage`.
 COVER_PKG_MIN := 80

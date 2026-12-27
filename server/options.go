@@ -11,13 +11,15 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/secure"
 )
 
 // Limits bounds what a server accepts and keeps. A zero field means the
 // default.
 type Limits struct {
 	FrameData     int // bytes of data in a frame, sent or received; 16 MiB
-	Connections   int // 64
+	Connections   int // 64, with those whose TLS handshake is not done
+	Handshakes    int // of TLS at the same time; 16
 	Subscriptions int // for each connection; 1024
 	Handles       int // symbol handles for each connection; 4096
 	SumItems      int // items of a sum command; 500, the most Beckhoff specifies
@@ -31,7 +33,7 @@ func (l Limits) withDefaults() (Limits, error) {
 		v    *int
 		def  int
 	}{
-		{"FrameData", &l.FrameData, 16 << 20}, {"Connections", &l.Connections, 64}, {"Subscriptions", &l.Subscriptions, 1024},
+		{"FrameData", &l.FrameData, 16 << 20}, {"Connections", &l.Connections, 64}, {"Handshakes", &l.Handshakes, 16}, {"Subscriptions", &l.Subscriptions, 1024},
 		{"Handles", &l.Handles, 4096}, {"SumItems", &l.SumItems, 500}, {"Handlers", &l.Handlers, 32}, {"Memory", &l.Memory, 64 << 20},
 	} {
 		if *f.v == 0 {
@@ -54,6 +56,7 @@ type config struct {
 	limits         Limits
 	routes         map[route]bool
 	anyClient      bool
+	tls            *secure.Server
 	handlerTimeout time.Duration
 	ioTimeout      time.Duration
 	minCycle       time.Duration
@@ -98,6 +101,17 @@ func InsecureAllowAnyClient() Option {
 	return func(c *config) { c.anyClient, c.ofHost = true, append(c.ofHost, "InsecureAllowAnyClient") }
 }
 
+// WithTLS serves Secure ADS, and nothing without TLS. It is experimental: see package
+// secure. A client has to be one of the peers and needs a route: the peer says who
+// it is, and [WithRoute] from where it may come. A request with another NetID than
+// that of the connection ends it.
+//
+// The time of [WithFrameTimeout] limits the TLS handshake together with what follows
+// it before the first request, and [Limits].Handshakes how many run at the same time.
+func WithTLS(s secure.Server) Option {
+	return func(c *config) { c.tls, c.ofHost = &s, append(c.ofHost, "WithTLS") }
+}
+
 // WithLimits changes the limits of the server.
 func WithLimits(l Limits) Option {
 	return func(c *config) { c.limits, c.ofHost = l, append(c.ofHost, "WithLimits") }
@@ -139,8 +153,9 @@ type EventKind int
 
 // Event kinds.
 const (
-	// ConnectionAccepted: the address of the client has a route. Its NetID is
-	// checked with every request.
+	// ConnectionAccepted: the address of the client has a route, and with
+	// [WithTLS] its certificate was verified. Its NetID is checked with every
+	// request.
 	ConnectionAccepted EventKind = iota + 1
 	// ConnectionRefused: closed at once, for Reason.
 	ConnectionRefused
@@ -174,7 +189,7 @@ type Event struct {
 	Reason string
 
 	// Of a request.
-	Source        ams.Addr // claimed by the client
+	Source        ams.Addr // claimed by the client; with TLS, its NetID was verified
 	Target        ams.Addr // the device
 	InvokeID      uint32
 	Command       uint16
@@ -186,7 +201,7 @@ type Event struct {
 type Request struct {
 	ConnID        uint64
 	Remote        netip.AddrPort
-	Source        ams.Addr // claimed by the client
+	Source        ams.Addr // claimed by the client; with TLS, its NetID was verified
 	Command       uint16   // CmdRead, CmdWrite, CmdReadWrite or CmdWriteControl
 	Group, Offset uint32
 	ReadLength    int    // bytes the client wants at most
