@@ -18,7 +18,8 @@ import (
 //
 // It takes as many round trips as there are items, and the values are from different
 // moments. An item that the device refuses does not stop the others, as in a sum command.
-// Anything else does, for example a timeout or a lost connection:
+// Anything else does, for example a timeout or a lost connection. For what can change the
+// device, that includes a code by which a router says that the device did not answer it:
 //
 //   - Functions that only read then fail as a whole.
 //   - Functions that can change the device return an [*ItemsError]: nil for what is done,
@@ -56,12 +57,30 @@ func (d *Device) each(ctx context.Context, op string, n int, send one) (results 
 	for i := range n {
 		b, err := send(ctx, i)
 		code := adscodec.CodeOK
-		if err != nil && !errors.As(err, &code) {
+		if err != nil && (!errors.As(err, &code) || errors.Is(err, ErrOutcomeUnknown)) {
 			return results, fmt.Errorf("%s: item %d: %w", op, i, err)
 		}
 		results = append(results, adscodec.SumResult{Code: code, Data: b})
 	}
 	return results, nil
+}
+
+// unanswered are the codes that say that no answer came. They come from a router, or from
+// the network below it, and the request can have reached the device.
+var unanswered = map[adscodec.ReturnCode]bool{
+	adscodec.CodeDeviceTimeout: true, adscodec.CodeClientTimeoutElapsed: true,
+	10053: true, 10054: true, 10060: true, // connection aborted, reset, timed out
+}
+
+// untilUnanswered ends a series of changes at such a code.
+func untilUnanswered(send one) one {
+	return func(ctx context.Context, i int) ([]byte, error) {
+		b, err := send(ctx, i)
+		if code, ok := errors.AsType[adscodec.ReturnCode](err); ok && unanswered[code] {
+			err = fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
+		}
+		return b, err
+	}
 }
 
 // untilChanged ends a series of writes at the answer that the PLC program changed: the
@@ -90,7 +109,7 @@ func (d *Device) eachRead(ctx context.Context, op string, n int, send one) ([]ad
 // eachChange is each for items that may change the device. With an [*ItemsError], the
 // results have the data of the items that are done.
 func (d *Device) eachChange(ctx context.Context, op string, n int, send one) ([]adscodec.SumResult, error) {
-	results, stop := d.each(ctx, op, n, send)
+	results, stop := d.each(ctx, op, n, untilUnanswered(send))
 	at := len(results)
 	switch {
 	case stop == nil:
