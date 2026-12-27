@@ -135,6 +135,37 @@ func (d *Device) Subscribe(ctx context.Context, r SubscribeRequest, handler func
 	return s, nil
 }
 
+// StateSample is one state of a device, see [Device.SubscribeState].
+type StateSample struct {
+	Time  time.Time // set by the device
+	State adscodec.DeviceState
+
+	// Unknown says that the device sent no state. Beckhoff specifies one sample
+	// without data for the end of a subscription: nothing comes after it.
+	Unknown bool
+	Lost    uint64 // samples dropped between the last one and this one
+}
+
+// SubscribeState calls handler with the state of the device: the one of now, and
+// each that is another. Beckhoff documents it for a PLC. The system service, a
+// router and an EtherCAT master refuse it, or never send anything: read their
+// [Device.State] now and then.
+//
+// The device looks every 100 ms, so a state that ends sooner can be missed. A PLC
+// whose connection was lost sends nothing either: see [Client.Done].
+//
+// The rules for the handler are those of [Device.Subscribe].
+func (d *Device) SubscribeState(ctx context.Context, handler func(StateSample)) (*Subscription, error) {
+	r := SubscribeRequest{Group: adscodec.GroupDeviceState, Length: 4}
+	if handler == nil {
+		return d.Subscribe(ctx, r, nil)
+	}
+	return d.Subscribe(ctx, r, func(s Sample) {
+		state, err := adscodec.ParseDeviceState(s.Data)
+		handler(StateSample{Time: s.Time, State: state, Unknown: err != nil, Lost: s.Lost})
+	})
+}
+
 // takeSubscription begins to add one, until changed is called.
 func (c *Client) takeSubscription() error {
 	c.mu.Lock()

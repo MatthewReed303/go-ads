@@ -11,8 +11,11 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Conversion of elementary types and strings, times and dates too | independently verified at the limits of each type | independently verified, same |
 | Notifications on change | independently verified | independently verified |
 | Cyclic notifications | independently verified; the unit of the time not with TwinCAT | independently verified, same |
-| Several samples in a frame, maximum delay | tested | tested |
+| Several samples in a frame, maximum delay | tested | independently verified |
 | Notifications of the symbol version (0xF008) | tested | independently verified |
+| State of the device by notification (0xF100) | tested | tested |
+| `STRING` in UTF-8 for a whole program | tested | tested; the clients here do not get it right, see INTEROPERABILITY.md |
+| Names and comments in UTF-8 | tested | independently verified |
 | Notifications in context | sent, not tested with a device | refused |
 | Allow list of clients | n/a | independently verified for clients with a route; refusal tested |
 | Sum read (0xF080) | independently verified; with a failing item against recorded answers of devices only | independently verified, with a failing item too |

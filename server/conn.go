@@ -3,7 +3,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -442,6 +441,11 @@ func (c *conn) readOwn(r adscodec.ReadRequest) (outcome, bool) {
 		return c.regionOutcome(reg), true
 	case adscodec.GroupSymbolVersion:
 		return bytesOutcome([]byte{t.currentVersion()}), true
+	case adscodec.GroupDeviceState:
+		if r.Offset != 0 && r.Offset != 2 {
+			return failed(adscodec.CodeInvalidIndexOffset), true
+		}
+		return bytesOutcome(c.s.State().Append(nil)[r.Offset:]), true
 	case adscodec.GroupUploadInfo:
 		return bytesOutcome(t.uploadInfo().Append(nil)[:8]), true
 	case adscodec.GroupUploadInfo2:
@@ -540,18 +544,23 @@ func (c *conn) readWriteRequest(h ams.Header, r adscodec.ReadWriteRequest) bool 
 // them changes a symbol. It returns false for any other group.
 func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 	switch r.Group {
-	case adscodec.GroupTypeByName:
-		e, ok := c.s.table.typeByName(decodeName(r.Data))
-		if !ok {
-			return failed(adscodec.CodeSymbolNotFound), true
-		}
-		b, _ := e.Append(nil) // AddTypes has checked it
-		return bytesOutcome(b), true
-	case adscodec.GroupHandleByName, adscodec.GroupValueByName, adscodec.GroupInfoByName, adscodec.GroupInfoByNameEx:
+	case adscodec.GroupTypeByName, adscodec.GroupHandleByName, adscodec.GroupValueByName, adscodec.GroupInfoByName, adscodec.GroupInfoByNameEx:
 	default:
 		return outcome{}, false
 	}
-	name := decodeName(r.Data)
+	page := c.s.table.page
+	name, err := page.DecodeName(r.Data)
+	if err != nil {
+		return failed(adscodec.CodeSymbolNotFound), true
+	}
+	if r.Group == adscodec.GroupTypeByName {
+		e, ok := c.s.table.typeByName(name)
+		if !ok {
+			return failed(adscodec.CodeSymbolNotFound), true
+		}
+		b, _ := page.AppendDataType(nil, e) // AddTypes has checked it
+		return bytesOutcome(b), true
+	}
 	var method *callee
 	e, ok := c.s.table.find(name)
 	if !ok && r.Group == adscodec.GroupHandleByName {
@@ -570,7 +579,7 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		b = binary.LittleEndian.AppendUint32(b, e.Offset)
 		return bytesOutcome(binary.LittleEndian.AppendUint32(b, e.Size)), true
 	case adscodec.GroupInfoByNameEx:
-		b, _ := e.Append(nil) // AddSymbol has checked it
+		b, _ := page.AppendSymbol(nil, e.Symbol) // AddSymbol has checked it
 		return bytesOutcome(b), true
 	}
 	if r.ReadLength < 4 {
@@ -595,18 +604,6 @@ func unused[T any](last *atomic.Uint32, used map[uint32]T) uint32 {
 			return n
 		}
 	}
-}
-
-func decodeName(b []byte) string {
-	b, _, _ = bytes.Cut(b, []byte{0})
-	if len(b) > 0xFFFF {
-		return "" // no symbol has a longer name
-	}
-	r := make([]rune, len(b)) // Latin-1
-	for i, v := range b {
-		r[i] = rune(v)
-	}
-	return string(r)
 }
 
 // noHandler is the code for an index group without the handler a request

@@ -36,7 +36,7 @@ func (d *Device) Symbols(ctx context.Context) ([]adscodec.Symbol, error) {
 	if err != nil {
 		return nil, err
 	}
-	symbols, err := adscodec.ParseSymbols(b, info.Symbols)
+	symbols, err := info.CodePage.ParseSymbols(b, info.Symbols)
 	if err != nil {
 		return nil, d.invalid("read symbols", err)
 	}
@@ -58,7 +58,7 @@ func (d *Device) uploadInfo(ctx context.Context) (adscodec.UploadInfo, error) {
 // Symbol reads the entry of one symbol. An unknown name gives
 // [adscodec.CodeSymbolNotFound].
 func (d *Device) Symbol(ctx context.Context, name string) (adscodec.Symbol, error) {
-	request, err := nameData(name)
+	request, err := d.nameData(ctx, name)
 	if err != nil {
 		return adscodec.Symbol{}, err
 	}
@@ -66,9 +66,17 @@ func (d *Device) Symbol(ctx context.Context, name string) (adscodec.Symbol, erro
 	if err != nil {
 		return adscodec.Symbol{}, fmt.Errorf("symbol %q: %w", name, err)
 	}
-	s, _, err := adscodec.ParseSymbol(b)
+	return d.parseSymbol(ctx, name, b)
+}
+
+func (d *Device) parseSymbol(ctx context.Context, name string, b []byte) (adscodec.Symbol, error) {
+	page, err := d.names(ctx, b)
 	if err != nil {
-		return s, d.invalid("read symbol", err)
+		return adscodec.Symbol{}, fmt.Errorf("symbol %q: %w", name, err)
+	}
+	s, _, err := page.ParseSymbol(b)
+	if err != nil {
+		return s, fmt.Errorf("symbol %q: %w", name, d.invalid("read symbol", err))
 	}
 	return s, nil
 }
@@ -79,7 +87,7 @@ func (d *Device) Symbol(ctx context.Context, name string) (adscodec.Symbol, erro
 // Nothing tells the type of the bytes, or that the symbol has the size that the
 // caller expects. An unknown name gives [adscodec.CodeSymbolNotFound].
 func (d *Device) ReadByName(ctx context.Context, name string, length int) ([]byte, error) {
-	request, err := nameData(name)
+	request, err := d.nameData(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +104,7 @@ func (d *Device) ReadByName(ctx context.Context, name string, length int) ([]byt
 //
 // Not every device has the command: this index group is not published.
 func (d *Device) Type(ctx context.Context, name string) (adscodec.DataType, error) {
-	request, err := nameData(name)
+	request, err := d.nameData(ctx, name)
 	if err != nil {
 		return adscodec.DataType{}, err
 	}
@@ -104,7 +112,11 @@ func (d *Device) Type(ctx context.Context, name string) (adscodec.DataType, erro
 	if err != nil {
 		return adscodec.DataType{}, fmt.Errorf("type %q: %w", name, err)
 	}
-	t, _, err := adscodec.ParseDataType(b)
+	page, err := d.names(ctx, b)
+	if err != nil {
+		return adscodec.DataType{}, fmt.Errorf("type %q: %w", name, err)
+	}
+	t, _, err := page.ParseDataType(b)
 	if err != nil {
 		return t, d.invalid("read type", err)
 	}
@@ -112,11 +124,15 @@ func (d *Device) Type(ctx context.Context, name string) (adscodec.DataType, erro
 }
 
 // nameData encodes the name of a symbol or a type with its terminator.
-func nameData(name string) ([]byte, error) {
+func (d *Device) nameData(ctx context.Context, name string) ([]byte, error) {
 	if name == "" {
 		return nil, fmt.Errorf("%w: empty name", ErrNotSent)
 	}
-	b, err := adscodec.EncodeValue(fmt.Sprintf("STRING(%d)", len([]rune(name))), name)
+	page, err := d.names(ctx, []byte(name))
+	if err != nil {
+		return nil, fmt.Errorf("symbol %q: %w", name, err)
+	}
+	b, err := page.EncodeName(name)
 	if err != nil {
 		return nil, fmt.Errorf("%w: name: %w", ErrNotSent, err)
 	}
@@ -158,7 +174,7 @@ func (d *Device) Open(ctx context.Context, name string) (*Handle, error) {
 
 // getHandle returns a handle without the entry of its symbol.
 func (d *Device) getHandle(ctx context.Context, name string) (*Handle, error) {
-	request, err := nameData(name)
+	request, err := d.nameData(ctx, name)
 	if err != nil {
 		return nil, err
 	}

@@ -5,7 +5,10 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/otfabric/go-ads/adscodec"
 )
@@ -20,8 +23,8 @@ type programState struct {
 	last  Revision
 	known bool // last is from this state
 
-	// text is how the device stores a STRING, asked for in the state textState - 1.
-	text      stringEncoding
+	// text is how the device writes text, asked for in the state textState - 1.
+	text      encodings
 	textState uint64
 }
 
@@ -100,9 +103,36 @@ const (
 	stringsUTF8
 )
 
-// strings returns how the device stores a STRING. It asks once for each state of the
-// program.
+// encodings are how a device writes text.
+type encodings struct {
+	strings stringEncoding
+	names   adscodec.CodePage
+}
+
+// strings returns how the device stores a STRING.
 func (d *Device) strings(ctx context.Context) (stringEncoding, error) {
+	if d.c.cfg.utf8 {
+		return stringsUTF8, nil
+	}
+	e, err := d.encodings(ctx)
+	return e.strings, err
+}
+
+// names returns the code page for names of which text is one, or has some. For ASCII
+// it does not matter, and nothing is asked.
+func (d *Device) names(ctx context.Context, text []byte) (adscodec.CodePage, error) {
+	if !slices.ContainsFunc(text, func(b byte) bool { return b >= utf8.RuneSelf }) {
+		return 0, nil
+	}
+	e, err := d.encodings(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("the code page of names: %w", err)
+	}
+	return e.names, nil
+}
+
+// encodings asks once for each state of the program.
+func (d *Device) encodings(ctx context.Context) (encodings, error) {
 	p := d.program()
 	p.mu.Lock()
 	text, state := p.text, p.state
@@ -111,9 +141,9 @@ func (d *Device) strings(ctx context.Context) (stringEncoding, error) {
 	if known {
 		return text, nil
 	}
-	text, err := d.askStrings(ctx)
+	text, err := d.askEncodings(ctx)
 	if err != nil {
-		return 0, err
+		return encodings{}, err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -123,15 +153,12 @@ func (d *Device) strings(ctx context.Context) (stringEncoding, error) {
 	return text, nil
 }
 
-func (d *Device) askStrings(ctx context.Context) (stringEncoding, error) {
-	if d.c.cfg.utf8 {
-		return stringsUTF8, nil
-	}
+func (d *Device) askEncodings(ctx context.Context) (encodings, error) {
 	info, err := d.uploadInfo(ctx)
-	if errors.Is(err, adscodec.CodeServiceNotSupported) || errors.Is(err, adscodec.CodeInvalidIndexGroup) {
-		return stringsLatin1, nil // the device is older than the flag
+	if errors.Is(err, adscodec.CodeServiceNotSupported) || errors.Is(err, adscodec.CodeInvalidIndexGroup) || errors.Is(err, adscodec.CodeInvalidAccess) {
+		return encodings{}, nil // it is older than what it would say, or does not let anyone ask
 	}
-	return encodingIn(info), err
+	return encodings{encodingIn(info), info.CodePage}, err
 }
 
 func encodingIn(info adscodec.UploadInfo) stringEncoding {

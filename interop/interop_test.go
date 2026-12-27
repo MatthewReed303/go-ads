@@ -941,6 +941,18 @@ func testUTF8(t *testing.T, net lan) {
 			if a := client("read-by-name", "--symbol", "Text.scratch", "--length", "8"); !a.OK || !strings.Contains(string(a.Result), `"e900000000000000"`) {
 				t.Errorf("wrote %s, %+v", a.Result, a.Error)
 			}
+			if a := client("symbols"); !a.OK || !strings.Contains(string(a.Result), `"Text.€"`) {
+				t.Errorf("a name in the list: %.300s, %+v", a.Result, a.Error)
+			}
+			a := client("symbol-info", "--symbol", "Text.€")
+			if adapter == "ads-client" { // it reads names in UTF-8, and sends them in Windows-1252
+				if a.String() != "ads-error 1808" {
+					t.Errorf("a name in a request: %s", a)
+				}
+			} else if !strings.Contains(a.String(), `"Text.€"`) {
+				t.Errorf("a name in a request: %s", a)
+			}
+
 		})
 	}
 }
@@ -1068,6 +1080,7 @@ type listed struct {
 }
 
 type answer struct {
+	failed string          // no answer at all: why
 	OK     bool            `json:"ok"`
 	Result json.RawMessage `json:"result"`
 	Error  *struct {

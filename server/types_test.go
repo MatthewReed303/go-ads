@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -297,4 +298,42 @@ func TestUTF8Strings(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Names, comments and attributes in UTF-8, and in Latin-1 without the option.
+func TestUTF8Names(t *testing.T) {
+	const euro = "\u20ac"
+	run(t, nil, func(t *testing.T, b *bench) {
+		if err := b.AddSymbol(server.Symbol{Name: "M." + euro, Type: "INT"}); !errors.Is(err, server.ErrSymbol) {
+			t.Error(err)
+		}
+		if err := b.AddSymbol(server.Symbol{Name: "M.\u00e9", Type: "INT"}); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := dial(t, b).Symbol(t.Context(), "M.\u00c9"); err != nil || s.Name != "M.\u00e9" {
+			t.Errorf("%+v, %v", s, err)
+		}
+	})
+	run(t, []server.Option{server.WithUTF8Names()}, func(t *testing.T, b *bench) {
+		list := []adscodec.Attribute{{Name: "unit", Value: euro}}
+		if err := errors.Join(b.AddTypes(adscodec.DataType{Name: "T_" + euro, Type: "INT", DataType: 2, Size: 2}),
+			b.AddSymbol(server.Symbol{Name: "M." + euro, Type: "T_" + euro, Comment: euro, Attributes: list}), b.AddSymbol(server.Symbol{Name: "N." + euro, Type: "INT", Writable: true})); err != nil {
+			t.Fatal(err)
+		}
+		d, ctx := dial(t, b), t.Context()
+		if s, err := d.Symbol(ctx, "m."+euro); err != nil || s.Name != "M."+euro || s.Type != "T_"+euro || s.Comment != euro || !slices.Equal(s.Attributes, list) {
+			t.Errorf("%+v, %v", s, err)
+		}
+		if all, err := d.Symbols(ctx); err != nil || all[len(all)-1].Name != "N."+euro {
+			t.Errorf("%+v, %v", all, err)
+		}
+		if err := d.WriteValue(ctx, "N."+euro, 7); err != nil {
+			t.Error(err)
+		}
+		if v, err := d.ReadValue(ctx, "N."+euro); err != nil || v != int64(7) {
+			t.Errorf("%v, %v", v, err)
+		}
+		_, err := d.ReadWrite(ctx, adscodec.GroupHandleByName, 0, 4, []byte{'M', '.', 0xff, 0})
+		code(t, "no UTF-8", err, adscodec.CodeSymbolNotFound)
+	})
 }

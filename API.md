@@ -34,6 +34,7 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Device.Open`, `Handle` | Repeated access to the bytes of a symbol, without conversion and without checks |
 | `Device.SumOpen`, `OpenResult`, `Device.SumClose` | Open and close several symbols with sum commands |
 | `Device.SumReadHandles`, `Device.SumWriteHandles`, `HandleWrite` | Read or write several open symbols in one command, by handle |
+| `Device.SubscribeState`, `StateSample` | The state of a device, now and with each change |
 | `Device.Subscribe`, `Handle.Subscribe`, `SubscribeRequest`, `Subscription`, `Sample` | Notifications, with a queue and an `OverflowPolicy` (`DropOldest`, `FailOnOverflow`) for each subscription |
 | `Subscription.Unsubscribe`, `Done`, `Wait`, `Err`, `Lost` | The end of a subscription, and how many samples its queue dropped |
 | `Client.Shutdown` | Removes the subscriptions at the device, then ends the connection. For the orderly end of a program |
@@ -46,6 +47,7 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Client.Stats` | Counters, see [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `WithTLS`, `DefaultSecurePort`, `Client.Secure` | **Experimental.** Secure ADS, and what is known about the router at the other end. See [Package `secure`](#package-secure) |
 | `WithLocalAddr`, `WithRequestTimeout`, `WithFrameTimeout`, `WithLimits`, `WithLogger`, `WithDialer` | Options (`Option`, `Limits`) |
+| `WithUTF8Strings` | Take every `STRING` for UTF-8, on a device that does not say so |
 | `WithCompatibility`, `Compatibility`, `DotNetNotificationLength` | Accept a known deviation |
 | `ErrNotSent`, `ErrOutcomeUnknown`, `ErrTimeout`, `ErrClosed`, `ErrConnectionLost`, `ErrLimit`, `ErrInvalidAnswer`, `ErrOverflow`, `ErrHandler`, `ErrNoHandle`, `ErrHandleClosed`, `ErrStaleTypes`, `ErrProgramChanged`, `ErrInvalidated`, `ErrNoOnlineChangeDetection`, `ErrMethodResultUnavailable` | See [ERRORS.md](ERRORS.md) |
 
@@ -91,6 +93,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `WithTLS`, `DefaultSecureAddress` | **Experimental.** Secure ADS, on loopback without another address. See [Package `secure`](#package-secure) |
 | `Stats`, `WithEvents`, `Event`, `EventKind` | See [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `WithInfo`, `WithLimits`, `WithHandlerTimeout`, `WithFrameTimeout`, `WithMinCycle` | Options (`Option`, `Limits`) |
+| `WithUTF8Strings`, `WithUTF8Names` | Say that every `STRING` is UTF-8; write names and comments in UTF-8 |
 | `WithCompatibility`, `Compatibility`, `DotNetAddNotification` | Accept a known deviation |
 | `Server.ServeFiles`, `OpenFiles`, `Files`, `FileOptions` | **Experimental.** Gives clients the files of a directory. Reading, `Write` and `Delete` are separate permissions, and there are limits. A new call of `ServeFiles` closes what clients have open. `Files.Close` ends it |
 | `ErrClosed`, `ErrDevice`, `ErrSymbol`, `ErrType` | See [ERRORS.md](ERRORS.md) |
@@ -131,7 +134,7 @@ The data of the ADS commands. It does no I/O.
 |---|---|
 | `CmdReadDeviceInfo`, `CmdRead`, `CmdWrite`, `CmdReadState`, `CmdWriteControl`, `CmdAddNotification`, `CmdDeleteNotification`, `CmdNotification`, `CmdReadWrite` | Command IDs |
 | `FlagResponse`, `FlagCommand` | State flags of the AMS header |
-| `GroupHandleByName`, `GroupValueByName`, `GroupValueByHandle`, `GroupReleaseHandle`, `GroupInfoByName`, `GroupSymbolVersion`, `GroupInfoByNameEx`, `GroupSymbolUpload`, `GroupUploadInfo`, `GroupTypeUpload`, `GroupTypeByName`, `GroupUploadInfo2` | Index groups of the symbol services |
+| `GroupHandleByName`, `GroupValueByName`, `GroupValueByHandle`, `GroupReleaseHandle`, `GroupInfoByName`, `GroupSymbolVersion`, `GroupDeviceState`, `GroupInfoByNameEx`, `GroupSymbolUpload`, `GroupUploadInfo`, `GroupTypeUpload`, `GroupTypeByName`, `GroupUploadInfo2` | Index groups of the symbol services |
 | `GroupSumRead`, `GroupSumWrite`, `GroupSumReadWrite`, `GroupSumReadEx`, `GroupSumReadEx2` | Index groups of the sum commands |
 | `AppendSumReadRequest`, `AppendSumWriteRequest`, `AppendSumReadWriteRequest`, `ParseSumReadRequest`, `ParseSumWriteRequest`, `ParseSumReadWriteRequest` | The items of a sum command |
 | `SumResult`, `SumResult.Err`, `ParseSumReadAnswer`, `ParseSumWriteAnswer`, `ParseSumReadWriteAnswer`, `ParseSumReadExAnswer`, `ParseSumReadEx2Answer`, `SumReadAnswerLen`, `SumReadExAnswerLen`, `SumReadWriteAnswerLen` | The results of its items |
@@ -145,7 +148,8 @@ The data of the ADS commands. It does no I/O.
 | `NotificationLength`, `NotificationLengthError`, `NotificationLengthError.Short` | A stream length that does not fit |
 | `Symbol`, `ParseSymbol`, `ParseSymbols` | Symbol tables |
 | `SymbolFlagPersistent`, `SymbolFlagBitValue`, `SymbolFlagReference`, `SymbolFlagTypeGUID`, `SymbolFlagInterfacePointer`, `SymbolFlagReadOnly`, `SymbolFlagAttributes` | Flags of a symbol |
-| `UploadInfo`, `ParseUploadInfo`, `UploadInfoLen` | The size of a symbol table |
+| `UploadInfo`, `ParseUploadInfo`, `UploadInfoLen`, `UploadFlag64Bit`, `UploadFlagBaseTypes`, `UploadFlagUTF8Strings` | The size of the tables, their code page, and what the device says about itself |
+| `CodePage`, `CodePageUTF8`, `CodePage.ParseSymbol`, `CodePage.ParseSymbols`, `CodePage.ParseDataType`, `CodePage.ParseDataTypes`, `CodePage.AppendSymbol`, `CodePage.AppendDataType`, `CodePage.EncodeName`, `CodePage.DecodeName` | Names, comments and attributes in the code page of the device |
 | `ServiceMessage`, `ServiceMessage.Append`, `ServiceMessage.Tag`, `ParseServiceMessage`, `ServiceMessageLen`, `ServiceIdentify`, `ServiceAddRoute`, `ServiceAnswer` | The datagrams of the system service |
 | `ServiceTag`, `ServiceTag.Text`, `TextTag`, `TagID`, `OSVersion`, `ParseOSVersion` | Their tags; the IDs are the `Tag` constants |
 | `RouteEntry`, `RouteEntry.Append`, `ParseRouteEntry`, `AppendRouteName`, `RouteTransportTCP`, `RouteFlagTemporary` | An entry of the route table |
@@ -159,7 +163,7 @@ The data of the ADS commands. It does no I/O.
 | `DataType`, `DataType.Append`, `Attribute`, `Dimension`, `EnumValue`, `OffsetNone`, `ParseDataType`, `ParseDataTypes` | Type tables |
 | `TypeFlagDataType`, `TypeFlagDataItem`, `TypeFlagBitValues`, `TypeFlagProperty`, `TypeFlagGUID`, `TypeFlagCopyMask`, `TypeFlagMethods`, `TypeFlagAttributes`, `TypeFlagEnum`, `TypeFlagStatic` | Flags of a type or a member |
 | `NewTypes`, `Types`, `TypeLimits` | A table that converts values |
-| `Types.Decode`, `Types.DecodeSymbol`, `Types.Encode`, `Types.EncodeSymbol`, `Types.Declaration`, `Types.EnumName`, `Types.SizeOf`, `Types.TypeOf`, `Types.Lookup`, `Types.Composed`, `Types.AddressFlags`, `Types.CheckElementary`, `Types.List` | Its methods. Use `EncodeSymbol` for a value that is written to a symbol: the type alone does not tell that a member is an address. For a symbol of TwinCAT 2, set its type to the result of `TypeOf` first: `client` does that itself |
+| `Types.Decode`, `Types.DecodeSymbol`, `Types.Encode`, `Types.EncodeSymbol`, `Types.WithUTF8Strings`, `Types.Declaration`, `Types.EnumName`, `Types.SizeOf`, `Types.TypeOf`, `Types.Lookup`, `Types.Composed`, `Types.AddressFlags`, `Types.CheckElementary`, `Types.List` | Its methods. Use `EncodeSymbol` for a value that is written to a symbol: the type alone does not tell that a member is an address. For a symbol of TwinCAT 2, set its type to the result of `TypeOf` first: `client` does that itself |
 | `Method`, `Parameter`, `DataType.Methods` | The methods that a type lists |
 | `MethodFlagPLCCall`, `MethodFlagCallUnlocked`, `MethodFlagNotCallable`, `MethodFlagAttributes` | `Method.Flags` |
 | `ParameterFlagIn`, `ParameterFlagOut`, `ParameterFlagReference`, `ParameterFlagAttributes` | `Parameter.Flags` |

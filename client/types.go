@@ -243,7 +243,7 @@ func (d *Device) typeTable(ctx context.Context) (*adscodec.Types, error) {
 		if err != nil {
 			return nil, err
 		}
-		if list, err = adscodec.ParseDataTypes(b, info.Types); err != nil {
+		if list, err = info.CodePage.ParseDataTypes(b, info.Types); err != nil {
 			return nil, d.invalid("read types", err)
 		}
 	}

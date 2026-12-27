@@ -28,17 +28,17 @@ func (c *cursor) attributes() []Attribute {
 	return out
 }
 
-func appendAttributes(b []byte, list []Attribute) ([]byte, error) {
+func appendAttributes(b []byte, list []Attribute, page CodePage) ([]byte, error) {
 	if len(list) > math.MaxUint16 {
 		return nil, malformed("%d attributes, want 65535 or less", len(list))
 	}
 	b = le.AppendUint16(b, uint16(len(list)))
 	for _, a := range list {
-		name, err := latin1(a.Name)
+		name, err := page.encode(a.Name)
 		if err != nil {
 			return nil, err
 		}
-		value, err := latin1(a.Value)
+		value, err := page.encode(a.Value)
 		if err != nil {
 			return nil, err
 		}

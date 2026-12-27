@@ -43,7 +43,9 @@ const symbolFixed = 30
 // Append appends the encoded entry to b. Of the data that flags can announce
 // behind the texts, it writes only the GUID of the type and the attributes, and
 // clears the flags of the rest. It fails with [ErrUnsupportedType] for attributes that could not be read.
-func (s Symbol) Append(b []byte) ([]byte, error) {
+func (s Symbol) Append(b []byte) ([]byte, error) { return s.append(b, 0) }
+
+func (s Symbol) append(b []byte, page CodePage) ([]byte, error) {
 	if s.Flags&SymbolFlagAttributes != 0 && s.Attributes == nil {
 		return nil, fmt.Errorf("%s: %w", s.Name, unsupported("its attributes could not be read"))
 	}
@@ -56,14 +58,14 @@ func (s Symbol) Append(b []byte) ([]byte, error) {
 	if len(s.Attributes) > 0 {
 		flags |= SymbolFlagAttributes
 		var err error
-		if attributes, err = appendAttributes(nil, s.Attributes); err != nil {
+		if attributes, err = appendAttributes(nil, s.Attributes, page); err != nil {
 			return nil, err
 		}
 	}
 	var texts [3][]byte
 	total := symbolFixed + len(guid) + len(attributes)
 	for i, t := range []string{s.Name, s.Type, s.Comment} {
-		enc, err := latin1(t)
+		enc, err := page.encode(t)
 		if err != nil {
 			return nil, err
 		}
@@ -87,7 +89,10 @@ func (s Symbol) Append(b []byte) ([]byte, error) {
 
 // ParseSymbol decodes the entry at the start of b and returns the bytes after
 // it. Fields a device adds at the end of an entry are skipped.
-func ParseSymbol(b []byte) (Symbol, []byte, error) {
+func ParseSymbol(b []byte) (Symbol, []byte, error) { return CodePage(0).ParseSymbol(b) }
+
+// ParseSymbol is the function [ParseSymbol] with this code page.
+func (p CodePage) ParseSymbol(b []byte) (Symbol, []byte, error) {
 	if len(b) < symbolFixed {
 		return Symbol{}, nil, malformed("symbol entry of %d bytes, want %d or more", len(b), symbolFixed)
 	}
@@ -104,10 +109,13 @@ func ParseSymbol(b []byte) (Symbol, []byte, error) {
 		if len(texts) < l+1 || texts[l] != 0 {
 			return Symbol{}, nil, malformed("symbol text %d of %d bytes does not end in the entry", i+1, l)
 		}
-		*dst = fromLatin1(texts[:l])
+		var err error
+		if *dst, err = p.decode(texts[:l]); err != nil {
+			return Symbol{}, nil, err
+		}
 		texts = texts[l+1:]
 	}
-	c := &cursor{b: texts}
+	c := &cursor{b: texts, page: p}
 	c.take(8 * uint64(s.Flags>>16))
 	if s.Flags&SymbolFlagTypeGUID != 0 {
 		copy(s.TypeGUID[:], c.take(16))
@@ -121,12 +129,17 @@ func ParseSymbol(b []byte) (Symbol, []byte, error) {
 // ParseSymbols decodes a whole symbol table, which must hold exactly count
 // entries.
 func ParseSymbols(b []byte, count uint32) ([]Symbol, error) {
+	return CodePage(0).ParseSymbols(b, count)
+}
+
+// ParseSymbols is the function [ParseSymbols] with this code page.
+func (p CodePage) ParseSymbols(b []byte, count uint32) ([]Symbol, error) {
 	if uint64(count)*symbolFixed > uint64(len(b)) {
 		return nil, malformed("%d symbols do not fit %d bytes", count, len(b))
 	}
 	out := make([]Symbol, 0, count)
 	for ; count > 0; count-- {
-		s, rest, err := ParseSymbol(b)
+		s, rest, err := p.ParseSymbol(b)
 		if err != nil {
 			return nil, err
 		}
@@ -148,10 +161,8 @@ type UploadInfo struct {
 	// What follows is 0 when the device sends less than 64 bytes, as TwinCAT 2 does.
 
 	InvalidDynamicSymbols uint32
-	// CodePage is that of the names and comments in the tables, not of values: 1252 or
-	// 65001, which is UTF-8.
-	CodePage uint32
-	Flags    uint32 // UploadFlag bits
+	CodePage              CodePage // such as 1252
+	Flags                 uint32   // UploadFlag bits
 }
 
 // Flags of [UploadInfo]. Beckhoff documents them without numbers in its .NET packages
@@ -171,7 +182,7 @@ const UploadInfoLen = 64
 // Append appends the encoded information to b, [UploadInfoLen] bytes. Older devices
 // send the first 24 of them, and the first 8 answer [GroupUploadInfo].
 func (u UploadInfo) Append(b []byte) []byte {
-	for _, v := range []uint32{u.Symbols, u.SymbolBytes, u.Types, u.TypeBytes, u.MaxDynamicSymbols, u.UsedDynamicSymbols, u.InvalidDynamicSymbols, u.CodePage, u.Flags} {
+	for _, v := range []uint32{u.Symbols, u.SymbolBytes, u.Types, u.TypeBytes, u.MaxDynamicSymbols, u.UsedDynamicSymbols, u.InvalidDynamicSymbols, uint32(u.CodePage), u.Flags} {
 		b = le.AppendUint32(b, v)
 	}
 	return append(b, make([]byte, UploadInfoLen-36)...)
@@ -187,5 +198,5 @@ func ParseUploadInfo(b []byte) (UploadInfo, error) {
 	for i := range min(len(f), len(b)/4) {
 		f[i] = le.Uint32(b[4*i:])
 	}
-	return UploadInfo{f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8]}, nil
+	return UploadInfo{f[0], f[1], f[2], f[3], f[4], f[5], f[6], CodePage(f[7]), f[8]}, nil
 }

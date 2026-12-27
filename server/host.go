@@ -55,7 +55,7 @@ type host struct {
 }
 
 func newHost(opts []Option) (*host, error) {
-	cfg := config{info: adscodec.DeviceInfo{Name: "go-ads"}, routes: map[route]bool{},
+	cfg := config{page: 1252, info: adscodec.DeviceInfo{Name: "go-ads"}, routes: map[route]bool{},
 		handlerTimeout: 3 * time.Second, ioTimeout: 10 * time.Second, minCycle: 10 * time.Millisecond}
 	for _, o := range opts {
 		o(&cfg)

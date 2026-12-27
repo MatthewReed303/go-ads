@@ -2,6 +2,36 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.16.0
+
+**Date:** 2026-12-27
+**Previous release:** v0.15.0
+
+Texts of a PLC program in UTF-8, and the state of a device by notification. The API has additions only.
+
+### Added
+
+- `Device.SubscribeState` calls a function with the state of a device: the one of now, and each change, such as from Run to Stop. The server has it too, for each `Server.SetState`. It was not tested with a TwinCAT device or with another implementation.
+- `client.WithUTF8Strings`, for a device whose program has UTF-8 in every `STRING` and that does not say so. `server.WithUTF8Strings` and `server.WithUTF8Names` for the server.
+- `adscodec.CodePage` reads and writes the symbol and type tables in the code page of a device.
+- `adscodec.UploadInfo` has the number of invalid dynamic symbols, the code page and the flags of the device.
+- Each return code in Beckhoff's list has a text.
+
+### Changed
+
+- The error for a name that is not Latin-1 comes from the device now, and not before a request is sent, when the names of the device are in another code page.
+
+### Fixed
+
+- **A `STRING` of a PLC project with the setting "UTF8 Encoding for STRING" was read and written as Latin-1**, without an error: `é` became `Ã©`. TwinCAT reports the setting from 3.1.4026 on, and the client uses it now. It asks once for each state of the program.
+- Names, comments and attributes are read as UTF-8 when the device reports the code page 65001, and names are sent as that.
+
+### Tests
+
+- Clients of Beckhoff's .NET package, AdsLib, ads-client and pyads take several samples from each frame of the server. Six clients at the same time leave nothing behind in it.
+
+---
+
 ## v0.15.0
 
 **Date:** 2026-12-27

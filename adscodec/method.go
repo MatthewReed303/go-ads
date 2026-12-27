@@ -67,9 +67,9 @@ const (
 	parameterFixed = 48
 )
 
-func appendTexts(b []byte, texts ...string) (lengths, out []byte, err error) {
+func appendTexts(b []byte, page CodePage, texts ...string) (lengths, out []byte, err error) {
 	for _, s := range texts {
-		enc, err := latin1(s)
+		enc, err := page.encode(s)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -83,22 +83,22 @@ func appendTexts(b []byte, texts ...string) (lengths, out []byte, err error) {
 
 // appendMethods appends the methods of a type. GUIDs are zero, and only
 // parameters have attributes.
-func appendMethods(b []byte, methods []Method) ([]byte, error) {
+func appendMethods(b []byte, methods []Method, page CodePage) ([]byte, error) {
 	b = le.AppendUint16(b, uint16(len(methods)))
 	var err error
 	for _, m := range methods {
-		if b, err = m.append(b); err != nil {
+		if b, err = m.append(b, page); err != nil {
 			return nil, err
 		}
 	}
 	return b, nil
 }
 
-func (m Method) append(b []byte) ([]byte, error) {
+func (m Method) append(b []byte, page CodePage) ([]byte, error) {
 	if len(m.Parameters) > math.MaxUint16 {
 		return nil, malformed("method %q has more than 65535 parameters", m.Name)
 	}
-	lengths, texts, err := appendTexts(nil, m.Name, m.ReturnType, m.Comment)
+	lengths, texts, err := appendTexts(nil, page, m.Name, m.ReturnType, m.Comment)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +109,7 @@ func (m Method) append(b []byte) ([]byte, error) {
 	b = le.AppendUint16(append(b, lengths...), uint16(len(m.Parameters)))
 	b = append(b, texts...)
 	for _, p := range m.Parameters {
-		lengths, texts, err := appendTexts(nil, p.Name, p.Type, p.Comment)
+		lengths, texts, err := appendTexts(nil, page, p.Name, p.Type, p.Comment)
 		if err != nil {
 			return nil, err
 		}
@@ -119,7 +119,7 @@ func (m Method) append(b []byte) ([]byte, error) {
 		flags := p.Flags &^ ParameterFlagAttributes
 		if len(p.Attributes) > 0 {
 			flags |= ParameterFlagAttributes
-			if texts, err = appendAttributes(texts, p.Attributes); err != nil {
+			if texts, err = appendAttributes(texts, p.Attributes, page); err != nil {
 				return nil, err
 			}
 		}
@@ -145,7 +145,7 @@ func (c *cursor) entry() *cursor {
 		c.bad = true
 		return c
 	}
-	return &cursor{b: c.take(uint64(size) - 4), bad: c.bad}
+	return &cursor{b: c.take(uint64(size) - 4), bad: c.bad, page: c.page}
 }
 
 // parseMethods reads the methods of a type. It returns nil when one is not as

@@ -52,8 +52,12 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 		return def, nil
 	}
 	var err error
-	if def.text, err = d.askStrings(ctx); err != nil {
+	if d.c.cfg.utf8 {
+		def.text = stringsUTF8
+	} else if e, err := d.askEncodings(ctx); err != nil {
 		return def, fmt.Errorf("type %s: %w", s.Type, err)
+	} else {
+		def.text = e.strings
 	}
 	if text {
 		if s.Flags&adscodec.SymbolFlagAttributes != 0 && s.Attributes == nil {

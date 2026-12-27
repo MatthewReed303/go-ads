@@ -130,6 +130,11 @@ func TestReturnCode(t *testing.T) {
 	if err := CodeSymbolNotFound.Err(); !errors.Is(err, CodeSymbolNotFound) || errors.Is(err, CodeBusy) || err.Error() != "ads: symbol not found (0x710)" {
 		t.Error(err)
 	}
+	for c, want := range map[ReturnCode]string{0x18: "ads: invalid AMS port (0x18)", 0x274D: "ads: no connection: refused (0x274D)"} {
+		if got := c.Error(); got != want {
+			t.Errorf("%s, want %s", got, want)
+		}
+	}
 	if got := ReturnCode(0x9999).Error(); got != "ads: error 0x9999" {
 		t.Error(got)
 	}

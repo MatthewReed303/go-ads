@@ -26,7 +26,9 @@ type program struct {
 	types   []byte
 	single  adscodec.ReturnCode // the answer to a request for one type, if not 0
 	noTable bool
+	denied  bool   // the code for noTable is 0x704
 	upload  uint32 // the flags of the upload information
+	page    adscodec.CodePage
 	version byte
 
 	names   []string         // the name of each handle, from 1
@@ -75,13 +77,16 @@ func (p *program) run(t *testing.T, d *device, before func(n int)) {
 				answer = counted(p.version)
 			case adscodec.GroupUploadInfo2:
 				if p.noTable {
+					if p.denied {
+						answer = codeOnly(adscodec.CodeInvalidAccess)
+					}
 					break
 				}
 				count := uint32(0)
 				for rest := p.types; len(rest) >= 4; count++ {
 					rest = rest[min(len(rest), max(4, int(binary.LittleEndian.Uint32(rest)))):]
 				}
-				answer = counted(adscodec.UploadInfo{Types: count, TypeBytes: uint32(len(p.types)), Flags: p.upload}.Append(nil)...)
+				answer = counted(adscodec.UploadInfo{Types: count, TypeBytes: uint32(len(p.types)), Flags: p.upload, CodePage: p.page}.Append(nil)...)
 			case adscodec.GroupTypeUpload:
 				answer = counted(p.types...)
 			case adscodec.GroupValueByHandle:
@@ -107,7 +112,7 @@ func (p *program) run(t *testing.T, d *device, before func(n int)) {
 					break
 				}
 				for rest := p.types; len(rest) > 0; {
-					e, tail, err := adscodec.ParseDataType(rest)
+					e, tail, err := p.page.ParseDataType(rest)
 					if err != nil {
 						t.Error(err)
 						break
@@ -124,7 +129,7 @@ func (p *program) run(t *testing.T, d *device, before func(n int)) {
 				if p.around == nil {
 					symbol, ok = p.entry, true
 				}
-				e, _ := symbol.Append(nil)
+				e, _ := p.page.AppendSymbol(nil, symbol)
 				if answer = counted(e...); !ok {
 					answer = codeOnly(adscodec.CodeSymbolNotFound)
 				}
@@ -482,12 +487,13 @@ func TestUTF8Strings(t *testing.T) {
 		"flag":            {nil, flag, false, true},
 		"no flag":         {nil, 3, false, false},
 		"no information":  {nil, flag, true, false},
+		"denied":          {nil, flag, true, false},
 		"option":          {[]Option{WithUTF8Strings()}, 0, false, true},
 		"option, no info": {[]Option{WithUTF8Strings()}, 0, true, true},
 	} {
 		run(t, c.opts, func(t *testing.T, cl *Client, d *device) {
 			p := newProgram(t)
-			p.upload, p.noTable = c.upload, c.none
+			p.upload, p.noTable, p.denied = c.upload, c.none, name == "denied"
 			p.entry.Type, p.entry.Size, p.entry.DataType = "STRING(3)", 4, 30
 			p.vars["x"] = []byte{0xc3, 0xa9, 0, 0}
 			go p.run(t, d, nil)
@@ -509,6 +515,9 @@ func TestUTF8Strings(t *testing.T) {
 			}
 			if want := map[bool][]byte{true: {0xc3, 0xa9, 0, 0}, false: {0xe9, 0, 0, 0}}[c.utf8]; len(p.written) != 1 || !bytes.Equal(p.written[0], want) {
 				t.Errorf("%s: wrote %x, want %x", name, p.written, want)
+			}
+			if def, err := dev.define(ctx, p.entry); err != nil || (def.text == stringsUTF8) != c.utf8 {
+				t.Errorf("%s: %+v, %v", name, def, err)
 			}
 			if !c.none {
 				types, err := dev.Types(ctx)
@@ -555,5 +564,64 @@ func TestUTF8StringsOfOldState(t *testing.T) {
 		if e, err := dev.strings(t.Context()); err != nil || e != stringsUTF8 || dev.program().textState != 0 {
 			t.Error(e, err)
 		}
+	})
+}
+
+// A name goes out in the code page of the device, which is asked for once, and only
+// when a name or an entry has other characters than ASCII.
+func TestNamesInUTF8(t *testing.T) {
+	const name = "M.\u20ac"
+	run(t, nil, func(t *testing.T, cl *Client, d *device) {
+		p := newProgram(t)
+		p.page = adscodec.CodePageUTF8
+		p.vars[name], p.entry.Name, p.entry.Comment = []byte{1, 0}, name, "\u00e9"
+		typ, err := p.page.AppendDataType(nil, adscodec.DataType{Name: "T_\u20ac", Type: "INT", DataType: 2, Size: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.types = typ
+		p.fail = func(n int) bool { return n < 3 }
+		go p.run(t, d, nil)
+		dev, ctx := cl.Device(plcAddr), t.Context()
+		_, err = dev.Symbol(ctx, name)
+		want(t, err, adscodec.CodeBusy)
+		_, err = dev.SumOpen(ctx, []string{name})
+		want(t, err, adscodec.CodeBusy)
+		_, err = dev.Open(ctx, name)
+		want(t, err, adscodec.CodeBusy)
+		if s, err := dev.Symbol(ctx, name); err != nil || s.Name != name || s.Comment != "\u00e9" || p.asked != 5 {
+			t.Errorf("%+v, %v, %d requests", s, err, p.asked)
+		}
+		h, err := dev.Open(ctx, name)
+		if err != nil || p.names[0] != name || p.asked != 7 {
+			t.Fatalf("%v, %q, %d requests", err, p.names, p.asked)
+		}
+		if err := h.Close(ctx); err != nil {
+			t.Error(err)
+		}
+		if e, err := dev.Type(ctx, "T_\u20ac"); err != nil || e.Name != "T_\u20ac" {
+			t.Errorf("%+v, %v", e, err)
+		}
+		types, err := dev.Types(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := types.Lookup("T_\u20ac"); !ok {
+			t.Error("the table has no such type")
+		}
+		_, err = dev.Symbol(ctx, "\xff")
+		want(t, err, ErrNotSent)
+	})
+	run(t, nil, func(t *testing.T, cl *Client, d *device) { // the code page is not known
+		p := newProgram(t)
+		p.page = adscodec.CodePageUTF8
+		p.entry.Comment = name
+		p.types, _ = p.page.AppendDataType(nil, adscodec.DataType{Name: "T", Comment: name, Type: "INT", DataType: 2, Size: 2})
+		p.fail = func(n int) bool { return n == 1 || n == 3 }
+		go p.run(t, d, nil)
+		_, err := cl.Device(plcAddr).Symbol(t.Context(), "x")
+		want(t, err, adscodec.CodeBusy)
+		_, err = cl.Device(plcAddr).Type(t.Context(), "T")
+		want(t, err, adscodec.CodeBusy)
 	})
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/server"
 )
 
 // The other limit of each type of the fixture "types", which starts with one.
@@ -212,6 +213,15 @@ func newPeer(t *testing.T, net lan, adapter string, ip int, local, host string, 
 
 func (p peer) run(t *testing.T, op string, flags ...string) answer {
 	t.Helper()
+	a := p.try(t, op, flags...)
+	if a.failed != "" {
+		t.Fatal(a.failed)
+	}
+	return a
+}
+
+// try can run on any goroutine.
+func (p peer) try(t *testing.T, op string, flags ...string) answer {
 	var stderr bytes.Buffer
 	tls := p.tls
 	if op == "identify" || op == "add-route" { // on UDP, which has no TLS
@@ -222,13 +232,15 @@ func (p peer) run(t *testing.T, op string, flags ...string) answer {
 	out, _ := cmd.Output()
 	var a answer
 	if err := json.Unmarshal(out, &a); err != nil {
-		t.Fatalf("%s %v: %q, %s", op, flags, out, &stderr)
+		a.failed = fmt.Sprintf("%s %v: %q, %s", op, flags, out, &stderr)
 	}
 	return a
 }
 
 func (a answer) String() string {
 	switch {
+	case a.failed != "":
+		return a.failed
 	case a.OK:
 		return string(a.Result)
 	case a.Error.ADSError != nil:
@@ -267,7 +279,9 @@ var differences = []struct {
 	{"ads-async", []string{"string write"}, `protocol-error, nothing changed`, "the library writes ASCII only"},
 	{"ads-async", []string{"no device on the port"}, `\{"name":"","version":\{"major":0,"minor":0,"build":0\}\}`, "ignores the error code in the AMS header, and takes the empty answer for a success"},
 	{"ads-async", []string{"add-route-refused"}, `timeout`, "knows another layout of a refusal"},
+	{"ads-async", []string{"batches"}, `every 1\d ms, 40 frames`, "the same: a delay of 200 ms is one of 20 µs"},
 	{"ads-async", []string{"cyclic"}, `every 1\d ms`, "sends milliseconds where the field has units of 100 ns"},
+	{"ads-rs", []string{"batches"}, `every 1\d ms, 40 frames`, "the same: a delay of 200 ms is one of 20 µs"},
 	{"ads-rs", []string{"cyclic"}, `every 1\d ms`, "sends milliseconds where the field has units of 100 ns"},
 	{"plc4x", each("bool byte word dword lword sint usint int uint dint udint lint ulint real lreal string wstring", "first last"), `protocol-error`, "looks up elementary types in the type table too, and the fixture has no entries for them"},
 	{"plc4x", each("bool byte word dword lword sint usint int uint dint udint lint ulint real lreal string wstring", "write"), `protocol-error, nothing changed`, "the same"},
@@ -278,6 +292,7 @@ var differences = []struct {
 	{"plc4x", []string{"ldate last"}, `\{"value":9223286400000000000000\}`, "gives a thousand times the number"},
 	{"plc4x", []string{"ldt last"}, `\{"value":9223372036854000775807\}`, "gives another number, with too many digits for the milliseconds"},
 	{"plc4x", []string{"symbols"}, `(?s)\{"symbols":\[.*"type":null.*`, "the adapter gives no names of types"},
+	{"plc4x", []string{"batches"}, `protocol-error`, "has no maximum delay but 0"},
 	{"plc4x", []string{"cyclic"}, `every 1\d ms`, "sends milliseconds where the field has units of 100 ns"},
 	{"plc4x", []string{"sum read", "sum write"}, `protocol-error`, "gives no ADS error when an item fails"},
 	{"pyads", []string{"string write"}, `ads-error 1797, nothing changed`, "sends a STRING as UTF-8, which is too long"},
@@ -591,6 +606,8 @@ func testOperations(t *testing.T, r *report, p peer, can capabilities, d *client
 	} else {
 		r.check(t, "cyclic", a.String(), false)
 	}
+	testBatches(t, r, p, d)
+	testMany(t, r, p, d)
 	if slices.Contains(can.Client, "identify") {
 		if a := p.run(t, "identify"); !a.OK || !strings.Contains(string(a.Result), fmt.Sprintf("%q", f.NetID)) {
 			t.Errorf("identify: %s", a)
@@ -602,6 +619,62 @@ func testOperations(t *testing.T, r *report, p peer, can capabilities, d *client
 		a := p.run(t, "add-route", append(route, "wrong")...)
 		r.check(t, "add-route-refused", a.String(), a.String() == fmt.Sprint("ads-error ", int(adscodec.CodeInvalidAccess)))
 	}
+}
+
+// statsGroup is where the test server has its counters.
+const statsGroup = 0x7E01
+
+func statsOf(t *testing.T, d *client.Device) (s server.Stats) {
+	t.Helper()
+	b, err := d.Read(t.Context(), statsGroup, 0, 2000)
+	if err := errors.Join(err, json.Unmarshal(b, &s)); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// testBatches has a client take several samples from each frame.
+func testBatches(t *testing.T, r *report, p peer, d *client.Device) {
+	before := statsOf(t, d).Notifications
+	a := p.run(t, "subscribe", "--symbol", "Types.uint", "--mode", "cyclic", "--cycle-ms", "20", "--max-delay-ms", "200", "--count", "40")
+	_, times := samplesOf(a)
+	if len(times) != 40 {
+		r.check(t, "batches", a.String(), false)
+		return
+	}
+	apart, frames := median(times[1:]), statsOf(t, d).Notifications-before
+	r.check(t, "batches", fmt.Sprintf("every %d ms, %d frames", apart.Milliseconds(), frames), apart > 15*time.Millisecond && apart < 30*time.Millisecond && frames >= 4 && frames <= 10)
+}
+
+// testMany has several clients at the same time, and looks at what the server keeps
+// of them.
+func testMany(t *testing.T, r *report, p peer, d *client.Device) {
+	before := statsOf(t, d)
+	clients := 6
+	if r.adapter == "beckhoff-dotnet" {
+		clients = 1 // each has a router of its own, and a container has room for one
+	}
+	answers := make(chan answer, clients)
+	for range clients {
+		go func() {
+			answers <- p.try(t, "subscribe", "--symbol", "Types.uint", "--mode", "cyclic", "--cycle-ms", "50", "--max-delay-ms", "0", "--count", "20")
+		}()
+	}
+	worst := "all"
+	for range clients {
+		a := <-answers
+		if data, _ := samplesOf(a); len(data) != 20 {
+			worst = a.String()
+			if a.Error != nil {
+				t.Log(a.Error.Message)
+			}
+		}
+	}
+	r.check(t, "many", worst, worst == "all")
+	eventually(t, "nothing is left of the clients", func() bool {
+		now := statsOf(t, d)
+		return now.Connections == before.Connections && now.Memory <= before.Memory && now.Handlers <= 1
+	})
 }
 
 func samplesOf(a answer) (data []string, times []time.Time) {

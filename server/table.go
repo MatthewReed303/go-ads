@@ -43,6 +43,7 @@ type table struct {
 	byName  map[string]int // lower case
 	mem     []byte
 	utf8    bool // every STRING is
+	page    adscodec.CodePage
 	upload  []byte
 	version uint8
 
@@ -102,7 +103,7 @@ func (s *Server) AddSymbol(sym Symbol) error {
 	if !sym.Writable {
 		e.Flags |= adscodec.SymbolFlagReadOnly
 	}
-	upload, err := e.Append(t.upload)
+	upload, err := t.page.AppendSymbol(t.upload, e.Symbol)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -204,14 +205,14 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 			}
 		}
 		var err error
-		if upload, err = e.Append(upload); err != nil {
+		if upload, err = t.page.AppendDataType(upload, e); err != nil {
 			return fmt.Errorf("%w %q: %w", ErrType, e.Name, err)
 		}
 	}
 	if len(upload) > t.frame/2 {
 		return fmt.Errorf("%w: the type table is too large for a frame", ErrType)
 	}
-	list, err := adscodec.ParseDataTypes(upload, uint32(len(t.types.List())+len(types)))
+	list, err := t.page.ParseDataTypes(upload, uint32(len(t.types.List())+len(types)))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrType, err)
 	}
@@ -339,7 +340,7 @@ func (t *table) uploadInfo() adscodec.UploadInfo {
 	if t.utf8 {
 		flags = adscodec.UploadFlagUTF8Strings
 	}
-	return adscodec.UploadInfo{CodePage: 1252, Flags: flags, Symbols: uint32(len(t.entries)), SymbolBytes: uint32(len(t.upload)),
+	return adscodec.UploadInfo{CodePage: t.page, Flags: flags, Symbols: uint32(len(t.entries)), SymbolBytes: uint32(len(t.upload)),
 		Types: uint32(len(t.types.List())), TypeBytes: uint32(len(t.typeUpload))}
 }
 

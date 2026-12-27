@@ -50,7 +50,7 @@ func New(addr ams.Addr, opts ...Option) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{host: h, addr: addr, groups: map[uint32]group{}}
-	s.table.frame, s.table.utf8 = h.cfg.limits.FrameData, h.cfg.utf8
+	s.table.frame, s.table.utf8, s.table.page = h.cfg.limits.FrameData, h.cfg.utf8, h.cfg.page
 	h.devices[addr] = s
 	s.SetState(adscodec.DeviceState{ADS: adscodec.StateRun})
 	return s, nil
@@ -59,7 +59,7 @@ func New(addr ams.Addr, opts ...Option) (*Server, error) {
 // Addr returns the AMS address of the device.
 func (s *Server) Addr() ams.Addr { return s.addr }
 
-// SetState sets what ReadState answers.
+// SetState sets what ReadState answers. Clients that subscribed to the state get it.
 func (s *Server) SetState(st adscodec.DeviceState) {
 	s.state.Store(uint32(st.ADS) | uint32(st.Device)<<16)
 }

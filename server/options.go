@@ -63,6 +63,7 @@ type config struct {
 	events         func(Event)
 	compatible     Compatibility
 	utf8           bool
+	page           adscodec.CodePage
 
 	ofHost, ofDevice []string // options that were given, for [Router]
 }
@@ -141,6 +142,13 @@ func WithCompatibility(m Compatibility) Option {
 // caller's to encode, see [adscodec.Types.WithUTF8Strings].
 func WithUTF8Strings() Option {
 	return func(c *config) { c.utf8, c.ofDevice = true, append(c.ofDevice, "WithUTF8Strings") }
+}
+
+// WithUTF8Names writes the names, comments and attributes of symbols and types in UTF-8,
+// and says so to clients. The default is the code page 1252, of which only the
+// characters of Latin-1 can be used. It is no matter of values: see [WithUTF8Strings].
+func WithUTF8Names() Option {
+	return func(c *config) { c.page, c.ofDevice = adscodec.CodePageUTF8, append(c.ofDevice, "WithUTF8Names") }
 }
 
 // WithMinCycle sets the shortest cycle of a notification; 10 ms by default. A
