@@ -12,6 +12,7 @@ Each release gets a section here before it is made. The Release workflow publish
 
 - **Many subscriptions at once.** `Device.SumSubscribe` and `Device.SumUnsubscribe` add and remove up to 500 with one command (0xF085, 0xF086), each with a result of its own. The server answers both. Beckhoff's documents leave the format open in two places, where this follows what the .NET client and ads-rs do. No TwinCAT was asked.
 - **Devices without sum commands.** With `client.WithSingleRequests`, every function that takes a sum command sends a request for each item instead: `SumRead`, `SumOpen`, `ReadMany`, `WriteAll`, `SumSubscribe` and the others. It is never done without the option. A write that stops in the middle says for each item whether it is done, refused, unknown or skipped (`client.ErrSkipped`), and sends nothing twice. Tested with Beckhoff's .NET server, which has no sum commands.
+- **Older devices.** `Device.Symbols` works on a device that has only 0xF00C for the size of its table, and `Device.Symbol` finds the place of a symbol where a device has only 0xF007: without its type. `adscodec.Types.TypeOf` knows thirteen more names that older devices have for elementary types, such as `UINT32`. No such device was asked.
 
 ---
 

@@ -134,23 +134,39 @@ func (t *Types) SizeOf(typ string) (int, error) {
 	return int(t.list[i].Size), nil
 }
 
+// olderNames are names that older devices have for elementary types, in symbols and
+// members, without an entry in their type table. INT16 was recorded from a TwinCAT 2.11;
+// the others are those that ads-client accepts. Each stands for the same bytes as its ADS
+// data type ID, so that ID has to agree before a name is taken for another.
+var olderNames = map[string]string{
+	"BIT8": "BOOL", "BITARR8": "BYTE", "BITARR16": "WORD", "BITARR32": "DWORD",
+	"INT8": "SINT", "INT16": "INT", "INT32": "DINT", "INT64": "LINT",
+	"UINT8": "USINT", "UINT16": "UINT", "UINT32": "UDINT", "UINT64": "ULINT",
+	"FLOAT": "REAL", "DOUBLE": "LREAL",
+}
+
 // TypeOf returns the name of the type of a symbol, as [Types.Decode] takes it.
-// That is the name in the symbol, except for INT in TwinCAT 2: the symbols of a
-// TwinCAT 2.11 have the name INT16 for it, and its type table has no such type.
+// That is the name in the symbol, except for other names of elementary types in older
+// devices: the symbols of a TwinCAT 2.11 have the name INT16 for INT, and its type table
+// has no such type. The ADS data type ID and the size have to be those of the
+// elementary type.
 //
 // t has to be the whole type table of the device. A program can have a type INT16
 // of its own, and only a whole table shows that it has none. So a nil t gives the
 // name in the symbol. [Types.DecodeSymbol] and [Types.EncodeSymbol] take that name
 // too: set Type to the result of TypeOf for them.
 func (t *Types) TypeOf(s Symbol) string {
-	const integer = 2 // the ADS data type ID of INT
-	if t == nil {
+	name, ok := olderNames[strings.ToUpper(s.Type)]
+	if t == nil || !ok {
 		return s.Type
 	}
-	if _, ok := t.find(s.Type); !ok && s.Size == 2 && s.DataType == integer && strings.EqualFold(s.Type, "INT16") {
-		return "INT"
+	if v := elementary[name]; s.DataType != v.id || uint64(s.Size) != uint64(v.size) {
+		return s.Type
 	}
-	return s.Type
+	if _, ok := t.find(s.Type); ok {
+		return s.Type
+	}
+	return name
 }
 
 const (

@@ -100,6 +100,19 @@ func TestTypeOf(t *testing.T) {
 			t.Errorf("%s: %s, want %s", name, got, c.want)
 		}
 	}
+	for older, name := range olderNames {
+		v, ok := elementary[name]
+		if _, both := elementary[older]; !ok || both {
+			t.Fatalf("%s for %s", older, name)
+		}
+		s := Symbol{Type: older, DataType: v.id, Size: uint32(v.size)}
+		if got := new(Types).TypeOf(s); got != name {
+			t.Errorf("%s: %s, want %s", older, got, name)
+		}
+		if s.DataType = 65; new(Types).TypeOf(s) != older {
+			t.Errorf("%s with another ID is taken for %s", older, name)
+		}
+	}
 	if v, err := own.DecodeSymbol(s, []byte{5, 0}); err != nil || !reflect.DeepEqual(v, map[string]any{"a": int64(5)}) {
 		t.Errorf("%v, %v", v, err)
 	}
