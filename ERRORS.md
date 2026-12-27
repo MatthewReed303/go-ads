@@ -126,7 +126,7 @@ A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to t
 | `adscodec.ErrUnsupportedType` | The type cannot be converted: it is not described, extends a type that is not, or `Types.Encode` cannot write it safely. Also a `STRING` that is not ASCII when its encoding is not clear |
 | `adscodec.ErrValue` | The value does not fit the type or is outside its subrange, or a member or an element is missing |
 | `adscodec.ErrMapping` | The Go type cannot hold the values of the type of the symbol, or a field or a member has no counterpart. The text names each. The client returns it with `client.ErrNotSent`, before anything is read or written. Also for a write of a struct with `ads:",partial"` |
-| `adscodec.ErrTypeLimit` | Types nest too deeply, or a value has too many parts; `Device.Types` returns it with `client.ErrLimit` |
+| `adscodec.ErrTypeLimit` | Types nest too deeply, or a value has too many parts or bytes; `Device.Types` returns it with `client.ErrLimit` |
 | `adscodec.ErrNoMethod` | The type does not list the method |
 | `ams.ErrInvalidAddress` | The text is not a canonical AMS NetID or `<NetID>:<port>` address |
 | `ams.ErrShortHeader` | Fewer than `ams.HeaderLen` bytes were given |

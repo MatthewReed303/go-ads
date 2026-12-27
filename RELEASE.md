@@ -2,6 +2,22 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.17.1
+
+**Date:** 2026-12-27
+**Previous release:** v0.17.0
+
+Three corrections of the API for Go types and many variables, new in v0.17.0. **Update from v0.17.0**: `ReadMany` could return zeros as values.
+
+### Fixed
+
+- **`ReadMany` could report values that were never read.** When one variable failed and the PLC program changed during the read, it returned an `*ItemsError` with only the first error, and zero for every other variable without one. It now returns no values and an error for all. Such an error of `ReadAll` and `WriteMany` no longer matches `*ItemsError` either, which means that the others were done; `errors.Is` still finds the causes. `ReadAll` never changed a destination in that case.
+- **`ReadMany`, `WriteMany` and `OpenMany` could leave a handle open** on the device until the connection ended: when a variable failed and then a request about another one failed too. Every handle is now released once.
+- When the device says, as such a handle is released, that the program changed, the types are stale, as after every other request.
+- **A Go type is held to `TypeLimits` as `Types.Decode` is.** `Bind` did not count bytes that several members share, so a table of the device could make a value take more memory than `Bytes` allows. Together with a field of type `any`, both limits were counted for that field alone. `Bind`, or `Decode` for a field of type `any`, now fails with `ErrTypeLimit` where `Types.Decode` does.
+
+---
+
 ## v0.17.0
 
 **Date:** 2026-12-27
