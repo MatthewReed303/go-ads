@@ -26,6 +26,7 @@ type program struct {
 	types   []byte
 	single  adscodec.ReturnCode // the answer to a request for one type, if not 0
 	noTable bool
+	upload  uint32 // the flags of the upload information
 	version byte
 
 	names   []string         // the name of each handle, from 1
@@ -80,7 +81,7 @@ func (p *program) run(t *testing.T, d *device, before func(n int)) {
 				for rest := p.types; len(rest) >= 4; count++ {
 					rest = rest[min(len(rest), max(4, int(binary.LittleEndian.Uint32(rest)))):]
 				}
-				answer = counted(adscodec.UploadInfo{Types: count, TypeBytes: uint32(len(p.types))}.Append(nil)...)
+				answer = counted(adscodec.UploadInfo{Types: count, TypeBytes: uint32(len(p.types)), Flags: p.upload}.Append(nil)...)
 			case adscodec.GroupTypeUpload:
 				answer = counted(p.types...)
 			case adscodec.GroupValueByHandle:
@@ -466,4 +467,93 @@ func TestIntOfTwinCAT2(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The client asks once for each state of the program how a STRING is stored.
+func TestUTF8Strings(t *testing.T) {
+	const flag = adscodec.UploadFlagUTF8Strings
+	text := map[bool]string{true: "\u00e9", false: "\u00c3\u00a9"}
+	for name, c := range map[string]struct {
+		opts   []Option
+		upload uint32
+		none   bool // no upload information
+		utf8   bool
+	}{
+		"flag":            {nil, flag, false, true},
+		"no flag":         {nil, 3, false, false},
+		"no information":  {nil, flag, true, false},
+		"option":          {[]Option{WithUTF8Strings()}, 0, false, true},
+		"option, no info": {[]Option{WithUTF8Strings()}, 0, true, true},
+	} {
+		run(t, c.opts, func(t *testing.T, cl *Client, d *device) {
+			p := newProgram(t)
+			p.upload, p.noTable = c.upload, c.none
+			p.entry.Type, p.entry.Size, p.entry.DataType = "STRING(3)", 4, 30
+			p.vars["x"] = []byte{0xc3, 0xa9, 0, 0}
+			go p.run(t, d, nil)
+			dev, ctx := cl.Device(plcAddr), t.Context()
+			read := func(utf8 bool) {
+				t.Helper()
+				if v, err := dev.ReadValue(ctx, "x"); err != nil || v != text[utf8] {
+					t.Errorf("%s: %q, %v", name, v, err)
+				}
+			}
+			read(c.utf8)
+			asked := p.asked
+			read(c.utf8)
+			if first := p.asked - asked; len(c.opts) == 0 && asked != first+1 {
+				t.Errorf("%s: %d requests, then %d", name, asked, first)
+			}
+			if err := dev.WriteValue(ctx, "x", "\u00e9"); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			if want := map[bool][]byte{true: {0xc3, 0xa9, 0, 0}, false: {0xe9, 0, 0, 0}}[c.utf8]; len(p.written) != 1 || !bytes.Equal(p.written[0], want) {
+				t.Errorf("%s: wrote %x, want %x", name, p.written, want)
+			}
+			if !c.none {
+				types, err := dev.Types(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if v, err := types.Decode("STRING(3)", p.vars["x"]); err != nil || v != text[c.utf8] {
+					t.Errorf("%s: the whole table: %q, %v", name, v, err)
+				}
+			}
+			if len(c.opts) == 0 && !c.none { // a download with the other setting
+				p.version, p.upload = 8, p.upload^flag
+				read(!c.utf8)
+			}
+		})
+	}
+}
+
+// When it is not known how the text is stored, nothing is read as text.
+func TestUTF8StringsNotKnown(t *testing.T) {
+	run(t, nil, func(t *testing.T, cl *Client, d *device) {
+		p := newProgram(t)
+		p.fail = func(n int) bool { return n == 0 || n == 9 }
+		go p.run(t, d, nil)
+		dev := cl.Device(plcAddr)
+		_, err := dev.define(t.Context(), adscodec.Symbol{Name: "x", Type: "STRING(3)", Size: 4})
+		want(t, err, adscodec.CodeBusy)
+		_, err = dev.ElementaryTypes(t.Context()) // after the eight requests of the revision
+		want(t, err, adscodec.CodeBusy)
+	})
+}
+
+// The program changes between the revision and the answer about the text: that answer
+// is not kept.
+func TestUTF8StringsOfOldState(t *testing.T) {
+	run(t, nil, func(t *testing.T, cl *Client, d *device) {
+		p, dev := newProgram(t), cl.Device(plcAddr)
+		p.upload = adscodec.UploadFlagUTF8Strings
+		go p.run(t, d, func(n int) {
+			if n == 0 {
+				dev.program().changed(dev.program().now())
+			}
+		})
+		if e, err := dev.strings(t.Context()); err != nil || e != stringsUTF8 || dev.program().textState != 0 {
+			t.Error(e, err)
+		}
+	})
 }

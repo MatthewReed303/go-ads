@@ -447,8 +447,8 @@ func (c *conn) readOwn(r adscodec.ReadRequest) (outcome, bool) {
 	case adscodec.GroupUploadInfo2:
 		// Clients ask for 24 bytes or for the 64 that newer devices have.
 		b := t.uploadInfo().Append(nil)
-		if r.Length >= adscodec.UploadInfoLen {
-			b = append(b, make([]byte, adscodec.UploadInfoLen-len(b))...)
+		if r.Length < adscodec.UploadInfoLen {
+			b = b[:24]
 		}
 		return bytesOutcome(b), true
 	case adscodec.GroupSymbolUpload:

@@ -50,7 +50,7 @@ func New(addr ams.Addr, opts ...Option) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{host: h, addr: addr, groups: map[uint32]group{}}
-	s.table.frame = h.cfg.limits.FrameData
+	s.table.frame, s.table.utf8 = h.cfg.limits.FrameData, h.cfg.utf8
 	h.devices[addr] = s
 	s.SetState(adscodec.DeviceState{ADS: adscodec.StateRun})
 	return s, nil

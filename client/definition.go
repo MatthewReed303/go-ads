@@ -18,7 +18,8 @@ import (
 type definition struct {
 	symbol adscodec.Symbol // without what does not describe the bytes
 	types  map[string]adscodec.DataType
-	gap    string // what the device does not describe; then nothing can be compared
+	text   stringEncoding // of the program
+	gap    string         // what the device does not describe; then nothing can be compared
 }
 
 // sameBytes says why a subscription to a symbol cannot go on with another
@@ -32,19 +33,30 @@ func (d definition) sameBytes(now definition) error {
 		return fmt.Errorf("%w: the symbol was %s with %d bytes, and is %s with %d", ErrStaleTypes, was.Type, was.Size, now.symbol.Type, now.symbol.Size)
 	case d.gap != "" || now.gap != "":
 		return fmt.Errorf("%w: whether type %s is the same is not known: the device does not describe %s", ErrStaleTypes, was.Type, max(d.gap, now.gap))
+	case d.text != now.text:
+		return fmt.Errorf("%w: the program has another encoding for STRING", ErrStaleTypes)
 	case !reflect.DeepEqual(d.types, now.types):
 		return fmt.Errorf("%w: type %s has another definition", ErrStaleTypes, was.Type)
 	}
 	return nil
 }
 
-// define reads the definition of a symbol. An elementary type needs no request.
+// define reads the definition of a symbol. An elementary type other than STRING needs no
+// request.
 func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, error) {
 	s.Comment, s.Group, s.Offset = "", 0, 0
 	s.Flags &^= adscodec.SymbolFlagPersistent | adscodec.SymbolFlagReadOnly
 	def := definition{symbol: s}
-	if elementary(s.Type) {
-		if s.Flags&adscodec.SymbolFlagAttributes != 0 && s.Attributes == nil && strings.HasPrefix(strings.ToUpper(s.Type), "STRING") {
+	text := strings.HasPrefix(strings.ToUpper(s.Type), "STRING")
+	if elementary(s.Type) && !text {
+		return def, nil
+	}
+	var err error
+	if def.text, err = d.askStrings(ctx); err != nil {
+		return def, fmt.Errorf("type %s: %w", s.Type, err)
+	}
+	if text {
+		if s.Flags&adscodec.SymbolFlagAttributes != 0 && s.Attributes == nil {
 			def.gap = "its attributes, which can say how the text is encoded"
 		}
 		return def, nil

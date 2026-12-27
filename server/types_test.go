@@ -4,6 +4,7 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -243,4 +244,57 @@ func TestDeclarations(t *testing.T) {
 			t.Error(err)
 		}
 	})
+}
+
+// A server says that every STRING is UTF-8, and a client reads and writes it as that:
+// symbols, members, and the values of a method.
+func TestUTF8Strings(t *testing.T) {
+	const text = "\u20ac\u00e9"
+	for _, utf8 := range []bool{true, false} {
+		opts, want := []server.Option(nil), "\u00e2\u0082\u00ac\u00c3\u00a9"
+		if utf8 {
+			opts, want = []server.Option{server.WithUTF8Strings()}, text
+		}
+		run(t, opts, func(t *testing.T, b *bench) {
+			echo := adscodec.Method{Name: "Echo", ReturnType: "STRING(9)", ReturnSize: 10, ReturnDataType: 30,
+				Parameters: []adscodec.Parameter{{Name: "s", Type: "STRING(9)", Size: 10, DataType: 30, Flags: adscodec.ParameterFlagIn}}}
+			if err := b.AddTypes(adscodec.DataType{Name: "FB", DataType: 65, Size: 10, Flags: adscodec.TypeFlagMethods, Methods: []adscodec.Method{echo},
+				Members: []adscodec.DataType{{Name: "s", Type: "STRING(9)", DataType: 30, Size: 10}}}); err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range []server.Symbol{{Name: "M.s", Type: "STRING(9)", Data: []byte(text + "\x00\x00\x00\x00\x00")}, {Name: "M.fb", Type: "FB", Writable: true}} {
+				if err := b.AddSymbol(s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d, ctx := dial(t, b), t.Context()
+			if v, err := d.ReadValue(ctx, "M.s"); err != nil || v != want {
+				t.Errorf("%q, %v", v, err)
+			}
+			err := d.WriteValue(ctx, "M.fb.s", text)
+			if !utf8 {
+				if !errors.Is(err, client.ErrNotSent) { // the structure is not known, or no Latin-1
+					t.Error(err)
+				}
+				return
+			}
+			if got, _ := b.Value("M.fb.s"); err != nil || string(got[:5]) != text {
+				t.Errorf("%x, %v", got, err)
+			}
+			var got any
+			if err := b.HandleMethod("M.fb", "Echo", func(_ context.Context, call server.Call) (server.Result, error) {
+				got = call.Inputs["s"]
+				return server.Result{Return: got}, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			types, err := d.Types(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r, err := d.CallMethod(ctx, types, "M.fb", "Echo", map[string]any{"s": text}, undetected); err != nil || got != text || r.Return != text {
+				t.Errorf("%v, %v, %v", got, r, err)
+			}
+		})
+	}
 }

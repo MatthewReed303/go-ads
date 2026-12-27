@@ -3,7 +3,6 @@
 package adscodec
 
 import (
-	"bytes"
 	"fmt"
 )
 
@@ -145,27 +144,48 @@ type UploadInfo struct {
 	Types, TypeBytes     uint32
 	MaxDynamicSymbols    uint32
 	UsedDynamicSymbols   uint32
+
+	// What follows is 0 when the device sends less than 64 bytes, as TwinCAT 2 does.
+
+	InvalidDynamicSymbols uint32
+	// CodePage is that of the names and comments in the tables, not of values: 1252 or
+	// 65001, which is UTF-8.
+	CodePage uint32
+	Flags    uint32 // UploadFlag bits
 }
+
+// Flags of [UploadInfo]. Beckhoff documents them without numbers in its .NET packages
+// (SymbolUploadFlags); the numbers are those that TwinCAT 3 sends (observed) and that
+// other clients use.
+const (
+	UploadFlag64Bit       uint32 = 1 << 0 // the addresses of the device have 8 bytes
+	UploadFlagBaseTypes   uint32 = 1 << 1 // the type table has the elementary types
+	UploadFlagUTF8Strings uint32 = 1 << 2 // every STRING is UTF-8; from TwinCAT 3.1.4026 on
+)
 
 // UploadInfoLen is the length of the longest upload information known. The
 // server of Beckhoff's .NET packages refuses a Read of [GroupUploadInfo2] that
-// asks for less (observed). What follows the first 24 bytes is not decoded.
+// asks for less (observed). The last 28 bytes are reserved.
 const UploadInfoLen = 64
 
-// Append appends the encoded information to b, 24 bytes.
+// Append appends the encoded information to b, [UploadInfoLen] bytes. Older devices
+// send the first 24 of them, and the first 8 answer [GroupUploadInfo].
 func (u UploadInfo) Append(b []byte) []byte {
-	for _, v := range []uint32{u.Symbols, u.SymbolBytes, u.Types, u.TypeBytes, u.MaxDynamicSymbols, u.UsedDynamicSymbols} {
+	for _, v := range []uint32{u.Symbols, u.SymbolBytes, u.Types, u.TypeBytes, u.MaxDynamicSymbols, u.UsedDynamicSymbols, u.InvalidDynamicSymbols, u.CodePage, u.Flags} {
 		b = le.AppendUint32(b, v)
 	}
-	return b
+	return append(b, make([]byte, UploadInfoLen-36)...)
 }
 
 // ParseUploadInfo decodes the answer of [GroupUploadInfo] (8 bytes) or
-// [GroupUploadInfo2] (24 bytes, or more of which the rest is ignored).
+// [GroupUploadInfo2] (24 bytes or, from TwinCAT 3, 64). Fields that are not there are 0.
 func ParseUploadInfo(b []byte) (UploadInfo, error) {
 	if len(b) != 8 && len(b) < 24 {
 		return UploadInfo{}, malformed("upload information of %d bytes, want 8, 24 or more", len(b))
 	}
-	full := append(bytes.Clone(b), make([]byte, 16)...)
-	return UploadInfo{le.Uint32(full), le.Uint32(full[4:]), le.Uint32(full[8:]), le.Uint32(full[12:]), le.Uint32(full[16:]), le.Uint32(full[20:])}, nil
+	var f [9]uint32
+	for i := range min(len(f), len(b)/4) {
+		f[i] = le.Uint32(b[4*i:])
+	}
+	return UploadInfo{f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8]}, nil
 }

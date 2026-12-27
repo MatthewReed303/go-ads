@@ -32,6 +32,7 @@ type TypeLimits struct {
 // strings only.
 type Types struct {
 	limits TypeLimits
+	text   encoding // of a STRING whose declaration says nothing
 	list   []DataType
 	exact  map[string]int
 	folded map[string]int // upper case, the first of each
@@ -359,7 +360,7 @@ func unsupported(format string, args ...any) error {
 // other clients do not read that one. A structure is also unsupported when it extends a
 // type that the table does not describe.
 func (t *Types) Decode(typ string, b []byte) (any, error) {
-	return t.decode(typ, encodingLatin1, b)
+	return t.decode(typ, encodingDefault, b)
 }
 
 // DecodeSymbol converts the bytes of a symbol, as [Types.Decode] does for its type.
@@ -388,7 +389,7 @@ func (c *conversion) decode(typ string, id uint32, enc encoding, b []byte) (any,
 	}
 	r := c.resolve(typ)
 	if r.entry >= 0 {
-		enc = enc.of(c.encodings[r.entry])
+		enc = c.declared(enc, c.encodings[r.entry])
 	}
 	switch {
 	case r.pointer:
@@ -397,7 +398,7 @@ func (c *conversion) decode(typ string, id uint32, enc encoding, b []byte) (any,
 		if err := c.countBytes(len(b)); err != nil {
 			return nil, err
 		}
-		return r.value.decodeAs(enc, typ, b)
+		return r.value.decodeAs(c.textOf(enc), typ, b)
 	case r.entry < 0:
 		return c.decodeUnknown(r.platform, id, enc, b, false)
 	}
@@ -453,7 +454,7 @@ func (c *conversion) decodeUnknown(p platform, id uint32, enc encoding, b []byte
 	}
 	if name, ok := native(p, id, len(b)); ok {
 		if v, err := lookup(name); err == nil {
-			return v.decodeAs(enc, name, b)
+			return v.decodeAs(c.textOf(enc), name, b)
 		}
 	}
 	if len(b) == 0 {
@@ -608,7 +609,7 @@ func (c *conversion) decodeStruct(index int, b []byte) (any, error) {
 // an address, unions, function blocks and other types with methods, types the
 // table does not describe, and structures with bytes that belong to no member.
 // Zeros there could stop a PLC. Write the members one by one.
-func (t *Types) Encode(typ string, v any) ([]byte, error) { return t.encode(typ, encodingLatin1, v) }
+func (t *Types) Encode(typ string, v any) ([]byte, error) { return t.encode(typ, encodingDefault, v) }
 
 func (t *Types) encode(typ string, enc encoding, v any) ([]byte, error) {
 	size, err := t.SizeOf(typ)
@@ -635,7 +636,7 @@ func (c *conversion) encode(typ string, id uint32, enc encoding, v any, out []by
 	}
 	r := c.resolve(typ)
 	if r.entry >= 0 {
-		enc = enc.of(c.encodings[r.entry])
+		enc = c.declared(enc, c.encodings[r.entry])
 	}
 	bounds := func(v any) error {
 		if !r.ranged || c.anyNumber {
@@ -647,12 +648,12 @@ func (c *conversion) encode(typ string, id uint32, enc encoding, v any, out []by
 	case r.pointer:
 		return unsupported("%s is an address", typ)
 	case r.elementary:
-		return encodeInto(r.value, typ, enc, v, out)
+		return encodeInto(r.value, typ, c.textOf(enc), v, out)
 	case r.entry < 0:
 		if err := bounds(v); err != nil {
 			return err
 		}
-		return encodeUnknown(typ, r.platform, id, enc, v, out)
+		return encodeUnknown(typ, r.platform, id, c.textOf(enc), v, out)
 	}
 	i, e := r.entry, &c.list[r.entry]
 	if uint64(e.Size) != uint64(len(out)) {
@@ -678,7 +679,7 @@ func (c *conversion) encode(typ string, id uint32, enc encoding, v any, out []by
 	case ok:
 		return c.encode(under, e.DataType, enc, v, out)
 	}
-	return encodeUnknown(e.Name, c.resolve(e.Name).platform, e.DataType, enc, v, out)
+	return encodeUnknown(e.Name, c.resolve(e.Name).platform, e.DataType, c.textOf(enc), v, out)
 }
 
 func encodeInto(t valueType, typ string, enc encoding, v any, out []byte) error {

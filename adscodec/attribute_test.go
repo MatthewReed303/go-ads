@@ -257,21 +257,21 @@ func TestDeclaration(t *testing.T) {
 		want  encoding
 		flags uint32
 	}{
-		"s":          {types, text, "", encodingLatin1, 0},
-		"M.x":        {types, text, "M", encodingLatin1, 0},
-		"Named.s":    {types, text, "Named", encodingLatin1, 0},
+		"s":          {types, text, "", encodingDefault, 0},
+		"M.x":        {types, text, "M", encodingDefault, 0},
+		"Named.s":    {types, text, "Named", encodingDefault, 0},
 		"M.s.s":      {types, text, "M.s", encodingUTF8, 0},
-		"M.s.REF":    {types, number, "M.s", encodingLatin1, SymbolFlagReference},
+		"M.s.REF":    {types, number, "M.s", encodingDefault, SymbolFlagReference},
 		"M.s.l[1]":   {types, text, "M.s", encodingUTF8, 0},
 		"M.s.n[1]":   {types, text, "M.s", encodingUnknown, 0},
 		"M.s.gone":   {types, text, "M.s", encodingUnknown, 0},
 		"M.other.s":  {types, text, "M.other", encodingUnknown, 0},
 		"M.l[1]":     {types, text, "M M.l", encodingUTF8, 0},
-		"M.p[1]":     {types, text, "M M.p", encodingLatin1, SymbolFlagReference},
+		"M.p[1]":     {types, text, "M M.p", encodingDefault, SymbolFlagReference},
 		"M.bad[1]":   {types, text, "M M.bad", encodingUnknown, 0},
-		"M.gone[1]":  {types, text, "M M.gone", encodingLatin1, 0},
-		"l[1]":       {types, text, "l", encodingLatin1, 0},
-		"M.s.ref":    {nil, number, "", encodingLatin1, 0},
+		"M.gone[1]":  {types, text, "M M.gone", encodingDefault, 0},
+		"l[1]":       {types, text, "l", encodingDefault, 0},
+		"M.s.ref":    {nil, number, "", encodingDefault, 0},
 		"M.other.s ": {nil, text, "M.other", encodingUnknown, 0},
 	} {
 		asked := []string{}
@@ -356,5 +356,52 @@ func TestElementThatExtends(t *testing.T) {
 	v, err := types.DecodeSymbol(s, []byte("\u00e9\x00\x00\x00\x07"))
 	if want := map[string]any{"name": "\u00e9", "c": uint64(7)}; err != nil || !reflect.DeepEqual(v, want) {
 		t.Errorf("%v, %v", v, err)
+	}
+}
+
+// A project can make every STRING UTF-8. An attribute that says something else, or
+// that cannot be read, still counts.
+func TestUTF8Strings(t *testing.T) {
+	plain := table(t,
+		structure("S", 24, item("s", "STRING(5)", 30, 0, 6), with(item("u", "STRING(5)", 30, 6, 6), utf8Text...), with(item("a", "T_Text", 30, 12, 6)), item("t", "T_Marked", 30, 18, 6)),
+		DataType{Name: "T_Text", Type: "STRING(5)", DataType: 30, Size: 6}, with(DataType{Name: "T_Marked", Type: "STRING(5)", DataType: 30, Size: 6}, utf8Text...))
+	types := plain.WithUTF8Strings()
+	value := map[string]any{"s": "\u20ac", "u": "\u00e9", "a": "\u20aca", "t": "b\u20ac"}
+	b, err := types.Encode("S", value)
+	if err != nil || string(b) != "\u20ac\x00\x00\x00\u00e9\x00\x00\x00\x00\u20aca\x00\x00b\u20ac\x00\x00" {
+		t.Fatalf("%q, %v", b, err)
+	}
+	if v, err := types.Decode("S", b); err != nil || !reflect.DeepEqual(v, value) {
+		t.Errorf("%v, %v", v, err)
+	}
+	if v, err := plain.Decode("STRING(5)", b[:6]); err != nil || v != "\u00e2\u0082\u00ac" {
+		t.Errorf("the table before: %q, %v", v, err)
+	}
+	if _, err := types.Decode("STRING(5)", []byte("\xe9\x00\x00\x00\x00\x00")); !errors.Is(err, ErrMalformed) {
+		t.Error(err)
+	}
+	if v, err := types.Decode("WSTRING(1)", []byte{0xac, 0x20, 0, 0}); err != nil || v != "\u20ac" {
+		t.Errorf("%v, %v", v, err)
+	}
+
+	none := (*Types)(nil).WithUTF8Strings()
+	s := Symbol{Name: "x.s", Type: "STRING(5)", Size: 6}
+	if v, err := none.DecodeSymbol(s, b[:6]); err != nil || v != "\u20ac" {
+		t.Errorf("%v, %v", v, err)
+	}
+	for _, list := range [][]Attribute{nil, {{"TcEncoding", "Latin-9"}}} {
+		s := s
+		s.Flags, s.Attributes = SymbolFlagAttributes, list
+		if v, err := none.DecodeSymbol(s, b[:6]); !errors.Is(err, ErrUnsupportedType) {
+			t.Errorf("%v: %v, %v", list, v, err)
+		}
+	}
+	// The structure around the member is not described, and can only say UTF-8.
+	outer := func(string) (Symbol, bool, error) { return Symbol{Type: "Unknown"}, true, nil }
+	if s, err = none.Declaration(s, s.Name, outer); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := none.EncodeSymbol(s, "\u00e9"); err != nil || string(b[:2]) != "\u00e9" {
+		t.Errorf("%x, %v", b, err)
 	}
 }

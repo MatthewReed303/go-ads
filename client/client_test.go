@@ -720,7 +720,7 @@ func TestSymbolRequestsFail(t *testing.T) {
 	} {
 		run(t, nil, func(t *testing.T, cl *Client, d *device) {
 			go func() {
-				for _, a := range append([][]byte{counted(7), counted(7)}, c.answers...) { // the revision comes first
+				for _, a := range append([][]byte{counted(7), counted(7), counted(adscodec.UploadInfo{}.Append(nil)...)}, c.answers...) { // the revision comes first
 					h, _ := d.next()
 					d.send(answerTo(h), a)
 				}

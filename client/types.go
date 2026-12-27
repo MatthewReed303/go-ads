@@ -137,7 +137,7 @@ func (d *Device) Types(ctx context.Context) (*Types, error) {
 
 // ElementaryTypes returns a table with the elementary types and strings only,
 // for [Device.OpenTyped]. It reads the revision of the program and no type table,
-// so it is fast. [Types.List] is empty then. For a symbol of the type INT16, which
+// so it is fast; the first time it also asks how the program stores a STRING. [Types.List] is empty then. For a symbol of the type INT16, which
 // is INT in TwinCAT 2, opening it asks the device whether the program has a type
 // with that name.
 func (d *Device) ElementaryTypes(ctx context.Context) (*Types, error) {
@@ -145,11 +145,15 @@ func (d *Device) ElementaryTypes(ctx context.Context) (*Types, error) {
 	if err != nil {
 		return nil, stale(err)
 	}
+	text, err := d.strings(ctx)
+	if err != nil {
+		return nil, stale(err)
+	}
 	table, err := adscodec.NewTypes(nil, d.typeLimits())
 	if err != nil {
 		return nil, err
 	}
-	t := newTypes(table, d, revision, state)
+	t := newTypes(text.table(table), d, revision, state)
 	t.partial = true
 	return t, nil
 }
@@ -250,7 +254,10 @@ func (d *Device) typeTable(ctx context.Context) (*adscodec.Types, error) {
 	if err != nil {
 		return nil, d.invalid("read types", err)
 	}
-	return types, nil
+	if d.c.cfg.utf8 {
+		return types.WithUTF8Strings(), nil
+	}
+	return encodingIn(info).table(types), nil
 }
 
 // limit adds ErrLimit to an error about a limit of the codec.

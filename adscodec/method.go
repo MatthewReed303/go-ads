@@ -308,9 +308,9 @@ func (t *Types) MethodCodec(m Method) (*MethodCodec, error) {
 		}
 		c.memory = atMost(c.memory + d.memory)
 		// The bytes between members, and the limits, show with a value of zeros.
-		v, err := decode.decode(typ, id, encodingLatin1, make([]byte, n))
+		v, err := decode.decode(typ, id, encodingDefault, make([]byte, n))
 		if err == nil {
-			err = encode.encode(typ, id, encodingLatin1, v, make([]byte, n))
+			err = encode.encode(typ, id, encodingDefault, v, make([]byte, n))
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", what, err)

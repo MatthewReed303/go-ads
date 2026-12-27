@@ -42,6 +42,7 @@ type table struct {
 	entries []entry
 	byName  map[string]int // lower case
 	mem     []byte
+	utf8    bool // every STRING is
 	upload  []byte
 	version uint8
 
@@ -229,6 +230,9 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 	if err := all.CheckElementary(); err != nil {
 		return fmt.Errorf("%w: %w", ErrType, err)
 	}
+	if t.utf8 {
+		all = all.WithUTF8Strings()
+	}
 	before := t.types
 	t.types = all
 	err = t.symbolsHoldLocked()
@@ -331,7 +335,11 @@ func (t *table) write(offset uint32, data []byte) adscodec.ReturnCode {
 func (t *table) uploadInfo() adscodec.UploadInfo {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return adscodec.UploadInfo{Symbols: uint32(len(t.entries)), SymbolBytes: uint32(len(t.upload)),
+	flags := uint32(0)
+	if t.utf8 {
+		flags = adscodec.UploadFlagUTF8Strings
+	}
+	return adscodec.UploadInfo{CodePage: 1252, Flags: flags, Symbols: uint32(len(t.entries)), SymbolBytes: uint32(len(t.upload)),
 		Types: uint32(len(t.types.List())), TypeBytes: uint32(len(t.typeUpload))}
 }
 

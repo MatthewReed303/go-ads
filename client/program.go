@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"sync"
+
+	"github.com/otfabric/go-ads/adscodec"
 )
 
 // programState is what a client has seen of the PLC program of one device. All type
@@ -17,6 +19,10 @@ type programState struct {
 	news  uint64 // one more with each record below
 	last  Revision
 	known bool // last is from this state
+
+	// text is how the device stores a STRING, asked for in the state textState - 1.
+	text      stringEncoding
+	textState uint64
 }
 
 func (d *Device) program() *programState {
@@ -84,4 +90,61 @@ func (d *Device) observe(ctx context.Context) (Revision, uint64, error) {
 			return r, state, nil
 		}
 	}
+}
+
+// stringEncoding is that of a STRING without an attribute.
+type stringEncoding uint8
+
+const (
+	stringsLatin1 stringEncoding = iota
+	stringsUTF8
+)
+
+// strings returns how the device stores a STRING. It asks once for each state of the
+// program.
+func (d *Device) strings(ctx context.Context) (stringEncoding, error) {
+	p := d.program()
+	p.mu.Lock()
+	text, state := p.text, p.state
+	known := p.textState == state+1
+	p.mu.Unlock()
+	if known {
+		return text, nil
+	}
+	text, err := d.askStrings(ctx)
+	if err != nil {
+		return 0, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.state == state {
+		p.text, p.textState = text, state+1
+	}
+	return text, nil
+}
+
+func (d *Device) askStrings(ctx context.Context) (stringEncoding, error) {
+	if d.c.cfg.utf8 {
+		return stringsUTF8, nil
+	}
+	info, err := d.uploadInfo(ctx)
+	if errors.Is(err, adscodec.CodeServiceNotSupported) || errors.Is(err, adscodec.CodeInvalidIndexGroup) {
+		return stringsLatin1, nil // the device is older than the flag
+	}
+	return encodingIn(info), err
+}
+
+func encodingIn(info adscodec.UploadInfo) stringEncoding {
+	if info.Flags&adscodec.UploadFlagUTF8Strings != 0 {
+		return stringsUTF8
+	}
+	return stringsLatin1
+}
+
+// table gives a type table the encoding.
+func (e stringEncoding) table(t *adscodec.Types) *adscodec.Types {
+	if e == stringsUTF8 {
+		return t.WithUTF8Strings()
+	}
+	return t
 }

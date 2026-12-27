@@ -283,8 +283,11 @@ func TestSymbols(t *testing.T) {
 			t.Error("accepted a name that cannot be encoded")
 		}
 	}
-	u := UploadInfo{1, 2, 3, 4, 5, 6}
+	u := UploadInfo{1, 2, 3, 4, 5, 6, 7, 65001, UploadFlagUTF8Strings}
 	if got, err := ParseUploadInfo(u.Append(nil)); err != nil || got != u {
+		t.Error(got, err)
+	}
+	if got, err := ParseUploadInfo(u.Append(nil)[:24]); err != nil || got != (UploadInfo{1, 2, 3, 4, 5, 6, 0, 0, 0}) {
 		t.Error(got, err)
 	}
 	if got, err := ParseUploadInfo(u.Append(nil)[:8]); err != nil || got != (UploadInfo{Symbols: 1, SymbolBytes: 2}) {

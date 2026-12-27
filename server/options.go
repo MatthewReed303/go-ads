@@ -62,6 +62,7 @@ type config struct {
 	minCycle       time.Duration
 	events         func(Event)
 	compatible     Compatibility
+	utf8           bool
 
 	ofHost, ofDevice []string // options that were given, for [Router]
 }
@@ -132,6 +133,14 @@ func WithFrameTimeout(d time.Duration) Option {
 // WithCompatibility accepts known deviations; see [Compatibility].
 func WithCompatibility(m Compatibility) Option {
 	return func(c *config) { c.compatible, c.ofDevice = c.compatible|m, append(c.ofDevice, "WithCompatibility") }
+}
+
+// WithUTF8Strings says that the PLC program has UTF-8 in every STRING, as TwinCAT does
+// from 3.1.4026 on for a project with the setting "UTF8 Encoding for STRING". The text
+// that a method gets and returns is UTF-8 then. The first values of symbols are the
+// caller's to encode, see [adscodec.Types.WithUTF8Strings].
+func WithUTF8Strings() Option {
+	return func(c *config) { c.utf8, c.ofDevice = true, append(c.ofDevice, "WithUTF8Strings") }
 }
 
 // WithMinCycle sets the shortest cycle of a notification; 10 ms by default. A

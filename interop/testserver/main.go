@@ -58,6 +58,7 @@ func run() error {
 		return nil
 	})
 	declared := flag.Bool("declarations", false, "add symbols whose value depends on more than their type")
+	utf8 := flag.Bool("utf8", false, "say that every STRING is UTF-8, and add symbols with such text")
 	udp := flag.String("udp", "", "UDP address")
 	files := flag.String("files", "", "directory for the file service")
 	cert := flag.String("tls", "", "PEM file with a certificate and its key: serve Secure ADS. Every client with a route is a peer")
@@ -82,6 +83,9 @@ func run() error {
 	addr, err := f.Addr()
 	if err != nil {
 		return err
+	}
+	if *utf8 {
+		device = append(device, server.WithUTF8Strings())
 	}
 	v := f.DeviceVersion
 	router, err := server.NewRouter(append(opts, server.WithEvents(func(e server.Event) { fmt.Printf("%+v\n", e) }))...)
@@ -118,6 +122,11 @@ func run() error {
 	}
 	if *declared {
 		if err := addDeclarations(s); err != nil {
+			return err
+		}
+	}
+	if *utf8 {
+		if err := addTexts(s); err != nil {
 			return err
 		}
 	}
@@ -226,6 +235,19 @@ func addDeclarations(s *server.Server) error {
 		}
 	}
 	return nil
+}
+
+// addTexts adds strings without an attribute whose text is UTF-8.
+func addTexts(s *server.Server) error {
+	text := []byte("\u20ac\u00e9\x00\x00\x00")
+	member := adscodec.DataType{Name: "text", Type: "STRING(7)", DataType: 30, Size: 8}
+	list := adscodec.DataType{Name: "ARRAY [0..1] OF STRING(7)", Type: "STRING(7)", DataType: 30, Size: 16, Dimensions: []adscodec.Dimension{{Lower: 0, Length: 2}}}
+	return errors.Join(
+		s.AddTypes(adscodec.DataType{Name: "STRING(7)", DataType: 30, Size: 8}, list, adscodec.DataType{Name: "ST_Text", DataType: 65, Size: 8, Members: []adscodec.DataType{member}}),
+		s.AddSymbol(server.Symbol{Name: "Text.plain", Type: "STRING(7)", Data: text}),
+		s.AddSymbol(server.Symbol{Name: "Text.holder", Type: "ST_Text", Data: text}),
+		s.AddSymbol(server.Symbol{Name: "Text.list", Type: list.Name, Data: append(bytes.Clone(text), text...)}),
+		s.AddSymbol(server.Symbol{Name: "Text.scratch", Type: "STRING(7)", Writable: true}))
 }
 
 func addMethods(s *server.Server, f interop.Fixture) error {

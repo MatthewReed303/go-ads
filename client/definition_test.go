@@ -17,6 +17,7 @@ func typeEntry(name, typ string, id, size uint32, members ...adscodec.DataType) 
 type typed struct {
 	types    []adscodec.DataType
 	version  func(n int) byte    // of the nth question, from 0; nil: always 1
+	flags    uint32              // of the upload information
 	noSingle adscodec.ReturnCode // the answer to a question for one type, if not 0
 	noTable  bool
 	raw      []byte // in place of the entry of a type
@@ -49,8 +50,8 @@ func (p typed) serve(d *device) {
 					table, _ = e.Append(table)
 				}
 				if reply = counted(table...); r.Group == adscodec.GroupUploadInfo2 {
-					info := adscodec.UploadInfo{Types: uint32(len(p.types)), TypeBytes: uint32(len(table))}
-					reply = counted(append(info.Append(nil), make([]byte, 40)...)...)
+					info := adscodec.UploadInfo{Types: uint32(len(p.types)), TypeBytes: uint32(len(table)), Flags: p.flags}
+					reply = counted(info.Append(nil)...)
 				}
 				if p.noTable {
 					reply = codeOnly(adscodec.CodeServiceNotSupported)
@@ -130,6 +131,7 @@ func TestDefinition(t *testing.T) {
 		same     bool
 	}{
 		"the same":                                 {base, base, true},
+		"another encoding of every STRING":         {base, typed{types: base.types, flags: adscodec.UploadFlagUTF8Strings}, false},
 		"another comment":                          {base, typed{types: append(outer(number), commented)}, true},
 		"read as a whole table":                    {base, typed{types: base.types, noSingle: adscodec.CodeServiceNotSupported}, true},
 		"another table":                            {base, typed{types: append(outer(number), typeEntry("T_Number", "REAL", 4, 4)), noSingle: adscodec.CodeInvalidIndexGroup}, false},
@@ -179,6 +181,13 @@ func TestDefinitionOfSymbol(t *testing.T) {
 	latin.Attributes = []adscodec.Attribute{}
 	moved := utf8
 	moved.Offset, moved.Comment, moved.Flags = 100, "x", moved.Flags|adscodec.SymbolFlagPersistent
+	plain := text
+	plain.Flags = 0
+	was, err := defined(t, typed{}, plain)
+	now, err2 := defined(t, typed{flags: adscodec.UploadFlagUTF8Strings}, plain)
+	if err := errors.Join(err, err2); err != nil || !errors.Is(was.sameBytes(now), ErrStaleTypes) {
+		t.Errorf("another encoding of every STRING: %v, %v", err, was.sameBytes(now))
+	}
 	for name, c := range map[string]struct {
 		was, now adscodec.Symbol
 		same     bool
