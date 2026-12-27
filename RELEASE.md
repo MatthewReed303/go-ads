@@ -9,6 +9,8 @@ Each release gets a section here before it is made. The Release workflow publish
 
 The services of TwinCAT besides the PLC, for the client and the server: the registry, licences, load, logger, router, I/O devices, EtherCAT, and the hardware diagnosis of industrial PCs. All of it is **experimental**. Beckhoff documents a part of the requests; the others come from the source of AdsLib and other projects, some from one only. [docs/STANDARDS.md](docs/STANDARDS.md#services-of-the-system) says which. No TwinCAT device was tested.
 
+Beckhoff's own command-line program for AdsLib, `adstool`, uses the registry, licences, latency, shared cores, PCI search, EtherCAT and program start of the server, and ads-async its logger. [INTEROPERABILITY.md](INTEROPERABILITY.md#services-of-the-system) has what was compared. The client side, and the services that these two do not use, are tested with this module's own server and with recorded answers only.
+
 ### Added, in the client
 
 - **System service**: name, platform, project and version (`HostName`, `Platform`, `Project`, `ProductVersion`), the clock (`Time`, `LocalTime`, `SetTime`), the registry (`Registry`), `StartProgram`, `ShutDown`, `SetSharedCores`, and the hardware diagnosis (`Diagnosis`).

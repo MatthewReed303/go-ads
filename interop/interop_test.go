@@ -185,6 +185,8 @@ func testAll(t *testing.T, net lan) {
 	t.Run("shapes", func(t *testing.T) { t.Parallel(); testShapes(t, net) })
 	t.Run("files", func(t *testing.T) { t.Parallel(); testFiles(t, net, f, target, raw) })
 	t.Run("transactions", func(t *testing.T) { t.Parallel(); testTransactions(t, net) })
+	t.Run("services", func(t *testing.T) { t.Parallel(); testServices(t, net, raw, target) })
+	t.Run("no services", func(t *testing.T) { t.Parallel(); testNoServices(t, net, raw, target) })
 }
 
 type capabilities struct {

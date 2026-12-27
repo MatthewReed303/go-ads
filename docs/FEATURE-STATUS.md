@@ -67,10 +67,17 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Files, experimental: list a directory | tested, with the same server | independently verified |
 | State of the system service (index group 240) | tested, with the same server | with handlers of the application; read by Beckhoff .NET |
 | Target description (700) | independently verified, with Beckhoff's package SystemServer | tested; the same bytes as recorded |
-| Name of the computer, load of the processor, counters of a task, one registry value by name; experimental | tested | tested; the same bytes as recorded from devices |
-| Registry, licences, real-time settings and latency, PCI search, I/O devices, clocks and commands of an EtherCAT master, starting a program, shared cores; experimental | tested | tested |
-| Memory and ports of a router, version of TwinCAT, project, clock of the device, shutdown, messages and lines of the logger; experimental | tested | tested |
-| EtherCAT master and slaves, objects and drive parameters, hardware diagnosis; experimental | tested | tested |
+| Registry, experimental: list, read, write and delete keys and values | tested | independently verified with Beckhoff's adstool, also what is in the registry after an import. One value by name: tested, the same bytes as recorded from devices |
+| Licences, experimental | tested | independently verified with Beckhoff's adstool |
+| Real-time system, experimental: settings, latency and its reset, shared cores | tested | independently verified with Beckhoff's adstool, also what the application was asked for |
+| Load of the processor, counters of a task, name of the computer; experimental | tested | tested; the same bytes as recorded from devices |
+| PCI search and EtherCAT masters among the I/O devices, experimental | tested | independently verified with Beckhoff's adstool |
+| EtherCAT master, experimental: addresses and states of the slaves, clocks, and the command that counts slaves | tested | independently verified with Beckhoff's adstool |
+| EtherCAT master, experimental: its own state and changing states, frame counters, errors and identity of slaves, other commands | tested | tested |
+| Objects (CoE) and drive parameters (SoE) of a slave, hardware diagnosis; experimental | tested | tested |
+| Starting a program, experimental | tested | independently verified with Beckhoff's adstool: path, directory, arguments and hidden |
+| Messages of the logger, experimental | tested | independently verified with ads-async: time, port, sender and text, not the kind of a message |
+| Lines of one's own for the logger, memory and ports of a router, version of TwinCAT, project, clock of the device, shutdown; experimental | tested | tested |
 | Position in a file, directories | not implemented | not implemented |
 | Secure ADS, experimental: shared CA | independently verified, with Beckhoff's .NET router | independently verified, with Beckhoff's .NET router and AdsLib |
 | Secure ADS, experimental: fingerprint | independently verified as far as the test target of AdsLib goes: the handshake, the identification and the state | independently verified, with Beckhoff's .NET router and AdsLib |

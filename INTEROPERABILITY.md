@@ -81,6 +81,32 @@ Experimental. The files are on AMS port 10000. The test looks at the directory o
 
 **The files of that .NET server are not Beckhoff's.** Its package passes the requests on, and the adapter of ads-interop keeps the files in memory and gives the state. It was written from the same sources as this module, by the same author. So it shows that our client does its steps in the right order and that AdsLib understands the same bytes, and not how TwinCAT behaves. See [its documentation](https://github.com/otfabric/ads-interop/blob/v0.8.0/docs/FILES.md).
 
+## Services of the system
+
+Experimental. The registry, licences, the real-time system, the logger, EtherCAT and the rest that TwinCAT has besides the PLC. The client is `adstool`, the command-line program of AdsLib, which ads-interop builds from Beckhoff's source without a change, and ads-async for the logger. The tests compare all that `adstool` prints, and look at what the server's application was asked for: an answer without an error is not enough.
+
+| Client | What it did at the server here | How the effect was checked |
+|---|---|---|
+| adstool | `registry export` of a key with texts, numbers of 32 and 64 bits, bytes and a list, and a key below it | The whole text |
+| adstool | `registry import` of a file with new keys, and of one that deletes them | Package `client` reads the keys and values back |
+| adstool | `license` with `onlineinfo`, `platformid`, `systemid` and `volumeno` | The whole text |
+| adstool | `rtime read-latency`, `reset-latency` and `set-shared-cores` | The whole text, and the calls of the application |
+| adstool | `pciscan`, with and without a match | The whole text |
+| adstool | `ecat list-masters`, which counts the slaves with a raw command, and `list-slaves` | The whole text |
+| adstool | `dc-diag` with `print`, `activate`, `clear` and `deactivate` | The whole text, and the calls of the application |
+| adstool | `startprocess`, with and without a directory, arguments and `--hidden` | The call of the application |
+| ads-async | Subscribes to the logger | The time, port, sender and text of three messages, none lost or twice |
+
+A server that was not told to have these services refuses all of it. `adstool` does the same over Secure ADS with a shared CA; ads-async has no Secure ADS.
+
+What this does not show:
+
+- **The client of this module.** No server but the one here has these services, so `client.Registry`, `client.Log` and the others are tested with our own server and with recorded answers.
+- **What TwinCAT answers.** For most of these requests the source of AdsLib is where the layout is known from. That its program understands the server shows that the source was read correctly.
+- **What none of the reference clients asks for**: [docs/FEATURE-STATUS.md](docs/FEATURE-STATUS.md) lists it as tested only.
+
+`adstool` prints a REG_DWORD with its bytes the other way round, compared with what its own import sends for the same number.
+
 ## Secure ADS
 
 Experimental. `TestInteropSecure` runs the tests above over TLS, as far as the other side has it.

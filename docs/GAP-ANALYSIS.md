@@ -157,11 +157,30 @@ What the tables above name for adsctl comes in the release after the library has
 
 | # | What | Release |
 |---|---|---|
-| C2, C3 | Raw ReadWrite with `--yes`; the type table, `adsctl types` | v0.13.0 |
+| C2, C3 | Raw ReadWrite with `--yes`; the type table, `adsctl types`. Planned for v0.13.0 and not done | With the services of the system |
 | C5, C8 | Handles in one sum, the other sum commands | v0.14.0 |
 | C4, C6 | A server from a `.tmc` file, with methods, files, routes and a counter of online changes | v0.17.0 |
 
-## 6. Evidence that is thin
+## 6. Workflows of engineering tools
+
+The matrix counts what a library can say to a device. That does not tell whether someone who maintains a machine gets their work done with it. So this is a list of its own: whole tasks that a tool does from beginning to end. It is not a part of the union, and closes no gap above.
+
+Read for it: [adstool](https://github.com/Beckhoff/ADS/tree/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsTool) of Beckhoff, [TwinCatAdsTool](https://github.com/fbarresi/TwinCatAdsTool), [janwilmans/beckhoff](https://github.com/janwilmans/beckhoff), and the description of [TF6010 ADS Monitor](https://www.beckhoff.com/tf6010). The first three are open source and were read in December 2026. TF6010 is a product that was not run. "Parts" means that every request exists and the task is left to the user.
+
+| # | Task | Who does it | go-ads | adsctl | What is missing |
+|---|---|---|---|---|---|
+| W1 | **Persistent variables**: save, look into, compare, check against a device, restore | TwinCatAdsTool | Parts: the flag for persistent symbols, types, sums, the check for a changed program | Parts | A file format, and what happens when the program has changed since |
+| W2 | **Boot project**: back up, look into, compare, check, restore | janwilmans/beckhoff, as a ZIP | Parts: `BootFiles`, uploads that are verified, states, `Session.Restart` | Parts: `file --boot`, `restart` | Going through directories, a manifest with a checksum for each file, a report of what was not done. Making a directory: only AdsLib's flag at opening a file is known, see section 3 |
+| W3 | **All commands of adstool** | adstool | The library has the services with v0.20.0 | Without registry, licences, latency, shared cores, PCI search, EtherCAT, clocks, starting a program, raw ReadWrite | The commands. `netid` is `adsctl discover` with an address |
+| W4 | **A recording explained**: what is in a pcap, who talks to whom, errors, times between request and answer | TF6010; Wireshark for single frames | The decoders. Reading a pcap is for our tests only | No | A reader for users, on the code of O7 |
+| W5 | **Trace of one's own traffic** while a program runs | TF6010 | Statistics and events without content | Statistics in part | A hook with the decoded request and answer, without credentials and without the values unless asked for |
+| W6 | **Sequences of commands** with conditions, to test a device | TF6010 | Any Go program | Any shell, with JSON and exit codes | A format, if someone needs more than a script |
+| W7 | **Traffic inside the router of TwinCAT**, between programs of one computer | TF6010 | No | No | How a router hands it out: nothing public was found. A capture on the network does not have it |
+| W8 | **Keys in hardware** for Secure ADS: TPM, PKCS#11 | adstool, with providers of OpenSSL | Yes: `secure.Client` takes a `tls.Certificate`, whose key can be any `crypto.Signer`. Not tested with hardware | Files only | A way for adsctl to use one without cgo or OpenSSL |
+
+A restore writes to a machine, so W1 and W2 share these rules: nothing is written before the whole file was checked against the device, the user agrees to a list of what changes, a write is never repeated by itself, and the result says for each variable or file whether it was written, refused, not tried, or unknown.
+
+## 7. Evidence that is thin
 
 | # | What | Test to add | Release |
 |---|---|---|---|
