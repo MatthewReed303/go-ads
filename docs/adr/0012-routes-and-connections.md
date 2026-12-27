@@ -14,6 +14,7 @@ go-ads reaches a device only from a machine of its own, with a route that somebo
 | The first two bytes of the AMS/TCP header are reserved and must be 0 | [AMS/TCP header](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/115846283.html) |
 | The same two bytes, as `AmsTcpHeaderFlags`: 0x0000 an AMS command, 0x0001 close a port (`AMS_TCP_PORT_CLOSE`), 0x1000 connect a port (`AMS_TCP_PORT_CONNECT`), 0x1001 a note of the router (`AMS_TCP_PORT_ROUTER_NOTE`). Two more ask for the NetID and the kind of runtime, without their numbers | Documentation in the package [Beckhoff.TwinCAT.Ads.Abstractions](https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads.Abstractions) 8.0.123 |
 | The router has a channel for programs on its machine: TCP, by default on 127.0.0.1, or a Unix socket. By default nobody else may use it | [Beckhoff.TwinCAT.Ads.TcpRouter](https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads.TcpRouter) |
+| The socket is `/run/ams/tcsyssrv.ams.sock` on Linux and `/var/run/ams/tcsyssrv.ams.sock` on TwinCAT/BSD | Documentation in Beckhoff.TwinCAT.Ads.Abstractions |
 | A route with a user and a password: the target adds a route for the client's certificate on the first connection. Self-signed routes need the fingerprint of the target. TwinCAT refuses Secure ADS over 127.0.0.1 | The same |
 | Ports 32768 to 65535 are for clients, and a client gets one when it first uses the router | [TE1000](https://download.beckhoff.com/download/document/automation/twincat3/TwinCAT_3_ADS_INTRO_EN.pdf), section 3 |
 
@@ -46,7 +47,6 @@ The router of the .NET packages accepts connections with a shared CA only: its d
 
 | What | Source |
 |---|---|
-| The path `/run/ams/tcsyssrv.ams.sock` on TwinCAT/BSD and Beckhoff RT Linux | tcads-rs |
 | Login: flags 0x10, 0x20, 0x40, 0x80 and 0x100 in the identification of ADR 0010, then the user and the password, each with a zero. Only with self-signed certificates | AdsLib |
 | Bits 8 to 11 of the flags of the system service count its starts, and are never 0 when supported | AdsLib |
 | Another field of the same answer is an index of the starts | ads-client |
@@ -59,7 +59,7 @@ A capture of a real device has 4 as the index and 0 as the flags. So neither cou
 ### A client on a local router
 
 1. `client.WithRegistration(port)` makes `Dial` ask the router for a port, 0 for any. The address in the answer is that of the client. It cannot be used together with `WithLocalAddr` or `WithTLS`: `Dial` fails.
-2. `Dial` takes `unix:` and a path as an address. `client.LocalRouterAddress` says where the router of this machine is expected: the socket above when it exists, or else 127.0.0.1:48898. `Dial` itself never tries a second address.
+2. `Dial` takes `unix:` and a path as an address. `client.LocalRouterAddress` says where the router of this machine is expected: the first of the sockets above that exists, or else 127.0.0.1:48898. `Dial` itself never tries a second address.
 3. `Close` gives the port back, and waits for the answer for a short time only.
 4. A note that the router stopped or was removed ends the connection, with an error of its own. A `Session` then connects and registers again. Frames other than AMS commands stay a framing error on a connection without registration.
 5. `Client.Device` replaces nothing. The NetID of the machine is that of `Client.LocalAddr`.
@@ -77,10 +77,11 @@ A capture of a real device has 4 as the index and 0 as the flags. So neither cou
 ### Who owns what, on a connection of several clients
 
 10. A **logical client** is a complete AMS address, NetID and port, on one connection. Handles, subscriptions, open files and running requests belong to a logical client and a device. This holds for every connection, not only for a registered one. One client cannot use, release or end anything of another, and a number of another one is answered like a number that never existed.
-11. Our router checks the complete address. A request must have the NetID of the router and a port of its connection as its source, and so must an answer. Anything else is dropped and counted: it is not passed on, and changes nothing.
+11. Our router checks the complete address. A request must have the NetID of the router and a port of its connection as its source, and so must an answer. Anything else is dropped and counted: it is not passed on, and changes nothing. A client with a route cannot use the NetID of the router at a program: 0x723.
+    A program sees only the address of its clients, so point 10 cannot hold there for two connections that use one address. While the first one is there, a request of the second to a program gets 0x708, busy, and the session of go-ads tries again. Devices of the router are not concerned.
 12. A registration has a number that is not used again. When it ends, because the port was given back or the connection ended, everything of its logical client ends: handles, subscriptions, files, and the requests that run. An answer that comes later is dropped. It never reaches the next owner of the same port, because the router remembers for each request which registration sent it, and not only the address.
-13. When a registered *program* ends, requests that wait for its answer are answered with 0x6.
-14. The limits for connections, memory, handles, subscriptions and files hold for the router as a whole or for a connection, as before, and are not multiplied by the number of logical clients. That number has a limit too.
+13. When a registered *program* ends, requests that wait for its answer are answered with 0x6. When a *client* ends that may have a notification at a program, the router tells the program with the frame of a returned notification, once for each client and before any request of the next client with this address. A notification that comes later is dropped.
+14. The limits for connections, memory, handles, subscriptions and files hold for the router as a whole or for a connection, as before, and are not multiplied by the number of logical clients. That number has a limit too, and one connection can have a quarter of it, and of the requests that wait for one program: it must not lock out all others. At a device, a client that holds nothing makes room. At a program, no address makes room while its connection is there, since the router does not know what the program has for it: a full table refuses new clients, and never gives the address of one to another.
 15. **An external router does not tell when a client ends.** What we know there:
 
     | Event | Our router | An external router |
@@ -98,9 +99,9 @@ A capture of a real device has 4 as the index and 0 as the flags. So neither cou
 17. The password leaves only after the certificate of the target matched a fingerprint of the caller. Without a fingerprint, or with another certificate, the operation ends there: nothing is sent, nothing else is tried, and no option changes that.
 18. The caller names the device it means, by NetID. The target says its own in its answer, which is after the login. When it is another one, the call ends with an error that says that the route exists and at which device, and returns no connection.
 19. The target may have changed when no answer comes. That is "outcome unknown", and is not repeated. A refused login is an error that matches `secure.RefusedLogin`.
-20. A server accepts a login only with `secure.Server.Login`, a function of the application that gets the user, the password, the NetID and the fingerprint, and decides. There is no default. Failed logins are limited.
+20. A server accepts a login only with `secure.Server.Login`, a function of the application that gets the user, the password, the NetID and the fingerprint, and decides. There is no default. Failed logins are limited, and a good one does not clear the count of an address.
 21. **The application keeps the new peers.** The server trusts one that was accepted until it is closed. It writes nothing to a disk: `Login` has all that is needed to do so, and `secure.Server.Peers` takes it at the next start.
-22. A user name and a password never get into a log, an event, an error, a statistic or a capture. The type that has them prints as redacted in every format of `fmt`, `log/slog` and JSON. The buffer with them is cleared after use, as far as Go allows it.
+22. A user name and a password never get into a log, an event, an error, a statistic or a capture. The type that has them prints as redacted in every format of `fmt`, `log/slog` and JSON, or as a number in a field that is not exported, where `fmt` calls no method. The buffer with them is cleared after use, as far as Go allows it.
 
 ### Connect by address
 

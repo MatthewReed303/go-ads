@@ -68,11 +68,13 @@ const defaultTimeout = 5 * time.Second
 
 type config struct {
 	local      *ams.Addr
+	register   *uint16
 	timeout    time.Duration
 	ioTimeout  time.Duration
 	limits     Limits
 	compatible Compatibility
 	utf8       bool // every STRING is
+	pruning    bool
 	logger     *slog.Logger
 	tls        *secure.Client
 	dial       func(ctx context.Context, network, address string) (net.Conn, error)
@@ -84,6 +86,20 @@ type Option func(*config)
 // WithLocalAddr sets the AMS address of the client, which the device needs a
 // route to. The default is the local IPv4 address with ".1.1" and port 33000.
 func WithLocalAddr(a ams.Addr) Option { return func(c *config) { c.local = &a } }
+
+// WithRegistration is for a program on the machine of an AMS router, such as a TwinCAT
+// system: [Dial] asks the router for an AMS port, 0 for any that is free. The address of
+// the client is then the NetID of the router with that port, see [Client.LocalAddr], and
+// it needs no route. A port that the router does not give is [ErrPortRefused].
+//
+// The address to dial is [LocalRouterAddress], unless the router was set up otherwise. It
+// goes with neither [WithLocalAddr] nor [WithTLS]. [Client.Close] gives the port back. A
+// program that ends without it can leave the port taken for a while, so prefer 0 to a
+// fixed port. A [Session] gets another port with each connection when it is 0.
+//
+// It is experimental. Beckhoff names these frames and does not describe them; what is in
+// them was measured at the router of its .NET packages, and at no TwinCAT router.
+func WithRegistration(port uint16) Option { return func(c *config) { c.register = &port } }
 
 // WithRequestTimeout sets the limit of a request whose context has no earlier
 // deadline; 5 s by default.
@@ -98,6 +114,20 @@ func WithLimits(l Limits) Option { return func(c *config) { c.limits = l } }
 
 // WithCompatibility accepts known deviations; see [Compatibility].
 func WithCompatibility(m Compatibility) Option { return func(c *config) { c.compatible |= m } }
+
+// WithPruning deletes a notification at the device when a sample comes for one that this
+// client does not have, as from an earlier connection with the same address.
+//
+// Use it only when this client is the ONLY user of its AMS address, NetID and port. A
+// device knows a client by nothing else, so another program with the same address would
+// lose its notifications.
+//
+// Nothing is deleted at a device while a subscription is being made there, nor after one
+// that ended with [ErrOutcomeUnknown], until the connection ends or the device restarts:
+// the sample can be of that one. One request is on its way at a time, each number is tried
+// once in a connection, and at most 1024 are remembered; samples of others are dropped as
+// without the option. [Stats] counts what was deleted.
+func WithPruning() Option { return func(c *config) { c.pruning = true } }
 
 // WithLogger sets a logger. It is called on a goroutine of its own, through a
 // queue that drops records when the logger is slow, and gets one record of a

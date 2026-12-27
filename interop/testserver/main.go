@@ -8,6 +8,10 @@
 // on the next port, behind the same [server.Router]. With -udp it also identifies itself and answers route
 // requests: it accepts the user Administrator with the password 1. With -files it has
 // a system service for the files in a directory.
+//
+// With -local it is also the router of its machine, with -login it adds a peer that
+// knows a password, and with -register it is a program at another router. With -probe it
+// serves nothing: it is a client at the router of its machine.
 package main
 
 import (
@@ -19,13 +23,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/discovery"
 	"github.com/otfabric/go-ads/interop"
 	"github.com/otfabric/go-ads/secure"
@@ -65,9 +72,14 @@ func run() error {
 	cert := flag.String("tls", "", "PEM file with a certificate and its key: serve Secure ADS. Every client with a route is a peer")
 	ca := flag.String("tls-ca", "", "PEM file of the CA that signed the certificates of the peers, which have the name client")
 	pin := flag.String("tls-fingerprint", "", "fingerprint of the certificate of the peers")
+	login := flag.String("login", "", "USER:PASSWORD that adds a peer, with -tls and without -tls-ca and -tls-fingerprint")
+	local := flag.String("local", "", "address for the programs of this machine: IP:PORT, or unix: and a path")
+	register := flag.String("register", "", "address of a router of this machine: serve there")
+	probe := flag.String("probe", "", "address of a router of this machine: be a client there")
+	port := flag.Uint("port", 0, "with -register the port of the device, and with -probe that of the target")
 	flag.Parse()
 	if *cert != "" {
-		s, err := settings(*cert, *ca, *pin, peers)
+		s, err := settings(*cert, *ca, *pin, *login, peers)
 		if err != nil {
 			return err
 		}
@@ -85,6 +97,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if *probe != "" {
+		return ask(*probe, ams.Addr{NetID: addr.NetID, Port: uint16(*port)})
+	}
+	if *register != "" {
+		addr.Port = uint16(*port)
+	}
 	if *utf8 {
 		device = append(device, server.WithUTF8Strings(), server.WithUTF8Names())
 	}
@@ -97,8 +115,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(router.Add(s), addSecond(router, addr, device)); err != nil {
-		return err
+	if *register == "" {
+		if err := errors.Join(router.Add(s), addSecond(router, addr, device)); err != nil {
+			return err
+		}
 	}
 	s.SetState(adscodec.DeviceState{ADS: adscodec.State(f.ADSState), Device: f.DeviceState})
 	if err := s.AddTypes(f.DataTypes...); err != nil {
@@ -146,7 +166,78 @@ func run() error {
 			return err
 		}
 	}
+	if *register != "" {
+		r, err := s.Register(context.Background(), *register)
+		if err != nil {
+			return err
+		}
+		fmt.Println("registered")
+		<-r.Done()
+		return r.Err()
+	}
+	if *local != "" {
+		network, address := "tcp", *local
+		if path, ok := strings.CutPrefix(*local, "unix:"); ok {
+			network, address = "unix", path
+		}
+		ln, err := net.Listen(network, address)
+		if err != nil {
+			return err
+		}
+		go func() { fmt.Fprintln(os.Stderr, "testserver:", router.ServeLocal(ln, addr.NetID)) }()
+	}
 	return router.ListenAndServe(*listen)
+}
+
+// ask is a client at the router of its machine. It reads, writes and subscribes, and
+// prints its address.
+func ask(router string, target ams.Addr) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	c, err := client.Dial(ctx, router, client.WithRegistration(0), client.WithCompatibility(client.DotNetNotificationLength))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close() }()
+	d := c.Device(target)
+	state, err := d.State(ctx)
+	if err != nil {
+		return err
+	}
+	if err := client.Write[int16](ctx, d, "Main.watched", 7); err != nil {
+		return err
+	}
+	h, err := d.Open(ctx, "Main.watched")
+	if err != nil {
+		return err
+	}
+	samples := make(chan []byte, 10)
+	s, err := h.Subscribe(ctx, client.SubscribeRequest{Length: 2, Cycle: 20 * time.Millisecond}, func(v client.Sample) { samples <- bytes.Clone(v.Data) })
+	if err != nil {
+		return err
+	}
+	for _, want := range []int16{7, 8} {
+		select {
+		case got := <-samples:
+			if len(got) != 2 || got[0] != byte(want) {
+				return fmt.Errorf("sample %x, want %d", got, want)
+			}
+		case <-ctx.Done():
+			return errors.New("no sample")
+		}
+		if err := client.Write(ctx, d, "Main.watched", want+1); err != nil {
+			return err
+		}
+	}
+	v, err := client.Read[int16](ctx, d, "Main.watched")
+	if err != nil || v != 9 {
+		return fmt.Errorf("read %d, %w", v, err)
+	}
+	if err := errors.Join(s.Unsubscribe(ctx), h.Close(ctx)); err != nil {
+		return err
+	}
+	fmt.Printf("ok as %s, state %d\n", c.LocalAddr(), state.ADS)
+	return nil
 }
 
 // statsGroup answers with the counters of the router, as JSON.
@@ -154,11 +245,18 @@ const statsGroup = 0x7E01
 
 // settings returns those of Secure ADS. The Net ID of the router is not that of the
 // device.
-func settings(cert, ca, pin string, peers []ams.NetID) (s secure.Server, err error) {
+func settings(cert, ca, pin, login string, peers []ams.NetID) (s secure.Server, err error) {
 	if s.Certificate, err = tls.LoadX509KeyPair(cert, cert); err != nil {
 		return s, err
 	}
 	s.NetID = ams.NetID{192, 0, 2, 9, 1, 1}
+	if login != "" {
+		user, password, _ := strings.Cut(login, ":")
+		s.Login = func(_ context.Context, r secure.LoginRequest) bool {
+			return r.Login.Is(user, password)
+		}
+		return s, nil
+	}
 	peer := secure.Peer{Name: "client"}
 	if ca != "" {
 		b, err := os.ReadFile(ca)

@@ -29,7 +29,7 @@ func TestInfo(t *testing.T) {
 			t.Errorf("a name of %d: %d bytes, want %d", n, len(b), size)
 		}
 		r := bytes.NewReader(append(b, 1, 2, 3))
-		if got, err := readInfo(r, true); err != nil || got != in || r.Len() != 3 {
+		if got, err := readInfo(r, true, nil); err != nil || got != in || r.Len() != 3 {
 			t.Errorf("a name of %d: %+v, %v, %d bytes left", n, got, err, r.Len())
 		}
 	}
@@ -58,19 +58,19 @@ func TestReadInfoRefuses(t *testing.T) {
 		"name ends before its length":  change(long, 40, 0),
 		"short name, other length":     change("a", 14, 5),
 	} {
-		if _, err := readInfo(bytes.NewReader(append(b, make([]byte, 600)...)), false); !errors.Is(err, secure.ErrMalformed) {
+		if _, err := readInfo(bytes.NewReader(append(b, make([]byte, 600)...)), false, nil); !errors.Is(err, secure.ErrMalformed) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if _, err := readInfo(bytes.NewReader(change("a", 4, 2)), false); !errors.Is(err, secure.RefusedVersion) {
+	if _, err := readInfo(bytes.NewReader(change("a", 4, 2)), false, nil); !errors.Is(err, secure.RefusedVersion) {
 		t.Error(err)
 	}
-	if _, err := readInfo(bytes.NewReader(change("a", 0)), true); !errors.Is(err, secure.ErrMalformed) {
+	if _, err := readInfo(bytes.NewReader(change("a", 0)), true, nil); !errors.Is(err, secure.ErrMalformed) {
 		t.Errorf("a request for an answer: %v", err)
 	}
 	whole := info{netID: router, name: long}.append(nil)
 	for n := range whole {
-		if _, err := readInfo(bytes.NewReader(whole[:n]), false); !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		if _, err := readInfo(bytes.NewReader(whole[:n]), false, nil); !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Errorf("%d bytes: %v", n, err)
 		}
 	}
@@ -79,7 +79,7 @@ func TestReadInfoRefuses(t *testing.T) {
 func TestReadInfoLogin(t *testing.T) {
 	b := change("a", 12, 5, 7)
 	b[0] += 12
-	if i, err := readInfo(bytes.NewReader(append(b, "user\x00secret\x00"...)), false); err != nil || !i.login || i.name != "a" {
+	if i, err := readInfo(bytes.NewReader(append(b, "user\x00secret\x00"...)), false, nil); err != nil || !i.login || i.name != "a" {
 		t.Errorf("%+v, %v", i, err)
 	}
 }
@@ -89,7 +89,7 @@ func FuzzReadInfo(f *testing.F) {
 	f.Add(info{flags: flagResponse | flagAllowed, netID: router, name: strings.Repeat("n", 100)}.append(nil), true)
 	f.Fuzz(func(t *testing.T, b []byte, response bool) {
 		r := bytes.NewReader(b)
-		i, err := readInfo(r, response)
+		i, err := readInfo(r, response, nil)
 		if err != nil {
 			return
 		}
@@ -99,7 +99,7 @@ func FuzzReadInfo(f *testing.F) {
 		if checkName(i.name) != nil {
 			t.Fatalf("%+v cannot be sent", i)
 		}
-		if again, err := readInfo(bytes.NewReader(i.append(nil)), response); err != nil || again != i {
+		if again, err := readInfo(bytes.NewReader(i.append(nil)), response, nil); err != nil || again != i {
 			t.Fatalf("%+v, %v, want %+v", again, err, i)
 		}
 	})

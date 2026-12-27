@@ -2,7 +2,7 @@
 
 `make interop` tests this module against the reference implementations of [ads-interop](https://github.com/otfabric/ads-interop).
 
-**Evidence:** the Interop workflow runs on linux/amd64 and linux/arm64 for every pull request that changes code, and every night. It uses the images of ads-interop v0.8.0, pinned by digest in [interop/interop_test.go](interop/interop_test.go).
+**Evidence:** the Interop workflow runs on linux/amd64 and linux/arm64 for every pull request that changes code, and every night. It uses the images of ads-interop v0.9.0, pinned by digest in [interop/interop_test.go](interop/interop_test.go).
 
 | Implementation | Version |
 |---|---|
@@ -97,6 +97,25 @@ Experimental. `TestInteropSecure` runs the tests above over TLS, as far as the o
 - **The test target of AdsLib is no device.** Beckhoff wrote it for the unit tests of that library. It takes any certificate, so it shows that the messages agree and not who would be let in.
 - No server that others wrote has sum commands and Secure ADS, so our client was not tested with both at once.
 
+### Login with a user and a password
+
+AdsLib and Beckhoff's .NET router log in at the server here. The right password adds a peer with the certificate of the client, which then gets in without a login. A client without a login, and one with a wrong password, get nothing before that.
+
+**The other direction was not tested**: no server that others wrote is known to accept a login. The router of the .NET packages takes incoming connections with a CA only.
+
+## Programs at a local router
+
+A program and a router are in containers that share a network, as on one computer. Each program reads the state, writes a value, reads it and gets two notifications.
+
+| Router | Programs |
+|---|---|
+| Beckhoff .NET | `client.WithRegistration`, and `Server.Register`, over TCP and a Unix socket. The .NET client, ads (Rust) and ads-client over TCP, and the .NET client over the socket, use the server that registered. AdsLib reaches it from another machine |
+| `Router.ServeLocal` here | The clients of .NET, ads (Rust) and ads-client over TCP, .NET over the socket, a .NET server that registers, and `client.WithRegistration` |
+
+- ads (Rust) gets no notifications from the .NET server, with or without a router: it drops them for their length, see [docs/STANDARDS.md](docs/STANDARDS.md#observed).
+- This is the router of a .NET package and not the one of TwinCAT.
+- Not tested with another implementation: a restart of TwinCAT, deleting notifications of an earlier connection, and package `connect`, whose parts are.
+
 ## Discovery and routes over UDP
 
 These tests show that the messages agree, not that a TwinCAT device installs a route: the server of ads-rs builds its answers with the message type of that crate, checks the user and keeps no route.
@@ -171,7 +190,7 @@ Values that depend on their declaration, with types and symbols of the test serv
 | A `STRING` with the attribute only in the entry of its type | Latin-1. Refused here, unless it is ASCII | the same |
 | A type that extends another one, whose entry has all members | All members, as here | the same |
 | The same, whose entry has only its own members | Only those: the adapter shows the member list of the library, which leaves the base out | All members, as here |
-| A `STRING` of a program that is UTF-8 as a whole | Latin-1: the library looks at the flag, but too late for the first symbols that the adapter loads | Latin-1: the library shows the flag only |
+| A `STRING` of a program that is UTF-8 as a whole, read and written | UTF-8, as here | Latin-1: the library shows the flag only |
 | A name with `€` in the code page 65001, in the symbol list | UTF-8, as here | the same |
 | The same name in a request | UTF-8, as here | Windows-1252: the symbol is not found |
 

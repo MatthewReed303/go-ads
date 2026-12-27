@@ -11,7 +11,7 @@ import (
 )
 
 func testConn(s *Server, ctx context.Context, out chan outFrame, subs map[uint32]*subscription) *conn {
-	c := newConn(&link{h: s.host, ctx: ctx, out: out}, s)
+	c := newConn(&link{h: s.host, ctx: ctx, out: out}, s, ams.Addr{})
 	c.subs = subs
 	return c
 }
@@ -35,9 +35,9 @@ func TestFlushAfterEnd(t *testing.T) {
 	if held := s.memory.Load() - before; held != heldOverhead+2 {
 		t.Errorf("a sample takes %d bytes", held)
 	}
-	c.flush(sub.client)
-	if s.memory.Load() != before || len(c.out) != 0 || len(c.batches) != 0 {
-		t.Errorf("%d bytes left, %d frames, %d batches", s.memory.Load()-before, len(c.out), len(c.batches))
+	c.flush()
+	if s.memory.Load() != before || len(c.out) != 0 || c.batch != nil {
+		t.Errorf("%d bytes left, %d frames, batch %v", s.memory.Load()-before, len(c.out), c.batch)
 	}
 }
 
@@ -55,26 +55,38 @@ func TestBatchMemory(t *testing.T) {
 	c := testConn(s, t.Context(), make(chan outFrame, 1000), map[uint32]*subscription{})
 	before := s.memory.Load()
 	const count = 300
-	for i := range uint32(count) {
-		sub := &subscription{handle: i + 1, client: ams.Addr{Port: uint16(i)}, reg: region{0, size}, cyclic: true, delay: time.Hour}
-		c.subs[sub.handle] = sub
-		c.sample(sub, time.Now())
-		if c.held > batchMemory {
-			t.Fatalf("%d bytes after %d samples", c.held, i+1)
+	var clients []*conn
+	for i := range uint16(count) { // all on one connection
+		sub := &subscription{handle: 1, reg: region{0, size}, cyclic: true, delay: time.Hour}
+		k := newConn(c.link, s, ams.Addr{Port: i})
+		k.subs[1] = sub
+		clients = append(clients, k)
+		k.sample(sub, time.Now())
+		if held := c.held.Load(); held > batchMemory {
+			t.Fatalf("%d bytes after %d samples", held, i+1)
+		}
+	}
+	waiting := 0
+	for _, k := range clients {
+		if k.batch != nil {
+			waiting++
 		}
 	}
 	sent := len(c.out)
-	if sent == 0 || sent+len(c.batches) != count {
-		t.Errorf("%d frames and %d batches", sent, len(c.batches))
+	if sent == 0 || waiting == 0 || sent+waiting != count {
+		t.Errorf("%d frames and %d batches", sent, waiting)
 	}
 	for len(c.out) > 0 {
 		s.memory.Add(-(<-c.out).reserved)
 	}
-	for handle, sub := range c.subs {
-		c.unsubscribe(handle, sub.client)
+	for _, k := range clients {
+		k.unsubscribe(1)
+		if k.batch != nil {
+			t.Error("a batch is left")
+		}
 	}
-	if len(c.batches) != 0 || c.held != 0 || s.memory.Load() != before {
-		t.Errorf("%d batches, %d bytes, %d more in all", len(c.batches), c.held, s.memory.Load()-before)
+	if c.held.Load() != 0 || s.memory.Load() != before {
+		t.Errorf("%d bytes, %d more in all", c.held.Load(), s.memory.Load()-before)
 	}
 }
 
@@ -94,10 +106,10 @@ func TestUnsubscribeInBatch(t *testing.T) {
 		c.sample(one, time.Now())
 		c.sample(two, time.Now())
 	}
-	c.unsubscribe(1, one.client)
-	b := c.batches[two.client]
-	if b == nil || len(b.samples) != 3 || b.size != 3*b.samples[0].size() || b.samples[0].sub != two || c.held != 3*(heldOverhead+2) {
-		t.Errorf("%+v, %d bytes", b, c.held)
+	c.unsubscribe(1)
+	b := c.batch
+	if b == nil || len(b.samples) != 3 || b.size != 3*b.samples[0].size() || b.samples[0].sub != two || c.held.Load() != 3*(heldOverhead+2) {
+		t.Errorf("%+v, %d bytes", b, c.held.Load())
 	}
 }
 
@@ -119,8 +131,8 @@ func TestSampleWithoutMemory(t *testing.T) {
 		t.Fatal("no memory for others")
 	}
 	c.sample(sub, time.Now()) // the frame of the first takes less than the sample did, and not little enough
-	if len(c.out) != 1 || s.stats.delayed.Load() != 1 || len(c.batches) != 0 || c.held != 0 {
-		t.Errorf("%d frames, %d samples put off, %d batches, %d bytes", len(c.out), s.stats.delayed.Load(), len(c.batches), c.held)
+	if len(c.out) != 1 || s.stats.delayed.Load() != 1 || c.batch != nil || c.held.Load() != 0 {
+		t.Errorf("%d frames, %d samples put off, batch %v, %d bytes", len(c.out), s.stats.delayed.Load(), c.batch, c.held.Load())
 	}
 }
 
@@ -138,8 +150,8 @@ func TestLargeUnchanged(t *testing.T) {
 	c := testConn(s, t.Context(), make(chan outFrame, 2), map[uint32]*subscription{1: small, 2: large})
 	c.sample(small, time.Now())
 	c.sample(large, time.Now())
-	if len(c.out) != 0 || len(c.batches) != 1 || c.held != heldOverhead+2 {
-		t.Errorf("%d frames, %d batches, %d bytes", len(c.out), len(c.batches), c.held)
+	if len(c.out) != 0 || c.batch == nil || c.held.Load() != heldOverhead+2 {
+		t.Errorf("%d frames, batch %v, %d bytes", len(c.out), c.batch, c.held.Load())
 	}
 }
 
@@ -157,8 +169,8 @@ func TestLargeSample(t *testing.T) {
 	c := testConn(s, t.Context(), make(chan outFrame, 2), map[uint32]*subscription{1: small, 2: large})
 	c.sample(small, time.Now())
 	c.sample(large, time.Now())
-	if len(c.out) != 2 || len(c.batches) != 0 || c.held != 0 {
-		t.Fatalf("%d frames, %d batches, %d bytes", len(c.out), len(c.batches), c.held)
+	if len(c.out) != 2 || c.batch != nil || c.held.Load() != 0 {
+		t.Fatalf("%d frames, batch %v, %d bytes", len(c.out), c.batch, c.held.Load())
 	}
 	if first, second := <-c.out, <-c.out; len(first.b) > 200 || len(second.b) < 2*batchSize {
 		t.Errorf("frames of %d and %d bytes", len(first.b), len(second.b))

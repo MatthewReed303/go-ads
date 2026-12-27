@@ -523,3 +523,13 @@ func TestSecureSession(t *testing.T) {
 		}
 	})
 }
+
+// A client with TLS and no IPv4 address needs one that is set.
+func TestSecureWithoutAddress(t *testing.T) {
+	c, _ := trust(t, false)
+	a, b := net.Pipe()
+	defer func() { _ = b.Close() }()
+	if _, err := client.Dial(t.Context(), "192.0.2.1", client.WithTLS(c), client.WithDialer(func(context.Context, string, string) (net.Conn, error) { return a, nil })); err == nil || !strings.Contains(err.Error(), "not IPv4") {
+		t.Error(err)
+	}
+}

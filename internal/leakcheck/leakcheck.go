@@ -32,7 +32,7 @@ func running() (left []string) {
 	b = b[:runtime.Stack(b, true)]
 	for g := range strings.SplitSeq(string(b), "\n\n") {
 		_, by, _ := strings.Cut(g, "created by ")
-		for _, p := range []string{"client", "discovery", "server"} {
+		for _, p := range []string{"client", "connect", "discovery", "server"} {
 			if strings.HasPrefix(by, "github.com/otfabric/go-ads/"+p+".") {
 				left = append(left, g)
 			}

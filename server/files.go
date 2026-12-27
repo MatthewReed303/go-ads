@@ -224,7 +224,7 @@ type served struct {
 	conns map[*conn]*fileHandles
 }
 
-// fileHandles are the files and searches of one connection to one device. A file
+// fileHandles are the files and searches of one client at one device. A file
 // is nil while it is being opened.
 type fileHandles struct {
 	files    map[uint32]*openFile
@@ -258,7 +258,7 @@ func (s *served) end() {
 	}
 }
 
-// releaseFiles closes what the client has open, when the connection has ended
+// releaseFiles closes what the client has open, when it has ended
 // or the device has left its router. finished has to say so already.
 func (c *conn) releaseFiles() {
 	s := c.s.servedFiles()
@@ -292,7 +292,6 @@ func addHandle[T any](s *served, c *conn, of func(*fileHandles) map[uint32]*T, l
 	h := s.conns[c]
 	if h == nil {
 		h = &fileHandles{map[uint32]*openFile{}, map[uint32]*search{}}
-		s.conns[c] = h
 	}
 	m := of(h)
 	if len(m) >= min(limit, lastFileHandle-firstFileHandle) {
@@ -301,7 +300,7 @@ func addHandle[T any](s *served, c *conn, of func(*fileHandles) map[uint32]*T, l
 	for {
 		n := firstFileHandle + c.lastFile.Add(1)%(lastFileHandle-firstFileHandle+1)
 		if _, taken := m[n]; !taken {
-			m[n] = v
+			m[n], s.conns[c] = v, h
 			return n, true
 		}
 	}
@@ -334,6 +333,9 @@ func dropHandle[T any](s *served, c *conn, of func(*fileHandles) map[uint32]*T, 
 	defer s.mu.Unlock()
 	if h := s.conns[c]; h != nil {
 		delete(of(h), handle)
+		if len(h.files)+len(h.searches) == 0 {
+			delete(s.conns, c) // or it would stay when the client is forgotten
+		}
 	}
 }
 

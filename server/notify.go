@@ -16,7 +16,6 @@ import (
 type subscription struct {
 	conn     *conn
 	handle   uint32
-	client   ams.Addr
 	reg      region
 	own      func() []byte // the value, when it is not the bytes of reg
 	cyclic   bool
@@ -29,7 +28,7 @@ type subscription struct {
 	reserved int64
 }
 
-// batch has the samples for one client that go into the next frame.
+// batch has the samples of a client that go into the next frame.
 type batch struct {
 	samples []held
 	size    int       // of the frame
@@ -51,7 +50,8 @@ type held struct {
 const batchSize = 4096
 
 // batchMemory is what the batches of a connection may hold together. A client
-// chooses the delay, up to minutes, and as many addresses as it likes.
+// chooses the delay, up to minutes, and as many addresses as it likes. Over it, a
+// sample does not wait.
 const batchMemory = 1 << 20
 
 // heldOverhead covers a sample that waits, and its headers in the frame.
@@ -111,14 +111,14 @@ func (c *conn) subscribe(h ams.Header, r adscodec.AddNotificationRequest) {
 		c.answer(h, code, nil)
 		return
 	}
-	sub := &subscription{conn: c, client: h.Source, reg: reg, own: own, cyclic: r.Mode == adscodec.TransCyclic, cycle: max(r.Cycle, c.s.cfg.minCycle), delay: r.MaxDelay,
+	sub := &subscription{conn: c, reg: reg, own: own, cyclic: r.Mode == adscodec.TransCyclic, cycle: max(r.Cycle, c.s.cfg.minCycle), delay: r.MaxDelay,
 		reserved: subscriptionOverhead + int64(reg.size)}
 	if !c.h.reserve(sub.reserved) {
 		c.answer(h, adscodec.CodeNoMemory, nil)
 		return
 	}
 	c.subMu.Lock()
-	if c.subs == nil || c.left() || !take(&c.link.subs, c.h.cfg.limits.Subscriptions) { // nil: the connection ended, or the device left the router
+	if c.subs == nil || c.left() || !take(&c.link.subs, c.h.cfg.limits.Subscriptions) { // nil: the client ended, or the device left the router
 		c.subMu.Unlock()
 		c.h.memory.Add(-sub.reserved)
 		c.answer(h, adscodec.CodeNoMoreHandles, nil)
@@ -143,17 +143,17 @@ func (c *conn) start(sub *subscription) {
 	}
 }
 
-func (c *conn) unsubscribe(handle uint32, client ams.Addr) adscodec.ReturnCode {
+func (c *conn) unsubscribe(handle uint32) adscodec.ReturnCode {
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
 	sub := c.subs[handle]
-	if sub == nil || sub.client != client {
+	if sub == nil {
 		return adscodec.CodeInvalidNotifyHandle
 	}
 	delete(c.subs, handle)
 	c.link.subs.Add(-1)
 	c.h.memory.Add(-sub.reserved)
-	if b := c.batches[client]; b != nil {
+	if b := c.batch; b != nil {
 		b.samples = slices.DeleteFunc(b.samples, func(h held) bool {
 			if h.sub != sub {
 				return false
@@ -163,7 +163,7 @@ func (c *conn) unsubscribe(handle uint32, client ams.Addr) adscodec.ReturnCode {
 			return true
 		})
 		if len(b.samples) == 0 {
-			delete(c.batches, client)
+			c.batch = nil
 		}
 	}
 	return adscodec.CodeOK
@@ -181,9 +181,13 @@ func (c *conn) notify() {
 		case <-timer.C:
 		case <-c.changed:
 		case <-c.gone:
+		case <-c.ctx.Done():
+		}
+		if c.left() {
 			c.farewell()
 			return
-		case <-c.ctx.Done():
+		}
+		if c.ctx.Err() != nil {
 			return
 		}
 	}
@@ -205,13 +209,13 @@ func (c *conn) end() {
 	for _, sub := range c.subs {
 		c.h.memory.Add(-sub.reserved)
 	}
-	for _, b := range c.batches {
-		for _, h := range b.samples {
+	if c.batch != nil {
+		for _, h := range c.batch.samples {
 			c.release(h)
 		}
 	}
 	c.link.subs.Add(-int32(len(c.subs)))
-	c.subs, c.batches = nil, nil
+	c.subs, c.batch = nil, nil
 	c.subMu.Unlock()
 
 	c.handleMu.Lock()
@@ -220,7 +224,7 @@ func (c *conn) end() {
 	c.handleMu.Unlock()
 }
 
-// farewell tells the clients that their subscriptions ended, with one sample
+// farewell tells the client that its subscriptions ended, with one sample
 // without data for each: "If your handle becomes invalid, one notification without
 // data will be send once as advice."
 // https://infosys.beckhoff.com/content/1033/tc3_ads_intro/115883019.html
@@ -230,45 +234,41 @@ func (c *conn) end() {
 func (c *conn) farewell() {
 	for {
 		c.subMu.Lock()
-		for client := range c.batches {
-			c.flush(client)
-		}
-		ended := map[ams.Addr][]adscodec.Sample{}
+		c.flush()
+		var ended []adscodec.Sample
 		now := time.Now()
 		for _, sub := range c.subs {
 			if sub.started && !sub.told {
 				sub.told = true
-				ended[sub.client] = append(ended[sub.client], adscodec.Sample{Handle: sub.handle, Time: now})
+				ended = append(ended, adscodec.Sample{Handle: sub.handle, Time: now})
 			}
 		}
 		waiting := slices.ContainsFunc(slices.Collect(maps.Values(c.subs)), func(sub *subscription) bool { return !sub.told })
 		c.subMu.Unlock()
-		for client, samples := range ended {
-			for part := range slices.Chunk(samples, batchSize/adscodec.NotificationOverhead) {
-				// It cannot fail: samples without data fit.
-				data, _ := adscodec.AppendNotification(make([]byte, ams.HeaderLen), part)
-				c.send(outFrame{b: c.notification(client, data), notification: true})
-			}
+		for part := range slices.Chunk(ended, batchSize/adscodec.NotificationOverhead) {
+			// It cannot fail: samples without data fit.
+			data, _ := adscodec.AppendNotification(make([]byte, ams.HeaderLen), part)
+			c.send(outFrame{b: c.notification(data), notification: true})
 		}
 		if !waiting {
 			return
 		}
 		select {
 		case <-c.changed:
-		case <-c.ctx.Done():
+		case <-c.link.ctx.Done():
 			return
 		}
 	}
 }
 
 // notification writes the header in front of the samples in data.
-func (c *conn) notification(client ams.Addr, data []byte) []byte {
-	h := ams.Header{Target: client, Source: c.s.addr, Command: adscodec.CmdNotification, StateFlags: adscodec.FlagCommand, Length: uint32(len(data) - ams.HeaderLen)}
+func (c *conn) notification(data []byte) []byte {
+	h := ams.Header{Target: c.client, Source: c.s.addr, Command: adscodec.CmdNotification, StateFlags: adscodec.FlagCommand, Length: uint32(len(data) - ams.HeaderLen)}
 	h.Append(data[:0])
 	return data
 }
 
-// sendDue takes the samples that are due at now, sends the batches that are, and
+// sendDue takes the samples that are due at now, sends the batch when that is, and
 // returns the time until the next of either.
 func (c *conn) sendDue(now time.Time) time.Duration {
 	next := now.Add(time.Hour)
@@ -286,9 +286,9 @@ func (c *conn) sendDue(now time.Time) time.Duration {
 			next = sub.due
 		}
 	}
-	for client, b := range c.batches {
+	if b := c.batch; b != nil {
 		if !b.due.After(now) {
-			c.flush(client)
+			c.flush()
 		} else if b.due.Before(next) {
 			next = b.due
 		}
@@ -302,21 +302,20 @@ func (h held) size() int { return adscodec.NotificationOverhead + len(h.value) }
 
 // release gives back the memory of a sample that waits no longer.
 func (c *conn) release(h held) {
-	c.held -= h.reserved
+	c.held.Add(-h.reserved)
 	c.h.memory.Add(-h.reserved)
 }
 
-// sample adds the value of sub to the batch of its client, if it has to. When
+// sample adds the value of sub to the batch, if it has to. When
 // memory is short, the sample is put off to the next cycle, which takes the value
 // of that time.
 func (c *conn) sample(sub *subscription, now time.Time) {
 	reserved := heldOverhead + int64(sub.reg.size)
 	alone := adscodec.NotificationOverhead+int64(sub.reg.size) >= batchSize // it never waits in a batch
-	ok := (alone || c.held+reserved <= batchMemory) && c.h.reserve(reserved)
+	full := c.held.Load()+reserved > batchMemory && !alone
+	ok := !full && c.h.reserve(reserved)
 	if !ok {
-		for client := range c.batches {
-			c.flush(client)
-		}
+		c.flush()
 		ok = c.h.reserve(reserved)
 	}
 	if !ok {
@@ -334,15 +333,15 @@ func (c *conn) sample(sub *subscription, now time.Time) {
 		return
 	}
 	h := held{sub: sub, time: now, value: value, reserved: reserved}
-	b := c.batches[sub.client]
+	b := c.batch
 	if b != nil && b.size+h.size() > min(batchSize, c.h.cfg.limits.FrameData) {
-		c.flush(sub.client)
+		c.flush()
 		b = nil
 	}
 	due := now.Add(sub.delay)
 	if b == nil {
 		b = &batch{due: due}
-		c.batches[sub.client] = b
+		c.batch = b
 	}
 	if due.Before(b.due) {
 		b.due = due
@@ -350,19 +349,22 @@ func (c *conn) sample(sub *subscription, now time.Time) {
 	h.before = sub.last // the flush may have changed it
 	b.samples = append(b.samples, h)
 	b.size += h.size()
-	c.held += reserved
+	c.held.Add(reserved)
 	sub.last = value
-	if b.size >= batchSize {
-		c.flush(sub.client)
+	if b.size >= batchSize || full {
+		c.flush()
 	}
 }
 
-// flush sends the samples of a client in one frame. It never waits: when the
+// flush sends the samples that wait in one frame. It never waits: when the
 // client is slow they are left out, and the next cycle of each subscription
 // compares with the value that was sent last.
-func (c *conn) flush(client ams.Addr) {
-	b := c.batches[client]
-	delete(c.batches, client)
+func (c *conn) flush() {
+	b := c.batch
+	if b == nil {
+		return
+	}
+	c.batch = nil
 	samples := make([]adscodec.Sample, len(b.samples))
 	for i, h := range b.samples {
 		c.release(h)
@@ -373,8 +375,8 @@ func (c *conn) flush(client ams.Addr) {
 		// It cannot fail: subscribe and sample have checked the size.
 		data, _ := adscodec.AppendNotification(make([]byte, ams.HeaderLen, reserved), samples)
 		select {
-		case c.out <- outFrame{b: c.notification(client, data), reserved: reserved, notification: true}:
-			if c.ctx.Err() != nil {
+		case c.out <- outFrame{b: c.notification(data), of: c, reserved: reserved, notification: true}:
+			if c.link.ctx.Err() != nil {
 				c.drain()
 			}
 			return

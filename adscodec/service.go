@@ -35,11 +35,13 @@ const (
 	TagVersion     TagID = 3  // of TwinCAT: major, minor, and the build in 2 bytes
 	TagOSVersion   TagID = 4  // see [ParseOSVersion]
 	TagHost        TagID = 5  // text: the name of the device, or the address of a route
+	TagDescription TagID = 6  // text
 	TagNetID       TagID = 7  // 6 bytes
 	TagOptions     TagID = 9  // 4 bytes; 1 makes a route temporary
 	TagRouteName   TagID = 12 // text
 	TagUserName    TagID = 13 // text
 	TagFingerprint TagID = 18 // text
+	TagFQDN        TagID = 20 // text: the full host name; the number is from the source of ads-client
 )
 
 // ServiceTag is a field of a [ServiceMessage].
@@ -183,8 +185,22 @@ const PortSystemService uint16 = 10000
 // RouteTransportTCP is the only [RouteEntry].Transport Beckhoff supports.
 const RouteTransportTCP uint16 = 1
 
-// RouteFlagTemporary marks a route that is gone after a restart of TwinCAT.
-const RouteFlagTemporary uint32 = 1
+// RouteFlags are the flags of a [RouteEntry]. Their meaning is from the source of
+// ads-client, and not published.
+type RouteFlags uint32
+
+// Route flags.
+const (
+	RouteFlagTemporary      RouteFlags = 1 << 0 // gone after a restart of TwinCAT
+	RouteFlagUnidirectional RouteFlags = 1 << 7 // only one side can use it
+	RouteFlagVirtual        RouteFlags = 1 << 8 // the NetID is translated
+)
+
+// Names returns the names of the flags that are set, for people. One without a name is
+// a number such as "0x2".
+func (f RouteFlags) Names() []string {
+	return flagNames(uint32(f), []string{"temporary", "", "", "", "", "", "", "unidirectional", "virtual"})
+}
 
 const routeEntryLen = 44
 
@@ -194,7 +210,7 @@ type RouteEntry struct {
 	NetID     ams.NetID
 	Address   string // IP address or host name
 	Transport uint16
-	Flags     uint32
+	Flags     RouteFlags
 	Timeout   uint32 // the unit is not published; one device was seen to have 60000
 }
 
@@ -218,7 +234,7 @@ func (r RouteEntry) Append(b []byte) ([]byte, error) {
 	}
 	b = append(b, r.NetID[:]...)
 	b = le.AppendUint16(b, r.Transport)
-	b = le.AppendUint32(b, r.Flags)
+	b = le.AppendUint32(b, uint32(r.Flags))
 	b = le.AppendUint32(b, r.Timeout)
 	b = append(b, make([]byte, 16)...) // the largest fragment, and 3 reserved fields
 	b = le.AppendUint32(b, na)
@@ -240,7 +256,7 @@ func ParseRouteEntry(b []byte) (RouteEntry, error) {
 	}
 	return RouteEntry{
 		Name: untilZero(text[na : na+nn]), Address: untilZero(text[:na]), NetID: ams.NetID(b[:6]),
-		Transport: le.Uint16(b[6:]), Flags: le.Uint32(b[8:]), Timeout: le.Uint32(b[12:]),
+		Transport: le.Uint16(b[6:]), Flags: RouteFlags(le.Uint32(b[8:])), Timeout: le.Uint32(b[12:]),
 	}, nil
 }
 

@@ -67,7 +67,7 @@ func sleep(ctx context.Context, d time.Duration) error {
 //
 // A connection that breaks without a word later, such as a cable that is pulled, is
 // noticed by the next request that times out in TCP, or by the keep-alive of the
-// operating system, which takes minutes.
+// operating system, which takes minutes. [Session.WatchRestarts] notices it sooner.
 type Session struct {
 	address string
 	opts    []Option
@@ -78,13 +78,15 @@ type Session struct {
 	done    chan struct{}
 
 	mu      sync.Mutex
-	client  *Client       // nil while there is none
-	err     error         // why there is none
-	changed chan struct{} // closed when client changes
-	ending  bool          // Close or Shutdown was called
-	running int           // goroutines
-	stats   SessionStats  // Total has the counters of the clients that ended, and no gauges
-	clients []*Client     // those that did not end yet: a handler can outlive its connection
+	client  *Client               // nil while there is none
+	err     error                 // why there is none
+	changed chan struct{}         // closed when client changes
+	ending  bool                  // Close or Shutdown was called
+	running int                   // goroutines
+	stats   SessionStats          // Total has the counters of the clients that ended, and no gauges
+	starts  map[ams.NetID]*starts // of the devices that were looked at
+	watched []ams.NetID           // by [Session.WatchRestarts]
+	clients []*Client             // those that did not end yet: a handler can outlive its connection
 }
 
 // SessionStats counts what a session did.
@@ -146,6 +148,7 @@ func (s *Session) run(c *Client) {
 				s.mu.Unlock()
 			}
 		}
+		s.lookAll(c)
 		if !s.set(c, nil) {
 			_ = c.Close()
 			return
@@ -345,7 +348,8 @@ type Gap struct {
 	// Since is the time of the last sample before the gap, as the device set it.
 	// It is zero when there was none.
 	Since time.Time
-	// Reason is an error that matches [ErrConnectionLost] or [ErrInvalidated].
+	// Reason is an error that matches [ErrConnectionLost], [ErrInvalidated] or
+	// [ErrRestarted].
 	Reason error
 }
 
@@ -568,6 +572,8 @@ func (u *SessionSubscription) keep(in *incarnation) error {
 		case errors.Is(reason, ErrOverflow), errors.Is(reason, ErrHandler):
 			in.handle.release(u.ctx)
 			return reason
+		case errors.Is(reason, ErrRestarted):
+			in.handle.forget()
 		case !errors.Is(reason, ErrInvalidated) && !errors.Is(reason, ErrConnectionLost): // the application closed the client
 			reason = fmt.Errorf("%w: %w", ErrConnectionLost, reason)
 		}
@@ -634,7 +640,7 @@ func (u *SessionSubscription) again() (*incarnation, error) {
 			}
 			return in, nil
 		}
-		if errors.Is(err, ErrStaleTypes) || errors.Is(err, adscodec.CodeSymbolNotFound) {
+		if errors.Is(err, ErrStaleTypes) && !errors.Is(err, ErrRestarted) || errors.Is(err, adscodec.CodeSymbolNotFound) {
 			return nil, fmt.Errorf("subscribe %s %q again: %w", u.addr, u.name, err)
 		}
 		if c.Err() == nil && sleep(u.ctx, b.wait()) != nil {

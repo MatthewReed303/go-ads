@@ -151,6 +151,7 @@ type Handle struct {
 	d      *Device
 	symbol adscodec.Symbol
 	handle uint32
+	of     generation
 
 	mu     sync.Mutex
 	closed bool
@@ -162,6 +163,7 @@ type Handle struct {
 // is never older than the handle. When the entry cannot be read, it releases the
 // handle. An error with [ErrNoHandle] is from the request for the handle.
 func (d *Device) Open(ctx context.Context, name string) (*Handle, error) {
+	ctx, _ = d.hold(ctx)
 	h, err := d.getHandle(ctx, name)
 	if err != nil {
 		return nil, err
@@ -177,6 +179,7 @@ func (d *Device) Open(ctx context.Context, name string) (*Handle, error) {
 // its name, its size and its type. A device that answers with the handle alone gives
 // [ErrInvalidAnswer], and the handle is released: use Open there.
 func (d *Device) OpenHandle(ctx context.Context, name string) (*Handle, error) {
+	ctx, _ = d.hold(ctx)
 	h, b, err := d.askHandle(ctx, name, maxSymbolEntry)
 	if err != nil {
 		return nil, err
@@ -198,6 +201,7 @@ func (d *Device) getHandle(ctx context.Context, name string) (*Handle, error) {
 
 // askHandle also returns the answer, which has at least the handle.
 func (d *Device) askHandle(ctx context.Context, name string, length int) (*Handle, []byte, error) {
+	ctx, of := d.hold(ctx)
 	request, err := d.nameData(ctx, name)
 	if err != nil {
 		return nil, nil, err
@@ -215,7 +219,7 @@ func (d *Device) askHandle(ctx context.Context, name string, length int) (*Handl
 		d.c.releaseHandles(1)
 		return nil, nil, d.invalid("open symbol", err)
 	}
-	return &Handle{d: d, handle: number, symbol: adscodec.Symbol{Name: name}}, b, nil
+	return &Handle{d: d, of: of, handle: number, symbol: adscodec.Symbol{Name: name}}, b, nil
 }
 
 // noHandle adds ErrNoHandle to an error that the device answered with.
@@ -257,6 +261,9 @@ func (h *Handle) use() (done func(), err error) {
 	if h.closed {
 		return nil, fmt.Errorf("symbol %q: %w: %w", h.symbol.Name, ErrNotSent, ErrHandleClosed)
 	}
+	if err := h.of.over(); err != nil {
+		return nil, fmt.Errorf("symbol %q: %w", h.symbol.Name, err)
+	}
 	h.active++
 	return func() {
 		h.mu.Lock()
@@ -274,7 +281,7 @@ func (h *Handle) Read(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	defer done()
-	return h.d.Read(ctx, adscodec.GroupValueByHandle, h.handle, int(h.symbol.Size))
+	return h.d.Read(h.of.in(ctx), adscodec.GroupValueByHandle, h.handle, int(h.symbol.Size))
 }
 
 // Write writes the bytes of the symbol.
@@ -284,7 +291,7 @@ func (h *Handle) Write(ctx context.Context, data []byte) error {
 		return err
 	}
 	defer done()
-	return h.d.Write(ctx, adscodec.GroupValueByHandle, h.handle, data)
+	return h.d.Write(h.of.in(ctx), adscodec.GroupValueByHandle, h.handle, data)
 }
 
 // Subscribe subscribes to the symbol; see [Device.Subscribe]. Group, Offset
@@ -297,7 +304,7 @@ func (h *Handle) Subscribe(ctx context.Context, r SubscribeRequest, handler func
 	}
 	defer done()
 	r.Group, r.Offset, r.Length = adscodec.GroupValueByHandle, h.handle, int(h.symbol.Size)
-	return h.d.Subscribe(ctx, r, handler)
+	return h.d.Subscribe(h.of.in(ctx), r, handler)
 }
 
 // Close releases the handle on the device. The handle cannot be used after
@@ -306,19 +313,26 @@ func (h *Handle) Subscribe(ctx context.Context, r SubscribeRequest, handler func
 // [ErrNotSent] and the device keeps the handle.
 //
 // Close is safe to call more than once and from multiple goroutines; only the
-// first call sends something.
+// first call sends something. After a restart of the device it sends nothing.
 func (h *Handle) Close(ctx context.Context) error {
 	first, idle := h.end()
 	if !first {
 		return nil
 	}
 	defer h.d.c.releaseHandles(1)
+	if h.of.over() != nil {
+		return nil
+	}
 	if idle != nil {
 		if err := wait(ctx, idle); err != nil {
 			return fmt.Errorf("close symbol %q: %w: %w", h.symbol.Name, ErrNotSent, err)
 		}
 	}
-	return h.d.Write(ctx, adscodec.GroupReleaseHandle, 0, adscodec.AppendHandle(nil, h.handle))
+	err := h.d.Write(h.of.in(ctx), adscodec.GroupReleaseHandle, 0, adscodec.AppendHandle(nil, h.handle))
+	if errors.Is(err, ErrRestarted) {
+		return nil // the device has it no more
+	}
+	return err
 }
 
 // end makes sure that no operation starts with the handle any more. first is

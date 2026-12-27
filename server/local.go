@@ -1,0 +1,980 @@
+// SPDX-License-Identifier: MIT
+
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"net"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/transport"
+)
+
+// Errors of a registration at an AMS router.
+var (
+	// ErrPortRefused reports that the router did not give the port, most likely because
+	// another program has it. The router does not say why.
+	ErrPortRefused = transport.ErrPortRefused
+	// ErrRouterStopped reports that the router said that it stops.
+	ErrRouterStopped = transport.ErrRouterStopped
+)
+
+var errGivenBack = errors.New("the router has the port again")
+
+// local is what a link has more when programs of one machine talk over it: that of a
+// program to our Router, or that of our Server to the router of the machine.
+type local struct {
+	t *transport.TCP
+
+	// Of a Server that has a port of another router. That router decides who may send.
+	port   *uint16
+	reason error         // why it ended; to read after over
+	over   chan struct{} // closed when the connection has ended and the port was given back
+	broken atomic.Bool   // the connection is: nobody can be told
+	hangUp *time.Timer   // closes the connection when the router does not answer
+
+	// Of a program at our Router: its ports. The mutex of the host guards them.
+	programs map[uint16]*program
+}
+
+func newLocal(t *transport.TCP) *local { return &local{t: t, programs: map[uint16]*program{}} }
+
+// queue has the frames that programs and clients sent to the one on this connection.
+// Unlike with out, whoever adds one never waits: somebody who does not read must not
+// hold up the others.
+type queue struct {
+	mu     sync.Mutex
+	frames []outFrame
+	size   int64
+	about  int           // frames about ports, which are small and not in size
+	wake   chan struct{} // capacity 1
+}
+
+// gives reports whether the end has to tell the router that the port is free.
+func (c *link) gives() bool {
+	return c.local != nil && c.local.port != nil && !c.local.broken.Load()
+}
+
+func (c *link) giveBack() {
+	if c.gives() && c.local.t.WriteControl(transport.KindPortClose, transport.Port(*c.local.port)) != nil {
+		_ = c.t.Close()
+	}
+}
+
+// lose ends a connection that cannot be used any more.
+func (c *link) lose(reason error) {
+	if c.local != nil {
+		c.local.broken.Store(true)
+	}
+	c.close(reason)
+	_ = c.t.Close() // when it has ended already, and waits for the port
+}
+
+// portMap is what a Router knows about the programs on its machine. The mutex of the
+// host guards it.
+type portMap struct {
+	id       ams.NetID
+	programs map[uint16]*program
+	last     uint16 // the last one that the router chose
+}
+
+// program is one registration. When it has ended, the next one with its port is another
+// program.
+type program struct {
+	link  *link
+	addr  ams.Addr
+	ended atomic.Bool
+
+	// The mutex of the host guards these. A request gets a number of its own on the way
+	// to the program, so that its answer finds who asked, and nobody else: a later
+	// owner of the same port can use the same invoke ID.
+	waiting map[uint32]waiting
+	next    uint32
+	load    map[*link]int // how many of them are of a connection
+	clients map[ams.Addr]*claim
+}
+
+// claim says who uses an address at a program. The program sees the address only: when
+// two connections used one, each would get the samples of the other, and end what the
+// other has. So the second one waits until the first has ended.
+type claim struct {
+	party
+	subs     map[uint32]bool // the handles of its notifications
+	unsure   int             // requests for one whose answer is not known
+	requests int             // that wait for an answer
+	used     bool            // the program got a request of it
+}
+
+// holds reports whether the program may have a notification for the client.
+func (c *claim) holds() bool { return len(c.subs)+c.unsure > 0 }
+
+func (p *program) hasEnded() bool { return p.ended.Load() }
+
+// party is who sent a request: a program, or a client with a route.
+type party struct {
+	link *link
+	from *program // nil for a client with a route
+}
+
+func (p party) gone() bool { return p.link.ctx.Err() != nil || p.from != nil && p.from.hasEnded() }
+
+// of returns the ender for a frame to the party.
+func (p party) of() ender {
+	if p.from == nil {
+		return nil
+	}
+	return p.from
+}
+
+type waiting struct {
+	*claim
+	header ams.Header
+	handle uint32 // that it wants to delete
+	since  time.Time
+}
+
+const (
+	// firstChosenPort is the first one for a program that asks for any: Beckhoff has 32768
+	// to 65535 for clients.
+	firstChosenPort = 0x8000
+	// maxWaiting is how many requests can wait for the answer of one program. When there
+	// are more, those that are older than waitingAge are forgotten.
+	maxWaiting = 1024
+	waitingAge = time.Minute
+	maxAbout   = 1024 // answers about ports that a program has not read
+	// share is the part of the clients, and of the requests that wait, that one
+	// connection can have, so that it cannot lock out all others.
+	share = 4
+	// forwardOverhead covers a frame in a queue.
+	forwardOverhead = 128
+)
+
+// ServeLocal accepts programs on this machine that ask for an AMS port, on ln until
+// Close. It closes ln. A program with a port reaches the devices of the router and the
+// other programs, and they and every client with a route reach the program. id is the
+// NetID of all these programs; it is the same for each call. It fails for a port that
+// a device or another program has.
+//
+// ln is a Unix socket, or a TCP listener on a loopback address: whoever can connect
+// needs no route, and can take any free port. The permissions of the socket, or the
+// machine, decide who that is. A tunnel or a proxy that ends at ln makes everybody at
+// its other end a local program.
+//
+// Clients that do so are those of [Server.Register], of go-ads with
+// client.WithRegistration, and of other implementations for the router of TwinCAT.
+//
+// What a program holds at the devices of the router ends with its port: symbol handles,
+// subscriptions, files, and requests on their way. What it holds at another program is up
+// to that one. When the client may have had a notification there, the router tells it
+// about the end, with the frame of a notification that came back with
+// [adscodec.CodeTargetPortNotFound].
+//
+// A program knows its clients by address only. So while one connection uses an address
+// at a program, a request from the same address on another connection gets
+// [adscodec.CodeBusy]. Two clients on one machine need two addresses:
+// client.WithLocalAddr.
+//
+// An address belongs to its connection until that one ends. When a connection has used a
+// quarter of [Limits].Clients at one program, a request from one more address gets
+// [adscodec.CodeNoMemory].
+//
+// It is experimental: see docs/adr/0012.
+func (r *Router) ServeLocal(ln net.Listener, id ams.NetID) error {
+	if err := localListener(ln.Addr()); err != nil {
+		_ = ln.Close()
+		return err
+	}
+	r.mu.Lock()
+	if r.ports == nil && id != (ams.NetID{}) {
+		r.ports = &portMap{id: id, programs: map[uint16]*program{}, last: math.MaxUint16}
+	}
+	ok := r.ports != nil && r.ports.id == id
+	r.mu.Unlock()
+	if !ok {
+		_ = ln.Close()
+		return fmt.Errorf("ads: router: NetID %s for the programs of this machine: it is zero, or another one than before", id)
+	}
+	return r.serve(ln, true)
+}
+
+func localListener(a net.Addr) error {
+	switch a := a.(type) {
+	case *net.UnixAddr:
+		return nil
+	case *net.TCPAddr:
+		if a.IP.IsLoopback() {
+			return nil
+		}
+	}
+	return fmt.Errorf("ads: router: %s is not for the programs of this machine: want a Unix socket, or TCP on a loopback address", a)
+}
+
+// program returns who has the address, or nil.
+func (h *host) program(addr ams.Addr) *program {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.programLocked(addr)
+}
+
+func (h *host) programLocked(addr ams.Addr) *program {
+	if h.ports == nil || addr.NetID != h.ports.id {
+		return nil
+	}
+	return h.ports.programs[addr.Port]
+}
+
+// control handles a frame that is no AMS command.
+func (c *link) control(kind uint16, data []byte) error {
+	switch {
+	case c.ctx.Err() != nil && kind != transport.KindPortClose:
+		return nil
+	case c.local.port != nil:
+		switch kind {
+		case transport.KindPortClose:
+			return errGivenBack
+		case transport.KindRouterNote:
+			return transport.ParseNote(data)
+		}
+	case (kind == transport.KindPortConnect || kind == transport.KindPortClose) && len(data) == 2:
+		port := uint16(data[0]) | uint16(data[1])<<8
+		if kind == transport.KindPortClose {
+			c.unregister(port)
+			return c.tell(kind, make([]byte, 4))
+		}
+		if c.register(port) == nil {
+			return c.tell(kind, make([]byte, 8)) // all zero: refused
+		}
+		return nil
+	case kind == transport.KindNetID:
+		return c.tell(kind, c.h.ports.id[:])
+	case kind == transport.KindRuntime: // 1 is that of the router of the .NET packages
+		return c.tell(kind, []byte{1, 0, 0, 0})
+	}
+	return fmt.Errorf("%w: frame %#x with %d bytes", transport.ErrFraming, kind, len(data))
+}
+
+// tell answers a program about its port. The answer is in the queue of the frames for the
+// program: none can overtake it.
+func (c *link) tell(kind uint16, b []byte) error {
+	if !c.put(outFrame{control: kind, b: b}) {
+		return errors.New("the program does not read")
+	}
+	return nil
+}
+
+// register gives a port to a program, 0 for any, and tells it, or returns nil.
+func (c *link) register(port uint16) *program {
+	h := c.h
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	taken := func(port uint16) bool {
+		return h.ports.programs[port] != nil || h.devices[ams.Addr{NetID: h.ports.id, Port: port}] != nil
+	}
+	reason := ""
+	switch {
+	case c.ctx.Err() != nil:
+		return nil
+	case len(h.ports.programs) >= h.cfg.limits.Clients || len(c.local.programs) >= c.most():
+		reason = "client limit"
+	case port != 0:
+		if taken(port) {
+			reason = "the port is taken"
+		}
+	default:
+		// One after the other, so that a number comes back as late as possible.
+		for range firstChosenPort {
+			h.ports.last = max(h.ports.last+1, firstChosenPort)
+			if !taken(h.ports.last) {
+				port = h.ports.last
+				break
+			}
+		}
+		if port == 0 {
+			reason = "no port is free"
+		}
+	}
+	addr := ams.Addr{NetID: h.ports.id, Port: port}
+	if reason != "" {
+		h.event(Event{Kind: ProgramRefused, ConnID: c.id, Remote: c.remote, Source: addr, Reason: reason})
+		return nil
+	}
+	// Before anybody can send a request to the program.
+	if c.tell(transport.KindPortConnect, append(addr.NetID[:], transport.Port(port)...)) != nil {
+		return nil // and the next answer fails, too
+	}
+	p := &program{link: c, addr: addr, waiting: map[uint32]waiting{}, load: map[*link]int{}, clients: map[ams.Addr]*claim{}}
+	h.ports.programs[port], c.local.programs[port] = p, p
+	h.event(Event{Kind: ProgramRegistered, ConnID: c.id, Remote: c.remote, Source: addr})
+	return p
+}
+
+func (c *link) unregister(port uint16) {
+	c.h.mu.Lock()
+	var left []*conn
+	p := c.local.programs[port]
+	if p != nil {
+		left = c.h.endProgramLocked(p)
+		c.h.event(Event{Kind: ClientEnded, ConnID: c.id, Remote: c.remote, Source: p.addr, Reason: "the program gave its port back"})
+	}
+	c.h.mu.Unlock()
+	for _, d := range left {
+		d.releaseFiles()
+	}
+}
+
+// endProgramLocked ends a registration, and all that the program has at a device. The
+// caller releases the files of what it returns.
+func (h *host) endProgramLocked(p *program) []*conn {
+	p.ended.Store(true)
+	delete(h.ports.programs, p.addr.Port)
+	delete(p.link.local.programs, p.addr.Port)
+	for _, w := range p.waiting {
+		if !w.gone() {
+			w.link.putRefusal(w.header, w.of())
+		}
+	}
+	p.waiting, p.load, p.clients = nil, nil, nil
+	h.forgetPartiesLocked()
+	return h.endClientLocked(p.link, p.addr)
+}
+
+// forgetPartiesLocked drops what programs remember about others that have ended.
+func (h *host) forgetPartiesLocked() {
+	if h.ports == nil {
+		return
+	}
+	for _, p := range h.ports.programs {
+		for id, w := range p.waiting {
+			if w.gone() {
+				p.forget(id)
+			}
+		}
+		for addr, c := range p.clients {
+			if c.gone() {
+				p.free(addr)
+			}
+		}
+	}
+}
+
+// endLinkLocked ends everybody on a connection that has ended.
+func (h *host) endLinkLocked(c *link) []*conn {
+	var left []*conn
+	if c.local != nil {
+		for _, p := range c.local.programs {
+			left = append(left, h.endProgramLocked(p)...)
+		}
+	}
+	for _, d := range c.conns {
+		h.forgetLocked(d)
+		left = append(left, d)
+	}
+	c.conns = nil
+	h.forgetPartiesLocked()
+	return left
+}
+
+// endClientLocked ends all that a client has on a connection, requests included.
+func (h *host) endClientLocked(c *link, client ams.Addr) []*conn {
+	var left []*conn
+	for key, d := range c.conns {
+		if key.client == client {
+			d.ended.Store(true)
+			d.cancel()
+			h.forgetLocked(d)
+			left = append(left, d)
+		}
+	}
+	return left
+}
+
+func (h *host) forgetLocked(c *conn) {
+	delete(c.conns, c.owner)
+	h.clients--
+}
+
+// roomLocked reports whether there is room for one more client of a device, on the
+// connection c. When there is none, it forgets everybody who holds nothing.
+func (h *host) roomLocked(c *link) bool {
+	room := func() bool { return h.clients < h.cfg.limits.Clients && len(c.conns) < c.most() }
+	if room() {
+		return true
+	}
+	for l := range h.links {
+		for _, d := range l.conns {
+			if d.busy == 0 && d.info().empty() {
+				d.cancel()
+				h.forgetLocked(d)
+			}
+		}
+	}
+	return room()
+}
+
+// most is how many clients the connection can have. That to the router of the machine
+// has those of all others.
+func (c *link) most() int {
+	if c.local != nil && c.local.port != nil {
+		return c.h.cfg.limits.Clients
+	}
+	return max(c.h.cfg.limits.Clients/share, 1)
+}
+
+// localFrame handles a frame of a connection between programs of one machine.
+func (c *link) localFrame(h ams.Header) error {
+	answer := h.StateFlags&adscodec.FlagResponse != 0
+	if h.StateFlags&adscodec.FlagCommand == 0 {
+		c.h.stats.malformed.Add(1)
+		return nil
+	}
+	if c.local.port != nil {
+		switch {
+		case !answer:
+			return c.route(h, nil)
+		case h.Command == adscodec.CmdNotification && h.ErrorCode == uint32(adscodec.CodeTargetPortNotFound):
+			// A notification that came back: the client gave its port back.
+			c.h.release(c, h.Source, "the router does not know its port any more")
+		default:
+			c.h.stats.malformed.Add(1)
+		}
+		return nil
+	}
+	c.h.mu.Lock()
+	p := c.local.programs[h.Source.Port]
+	c.h.mu.Unlock()
+	switch {
+	case p == nil || h.Source != p.addr:
+		c.h.stats.unrouted.Add(1)
+		return nil
+	case answer:
+		return c.forwardAnswer(p, h)
+	case h.Command == adscodec.CmdNotification:
+		return c.forwardNotification(p, h)
+	}
+	return c.route(h, p)
+}
+
+// forward sends a request on to a program.
+func (c *link) forward(h ams.Header, from *program, to *program) error {
+	who := party{c, from}
+	if from == nil && h.Source.NetID == to.addr.NetID {
+		// Only programs of this machine have such an address.
+		c.refuseFrame(h, adscodec.CodeAccessDenied)
+		return nil
+	}
+	refuse := func(code adscodec.ReturnCode) error {
+		f := answerFrame(h, code, nil)
+		f.of = who.of()
+		c.send(f)
+		return nil
+	}
+	b, reserved, err := c.wholeFrame(h)
+	if err != nil {
+		return err
+	}
+	if b == nil {
+		return refuse(adscodec.CodeNoMemory)
+	}
+	// All with the mutex: nothing of a client may come to the program after the frame that
+	// tells its end, because the address can have a new owner then.
+	c.h.mu.Lock()
+	if who.gone() {
+		c.h.mu.Unlock()
+		c.h.memory.Add(-reserved)
+		return nil
+	}
+	code := to.admit(who, h, b[ams.HeaderLen:])
+	if code == adscodec.CodeOK {
+		sent := h
+		sent.InvokeID = to.next
+		sent.Append(b[:0])
+		if !to.link.put(outFrame{b: b, reserved: reserved, of: to}) {
+			to.takeBack(to.next)
+			code = adscodec.CodeBusy
+		} else {
+			to.clients[h.Source].used = true
+		}
+	} else {
+		c.h.memory.Add(-reserved)
+	}
+	c.h.mu.Unlock()
+	switch code {
+	case adscodec.CodeOK:
+		return nil
+	case adscodec.CodeTargetPortNotFound:
+		c.refuseFrame(h, code)
+		return nil
+	}
+	return refuse(code)
+}
+
+// takeBack forgets a request that did not go to the program. The mutex of the host is
+// held, as for the next ones.
+func (p *program) takeBack(id uint32) {
+	w, _ := p.forget(id)
+	if w.header.Command == adscodec.CmdAddNotification {
+		w.unsure--
+	}
+	if !w.used {
+		delete(p.clients, w.header.Source)
+	}
+}
+
+// forget removes a request that waits.
+func (p *program) forget(id uint32) (waiting, bool) {
+	w, ok := p.waiting[id]
+	if ok {
+		delete(p.waiting, id)
+		w.requests--
+		if p.load[w.link]--; p.load[w.link] == 0 {
+			delete(p.load, w.link)
+		}
+	}
+	return w, ok
+}
+
+// free makes an address free for another client. When the program may have a
+// notification for the one before, it is told first. As everything for the program is in
+// one queue, that is before any request of the next client. It returns false when the
+// queue is full.
+func (p *program) free(addr ams.Addr) bool {
+	if p.clients[addr].holds() && !p.link.putRefusal(ams.Header{Source: p.addr, Target: addr, Command: adscodec.CmdNotification}, p) {
+		return false
+	}
+	delete(p.clients, addr)
+	return true
+}
+
+// claim returns the entry of a client, or why it cannot have one.
+func (p *program) claim(who party, addr ams.Addr) (*claim, adscodec.ReturnCode) {
+	c := p.clients[addr]
+	switch {
+	case c != nil && c.party == who:
+		return c, adscodec.CodeOK
+	case c != nil && (!c.gone() || !p.free(addr)):
+		return nil, adscodec.CodeBusy
+	case !p.room(who.link):
+		return nil, adscodec.CodeNoMemory // as a device of the router
+	}
+	c = &claim{party: who, subs: map[uint32]bool{}}
+	p.clients[addr] = c
+	return c, adscodec.CodeOK
+}
+
+// room reports whether there is room for one more address of a connection. It never makes
+// room: the program may have something for each client, such as a symbol handle, and the
+// router does not know what. Were an address forgotten while its client is there, another
+// connection could take it, and with it what the program has for the first one.
+func (p *program) room(l *link) bool {
+	n := 0
+	for _, c := range p.clients {
+		if c.link == l {
+			n++
+		}
+	}
+	return n < l.most() && len(p.clients) < l.h.cfg.limits.Clients
+}
+
+// admit remembers a request to the program, as number p.next.
+func (p *program) admit(who party, h ams.Header, body []byte) adscodec.ReturnCode {
+	if p.hasEnded() {
+		return adscodec.CodeTargetPortNotFound
+	}
+	now := time.Now()
+	full := func() bool { return len(p.waiting) >= maxWaiting || p.load[who.link] >= maxWaiting/share }
+	if full() {
+		for id, w := range p.waiting {
+			if now.Sub(w.since) > waitingAge {
+				p.forget(id)
+			}
+		}
+		if full() {
+			return adscodec.CodeBusy
+		}
+	}
+	c, code := p.claim(who, h.Source)
+	if code != adscodec.CodeOK {
+		return code
+	}
+	w := waiting{claim: c, header: h, since: now}
+	switch h.Command {
+	case adscodec.CmdAddNotification:
+		if len(c.subs) >= who.link.h.cfg.limits.Subscriptions {
+			return adscodec.CodeNoMoreHandles
+		}
+		c.unsure++
+	case adscodec.CmdDeleteNotification:
+		w.handle, _ = adscodec.ParseHandle(body) // the program refuses another body
+	}
+	c.requests++
+	p.load[who.link]++
+	for {
+		p.next++
+		if _, used := p.waiting[p.next]; !used {
+			break
+		}
+	}
+	p.waiting[p.next] = w
+	return adscodec.CodeOK
+}
+
+// forwardAnswer gives the answer of a program to who asked, if that one is still there.
+func (c *link) forwardAnswer(p *program, h ams.Header) error {
+	b, reserved, err := c.wholeFrame(h)
+	if err != nil {
+		return err
+	}
+	c.h.mu.Lock()
+	w, ok := p.waiting[h.InvokeID]
+	if ok = ok && w.header.Source == h.Target && w.header.Command == h.Command; ok {
+		p.forget(h.InvokeID)
+		if b != nil {
+			w.answered(h, b[ams.HeaderLen:])
+		}
+	}
+	c.h.mu.Unlock()
+	if !ok || w.gone() {
+		c.h.memory.Add(-reserved)
+		c.h.stats.unrouted.Add(1)
+		return nil
+	}
+	if b != nil {
+		h.InvokeID = w.header.InvokeID
+		h.Append(b[:0])
+	}
+	c.pass(b, reserved, w.party)
+	return nil
+}
+
+// answered keeps the account of the notifications.
+func (w waiting) answered(h ams.Header, body []byte) {
+	code, rest, err := adscodec.SplitResult(body)
+	done := h.ErrorCode == 0 && err == nil && code == adscodec.CodeOK
+	switch {
+	case h.Command == adscodec.CmdAddNotification:
+		handle, err := adscodec.ParseHandle(rest)
+		if done && err != nil {
+			return // whatever that means
+		}
+		w.unsure--
+		if done {
+			w.subs[handle] = true
+		}
+	case h.Command == adscodec.CmdDeleteNotification && (done || code == adscodec.CodeInvalidNotifyHandle):
+		delete(w.subs, w.handle)
+	}
+}
+
+// forwardNotification does the same for samples. When the client is not there, the
+// frame goes back with an error, as the router of the .NET packages does.
+func (c *link) forwardNotification(p *program, h ams.Header) error {
+	b, reserved, err := c.wholeFrame(h)
+	if err != nil {
+		return err
+	}
+	c.h.mu.Lock()
+	who := p.clients[h.Target]
+	there := who != nil && !who.gone()
+	if !there && c.putRefusal(h, p) { // with the mutex: before any request of the next client with this address
+		delete(p.clients, h.Target)
+	}
+	// Without a notification of its own it would get one of the client before, which was on
+	// its way when that one ended.
+	mine := there && who.holds()
+	if mine && b != nil {
+		who.invalid(b[ams.HeaderLen:])
+	}
+	c.h.mu.Unlock()
+	if !mine {
+		c.h.memory.Add(-reserved)
+		c.h.stats.unrouted.Add(1)
+		return nil
+	}
+	c.pass(b, reserved, who.party)
+	return nil
+}
+
+// invalid takes the notifications out that the program has ended: it says so with one
+// sample without data.
+func (c *claim) invalid(body []byte) {
+	n, err := adscodec.ParseNotification(body, true)
+	if err != nil {
+		return // the client decides about it
+	}
+	for s := range n.Samples() {
+		if len(s.Data) == 0 {
+			delete(c.subs, s.Handle)
+		}
+	}
+}
+
+// pass sends a frame of wholeFrame to somebody else. When there is no room for it, it is
+// dropped: the other one does not read.
+func (c *link) pass(b []byte, reserved int64, to party) {
+	if b == nil || !to.link.put(outFrame{b: b, reserved: reserved, of: to.of()}) {
+		c.h.stats.unrouted.Add(1)
+	}
+}
+
+// wholeFrame reads a frame to pass on, with its header. It returns nil when the memory
+// limit has no room for it.
+func (c *link) wholeFrame(h ams.Header) ([]byte, int64, error) {
+	reserved := forwardOverhead + ams.HeaderLen + int64(h.Length)
+	if !c.h.reserve(reserved) {
+		return nil, 0, nil
+	}
+	b := h.Append(make([]byte, 0, ams.HeaderLen+int(h.Length)))
+	body, err := c.t.Body()
+	if err != nil {
+		c.h.memory.Add(-reserved)
+		return nil, 0, err
+	}
+	return append(b, body...), reserved, nil
+}
+
+// put adds a frame to the queue, and takes over its memory. It returns false, and drops
+// the frame, when the queue has a quarter of all memory.
+func (c *link) put(f outFrame) bool {
+	q := &c.queue
+	q.mu.Lock()
+	ok := len(q.frames) == 0 || q.size+f.reserved <= int64(c.h.cfg.limits.Memory/4)
+	if f.control != 0 { // also without memory: otherwise a program lost its port for what others do
+		if ok = q.about < maxAbout; ok {
+			q.about++
+		}
+	}
+	if ok {
+		q.frames = append(q.frames, f)
+		q.size += f.reserved
+	}
+	q.mu.Unlock()
+	if !ok {
+		c.drop(f)
+		return false
+	}
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+	if c.ctx.Err() != nil {
+		c.drain()
+	}
+	return true
+}
+
+// putRefusal sends a frame back with the error that its target is not there. It returns
+// false when there is no room for it.
+func (c *link) putRefusal(h ams.Header, of ender) bool {
+	return c.h.reserve(forwardOverhead) &&
+		c.put(outFrame{b: answerHeader(h, adscodec.CodeTargetPortNotFound, 0), reserved: forwardOverhead, of: of})
+}
+
+// next takes the first frame.
+func (q *queue) next() (f outFrame, ok bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.frames) == 0 {
+		return f, false
+	}
+	f = q.frames[0]
+	q.frames[0] = outFrame{}
+	q.frames = q.frames[1:]
+	q.size -= f.reserved
+	if f.control != 0 {
+		q.about--
+	}
+	return f, true
+}
+
+// ClientInfo is what a client holds at a device.
+type ClientInfo struct {
+	ConnID uint64
+	Remote netip.AddrPort // zero for a program on this machine that uses a Unix socket
+	Client ams.Addr
+	Device ams.Addr
+
+	Handles, Subscriptions int
+	Files                  int       // open ones, and searches
+	Requests               int       // that run now
+	LastRequest            time.Time // when it came
+}
+
+func (i ClientInfo) empty() bool { return i.Handles+i.Subscriptions+i.Files == 0 }
+
+func (c *conn) info() ClientInfo {
+	i := ClientInfo{ConnID: c.id, Remote: c.remote, Client: c.client, Device: c.s.addr, Requests: c.busy, LastRequest: c.last}
+	c.handleMu.Lock()
+	i.Handles = len(c.handles)
+	c.handleMu.Unlock()
+	c.subMu.Lock()
+	i.Subscriptions = len(c.subs)
+	c.subMu.Unlock()
+	if f := c.s.servedFiles(); f != nil {
+		f.mu.Lock()
+		if h := f.conns[c]; h != nil {
+			i.Files = len(h.files) + len(h.searches)
+		}
+		f.mu.Unlock()
+	}
+	return i
+}
+
+// Clients returns who used a device and what they hold, sorted by connection and
+// address. A client is an AMS address on one connection; several can share one. When
+// there are as many as [Limits].Clients, those that hold nothing are not in it any more.
+func (h *host) Clients() []ClientInfo {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var list []ClientInfo
+	for l := range h.links {
+		for _, d := range l.conns {
+			list = append(list, d.info())
+		}
+	}
+	slices.SortFunc(list, func(a, b ClientInfo) int {
+		if a.ConnID != b.ConnID {
+			return int(int64(a.ConnID) - int64(b.ConnID))
+		}
+		return strings.Compare(a.Client.String()+" "+a.Device.String(), b.Client.String()+" "+b.Device.String())
+	})
+	return list
+}
+
+// ReleaseClient ends all that a client holds on a connection, as if the connection of
+// that client alone had ended: symbol handles, subscriptions, files, and the requests that
+// run, which get no answer. It reports whether there was anything of the client. The
+// client can go on, and is not told.
+//
+// It is for a server at the router of another vendor, see [Server.Register]: that one
+// does not say when a client crashed. A client that only listens to notifications sends
+// nothing either, so silence proves nothing.
+func (h *host) ReleaseClient(connID uint64, client ams.Addr) bool {
+	h.mu.Lock()
+	var of *link
+	for l := range h.links {
+		if l.id == connID {
+			of = l
+		}
+	}
+	h.mu.Unlock()
+	return of != nil && h.release(of, client, "ReleaseClient")
+}
+
+func (h *host) release(c *link, client ams.Addr, reason string) bool {
+	h.mu.Lock()
+	left := h.endClientLocked(c, client)
+	h.mu.Unlock()
+	for _, d := range left {
+		d.releaseFiles()
+	}
+	if len(left) > 0 {
+		h.event(Event{Kind: ClientEnded, ConnID: c.id, Remote: c.remote, Source: client, Reason: reason})
+	}
+	return len(left) > 0
+}
+
+// Registration is a [Server] that has a port of the AMS router of this machine.
+type Registration struct{ link *link }
+
+// Register connects to the AMS router of this machine and serves there, with the
+// address of the server: its NetID has to be that of the router, and the port has to be
+// free, or it is [ErrPortRefused]. address is that of client.LocalRouterAddress, or
+// where the router listens for programs: a host with a port, or "unix:" and a path.
+// ctx limits the registration only.
+//
+// The router decides who may send requests. So a server with [WithRoute],
+// [InsecureAllowAnyClient] or [WithTLS] cannot register. All clients share the one
+// connection; what each holds is its own. A router of another vendor does not tell when
+// a client is gone: a notification that comes back releases what that client had, and
+// for the others see [Server.Clients].
+//
+// It does not register again when the router stops: see [Registration.Done].
+//
+// It is experimental, as client.WithRegistration is.
+func (s *Server) Register(ctx context.Context, address string) (*Registration, error) {
+	fail := func(err error) (*Registration, error) {
+		return nil, fmt.Errorf("ads: register %s at %s: %w", s.addr, address, err)
+	}
+	for _, o := range s.cfg.ofHost {
+		if o == "WithRoute" || o == "InsecureAllowAnyClient" || o == "WithTLS" {
+			return fail(fmt.Errorf("%w: %s has no effect there: the router decides who may send", ErrDevice, o))
+		}
+	}
+	if s.addr.Port == 0 {
+		return fail(fmt.Errorf("%w: it has no port", ErrDevice))
+	}
+	network := "tcp"
+	if path, ok := strings.CutPrefix(address, "unix:"); ok {
+		network, address = "unix", path
+	}
+	nc, err := new(net.Dialer).DialContext(ctx, network, address)
+	if err != nil {
+		return fail(err)
+	}
+	r, err := s.registerAt(ctx, nc)
+	if err != nil {
+		return fail(err)
+	}
+	return r, nil
+}
+
+func (s *Server) registerAt(ctx context.Context, nc net.Conn) (*Registration, error) {
+	t, addr, err := transport.Register(ctx, nc, s.addr.Port, uint32(s.cfg.limits.FrameData), s.cfg.ioTimeout)
+	if err != nil {
+		return nil, err
+	}
+	l := newLocal(t)
+	l.port, l.over = &addr.Port, make(chan struct{})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case addr != s.addr:
+		err = fmt.Errorf("%w: the router has the NetID %s", ErrDevice, addr.NetID)
+	case s.joined:
+		err = errJoined
+	case s.closed:
+		err = ErrClosed
+	case len(s.links)+s.shaking >= s.cfg.limits.Connections:
+		err = errors.New("connection limit")
+	}
+	if err != nil {
+		_ = t.WriteControl(transport.KindPortClose, transport.Port(addr.Port))
+		_ = t.Close()
+		return nil, err
+	}
+	s.nextConn++
+	return &Registration{s.linkLocked(s.nextConn, remoteAddr(nc), t, nil, l)}, nil
+}
+
+// Done returns a channel that is closed when the registration has ended: with Close or
+// that of the server, or because the router stopped or the connection was lost.
+func (r *Registration) Done() <-chan struct{} { return r.link.local.over }
+
+// Err returns why it ended: [ErrClosed] after Close, [ErrRouterStopped] when the router
+// said so, or that of the connection. It is nil until Done.
+func (r *Registration) Err() error {
+	select {
+	case <-r.Done():
+		return r.link.local.reason
+	default:
+		return nil
+	}
+}
+
+// Close gives the port back, for which it waits a second at most. The server can
+// register again. It is safe to call more than once and from multiple goroutines.
+func (r *Registration) Close() error {
+	r.link.close(ErrClosed)
+	<-r.Done()
+	return nil
+}

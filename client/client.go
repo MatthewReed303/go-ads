@@ -50,12 +50,19 @@ type Client struct {
 	remote   string
 	router   *secure.Connection // nil without TLS
 
+	// With WithRegistration: the port is given back at the end, unless the connection
+	// is broken.
+	registered *transport.TCP
+	broken     atomic.Bool
+	hangUp     *time.Timer // closes the connection when the router does not answer; set before dead is closed
+
 	out  chan *call    // to the writer
 	dead chan struct{} // closed when the connection ended
 	done chan struct{} // closed when every goroutine ended
 	wg   sync.WaitGroup
 
-	programs sync.Map // of ams.Addr: *programState
+	programs sync.Map      // of ams.Addr: *programState
+	heard    atomic.Uint64 // frames that came
 
 	mu       sync.Mutex
 	err      error // set when dead is closed
@@ -70,6 +77,10 @@ type Client struct {
 	kept     error         // the first reason why a device may have kept a subscription
 	handles  int
 	late     map[uint32]expected // requests given up while nothing is answered yet
+
+	pruning *pruning // with [WithPruning]
+
+	generations map[ams.NetID]uint64 // of the devices that restarted
 
 	memory atomic.Int64
 	log    *events.Queue[record]
@@ -86,8 +97,10 @@ type call struct {
 	frame     []byte
 	maxAnswer uint32
 	reserved  int64         // of the memory limit
+	of        generation    // of the device, when it is on its way
 	started   atomic.Bool   // the writer has claimed it, and may have sent some of it
 	sub       *Subscription // for an AddNotification request
+	prune     *subKey       // of a notification to delete that nobody here has
 	result    chan result   // gets exactly one, unless the caller gave up
 
 	// Under the mutex of the client. The memory is free when the call is not
@@ -107,55 +120,48 @@ type result struct {
 	err  error
 }
 
-// Dial connects to the AMS router at address, a host with an optional port.
-// ctx limits connecting only.
+// Dial connects to the AMS router at address, a host with an optional port, or a Unix
+// socket such as "unix:/run/ams/tcsyssrv.ams.sock". ctx limits connecting only.
 //
 // It does not check that the router accepts the client: ADS has no handshake.
 // Use [Device.State] for that. With [WithTLS] there is one: each side has verified
 // the other when Dial returns.
 func Dial(ctx context.Context, address string, opts ...Option) (*Client, error) {
-	cfg := config{timeout: defaultTimeout, ioTimeout: 10 * time.Second}
-	for _, o := range opts {
-		o(&cfg)
-	}
-	var err error
-	if cfg.limits, err = cfg.limits.withDefaults(); err != nil {
+	cfg, err := configure(opts)
+	if err != nil {
 		return nil, err
 	}
-	if cfg.timeout <= 0 || cfg.ioTimeout <= 0 {
-		return nil, errors.New("ads: a timeout is not positive")
+	if path, ok := strings.CutPrefix(address, "unix:"); ok {
+		if cfg.tls != nil {
+			return nil, errors.New("ads: there is no Secure ADS on a Unix socket")
+		}
+		conn, err := cfg.dial(ctx, "unix", path)
+		if err != nil {
+			return nil, fmt.Errorf("ads: connect: %w", err)
+		}
+		return plain(ctx, conn, address, cfg)
 	}
 	port := DefaultPort
 	if cfg.tls != nil {
 		port = DefaultSecurePort
 	}
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		host = strings.Trim(address, "[]")
-		address = net.JoinHostPort(host, port)
-	}
+	address, host := withPort(address, port)
 	var secured *handshake.Client
 	if cfg.tls != nil {
 		if secured, err = handshake.NewClient(*cfg.tls, host); err != nil {
 			return nil, err
 		}
 	}
-	if cfg.dial == nil {
-		cfg.dial = new(net.Dialer).DialContext
-	}
 	conn, err := cfg.dial(ctx, "tcp", address)
 	if err != nil {
 		return nil, fmt.Errorf("ads: connect: %w", err)
 	}
-	local := cfg.local
-	if local == nil {
-		if local = localFrom(conn.LocalAddr()); local == nil {
-			_ = conn.Close()
-			return nil, errors.New("ads: the local address is not IPv4: set WithLocalAddr")
-		}
-	}
 	if secured == nil {
-		return start(transport.NewTCP(conn, uint32(cfg.limits.FrameData), cfg.ioTimeout), *local, address, cfg), nil
+		return plain(ctx, conn, address, cfg)
+	}
+	local, err := cfg.from(conn)
+	if err != nil {
+		return nil, err
 	}
 	protected, about, err := secured.Connect(ctx, conn, cfg.ioTimeout, local.NetID)
 	if err != nil {
@@ -164,6 +170,66 @@ func Dial(ctx context.Context, address string, opts ...Option) (*Client, error) 
 	c := start(transport.NewBare(protected, uint32(cfg.limits.FrameData), cfg.ioTimeout), *local, address, cfg)
 	c.router = &about
 	return c, nil
+}
+
+func configure(opts []Option) (config, error) {
+	cfg := config{timeout: defaultTimeout, ioTimeout: 10 * time.Second}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	var err error
+	if cfg.limits, err = cfg.limits.withDefaults(); err != nil {
+		return cfg, err
+	}
+	if cfg.timeout <= 0 || cfg.ioTimeout <= 0 {
+		return cfg, errors.New("ads: a timeout is not positive")
+	}
+	if cfg.register != nil && (cfg.local != nil || cfg.tls != nil) {
+		return cfg, errors.New("ads: WithRegistration goes with neither WithLocalAddr nor WithTLS")
+	}
+	if cfg.dial == nil {
+		cfg.dial = new(net.Dialer).DialContext
+	}
+	return cfg, nil
+}
+
+// withPort adds a port to an address that has none, and returns the host too.
+func withPort(address, port string) (full, host string) {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		host = strings.Trim(address, "[]")
+		return net.JoinHostPort(host, port), host
+	}
+	return address, host
+}
+
+// plain starts a client without TLS.
+func plain(ctx context.Context, conn net.Conn, address string, cfg config) (*Client, error) {
+	if cfg.register != nil {
+		t, local, err := transport.Register(ctx, conn, *cfg.register, uint32(cfg.limits.FrameData), cfg.ioTimeout)
+		if err != nil {
+			return nil, fmt.Errorf("ads: connect to %s: %w", address, err)
+		}
+		return start(t, local, address, cfg), nil
+	}
+	local, err := cfg.from(conn)
+	if err != nil {
+		return nil, err
+	}
+	return start(transport.NewTCP(conn, uint32(cfg.limits.FrameData), cfg.ioTimeout), *local, address, cfg), nil
+}
+
+// from returns the address of the client on a connection, which it closes when there
+// is none.
+func (cfg config) from(conn net.Conn) (*ams.Addr, error) {
+	if cfg.local != nil {
+		return cfg.local, nil
+	}
+	if a := localFrom(conn.LocalAddr()); a != nil {
+		return a, nil
+	}
+	_ = conn.Close()
+	return nil, errors.New("ads: the local address is not IPv4: set WithLocalAddr, or WithRegistration on the machine of the router")
 }
 
 // Secure says what is known about the router at the other end, with [WithTLS].
@@ -190,7 +256,17 @@ func start(conn transport.Conn, local ams.Addr, remote string, cfg config) *Clie
 		out: make(chan *call), dead: make(chan struct{}), done: make(chan struct{}), sent: make(chan struct{}),
 		pending: map[uint32]*call{}, subs: map[subKey]*Subscription{},
 	}
+	if cfg.register != nil {
+		c.registered = conn.(*transport.TCP)
+		c.registered.OnControl(c.control)
+	}
 	c.running = 2
+	if cfg.pruning {
+		c.pruning = newPruning()
+		c.running++
+		c.wg.Add(1)
+		go c.prune()
+	}
 	if cfg.logger != nil {
 		c.running++
 		c.log = events.New(64, func(r record) { r.write(cfg.logger) }, c.goroutineEnded)
@@ -202,12 +278,14 @@ func start(conn transport.Conn, local ams.Addr, remote string, cfg config) *Clie
 	return c
 }
 
-// LocalAddr returns the AMS address of the client.
+// LocalAddr returns the AMS address of the client. With [WithRegistration] the router
+// gave it, and its NetID is that of the router.
 func (c *Client) LocalAddr() ams.Addr { return c.local }
 
 // Close ends the connection. Operations in progress fail with [ErrClosed], and
 // subscriptions end here. Nothing is sent to the device, and some devices keep
 // the subscriptions of a closed connection: call [Subscription.Unsubscribe] first.
+// With [WithRegistration] it gives the port back, for which it waits a second at most.
 // It does not wait for notification handlers or the
 // logger, so that a handler may call it; [Client.Done] and [Client.Wait] do.
 //
@@ -263,13 +341,19 @@ func (c *Client) fail(err error) {
 	}
 	calls, subs := c.pending, c.subs
 	c.pending, c.subs = map[uint32]*call{}, map[subKey]*Subscription{}
+	giveBack := c.registered != nil && !c.broken.Load()
+	if giveBack { // write does it, and read ends when the answer is there
+		c.hangUp = time.AfterFunc(transport.GiveBack, func() { _ = c.conn.Close() })
+	}
 	close(c.dead)
 	for _, call := range calls {
 		c.free(call)
 	}
 	c.mu.Unlock()
 
-	_ = c.conn.Close()
+	if !giveBack {
+		_ = c.conn.Close()
+	}
 	for _, call := range calls {
 		call.result <- result{err: call.failed(err)}
 	}
@@ -351,7 +435,7 @@ func (c *Client) request(ctx context.Context, target ams.Addr, cmd uint16, data 
 	}
 	frame, err := data.append(make([]byte, ams.HeaderLen, ams.HeaderLen+data.size))
 	if err == nil {
-		err = c.register(r)
+		err = c.register(ctx, r)
 	}
 	if err != nil {
 		c.memory.Add(-r.reserved)
@@ -383,15 +467,26 @@ func (c *Client) request(ctx context.Context, target ams.Addr, cmd uint16, data 
 }
 
 // register gives r an invoke ID. IDs count up, so that one is used again only
-// after all others: a late answer cannot complete a newer request.
-func (c *Client) register(r *call) error {
+// after all others: a late answer cannot complete a newer request. A request for an
+// earlier generation of the device is refused.
+func (c *Client) register(ctx context.Context, r *call) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.err != nil {
 		return c.err
 	}
-	if len(c.pending) >= c.cfg.limits.Requests {
-		return fmt.Errorf("%w: %d requests are waiting", ErrLimit, len(c.pending))
+	if g, ok := generationOf(ctx, c, r.target.NetID); ok && g.overLocked() != nil {
+		return ErrRestarted
+	}
+	r.of = generation{c, r.target.NetID, c.generations[r.target.NetID]}
+	waiting := len(c.pending)
+	if key, ok := ctx.Value(pruneRequest{}).(subKey); ok {
+		r.prune, c.pruning.out = &key, 1
+	} else if c.pruning != nil {
+		waiting -= c.pruning.out // it takes no place of others
+	}
+	if r.prune == nil && waiting >= c.cfg.limits.Requests {
+		return fmt.Errorf("%w: %d requests are waiting", ErrLimit, waiting)
 	}
 	for {
 		c.nextID++
@@ -475,10 +570,13 @@ func (c *Client) write() {
 		select {
 		case r := <-c.out:
 			if err := c.transmit(r); err != nil {
-				c.fail(fmt.Errorf("%w: %w", ErrConnectionLost, err))
+				c.lose(err)
 				return
 			}
 		case <-c.dead:
+			if c.hangUp != nil && c.registered.WriteControl(transport.KindPortClose, transport.Port(c.local.Port)) != nil {
+				_ = c.conn.Close()
+			}
 			return
 		}
 	}
@@ -486,6 +584,12 @@ func (c *Client) write() {
 
 // transmit sends r, unless its caller gave up before.
 func (c *Client) transmit(r *call) error {
+	if r.prune != nil && !c.pruneAllowed(r) {
+		if c.forget(r) {
+			r.result <- result{err: fmt.Errorf("%w: %w", ErrNotSent, errPruneLater)}
+		}
+		return nil
+	}
 	if !c.claim(r) {
 		return nil
 	}
@@ -512,15 +616,41 @@ func (c *Client) read() {
 			if errors.Is(err, transport.ErrFraming) {
 				c.count(&c.stats.malformed, "malformed", err)
 			}
-			c.fail(fmt.Errorf("%w: %w", ErrConnectionLost, err))
+			c.lose(err)
 			return
 		}
 	}
 }
 
+// lose ends a connection that cannot be used any more.
+func (c *Client) lose(err error) {
+	c.broken.Store(true)
+	c.fail(fmt.Errorf("%w: %w", ErrConnectionLost, err))
+	_ = c.conn.Close() // when it has ended already, and waits for the port
+	if c.hangUp != nil {
+		c.hangUp.Stop()
+	}
+}
+
+var errGivenBack = errors.New("the router has the port again")
+
+// control handles a frame of the router that is not an AMS command.
+func (c *Client) control(kind uint16, data []byte) error {
+	switch kind {
+	case transport.KindPortClose:
+		return errGivenBack
+	case transport.KindRouterNote:
+		return transport.ParseNote(data)
+	}
+	return fmt.Errorf("%w: frame %#x of the router", transport.ErrFraming, kind)
+}
+
 // frame handles one frame. An error ends the connection.
 func (c *Client) frame(h ams.Header) error {
+	c.heard.Add(1)
 	switch {
+	case c.registered != nil && c.Err() != nil: // it has ended, and waits for the port
+		return nil
 	case h.Target != c.local || h.StateFlags&adscodec.FlagCommand == 0:
 		c.count(&c.stats.unmatched, "unmatched", errors.New("frame for another address"))
 		return nil
@@ -561,8 +691,12 @@ func (c *Client) frame(h ams.Header) error {
 }
 
 func (c *Client) subscription(source ams.Addr, handle uint32) *Subscription {
+	key := subKey{source, handle}
 	c.mu.Lock()
-	sub := c.subs[subKey{source, handle}]
+	sub := c.subs[key]
+	if sub == nil && c.pruning != nil {
+		c.pruneLocked(key)
+	}
 	c.mu.Unlock()
 	if sub == nil {
 		c.count(&c.stats.unmatched, "unmatched", errors.New("sample for an unknown notification handle"))

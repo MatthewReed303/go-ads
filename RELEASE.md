@@ -2,6 +2,42 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.18.0
+
+**Date:** 2026-12-27
+**Previous release:** v0.17.1
+
+Programs on the machine of a router, a device that restarts, and the first route. All of it is new and **experimental**: it was tested with software of Beckhoff and other implementations, and not with TwinCAT.
+
+### Breaking
+
+| Before | Now |
+|---|---|
+| `adscodec.SystemState.Flags` is a `uint16` | An `adscodec.SystemFlags`: convert it, or use `Names` and `Starts` |
+| `adscodec.RouteEntry.Flags` and `RouteFlagTemporary` are a `uint32` | An `adscodec.RouteFlags`, with `Names` |
+
+Of the known users, adsctl prints both flags and needs a conversion there. A constant without a type compiles as before.
+
+The server also behaves differently in two cases:
+
+- Handles, subscriptions and open files belong to the AMS address of a client, and no more to its connection. Clients that share a connection, as behind a router, cannot use or release those of each other. A client that changes its address in one connection loses sight of its handles.
+- `server.Limits.Clients` is new: 1024 addresses that use a device, and a quarter of them on one connection. One that holds nothing makes room for the next.
+
+### Added
+
+- **A program next to a router.** `client.WithRegistration` with `client.LocalRouterAddress` gets a port from the AMS router of the same machine, over TCP or a Unix socket, and needs no route. `Server.Register` serves there. `Router.ServeLocal` is such a router for the programs of a machine. At a program, an address belongs to one connection until that one ends: a second connection with the same address gets 0x708, and one that has used its share of addresses 0x70A.
+- **Restarts.** `Session.WatchRestarts` notices that TwinCAT started again while the connection stayed, as behind a gateway. Every handle, type table, subscription and open file of that device then gives `client.ErrRestarted` before anything is sent, and requests on their way end as outcome unknown. Only subscriptions of a session come back, with a gap. `Session.Restart` asks for a restart once, and waits for it.
+- **The first route with Secure ADS.** `client.RegisterSecure` sends a user and a password after the certificate of the device matched a fingerprint. A server decides with `secure.Server.Login`. No independent server that accepts a login is known, so the client was tested with the server here only. The server was tested with AdsLib and Beckhoff's .NET router.
+- **Connect with an address.** The new package `connect` asks for the NetID, connects and reads the state. It adds a route only when you give one, and its error says what failed and what is known about the route.
+- `client.WithPruning` deletes notifications of an earlier connection. It is off by default, and only for the sole user of an AMS address.
+- `Server.Clients` and `Router.Clients` list who holds what, and `ReleaseClient` ends what one client has.
+- `discovery.Device` has the description and the full host name, when the device sends them.
+- Counters `pruned` and `pruneFailed` of the client and `unrouted` of the server, and the events `ProgramRegistered`, `ProgramRefused`, `ClientEnded` and `RouteAdded`.
+
+[ADR 0012](docs/adr/0012-routes-and-connections.md) has the reasons, and [LIMITATIONS.md](LIMITATIONS.md) what is not known.
+
+---
+
 ## v0.17.1
 
 **Date:** 2026-12-27

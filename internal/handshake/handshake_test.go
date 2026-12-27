@@ -79,7 +79,7 @@ func meet(t *testing.T, w sides, newest uint16) (client, server end) {
 	a, b := tcp(t)
 	done := make(chan end)
 	go func() {
-		conn, about, err := s.Accept(t.Context(), b, 5*time.Second, func(id ams.NetID) bool { return w.route && id == plc })
+		conn, about, err := s.Accept(t.Context(), b, 5*time.Second, func(id ams.NetID, _ bool) bool { return w.route && id == plc })
 		done <- end{conn, about, err}
 	}()
 	conn, about, err := c.Connect(t.Context(), a, 5*time.Second, plc)
@@ -257,6 +257,7 @@ func TestSettingsRefused(t *testing.T) {
 		"pins and roots":      {Certificate: own.Certificate, NetID: router, Roots: own.Pool(), Peers: []secure.Peer{good}},
 		"name without roots":  {Certificate: own.Certificate, NetID: router, Peers: []secure.Peer{{NetID: plc, Name: "a"}}},
 		"common name, pins":   {Certificate: own.Certificate, NetID: router, Peers: []secure.Peer{good}, AllowLegacyCommonName: true},
+		"login with roots":    {Certificate: own.Certificate, NetID: router, Roots: own.Pool(), Login: func(context.Context, secure.LoginRequest) bool { return true }},
 		"host name too long":  {Certificate: own.Certificate, NetID: router, Peers: []secure.Peer{good}, Hostname: strings.Repeat("n", 1024)},
 	} {
 		if _, err := NewServer(s); !errors.Is(err, secure.ErrConfig) {
@@ -300,7 +301,7 @@ func TestAnswers(t *testing.T) {
 			go func() {
 				s := tls.Server(b, &tls.Config{Certificates: []tls.Certificate{peer.Certificate}, ClientAuth: tls.RequireAnyClientCert, MinVersion: tls.VersionTLS12})
 				defer func() { _ = s.Close() }()
-				if i, err := readInfo(s, false); err != nil || i.netID != plc || i.name != "client" || i.flags != flagSelfSigned {
+				if i, err := readInfo(s, false, nil); err != nil || i.netID != plc || i.name != "client" || i.flags != flagSelfSigned {
 					t.Errorf("%+v, %v", i, err)
 				}
 				step := max(1, len(c.answer))
@@ -358,10 +359,10 @@ func TestRequests(t *testing.T) {
 			go func() {
 				client := tls.Client(a, &tls.Config{Certificates: []tls.Certificate{own.Certificate}, InsecureSkipVerify: true})
 				_, _ = client.Write(c.request)
-				i, err := readInfo(client, true)
+				i, err := readInfo(client, true, nil)
 				got <- reply{i, err}
 			}()
-			conn, _, err := server.Accept(t.Context(), b, 5*time.Second, func(ams.NetID) bool { return true })
+			conn, _, err := server.Accept(t.Context(), b, 5*time.Second, func(ams.NetID, bool) bool { return true })
 			if !errors.Is(err, c.want) || (err == nil) != (c.want == nil) || (conn == nil) != (err != nil) {
 				t.Errorf("%v", err)
 			}
@@ -479,7 +480,7 @@ func TestWriteOutcome(t *testing.T) {
 	for _, left := range []int{0, 1, 5, 40} {
 		a, b := tcp(t)
 		go func() {
-			if c, _, err := server.Accept(t.Context(), b, 5*time.Second, func(ams.NetID) bool { return true }); err == nil {
+			if c, _, err := server.Accept(t.Context(), b, 5*time.Second, func(ams.NetID, bool) bool { return true }); err == nil {
 				_, _ = io.Copy(io.Discard, c)
 			}
 		}()
@@ -501,7 +502,7 @@ func TestWriteOutcome(t *testing.T) {
 		ends[side] = &afterTLS{Conn: ends[side], skip: map[string]int{"client": 2, "server": 1}[side]}
 		failed := make(chan error, 1)
 		go func() {
-			_, _, err := server.Accept(t.Context(), ends["server"], 5*time.Second, func(ams.NetID) bool { return true })
+			_, _, err := server.Accept(t.Context(), ends["server"], 5*time.Second, func(ams.NetID, bool) bool { return true })
 			failed <- err
 		}()
 		_, _, err := client.Connect(t.Context(), ends["client"], 5*time.Second, plc)

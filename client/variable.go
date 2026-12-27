@@ -296,6 +296,7 @@ type bound struct {
 
 // bind opens a symbol right after the revision of types was read or checked.
 func (d *Device) bind(ctx context.Context, types *Types, name string) (*bound, error) {
+	ctx = types.of.in(ctx)
 	h, err := d.getHandle(ctx, name) // first, as [Device.Open] does
 	if err != nil {
 		return nil, types.seen(err)
@@ -356,7 +357,7 @@ func (b *bound) read(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	defer done()
-	data, err := b.h.d.Read(ctx, adscodec.GroupValueByHandle, b.h.handle, int(b.h.symbol.Size))
+	data, err := b.h.d.Read(b.h.of.in(ctx), adscodec.GroupValueByHandle, b.h.handle, int(b.h.symbol.Size))
 	if err != nil {
 		return nil, b.types.seen(err)
 	}
@@ -375,7 +376,7 @@ func (b *bound) write(ctx context.Context, data []byte) error {
 	if err := b.types.Check(ctx); err != nil {
 		return &notDone{writes(b.h.symbol.Name), "check the types", err}
 	}
-	return b.types.seen(b.h.d.Write(ctx, adscodec.GroupValueByHandle, b.h.handle, data))
+	return b.types.seen(b.h.d.Write(b.h.of.in(ctx), adscodec.GroupValueByHandle, b.h.handle, data))
 }
 
 func (b *bound) close(ctx context.Context) error { return b.types.seen(b.h.Close(ctx)) }

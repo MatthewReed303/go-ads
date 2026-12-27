@@ -26,6 +26,7 @@ type Types struct {
 	revision Revision
 	program  *programState
 	state    uint64 // of the program when the table was read
+	of       generation
 	// partial: the table is not that of the device. A type that it does not have
 	// can be there.
 	partial bool
@@ -34,8 +35,8 @@ type Types struct {
 	plain *adscodec.Types
 }
 
-func newTypes(table *adscodec.Types, d *Device, r Revision, state uint64) *Types {
-	return &Types{table: table, d: *d, revision: r, program: d.program(), state: state}
+func newTypes(table *adscodec.Types, d *Device, r Revision, state uint64, of generation) *Types {
+	return &Types{table: table, d: *d, revision: r, program: d.program(), state: state, of: of}
 }
 
 // codec returns the table; a nil *Types has none.
@@ -93,7 +94,7 @@ func (t *Types) Find(ctx context.Context, pattern string) ([]adscodec.Symbol, er
 	if err := t.Check(ctx); err != nil {
 		return nil, err
 	}
-	symbols, err := t.d.Symbols(ctx)
+	symbols, err := t.d.Symbols(t.of.in(ctx))
 	if err != nil {
 		return nil, t.seen(err)
 	}
@@ -157,6 +158,7 @@ func cloneMethods(list []adscodec.Method) []adscodec.Method {
 // check on the table it read, and fails with [ErrStaleTypes] when the program
 // changed meanwhile.
 func (d *Device) Types(ctx context.Context) (*Types, error) {
+	ctx, of := d.hold(ctx)
 	revision, state, err := d.observe(ctx)
 	if err != nil {
 		return nil, stale(err)
@@ -165,7 +167,7 @@ func (d *Device) Types(ctx context.Context) (*Types, error) {
 	if err != nil {
 		return nil, stale(err)
 	}
-	t := newTypes(table, d, revision, state)
+	t := newTypes(table, d, revision, state, of)
 	if err := t.Check(ctx); err != nil {
 		return nil, err
 	}
@@ -180,6 +182,7 @@ func (d *Device) Types(ctx context.Context) (*Types, error) {
 // is INT in TwinCAT 2, opening it asks the device whether the program has a type
 // with that name.
 func (d *Device) ElementaryTypes(ctx context.Context) (*Types, error) {
+	ctx, of := d.hold(ctx)
 	revision, state, err := d.observe(ctx)
 	if err != nil {
 		return nil, stale(err)
@@ -188,7 +191,7 @@ func (d *Device) ElementaryTypes(ctx context.Context) (*Types, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := newTypes(table.WithUTF8Strings(), d, revision, state)
+	t := newTypes(table.WithUTF8Strings(), d, revision, state, of)
 	t.partial = true
 	if !d.c.cfg.utf8 {
 		t.table, t.plain = table.WithUnknownStrings(), table
@@ -231,7 +234,7 @@ func (t *Types) Check(ctx context.Context) error {
 	if err := t.usable(); err != nil {
 		return err
 	}
-	now, state, err := t.d.observe(ctx)
+	now, state, err := t.d.observe(t.of.in(ctx))
 	if err == nil && (now != t.revision || state != t.state) {
 		err = fmt.Errorf("types of %s: %w: %v, now %v", t.d.addr, ErrStaleTypes, t.revision, now)
 	}
@@ -242,6 +245,9 @@ func (t *Types) Check(ctx context.Context) error {
 }
 
 func (t *Types) usable() error {
+	if err := t.of.over(); err != nil {
+		return fmt.Errorf("types of %s: %w: %w", t.d.addr, ErrStaleTypes, err)
+	}
 	if t.program.now() != t.state {
 		return fmt.Errorf("types of %s: %w: %w: the program changed after they were read", t.d.addr, ErrNotSent, ErrStaleTypes)
 	}
@@ -258,9 +264,9 @@ func (t *Types) seen(err error) error {
 }
 
 // stale adds ErrStaleTypes to an error that says that the program changed: the
-// symbol version did, or the device answered with CodeSymbolVersionInvalid.
+// symbol version did, the device answered with CodeSymbolVersionInvalid, or it restarted.
 func stale(err error) error {
-	if (errors.Is(err, adscodec.CodeSymbolVersionInvalid) || errors.Is(err, ErrProgramChanged)) && !errors.Is(err, ErrStaleTypes) {
+	if (errors.Is(err, ErrRestarted) || errors.Is(err, adscodec.CodeSymbolVersionInvalid) || errors.Is(err, ErrProgramChanged)) && !errors.Is(err, ErrStaleTypes) {
 		return fmt.Errorf("%w: %w", ErrStaleTypes, err)
 	}
 	return err
@@ -319,7 +325,7 @@ func (t *Types) forSymbol(ctx context.Context, s adscodec.Symbol) (*adscodec.Typ
 	if t.plain == nil || !hasString(s.Type) {
 		return t.table, nil
 	}
-	e, err := t.d.encodings(ctx)
+	e, err := t.d.encodings(t.of.in(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("symbol %q: %w: how the device encodes a STRING: %w", s.Name, ErrNotSent, err)
 	}

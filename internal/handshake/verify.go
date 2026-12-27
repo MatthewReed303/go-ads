@@ -25,6 +25,10 @@ func pinned(c *x509.Certificate, trusted []secure.Fingerprint) error {
 	if f := secure.FingerprintOf(c); !slices.Contains(trusted, f) {
 		return untrusted("it has the fingerprint %s", f)
 	}
+	return inTime(c)
+}
+
+func inTime(c *x509.Certificate) error {
 	if now := time.Now(); now.Before(c.NotBefore) || now.After(c.NotAfter) {
 		return untrusted("it is valid from %s to %s", c.NotBefore.Format(time.DateOnly), c.NotAfter.Format(time.DateOnly))
 	}

@@ -31,9 +31,17 @@ What the server does about it:
 - Get a fingerprint over a channel that you trust. One in an answer over UDP proves nothing.
 - Nothing falls back to plain ADS. A server with TLS answers nothing without it.
 - The server ties each NetID to a certificate (`Peers`), and ends a connection with a request from another NetID. Who has a certificate still needs a route, and each write the permission it needed before.
+- `client.RegisterSecure` sends a user and a password once, and only after the certificate matched a fingerprint that the caller gave. `Dial` never sends one. A server takes a login only with `secure.Server.Login`, which decides; after 5 failures within a minute, an address is refused without asking, and a good login does not clear that count. Who it lets in is trusted until the server is closed.
+- `secure.Login` prints as "redacted". No log record, event, error or counter has a user or a password.
 - Beside the certificate there is no authorization: every peer can do what a client with a route can do.
 - `Limits.Handshakes` and `WithFrameTimeout` bound what an unknown client can hold.
 - AdsLib does not compare the name in a certificate when it trusts a CA. For such a client, everyone with a certificate of that CA can be the device. Use a CA for this purpose only, or fingerprints.
+
+### Programs on the same machine
+
+- `Router.ServeLocal` gives every program that can connect to its listener a free AMS port, without a route. It takes only a Unix socket or a loopback address. The permissions of the socket decide who that is; on loopback it is every user of the machine. An SSH tunnel or a proxy that ends there makes everybody at its other end a local program.
+- The router checks that a program sends only from its own ports. What a client holds ends with its port, and never belongs to the next owner of that port.
+- `Server.Register` trusts the router of the machine to decide who may send requests.
 
 ### Others
 
@@ -41,6 +49,7 @@ Discovery and routes over UDP (package `discovery`):
 
 - A request for a route carries the user name and password of the device in clear. `AddRoute` sends nothing without `InsecureSendPasswordInClear`, whatever the password is. It never sends to a broadcast, multicast or network address, and sends one datagram only.
 - `Route` and `RouteRequest` do not show the password when they are formatted, logged or encoded as JSON.
+- `connect.Dial` asks for the NetID over UDP, so whoever can answer in the place of the device decides where the password of `Options.Route` goes. `Options.NetID` refuses a device by its NetID, which can be forged too. It changes nothing without `Options.Route`.
 - An answer proves nothing about its sender. A random invoke ID only keeps out those who have not seen the request.
 - `Responder` listens on loopback unless it gets another address, and refuses every route without a handler. Its answers can be larger than a request, so do not offer it to an untrusted network.
 

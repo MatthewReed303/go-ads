@@ -30,6 +30,9 @@ const DefaultSecureAddress = "127.0.0.1:8016"
 // host is the network side of a [Server] or a [Router]: the listeners, the
 // connections, and what bounds them. It has the devices that answer.
 type host struct {
+	learnedMu sync.Mutex
+	learned   map[route]bool // of peers that logged in
+
 	cfg config
 	tls *handshake.Server // nil without TLS
 
@@ -52,6 +55,8 @@ type host struct {
 	shaking   int // TLS handshakes that run
 	listeners map[net.Listener]struct{}
 	devices   map[ams.Addr]*Server
+	clients   int      // the conns of all links
+	ports     *portMap // of the programs on this machine; nil without
 }
 
 func newHost(opts []Option) (*host, error) {
@@ -108,7 +113,9 @@ func (h *host) ListenAndServe(address string) error {
 
 // Serve accepts connections on ln until Close, or until ln fails for good. It
 // closes ln.
-func (h *host) Serve(ln net.Listener) error {
+func (h *host) Serve(ln net.Listener) error { return h.serve(ln, false) }
+
+func (h *host) serve(ln net.Listener, local bool) error {
 	defer func() { _ = ln.Close() }()
 	h.mu.Lock()
 	if h.closed || h.joined {
@@ -136,7 +143,7 @@ func (h *host) Serve(ln net.Listener) error {
 		}
 		if err == nil {
 			delay = 0
-			h.accept(c)
+			h.accept(c, local)
 			continue
 		}
 		if errors.Is(err, net.ErrClosed) {
@@ -151,7 +158,7 @@ func (h *host) Serve(ln net.Listener) error {
 	}
 }
 
-func (h *host) accept(nc net.Conn) {
+func (h *host) accept(nc net.Conn, local bool) {
 	remote := remoteAddr(nc)
 	refuse := func(id uint64, reason string) {
 		_ = nc.Close()
@@ -170,6 +177,11 @@ func (h *host) accept(nc net.Conn) {
 		h.mu.Unlock()
 		refuse(id, "connection limit")
 		return
+	case local:
+		t := transport.NewTCP(nc, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout)
+		h.linkLocked(id, remote, t, nil, newLocal(t))
+		h.mu.Unlock()
+		return
 	case !h.routeFrom(remote.Addr()):
 		h.mu.Unlock()
 		refuse(id, "no route for this address")
@@ -182,7 +194,9 @@ func (h *host) accept(nc net.Conn) {
 		h.shaking++
 		h.goLocked(true, func() {
 			// Close ends h.ctx, and with it the handshake.
-			c, about, err := h.tls.Accept(h.ctx, nc, h.cfg.ioTimeout, func(id ams.NetID) bool { return h.allowed(id, remote.Addr()) })
+			c, about, err := h.tls.Accept(h.ctx, nc, h.cfg.ioTimeout, func(id ams.NetID, login bool) bool {
+				return h.allowed(id, remote.Addr()) || login && h.learn(id, remote.Addr())
+			})
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			h.shaking--
@@ -195,19 +209,22 @@ func (h *host) accept(nc net.Conn) {
 				h.event(Event{Kind: ConnectionRefused, ConnID: id, Remote: remote, Reason: err.Error()})
 				return
 			}
-			h.linkLocked(id, remote, transport.NewBare(c, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout), &about.Router)
+			h.linkLocked(id, remote, transport.NewBare(c, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout), &about.Router, nil)
 		})
 		h.mu.Unlock()
 		return
 	}
-	h.linkLocked(id, remote, transport.NewTCP(nc, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout), nil)
+	h.linkLocked(id, remote, transport.NewTCP(nc, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout), nil, nil)
 	h.mu.Unlock()
 }
 
 // linkLocked starts to answer a connection. router is who proved to be at the other
 // end, with TLS. h.mu is held.
-func (h *host) linkLocked(id uint64, remote netip.AddrPort, t transport.Conn, router *ams.NetID) {
-	l := &link{h: h, id: id, remote: remote, router: router, t: t, out: make(chan outFrame, 32), conns: map[*Server]*conn{}}
+func (h *host) linkLocked(id uint64, remote netip.AddrPort, t transport.Conn, router *ams.NetID, local *local) *link {
+	l := &link{h: h, id: id, remote: remote, router: router, t: t, out: make(chan outFrame, 32), conns: map[owner]*conn{}, local: local, queue: queue{wake: make(chan struct{}, 1)}}
+	if local != nil {
+		local.t.OnControl(l.control)
+	}
 	l.ctx, l.cancel = context.WithCancel(h.ctx)
 	h.links[l] = struct{}{}
 	h.stats.accepted.Add(1)
@@ -215,6 +232,7 @@ func (h *host) linkLocked(id uint64, remote netip.AddrPort, t transport.Conn, ro
 	for _, fn := range []func(){l.read, l.write} {
 		h.goLocked(true, fn)
 	}
+	return l
 }
 
 func remoteAddr(c net.Conn) netip.AddrPort {
@@ -226,7 +244,7 @@ func remoteAddr(c net.Conn) netip.AddrPort {
 }
 
 func (h *host) routeFrom(ip netip.Addr) bool {
-	if h.cfg.anyClient {
+	if h.cfg.anyClient || h.cfg.tls != nil && h.cfg.tls.Login != nil {
 		return true
 	}
 	for r := range h.cfg.routes {
@@ -238,7 +256,31 @@ func (h *host) routeFrom(ip netip.Addr) bool {
 }
 
 func (h *host) allowed(id ams.NetID, ip netip.Addr) bool {
-	return h.cfg.anyClient || h.cfg.routes[route{id, ip}]
+	if h.cfg.anyClient || h.cfg.routes[route{id, ip}] {
+		return true
+	}
+	h.learnedMu.Lock()
+	defer h.learnedMu.Unlock()
+	return h.learned[route{id, ip}]
+}
+
+// maxLearned is how many routes can come from logins.
+const maxLearned = 1024
+
+// learn adds a route for a peer that logged in, and returns false when there are too
+// many.
+func (h *host) learn(id ams.NetID, ip netip.Addr) bool {
+	h.learnedMu.Lock()
+	defer h.learnedMu.Unlock()
+	if len(h.learned) >= maxLearned {
+		return false
+	}
+	if h.learned == nil {
+		h.learned = map[route]bool{}
+	}
+	h.learned[route{id, ip}] = true
+	h.event(Event{Kind: RouteAdded, Remote: netip.AddrPortFrom(ip, 0), Source: ams.Addr{NetID: id}})
+	return true
 }
 
 // goLocked starts a goroutine; library is one that Close waits for. h.mu is
@@ -342,6 +384,7 @@ type Stats struct {
 	Malformed     uint64 `json:"malformed"`     // frames that were refused, dropped or ended a connection
 	Notifications uint64 `json:"notifications"` // frames that were sent, each with one sample or more
 	Delayed       uint64 `json:"delayed"`       // samples put off because the client was slow or memory was short
+	Unrouted      uint64 `json:"unrouted"`      // frames of local programs that were dropped: with another source than theirs, or for somebody who is gone or does not read
 	Compatibility uint64 `json:"compatibility"` // requests accepted because of [WithCompatibility]
 	HandlersBusy  uint64 `json:"handlersBusy"`  // requests refused because every handler slot was taken
 	HandlersLate  uint64 `json:"handlersLate"`  // handlers that returned after their request had ended
@@ -352,7 +395,7 @@ type Stats struct {
 }
 
 type counters struct {
-	accepted, refused, requests, malformed, notifications, delayed, compatibility, busy, late atomic.Uint64
+	accepted, refused, requests, malformed, notifications, delayed, unrouted, compatibility, busy, late atomic.Uint64
 }
 
 // Stats returns the counters. They stay readable after Close.
@@ -362,7 +405,7 @@ func (h *host) Stats() Stats {
 	h.mu.Unlock()
 	return Stats{
 		Accepted: h.stats.accepted.Load(), Refused: h.stats.refused.Load(), Requests: h.stats.requests.Load(), Malformed: h.stats.malformed.Load(),
-		Notifications: h.stats.notifications.Load(), Delayed: h.stats.delayed.Load(), Compatibility: h.stats.compatibility.Load(), HandlersBusy: h.stats.busy.Load(), HandlersLate: h.stats.late.Load(),
+		Notifications: h.stats.notifications.Load(), Delayed: h.stats.delayed.Load(), Unrouted: h.stats.unrouted.Load(), Compatibility: h.stats.compatibility.Load(), HandlersBusy: h.stats.busy.Load(), HandlersLate: h.stats.late.Load(),
 		EventsDropped: h.events.Dropped(), Connections: conns, Handlers: len(h.handlers), Memory: h.memory.Load(),
 	}
 }

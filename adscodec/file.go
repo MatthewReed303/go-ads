@@ -209,13 +209,68 @@ const SystemStateLen = 16
 // 3.1.4022 and later.
 type SystemState struct {
 	DeviceState
-	RestartIndex uint16 // another one after each start
+	RestartIndex uint16 // another one after each start; see [SystemState.RestartedSince]
 	Version      uint8  // of TwinCAT
 	Revision     uint8
 	Build        uint16
 	Platform     uint8
 	OS           uint8
-	Flags        uint16
+	Flags        SystemFlags
+}
+
+// SystemFlags are the flags of a [SystemState]. Their meaning is from the source of
+// ads-client and AdsLib, and not published. A flag without a name keeps its number.
+type SystemFlags uint16
+
+// System flags.
+const (
+	SystemRouterOnly  SystemFlags = 1 << 0 // the router runs, and TwinCAT does not
+	SystemRedundant   SystemFlags = 1 << 1 // one of two controllers
+	SystemPrimary     SystemFlags = 1 << 2 // the first of them
+	SystemActive      SystemFlags = 1 << 4 // the one that controls
+	SystemDataFolder  SystemFlags = 1 << 5
+	SystemInOperation SystemFlags = 1 << 6
+	SystemSuspended   SystemFlags = 1 << 7
+	systemStarts      SystemFlags = 0xF << 8
+	systemStartsAt                = 8
+)
+
+// Starts returns the number of starts that newer versions count in four of the flags,
+// from 1 to 15 and then from 1 again, as AdsLib reads them. 0 means that the device does
+// not have it. ads-client takes the lowest of the four for something else.
+func (f SystemFlags) Starts() int { return int(f & systemStarts >> systemStartsAt) }
+
+// Names returns the names of the flags that are set, for people. One without a name is
+// a number such as "0x1000". The number of starts is not in it.
+func (f SystemFlags) Names() []string {
+	return flagNames(uint32(f&^systemStarts), []string{"router-only", "redundant", "primary", "", "active", "data-folder", "in-operation", "suspended"})
+}
+
+// flagNames returns a name for each bit, from the lowest one on.
+func flagNames(v uint32, names []string) []string {
+	var out []string
+	for i := range 32 {
+		bit := uint32(1) << i
+		switch {
+		case v&bit == 0:
+		case i < len(names) && names[i] != "":
+			out = append(out, names[i])
+		default:
+			out = append(out, fmt.Sprintf("%#x", bit))
+		}
+	}
+	return out
+}
+
+// CountsStarts reports whether the device tells about its starts at all. Some do with
+// the index and others with the flags.
+func (s SystemState) CountsStarts() bool { return s.RestartIndex != 0 || s.Flags.Starts() != 0 }
+
+// RestartedSince reports whether TwinCAT started between an earlier state and s: the
+// index is another one, or the number in the flags is, when both have one.
+func (s SystemState) RestartedSince(earlier SystemState) bool {
+	a, b := s.Flags.Starts(), earlier.Flags.Starts()
+	return s.RestartIndex != earlier.RestartIndex || a != 0 && b != 0 && a != b
 }
 
 // Append appends the encoded state to b.
@@ -225,7 +280,7 @@ func (s SystemState) Append(b []byte) []byte {
 	b = append(b, s.Version, s.Revision)
 	b = le.AppendUint16(b, s.Build)
 	b = append(b, s.Platform, s.OS)
-	b = le.AppendUint16(b, s.Flags)
+	b = le.AppendUint16(b, uint16(s.Flags))
 	return append(b, 0, 0)
 }
 
@@ -236,5 +291,5 @@ func ParseSystemState(b []byte) (SystemState, error) {
 	}
 	d, err := ParseDeviceState(b[:4])
 	return SystemState{DeviceState: d, RestartIndex: le.Uint16(b[4:]), Version: b[6], Revision: b[7], Build: le.Uint16(b[8:]),
-		Platform: b[10], OS: b[11], Flags: le.Uint16(b[12:])}, err
+		Platform: b[10], OS: b[11], Flags: SystemFlags(le.Uint16(b[12:]))}, err
 }

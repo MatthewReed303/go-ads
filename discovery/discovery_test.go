@@ -480,3 +480,12 @@ func FuzzResponder(f *testing.F) {
 		_, _ = device(netip.AddrPort{}, m)
 	})
 }
+
+func TestIdentifyNames(t *testing.T) {
+	address, _ := fake(t, func(m adscodec.ServiceMessage) [][]byte {
+		return [][]byte{reply(m, tag(adscodec.TagHost, "BOX\x00"), tag(adscodec.TagDescription, "line 1\x00"), tag(adscodec.TagFQDN, "box.example\x00"))}
+	})
+	if d, err := Identify(t.Context(), address); err != nil || d.Name != "BOX" || d.Description != "line 1" || d.FQDN != "box.example" {
+		t.Errorf("%+v, %v", d, err)
+	}
+}

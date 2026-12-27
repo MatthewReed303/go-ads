@@ -22,12 +22,16 @@
 package secure
 
 import (
+	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/netip"
 	"strings"
 
 	"github.com/otfabric/go-ads/ams"
@@ -144,6 +148,24 @@ type Server struct {
 	// AllowLegacyCommonName is that of [Client].
 	AllowLegacyCommonName bool
 
+	// Login decides about a peer that is not known yet and presents a user and a
+	// password, as client.RegisterSecure does. Without it, everybody who does is
+	// refused. With it, every address can reach the TLS handshake and Login, and it goes
+	// with Fingerprints only, not with Roots.
+	//
+	// When it returns true, the peer gets a route from the address that it has, and is
+	// trusted until the server is closed. Nothing is written to a disk: to trust it
+	// after that, keep the NetID and the fingerprint, and put them into Peers, and
+	// the address into server.WithRoute.
+	//
+	// The peer chooses its NetID. Decide whether this user may have it, also when
+	// another peer has it already: both can then use it.
+	//
+	// It is called on the goroutine of the connection, for several at the same time,
+	// and has to return when ctx ends. After 5 failures within a minute, an address is
+	// refused without asking.
+	Login func(ctx context.Context, r LoginRequest) bool
+
 	// TLS13Only refuses TLS 1.2.
 	TLS13Only bool
 }
@@ -155,6 +177,60 @@ type Peer struct {
 	NetID        ams.NetID
 	Fingerprints []Fingerprint // of its certificate; several while one is replaced
 	Name         string        // that its certificate has to have, with Roots
+}
+
+// Login is a user of a device, and the password. All of package fmt, log/slog and
+// encoding/json print it as "redacted", or as a number inside a field that is not exported.
+//
+// It is not a struct with two texts, because fmt cannot call the methods of a field that
+// is not exported, and would print the texts of a Login there.
+type Login struct {
+	get func() (user, password string)
+}
+
+// NewLogin returns the login of a user.
+func NewLogin(user, password string) Login {
+	return Login{func() (string, string) { return user, password }}
+}
+
+// User returns the user name. The zero Login has none.
+func (l Login) User() string { user, _ := l.texts(); return user }
+
+// Password returns the password.
+func (l Login) Password() string { _, password := l.texts(); return password }
+
+// Is reports whether l has this user and password. The time it takes does not tell how
+// much of them is right.
+func (l Login) Is(user, password string) bool {
+	u, p := l.texts()
+	return subtle.ConstantTimeCompare([]byte(u), []byte(user))&subtle.ConstantTimeCompare([]byte(p), []byte(password)) == 1
+}
+
+func (l Login) texts() (user, password string) {
+	if l.get == nil {
+		return "", ""
+	}
+	return l.get()
+}
+
+const redacted = "redacted"
+
+// Format implements [fmt.Formatter], for every verb.
+func (Login) Format(s fmt.State, _ rune) { _, _ = s.Write([]byte(redacted)) }
+
+// LogValue implements [slog.LogValuer].
+func (Login) LogValue() slog.Value { return slog.StringValue(redacted) }
+
+// MarshalText implements [encoding.TextMarshaler], which encoding/json uses.
+func (Login) MarshalText() ([]byte, error) { return []byte(redacted), nil }
+
+// LoginRequest is what a [Server] knows about a peer that presents a login.
+type LoginRequest struct {
+	NetID       ams.NetID   // that it wants to have
+	Fingerprint Fingerprint // of its certificate, whose key it has
+	Remote      netip.Addr  // where it connects from
+	Hostname    string      // that it gave itself; nothing verifies it
+	Login       Login
 }
 
 // Connection says what is known about the other side of a connection.

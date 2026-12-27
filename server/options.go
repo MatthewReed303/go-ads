@@ -20,6 +20,7 @@ type Limits struct {
 	FrameData     int // bytes of data in a frame, sent or received; 16 MiB
 	Connections   int // 64, with those whose TLS handshake is not done
 	Handshakes    int // of TLS at the same time; 16
+	Clients       int // AMS addresses that use a device, on all connections together, and programs that are registered; 1024. A connection can have a quarter. Who holds nothing at a device makes room for others; at a program, an address stays with its connection
 	Subscriptions int // for each connection; 1024
 	Handles       int // symbol handles for each connection; 4096
 	SumItems      int // items of a sum command; 500, the most Beckhoff specifies
@@ -33,7 +34,7 @@ func (l Limits) withDefaults() (Limits, error) {
 		v    *int
 		def  int
 	}{
-		{"FrameData", &l.FrameData, 16 << 20}, {"Connections", &l.Connections, 64}, {"Handshakes", &l.Handshakes, 16}, {"Subscriptions", &l.Subscriptions, 1024},
+		{"FrameData", &l.FrameData, 16 << 20}, {"Connections", &l.Connections, 64}, {"Handshakes", &l.Handshakes, 16}, {"Clients", &l.Clients, 1024}, {"Subscriptions", &l.Subscriptions, 1024},
 		{"Handles", &l.Handles, 4096}, {"SumItems", &l.SumItems, 500}, {"Handlers", &l.Handlers, 32}, {"Memory", &l.Memory, 64 << 20},
 	} {
 		if *f.v == 0 {
@@ -105,7 +106,8 @@ func InsecureAllowAnyClient() Option {
 
 // WithTLS serves Secure ADS, and nothing without TLS. It is experimental: see package
 // secure. A client has to be one of the peers and needs a route: the peer says who
-// it is, and [WithRoute] from where it may come. A request with another NetID than
+// it is, and [WithRoute] from where it may come. With [secure.Server].Login, a new peer
+// can get both with a password. A request with another NetID than
 // that of the connection ends it.
 //
 // The time of [WithFrameTimeout] limits the TLS handshake together with what follows
@@ -185,11 +187,22 @@ const (
 	// failed or timed out, it may have changed something. A handler that
 	// returns after its request ended gives one more event, with a Reason.
 	ChangeRefused
+	// ProgramRegistered: a program on this machine got the port of Source; see
+	// [Router.ServeLocal].
+	ProgramRegistered
+	// ProgramRefused: it asked for the port of Source and did not get it, for Reason.
+	ProgramRefused
+	// ClientEnded: what the client at Source held was released before the end of the
+	// connection, for Reason. That includes the port of a program.
+	ClientEnded
+	// RouteAdded: a peer logged in, and has a route with the NetID of Source and the
+	// address of Remote now; see [secure.Server].Login.
+	RouteAdded
 )
 
 // String returns the name of the kind.
 func (k EventKind) String() string {
-	names := [...]string{"?", "ConnectionAccepted", "ConnectionRefused", "ConnectionClosed", "ChangeDone", "ChangeRefused"}
+	names := [...]string{"?", "ConnectionAccepted", "ConnectionRefused", "ConnectionClosed", "ChangeDone", "ChangeRefused", "ProgramRegistered", "ProgramRefused", "ClientEnded", "RouteAdded"}
 	if k < 1 || int(k) >= len(names) {
 		return fmt.Sprintf("EventKind(%d)", int(k))
 	}

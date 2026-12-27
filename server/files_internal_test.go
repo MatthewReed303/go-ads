@@ -33,7 +33,7 @@ func newFakeStore(t *testing.T) fakeStore {
 	if err := s.ServeFiles(f); err != nil {
 		t.Fatal(err)
 	}
-	return fakeStore{s.servedFiles(), newConn(&link{h: s.host, ctx: t.Context()}, s), t}
+	return fakeStore{s.servedFiles(), newConn(&link{h: s.host, ctx: t.Context()}, s, ams.Addr{}), t}
 }
 
 func (f fakeStore) try(mode adscodec.FileMode) (uint32, error) {
@@ -136,7 +136,9 @@ func TestStoreEndsDuringOpen(t *testing.T) {
 	go func() { _, err := f.try(adscodec.FileModeWrite); done <- err }()
 	for n := 0; n == 0; time.Sleep(time.Millisecond) {
 		f.mu.Lock()
-		n = len(f.conns[f.c].files)
+		if h := f.conns[f.c]; h != nil {
+			n = len(h.files)
+		}
 		f.mu.Unlock()
 	}
 	if err := f.c.s.ServeFiles(nil); err != nil {

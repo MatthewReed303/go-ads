@@ -86,6 +86,8 @@ type Device struct {
 	Remote      netip.AddrPort // where the answer came from
 	Addr        ams.Addr       // the NetID, and the AMS port of the system service
 	Name        string         // of the computer
+	FQDN        string         // its full host name; empty when the answer has none
+	Description string         // that somebody gave it; empty when the answer has none
 	Version     Version        // of TwinCAT; zero when the answer has none
 	OS          adscodec.OSVersion
 	Fingerprint string                // as the device sends it
@@ -106,11 +108,12 @@ func device(from netip.AddrPort, m adscodec.ServiceMessage) (Device, error) {
 	if m.Source.NetID == (ams.NetID{}) {
 		return d, errors.New("the answer has no NetID")
 	}
-	if t, ok := m.Tag(adscodec.TagHost); ok {
-		d.Name = t.Text()
-	}
-	if t, ok := m.Tag(adscodec.TagFingerprint); ok {
-		d.Fingerprint = t.Text()
+	for id, text := range map[adscodec.TagID]*string{
+		adscodec.TagHost: &d.Name, adscodec.TagFQDN: &d.FQDN, adscodec.TagDescription: &d.Description, adscodec.TagFingerprint: &d.Fingerprint,
+	} {
+		if t, ok := m.Tag(id); ok {
+			*text = t.Text()
+		}
 	}
 	if t, ok := m.Tag(adscodec.TagVersion); ok {
 		if len(t.Data) < 4 {

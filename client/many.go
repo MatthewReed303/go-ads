@@ -293,6 +293,7 @@ func (d *Device) releaseBound(ctx context.Context, list []*bound) {
 // bindMany is [Device.bind] for several symbols. Those that failed are nil and have an
 // error of their own.
 func (d *Device) bindMany(ctx context.Context, types *Types, names []string, failed func(i int, err error)) ([]*bound, error) {
+	ctx = types.of.in(ctx)
 	list := make([]*bound, len(names))
 	// opened has every handle until the end, so that one of a symbol that failed is
 	// released too, whatever comes after it.
@@ -457,7 +458,7 @@ func readAll(ctx context.Context, items []ReadItem) (itemErrors, error) {
 	for i, r := range items {
 		requests[i] = adscodec.ReadRequest{Group: adscodec.GroupValueByHandle, Offset: r.b.h.handle, Length: r.b.h.symbol.Size}
 	}
-	results, err := types.d.SumReadAll(ctx, requests)
+	results, err := types.d.SumReadAll(types.of.in(ctx), requests)
 	if err != nil {
 		return errs, types.seen(err)
 	}
@@ -514,7 +515,7 @@ func WriteAll(ctx context.Context, items ...WriteItem) error {
 	if err := types.Check(ctx); err != nil {
 		return &notDone{action, "check the types", err}
 	}
-	results, err := types.d.SumWrite(ctx, requests)
+	results, err := types.d.SumWrite(types.of.in(ctx), requests)
 	if err != nil {
 		return types.seen(err)
 	}

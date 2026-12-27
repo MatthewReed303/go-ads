@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/secure"
@@ -17,6 +19,8 @@ const (
 	flagResponse   = 0x001
 	flagAllowed    = 0x002 // AMS frames may follow
 	flagSelfSigned = 0x010
+	flagIPAddress  = 0x020 // the route is for the address that the client has
+	flagIgnoreName = 0x040 // of the certificate, for the route
 	flagAddRemote  = 0x080 // add a route, for the user in the request
 	flagForceLogin = 0x100 // check the password also when the certificate is known
 	flagsKnown     = 0x1FF
@@ -26,7 +30,7 @@ const (
 	infoSize  = 64
 	nameRoom  = 32   // of the first 64 bytes
 	nameMax   = 1024 // with the zero at its end
-	infoLimit = infoSize + nameMax - nameRoom + 2*255
+	infoLimit = infoSize + nameMax - nameRoom + 2*loginMax
 	version   = 1
 )
 
@@ -37,7 +41,35 @@ type info struct {
 	error uint8
 	netID ams.NetID
 	name  string
-	login bool // it had a user name or a password, which are not kept
+	login bool // it had a user name or a password, which are not in here
+}
+
+const loginMax = 255 // of the user name, and of the password, with the zero
+
+// checkLogin tells whether a login can be sent. The error does not have it.
+func checkLogin(l secure.Login) error {
+	for _, s := range []string{l.User(), l.Password()} {
+		if len(s) >= loginMax || strings.IndexByte(s, 0) >= 0 {
+			return fmt.Errorf("%w: a user name or a password has a zero, or more than %d bytes", secure.ErrConfig, loginMax-1)
+		}
+	}
+	if l.User() == "" {
+		return fmt.Errorf("%w: a login needs a user name", secure.ErrConfig)
+	}
+	return nil
+}
+
+// appendLogin is append with a login, which was checked. The caller clears the bytes.
+func (i info) appendLogin(b []byte, l secure.Login) []byte {
+	b = slices.Grow(b, infoLimit) // so that no other copy is left behind
+	start := len(b)
+	b = i.append(b)
+	name, secret := l.User(), l.Password()
+	user, password := len(name)+1, len(secret)+1
+	binary.LittleEndian.PutUint16(b[start:], uint16(len(b)-start+user+password))
+	b[start+12], b[start+13] = byte(user), byte(password)
+	b = append(append(b, name...), 0)
+	return append(append(b, secret...), 0)
 }
 
 // append adds the bytes of i, whose name was checked.
@@ -72,8 +104,9 @@ func checkName(s string) error {
 	return nil
 }
 
-// readInfo reads an answer, or a request. It reads no byte more than it has.
-func readInfo(r io.Reader, response bool) (info, error) {
+// readInfo reads an answer, or a request. It reads no byte more than it has. login gets
+// the user and the password, when it is not nil.
+func readInfo(r io.Reader, response bool, login *secure.Login) (info, error) {
 	var b [infoLimit]byte
 	if _, err := io.ReadFull(r, b[:infoSize]); err != nil {
 		return info{}, fmt.Errorf("identification: %w", err)
@@ -108,6 +141,17 @@ func readInfo(r io.Reader, response bool) (info, error) {
 	}
 	i.name = string(name[:end])
 	i.login = user+password > 0
-	clear(b[infoSize+rest:])
+	secrets := b[infoSize+rest : size]
+	defer clear(secrets)
+	if login != nil && i.login {
+		var texts [2]string
+		for n, data := range [][]byte{secrets[:user], secrets[user:]} {
+			if bytes.IndexByte(data, 0) != len(data)-1 || len(data) == 0 {
+				return i, malformed("a user or a password does not end where it has to")
+			}
+			texts[n] = string(data[:len(data)-1])
+		}
+		*login = secure.NewLogin(texts[0], texts[1])
+	}
 	return i, nil
 }

@@ -27,7 +27,7 @@ The API may still change in each of these, where that makes it simpler.
 |---|---|
 | Deliverables | G25 with names in the code page of the device, G26, G41, T7, T8 |
 | Done when | Text is never written in an encoding that is not known, nor in one of an earlier program. `€` in a name arrives in both directions with .NET. A subscriber sees Run, Stop and Run. Every code in Beckhoff's list has a text |
-| After it | T9: the .NET adapter of ads-interop asks for the encoding before it loads symbols. Then `STRING` in UTF-8 and the state are tested with .NET and ads-client |
+| After it | T9: the .NET adapter of ads-interop asks for the encoding before it loads symbols. Done with ads-interop v0.9.0: `STRING` in UTF-8 is tested with .NET |
 
 ### v0.17.0: values as Go types, and access to symbols
 
@@ -38,6 +38,8 @@ The API may still change in each of these, where that makes it simpler.
 | Done when | The structures of all fixtures are read and written as Go structs with .NET. A struct that does not fit is refused by name, size and type of the member before a byte is sent. 1000 names are read with one call. A decode into a struct allocates less than one into a map, shown by a benchmark |
 
 ### v0.18.0: routes and connections
+
+Done, but for what needs an independent server that accepts a login: none is known.
 
 | | |
 |---|---|
