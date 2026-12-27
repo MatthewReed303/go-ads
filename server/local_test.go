@@ -253,11 +253,12 @@ func TestLocalPrograms(t *testing.T) {
 		}
 		_, err := first.Device(helper).State(ctx)
 		code(t, "after the end of the program", err, adscodec.CodeTargetPortNotFound)
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if !has(r.events, server.ProgramRegistered, helper) || !has(r.events, server.ClientEnded, helper) {
-			t.Errorf("%+v", r.events)
-		}
+		// Events come from a goroutine of their own.
+		waitFor(t, func() bool {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return has(r.events, server.ProgramRegistered, helper) && has(r.events, server.ClientEnded, helper)
+		})
 	})
 }
 
