@@ -10,10 +10,14 @@ import (
 // Flags that say that a value is an address or contains one. The names are
 // those of AdsDataTypeFlags in Beckhoff.TwinCAT.Ads, the numbers those of
 // ads-client; see docs/STANDARDS.md.
+const (
+	typeFlagInterface uint32 = 1 << 10 // TComInterfacePtr
+	typeFlagPointer   uint32 = 1 << 23 // PlcPointerType
+)
+
 const typeFlagsAddress = 1<<2 | // ReferenceTo
 	1<<3 | // MethodDeref
-	1<<10 | // TComInterfacePtr
-	1<<23 | // PlcPointerType
+	typeFlagInterface | typeFlagPointer |
 	1<<27 // ContainsOnlineChangePtrRef
 
 // typeFlagsValue are the flags that a value of a method may have. They say

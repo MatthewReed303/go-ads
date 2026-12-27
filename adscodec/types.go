@@ -145,6 +145,16 @@ var olderNames = map[string]string{
 	"FLOAT": "REAL", "DOUBLE": "LREAL",
 }
 
+// SizeOfSymbol returns the size of the type of a symbol, which is that of the symbol when
+// both are right. A pointer that the table does not have, as TwinCAT leaves some out, has
+// the size that the symbol says, if an address can have it.
+func (t *Types) SizeOfSymbol(s Symbol) (int, error) {
+	if r := t.resolve(s.Type); r.pointer && r.entry < 0 && (s.Size == 4 || s.Size == 8) {
+		return int(s.Size), nil
+	}
+	return t.SizeOf(s.Type)
+}
+
 // TypeOf returns the name of the type of a symbol, as [Types.Decode] takes it.
 // That is the name in the symbol, except for other names of elementary types in older
 // devices: the symbols of a TwinCAT 2.11 have the name INT16 for INT, and its type table
@@ -367,7 +377,7 @@ func unsupported(format string, args ...any) error {
 //   - an array: []any, and one []any in the other for each further dimension
 //   - an enumeration: its number; [Types.EnumName] has the name
 //   - an alias or a subrange: what it stands for
-//   - a pointer or a reference: its address, as uint64
+//   - a pointer, a reference or an interface: its address, as uint64
 //   - anything the table does not describe: a copy of its bytes, as []byte
 //
 // It fails with [ErrMalformed] for a STRING that should be UTF-8 and is not, and
@@ -390,7 +400,7 @@ func (s *Symbol) encoding() encoding {
 }
 
 func (t *Types) decode(typ string, enc encoding, b []byte) (any, error) {
-	if r := t.resolve(typ); r.entry < 0 && !r.elementary {
+	if r := t.resolve(typ); r.entry < 0 && !r.elementary && !(r.pointer && (len(b) == 4 || len(b) == 8)) {
 		return nil, unsupported("%q", typ)
 	}
 	return t.conversion().decode(typ, 0, enc, b)
@@ -431,7 +441,7 @@ func (c *conversion) decode(typ string, id uint32, enc encoding, b []byte) (any,
 	case ok:
 		return c.decode(under, e.DataType, enc, b)
 	}
-	return c.decodeUnknown(c.resolve(e.Name).platform, e.DataType, enc, b, false)
+	return c.decodeUnknown(c.resolve(e.Name).platform, e.DataType, enc, b, c.flags(r.entry)&typeFlagsAddress != 0)
 }
 
 // native returns the elementary type of a type that the table does not break
@@ -622,6 +632,10 @@ func (c *conversion) decodeStruct(index int, b []byte) (any, error) {
 // for an enumeration: the first that is written the same way, or else the first
 // that differs only in upper and lower case.
 //
+// A union takes one of its members, as a map with that one, if it has all the bytes of the
+// union. It takes several when they give the same bytes, as those that Decode returned do.
+// Anything else is an [ErrValue].
+//
 // A structure needs every member, and an array every element: [ErrValue]
 // otherwise. Bytes between members that the alignment explains are zero.
 //
@@ -630,9 +644,10 @@ func (c *conversion) decodeStruct(index int, b []byte) (any, error) {
 //
 // It refuses with [ErrUnsupportedType] what it cannot write safely, on its own
 // or inside another type: pointers, PVOID, references and what a flag says to be
-// an address, unions, function blocks and other types with methods, types the
+// an address, function blocks and other types with methods, types the
 // table does not describe, and structures with bytes that belong to no member.
-// Zeros there could stop a PLC. Write the members one by one.
+// Zeros there could stop a PLC. Write the members one by one: [Types.Parts] has their
+// names. [Types.EncodeAddress] is for a pointer.
 func (t *Types) Encode(typ string, v any) ([]byte, error) { return t.encode(typ, encodingDefault, v) }
 
 func (t *Types) encode(typ string, enc encoding, v any) ([]byte, error) {
@@ -785,18 +800,19 @@ func (c *conversion) encodeStruct(index int, v any, out []byte) error {
 	if err := c.covered(index, len(out)); err != nil {
 		return err
 	}
+	if c.union(index) {
+		return c.encodeUnion(index, fields, out)
+	}
 	for i := range e.Members {
 		m := &e.Members[i]
 		f, ok := fields[m.Name]
 		if !ok {
 			return fmt.Errorf("%w: %s needs a value for %q", ErrValue, e.Name, m.Name)
 		}
-		if m.Flags&TypeFlagBitValues != 0 || c.arrayMember(m) {
+		if m.Flags&TypeFlagBitValues != 0 {
 			if err := c.count(); err != nil {
 				return err
 			}
-		}
-		if m.Flags&TypeFlagBitValues != 0 {
 			at, mask, _ := bit(e, m, len(out)) // covered has checked it
 			on, ok := f.(bool)
 			if !ok {
@@ -811,13 +827,8 @@ func (c *conversion) encodeStruct(index int, v any, out []byte) error {
 		if err != nil {
 			return err
 		}
-		if c.arrayMember(m) {
-			err = c.encodeArray(m.Type, m.DataType, c.memberEncodings[index][i], m.Dimensions, f, data)
-		} else {
-			err = c.encode(m.Type, m.DataType, c.memberEncodings[index][i], f, data)
-		}
-		if err != nil {
-			return fmt.Errorf("%s: %w", m.Name, err)
+		if err := c.encodeMember(index, i, f, data); err != nil {
+			return err
 		}
 	}
 	if len(fields) != len(e.Members) { // every member was in it
@@ -826,12 +837,13 @@ func (c *conversion) encodeStruct(index int, v any, out []byte) error {
 	return nil
 }
 
-// covered checks that every byte of a structure belongs to exactly one member,
-// or is there to align the next one. A function block starts with an address
+// covered checks that every byte of a structure belongs to exactly one member, or to
+// every one of a union, or is there to align the next one. A function block starts with an address
 // that is no member.
 func (c *conversion) covered(index, size int) error {
 	e := &c.list[index]
 	end := uint64(0) // of what the members cover so far, in bits
+	union := c.union(index)
 	names := map[string]bool{}
 	// The padding at the end of a base stays in front of what an heir adds.
 	ends := map[uint64]int{}
@@ -841,8 +853,8 @@ func (c *conversion) covered(index, size int) error {
 	}
 	gap := func(to uint64, align int, name string) error {
 		align = max(align, ends[to])
-		if to < end {
-			return unsupported("%s is a union: %s has bytes of another member", e.Name, name)
+		if to < end && !union {
+			return unsupported("%s has members that overlap: %s has bytes of another one", e.Name, name)
 		}
 		if free := to/8 - (end+7)/8; to/8 > (end+7)/8 && (end == 0 || free >= uint64(align)) {
 			return unsupported("%s has %d bytes in front of %s that are no member", e.Name, free, name)

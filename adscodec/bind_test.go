@@ -372,7 +372,7 @@ func fit2[T any](typ string, data []byte) error {
 	return err
 }
 
-// An address, a union and a function block can be read, and not written.
+// An address and a function block can be read, and not written.
 func TestBindReadOnly(t *testing.T) {
 	types := table(t,
 		DataType{Name: "Union", DataType: 65, Size: 4, Members: []DataType{{Name: "n", Type: "DINT", DataType: 3, Size: 4}, {Name: "f", Type: "REAL", DataType: 4, Size: 4}}},
@@ -393,6 +393,12 @@ func TestBindReadOnly(t *testing.T) {
 	}
 	if v, err := union.Decode([]byte{0, 0, 0x80, 0x3f}); err != nil || v.F != 1 || v.N != 0x3f800000 {
 		t.Error(v, err)
+	} else if b, err := union.Encode(v); err != nil || !bytes.Equal(b, []byte{0, 0, 0x80, 0x3f}) { // as it was
+		t.Errorf("%x, %v", b, err)
+	} else if v.N++; true {
+		if b, err := union.Encode(v); !errors.Is(err, ErrValue) {
+			t.Errorf("%x, %v", b, err)
+		}
 	}
 	block, errBlock := Bind[struct{ N int32 }](types, sym("Block", 12))
 	pointer, errPointer := Bind[struct{ P uint64 }](types, sym("Ptr", 8))
@@ -405,7 +411,7 @@ func TestBindReadOnly(t *testing.T) {
 		t.Error(v, err)
 	}
 	_, errPointer = pointer.Encode(struct{ P uint64 }{1})
-	for name, err := range map[string]error{"union": union.Writable(), "block": block.Writable(), "pointer": errPointer, "reference": reference.Writable(), "bounds": odd.Writable()} {
+	for name, err := range map[string]error{"block": block.Writable(), "pointer": errPointer, "reference": reference.Writable(), "bounds": odd.Writable()} {
 		if !errors.Is(err, ErrUnsupportedType) {
 			t.Errorf("%s: %v", name, err)
 		}

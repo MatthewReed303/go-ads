@@ -63,7 +63,7 @@ func Bind[T any](t *Types, s Symbol) (*Binding[T], error) {
 	if isAny(g) {
 		return b, nil
 	}
-	size, err := t.SizeOf(s.Type)
+	size, err := t.SizeOfSymbol(s)
 	if err != nil {
 		return nil, err
 	}
@@ -194,6 +194,7 @@ type node struct {
 	lower   int32
 
 	fields []field
+	union  string // its name, when it is one
 }
 
 type bounds struct {
@@ -283,7 +284,11 @@ func (b *binder) value(typ string, id uint32, enc encoding, size int, g reflect.
 			return nil, err
 		}
 	default:
-		name, _ = native(b.resolve(e.Name).platform, e.DataType, size)
+		id := e.DataType
+		if b.flags(r.entry)&typeFlagsAddress != 0 {
+			id = map[int]uint32{4: 19, 8: 21}[size]
+		}
+		name, _ = native(b.resolve(e.Name).platform, id, size)
 		if err := b.leaf(n, name, enc, g); err != nil {
 			return nil, err
 		}
@@ -423,6 +428,9 @@ func (b *binder) structure(n *node, index int, g reflect.Type) error {
 		return err
 	}
 	n.kind = nodeStruct
+	if b.union(index) {
+		n.union = e.Name
+	}
 	for i := range e.Members {
 		if !all.partial && !e.Members[i].inline() {
 			if err := b.add(n, 1, 1, 0); err != nil { // Decode counts them too
@@ -778,9 +786,21 @@ func (n *node) encode(c *conversion, v reflect.Value, out []byte) error {
 			}
 		}
 	case nodeStruct:
+		u := unionValue{typ: n.union, out: out}
 		for i := range n.fields {
 			f := &n.fields[i]
 			from := v.FieldByIndex(f.index)
+			if n.union != "" {
+				b := make([]byte, f.node.size)
+				err := f.node.encode(c, from, b)
+				if err != nil {
+					return fmt.Errorf("%s: %w", f.name, err)
+				}
+				if err := u.add(f.name, b); err != nil {
+					return err
+				}
+				continue
+			}
 			if f.mask != 0 {
 				on, ok := from.Interface().(bool)
 				if from.Kind() == reflect.Bool {

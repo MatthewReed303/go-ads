@@ -187,9 +187,9 @@ func TestRecordedTwinCAT(t *testing.T) {
 		{"REFERENCE TO ST_StandardTypes", "8877665544332211", uint64(0x1122334455667788), false},
 		{"FB_EmptyBlock", "0102030405060708", []byte{1, 2, 3, 4, 5, 6, 7, 8}, false},
 		{"I_Interface", "0102030405060708", []byte{1, 2, 3, 4, 5, 6, 7, 8}, false},
-		{"U_Union", "4142" + zeros(82), union(true, 0x4241, 0x4241, float64(math.Float32frombits(0x4241)), "AB"), false},
-		{"ARRAY [0..2] OF U_Union", zeros(84) + "4142" + zeros(82) + zeros(84),
-			[]any{union(false, 0, 0, 0, ""), union(true, 0x4241, 0x4241, float64(math.Float32frombits(0x4241)), "AB"), union(false, 0, 0, 0, "")}, false},
+		{"U_Union", "01" + zeros(83), union(true, 1, 1, float64(math.Float32frombits(1)), "\x01"), true},
+		{"ARRAY [0..2] OF U_Union", zeros(84) + "0142" + zeros(82) + zeros(84),
+			[]any{union(false, 0, 0, 0, ""), union(true, 0x4201, 0x4201, float64(math.Float32frombits(0x4201)), "\x01B"), union(false, 0, 0, 0, "")}, true},
 	} {
 		b := unhex(t, c.data)
 		got, err := types.Decode(c.typ, b)
