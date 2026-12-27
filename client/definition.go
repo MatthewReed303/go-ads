@@ -55,7 +55,7 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 	}
 	def.types = map[string]adscodec.DataType{}
 	lookup := d.Type
-	for todo := []adscodec.DataType{{Type: s.Type}}; len(todo) > 0 && def.gap == ""; {
+	for todo := []adscodec.DataType{{Type: s.Type, DataType: s.DataType}}; len(todo) > 0 && def.gap == ""; {
 		use := todo[0]
 		todo = todo[1:]
 		key := strings.ToUpper(use.Type)
@@ -82,6 +82,9 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 				todo = append(todo, use)
 				continue
 			case adscodec.CodeSymbolNotFound:
+				if (*adscodec.Types)(nil).TypeOf(adscodec.Symbol{Type: use.Type, DataType: use.DataType, Size: 2}) == "INT" {
+					continue // as TwinCAT 2 names it
+				}
 				// The data type ID says how a value is stored, not what it means: the
 				// names of an enumeration can have changed.
 				def.gap = "type " + use.Type

@@ -133,6 +133,18 @@ func (t *Types) SizeOf(typ string) (int, error) {
 	return int(t.list[i].Size), nil
 }
 
+// TypeOf returns the name of the type of a symbol, as the functions here take
+// it. That is the name in the symbol, except for INT in TwinCAT 2: the symbols of
+// a TwinCAT 2.11 have the name INT16 for it, which is in no table. A type INT16 that
+// t has is another one, of the program.
+func (t *Types) TypeOf(s Symbol) string {
+	const integer = 2 // the ADS data type ID of INT
+	if _, ok := t.find(s.Type); !ok && s.Size == 2 && s.DataType == integer && strings.EqualFold(s.Type, "INT16") {
+		return "INT"
+	}
+	return s.Type
+}
+
 const (
 	maxSize      = 1 << 30 // fits an int on every platform
 	defaultBytes = 16 << 20
@@ -344,9 +356,10 @@ func (t *Types) Decode(typ string, b []byte) (any, error) {
 }
 
 // DecodeSymbol converts the bytes of a symbol, as [Types.Decode] does for its type.
-// It also reads the attribute TcEncoding of the symbol.
+// It also reads the attribute TcEncoding of the symbol, and takes the type from
+// [Types.TypeOf].
 func (t *Types) DecodeSymbol(s Symbol, b []byte) (any, error) {
-	return t.decode(s.Type, s.encoding(), b)
+	return t.decode(t.TypeOf(s), s.encoding(), b)
 }
 
 func (s *Symbol) encoding() encoding {

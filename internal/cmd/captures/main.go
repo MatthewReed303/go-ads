@@ -1,0 +1,446 @@
+// SPDX-License-Identifier: MIT
+
+// Command captures makes the files of testdata/captures from the published
+// recordings:
+//
+//	captures fetch <dir>      downloads the originals and checks their SHA-256
+//	captures generate <dir>   writes the captures, the results of tshark and the manifest
+//	captures verify <dir>     makes the captures again and compares them
+//	captures extended <dir>   downloads the captures of extended.json, which are not in the
+//	                          repository, and makes the results of the other decoders there
+//	captures count <dir>      writes the numbers of packets and messages in extended.json
+//
+// It runs in the root of the repository.
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"context"
+	_ "embed" // for decode.py
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/otfabric/go-ads/internal/capture"
+)
+
+const captures = "testdata/captures"
+
+func main() {
+	if len(os.Args) != 3 {
+		fmt.Fprintln(os.Stderr, "usage: captures fetch|generate|verify|extended|count <directory of the originals>")
+		os.Exit(2)
+	}
+	if err := run(os.Args[1], os.Args[2]); err != nil {
+		fmt.Fprintln(os.Stderr, "captures:", err)
+		os.Exit(1)
+	}
+}
+
+func run(command, dir string) error {
+	list := "manifest.json"
+	if command == "extended" || command == "count" {
+		list = "extended.json"
+	}
+	b, err := os.ReadFile(filepath.Join(captures, list))
+	if err != nil {
+		return err
+	}
+	var m capture.Manifest
+	if err := json.Unmarshal(b, &m); err != nil {
+		return err
+	}
+	switch command {
+	case "fetch":
+		return fetch(m, dir)
+	case "extended":
+		return extended(m, dir)
+	case "count":
+		if err := each(m, dir, func(c *capture.Capture, f *capture.File) error { count(c, f); return nil }); err != nil {
+			return err
+		}
+		return write(m, list)
+	case "generate":
+		return generate(&m, dir)
+	case "verify":
+		files, _, err := mask(m, dir)
+		if err != nil {
+			return err
+		}
+		for i, c := range m.Captures {
+			if got := capture.Sum(files[i]); got != c.SHA256 {
+				return fmt.Errorf("%s: made again, it has the SHA-256 %s, want %s", c.File, got, c.SHA256)
+			}
+		}
+		fmt.Printf("%d captures are what the originals give\n", len(files))
+		return nil
+	}
+	return fmt.Errorf("unknown command %q", command)
+}
+
+// local is where an original is kept: two of them can have the same name.
+func local(dir string, c capture.Capture) string {
+	return filepath.Join(dir, c.Original.SHA256[:16]+path.Ext(c.Original.URL))
+}
+
+func original(dir string, c capture.Capture) ([]byte, error) {
+	b, err := os.ReadFile(local(dir, c))
+	if err != nil {
+		return nil, err
+	}
+	if got := capture.Sum(b); got != c.Original.SHA256 {
+		return nil, fmt.Errorf("%s has the SHA-256 %s, want %s", local(dir, c), got, c.Original.SHA256)
+	}
+	return b, nil
+}
+
+// extended downloads the captures that are not in the repository, and makes the
+// results of the other decoders next to them.
+func extended(m capture.Manifest, dir string) error {
+	client := &http.Client{Timeout: 2 * time.Minute}
+	for _, c := range m.Captures {
+		name := filepath.Join(dir, filepath.FromSlash(c.File))
+		if b, err := os.ReadFile(name); err == nil && capture.Sum(b) == c.SHA256 {
+			continue
+		}
+		b, err := download(client, c.Original.URL, c.Original.Bytes)
+		if err == nil && c.Original.Member != "" {
+			b, err = member(b, c.Original.Member)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", c.Original.URL, err)
+		}
+		if got := capture.Sum(b); got != c.SHA256 {
+			return fmt.Errorf("%s has the SHA-256 %s, want %s", c.Original.URL, got, c.SHA256)
+		}
+		if err := errors.Join(os.MkdirAll(filepath.Dir(name), 0o700), os.WriteFile(name, b, 0o600)); err != nil {
+			return err
+		}
+	}
+	return each(m, dir, func(c *capture.Capture, f *capture.File) error {
+		_, err := references(dir, c.File, f)
+		return err
+	})
+}
+
+func each(m capture.Manifest, dir string, do func(*capture.Capture, *capture.File) error) error {
+	for i := range m.Captures {
+		c := &m.Captures[i]
+		f, err := capture.Open(filepath.Join(dir, filepath.FromSlash(c.File)))
+		if err == nil {
+			err = do(c, f)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", c.File, err)
+		}
+	}
+	return nil
+}
+
+// member returns a file of a ZIP archive.
+func member(b []byte, name string) ([]byte, error) {
+	z, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+	if err != nil {
+		return nil, err
+	}
+	f, err := z.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, capture.MaxFile))
+}
+
+func fetch(m capture.Manifest, dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 2 * time.Minute}
+	for _, c := range m.Captures {
+		if _, err := original(dir, c); err == nil {
+			continue
+		}
+		b, err := download(client, c.Original.URL, c.Original.Bytes)
+		if err != nil {
+			return fmt.Errorf("%s: %w", c.Original.URL, err)
+		}
+		if got := capture.Sum(b); got != c.Original.SHA256 {
+			return fmt.Errorf("%s has the SHA-256 %s, want %s", c.Original.URL, got, c.Original.SHA256)
+		}
+		if err := os.WriteFile(local(dir, c), b, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func download(client *http.Client, url string, size int64) ([]byte, error) {
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New(resp.Status)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, size+1))
+}
+
+// mask returns the captures for the manifest, and the number of packets of the
+// originals. The names that replace others are the same in all files.
+func mask(m capture.Manifest, dir string) (files [][]byte, packets []int, err error) {
+	k := newMasker()
+	for _, c := range m.Captures {
+		b, err := original(dir, c)
+		if err != nil {
+			return nil, nil, err
+		}
+		p, err := capture.Packets(bytes.NewReader(b))
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", c.File, err)
+		}
+		out, err := k.capture(p)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", c.File, err)
+		}
+		files, packets = append(files, out), append(packets, len(p))
+	}
+	return files, packets, nil
+}
+
+func generate(m *capture.Manifest, dir string) error {
+	files, packets, err := mask(*m, dir)
+	if err != nil {
+		return err
+	}
+	version, err := exec.Command("tshark", "--version").Output()
+	if err != nil {
+		return err
+	}
+	m.Tshark = strings.Fields(string(version))[2]
+	var sums []string
+	for i := range m.Captures {
+		c := &m.Captures[i]
+		name := filepath.Join(captures, filepath.FromSlash(c.File))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(name), 0o755), os.WriteFile(name, files[i], 0o644)); err != nil {
+			return err
+		}
+		f, err := capture.Read(bytes.NewReader(files[i]))
+		if err != nil {
+			return err
+		}
+		names, err := references(captures, c.File, f)
+		if err != nil {
+			return err
+		}
+		sums = append(sums, names...)
+		c.SHA256, c.Original.Packets = capture.Sum(files[i]), packets[i]
+		count(c, f)
+		sums = append(sums, c.SHA256+"  "+c.File+"\n")
+	}
+	slices.SortFunc(sums, func(a, b string) int { return strings.Compare(a[64:], b[64:]) })
+	return errors.Join(write(*m, "manifest.json"), os.WriteFile(filepath.Join(captures, "SHA256SUMS"), []byte(strings.Join(sums, "")), 0o644))
+}
+
+func write(m capture.Manifest, name string) error {
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(captures, name), append(b, '\n'), 0o644)
+}
+
+// references writes what the other decoders make of a capture next to it, and
+// returns the checksums of these files.
+func references(dir, file string, f *capture.File) (sums []string, err error) {
+	for decoder, decode := range map[string]func(string, *capture.File) ([]byte, error){capture.Tshark: tshark, capture.AdsAsync: adsAsync} {
+		b, err := decode(filepath.Join(dir, filepath.FromSlash(file)), f)
+		if err == nil {
+			b, err = compress(b)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %s: %w", file, decoder, err)
+		}
+		name := capture.ReferenceName(file, decoder)
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), b, 0o644); err != nil {
+			return nil, err
+		}
+		sums = append(sums, capture.Sum(b)+"  "+name+"\n")
+	}
+	return sums, nil
+}
+
+// count writes the numbers of a capture into its description.
+func count(c *capture.Capture, f *capture.File) {
+	c.Packets, c.Messages, c.Datagrams = f.Packets, 0, 0
+	for _, x := range f.Messages {
+		if x.UDP {
+			c.Datagrams++
+		} else {
+			c.Messages++
+		}
+	}
+	c.Unanswered, c.Unrequested, c.DeviceErrors = 0, 0, 0
+	exchanges, _ := f.Exchanges()
+	for _, x := range exchanges {
+		switch {
+		case x.Response == nil:
+			c.Unanswered++
+		case x.Request == nil:
+			c.Unrequested++
+		case failed(x.Response.Data[6:]):
+			c.DeviceErrors++
+		}
+	}
+}
+
+// failed reports whether an answer has an AMS error, or a result that is not 0.
+func failed(ams []byte) bool {
+	data := ams[capture.HeaderLen-6:]
+	return binary.LittleEndian.Uint32(ams[24:]) != 0 || len(data) >= 4 && binary.LittleEndian.Uint32(data) != 0
+}
+
+// derived are fields that tshark takes from other packets, and one that it
+// writes without a value.
+var derived = []string{"response_in", "response_to", "response_time", "ads_data"}
+
+// tshark returns what tshark makes of the AMS/TCP frames of a file, as lines of
+// JSON. Which answer it gives to a request is not used: it
+// goes by the invoke ID, and TwinCAT 2 uses one again for the next request.
+func tshark(name string, _ *capture.File) ([]byte, error) {
+	if path.Ext(name) == ".cap" { // it refuses the times in the files of the ADS Monitor
+		f, err := os.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = f.Close() }()
+		packets, err := capture.Packets(f)
+		if err != nil {
+			return nil, err
+		}
+		dir, err := os.MkdirTemp("", "captures")
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+		name = filepath.Join(dir, "converted.pcap")
+		if err := os.WriteFile(name, pcap(packets), 0o600); err != nil {
+			return nil, err
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "tshark", "-n", "-r", name, "-Y", "ams", "-T", "json", "-J", "frame ams", "--no-duplicate-keys")
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	var packets []struct {
+		Source struct{ Layers map[string]json.RawMessage } `json:"_source"`
+	}
+	if err := json.Unmarshal(out, &packets); err != nil {
+		return nil, err
+	}
+	var b bytes.Buffer
+	for _, p := range packets {
+		var frame map[string]any
+		if err := json.Unmarshal(p.Source.Layers["frame"], &frame); err != nil {
+			return nil, err
+		}
+		number, err := strconv.Atoi(fmt.Sprint(frame["frame.number"]))
+		if err != nil {
+			return nil, err
+		}
+		// One message is an object, more are a list.
+		var all []any
+		if raw := p.Source.Layers["ams"]; json.Unmarshal(raw, &all) != nil {
+			all = []any{nil}
+			if err := json.Unmarshal(raw, &all[0]); err != nil {
+				return nil, err
+			}
+		}
+		for _, one := range all {
+			r := capture.Reference{Frame: number, Fields: map[string]string{}}
+			raw := map[string]string{}
+			flatten(one, raw)
+			for k, v := range raw {
+				k = strings.TrimPrefix(k, "ams.")
+				if !slices.Contains(derived, k) {
+					r.Fields[k] = v
+				}
+			}
+			line, err := json.Marshal(r)
+			if err != nil {
+				return nil, err
+			}
+			b.Write(append(line, '\n'))
+		}
+	}
+	return b.Bytes(), nil
+}
+
+// image has ads-async 0.3.1, from ads-interop v0.7.0.
+const image = "ghcr.io/otfabric/ads-interop-ads-async@sha256:4d164cf8ee2b81e8cb88dda2d3b43c65e503652620138f8d1e52831d9b783911"
+
+//go:embed decode.py
+var decode string
+
+// adsAsync returns what ads-async makes of the AMS/TCP frames, as tshark does.
+func adsAsync(_ string, f *capture.File) ([]byte, error) {
+	var in strings.Builder
+	for _, m := range f.Messages {
+		if !m.UDP {
+			fmt.Fprintf(&in, "%d %x\n", m.Frame, m.Data)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "-i", "--network", "none", "--entrypoint", "python", image, "-c", decode)
+	cmd.Stdin, cmd.Stderr = strings.NewReader(in.String()), os.Stderr
+	return cmd.Output()
+}
+
+func compress(b []byte) ([]byte, error) {
+	var out bytes.Buffer
+	z, err := gzip.NewWriterLevel(&out, gzip.BestCompression)
+	if err != nil {
+		return nil, err
+	}
+	_, err = z.Write(b)
+	err = errors.Join(err, z.Close())
+	return out.Bytes(), err
+}
+
+// flatten collects the fields of a tree of tshark.
+func flatten(v any, to map[string]string) {
+	switch v := v.(type) {
+	case map[string]any:
+		for k, x := range v {
+			if s, ok := x.(string); ok {
+				if strings.HasPrefix(k, "ams.") {
+					to[k] = s
+				}
+				continue
+			}
+			flatten(x, to)
+		}
+	case []any:
+		for _, x := range v {
+			flatten(x, to)
+		}
+	}
+}

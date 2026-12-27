@@ -2,6 +2,23 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.14.0
+
+**Date:** 2026-12-27
+**Previous release:** v0.13.0
+**Status:** draft
+
+### Added
+
+- Traffic that others recorded from Beckhoff devices is decoded and replayed against the client and the server, in the tests: [testdata/captures](testdata/captures/README.md) has the sources, what they cover and what they do not. A recording is no test with a device.
+- `adscodec.Types.TypeOf`: the type of a symbol, by the name that the other functions take.
+
+### Fixed
+
+- `INT` variables of TwinCAT 2 can be read, written and subscribed to with their type. TwinCAT 2.11 names the type `INT16` in its symbol table, which was refused as unknown.
+
+---
+
 ## v0.13.0
 
 **Date:** 2026-12-27

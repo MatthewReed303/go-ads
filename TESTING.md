@@ -9,6 +9,9 @@
 | `make coverage-check coverage-pkg-check` | The coverage gates: 90 % in total, 80 % per package | Yes |
 | `make cross` | Compiles for the supported platforms, 32-bit ARM included | Yes |
 | `make interop` | Against other implementations, in Docker | Yes, on amd64 and arm64; also every night |
+| `make captures-verify` | Traffic recorded from devices: checksums, decoding and replay, without a network; part of `make test` | Yes, on amd64 and arm64 |
+| `make captures-extended` | The same with recordings that are not in the repository. Needs the network, tshark and Docker | Every night |
+| `make captures-generate` | Makes `testdata/captures` again from the originals. Needs the same | No |
 
 No test needs hardware.
 
@@ -43,6 +46,14 @@ The interoperability tests have a second program, which shares no code with the 
 
 The type tables in [adscodec/testdata/types](adscodec/testdata/types/README.md) were recorded from a TwinCAT 3.1.4026 runtime by another project, and from Beckhoff's .NET server. The README there gives source and licence.
 
+## Recorded traffic
+
+[testdata/captures](testdata/captures/README.md) has 16 recordings with 5,495 AMS messages and 32 discovery datagrams, among them all of a Beckhoff CX1020. The README there says where they are from, what was changed, what each test compares, and which differences are expected. The tests replay them in memory, against the client and the server.
+
+They show how go-ads reads what a device sent, and that it sends what a tool of Beckhoff sent. They do not show what a device does with a request that nobody recorded. That is no test with a device.
+
+To add a recording: check its terms, take out what is personal or secret, and add it to `manifest.json`, or to `extended.json` when it cannot be distributed. The tests then fail until their numbers have it.
+
 ## Interoperability tests
 
 `make interop` uses the published images of ads-interop v0.7.0, pinned by digest in `interop/interop_test.go`. A reference client that answers otherwise than expected needs an entry in `differences` in `interop/reference_test.go`. An entry names every case it is for and the whole outcome, for a write with all bytes of the device that changed. Each of those cases has to run and to differ in that way: a case that passes, does not run, or differs in another way fails the test. These variables name other images, for example the `:dev` images that the Makefile of ads-interop builds (target `images`): `ADS_INTEROP_BECKHOFF_DOTNET_IMAGE`, `ADS_INTEROP_ADSLIB_IMAGE`, `ADS_INTEROP_ADS_RS_IMAGE`, `ADS_INTEROP_ADS_CLIENT_IMAGE`, `ADS_INTEROP_ADS_ASYNC_IMAGE`, `ADS_INTEROP_PLC4X_IMAGE`, `ADS_INTEROP_PYADS_IMAGE`. The tests use the Docker network 10.214.0.0/24.
@@ -53,7 +64,7 @@ Tests of `client`, `server` and `internal/transport` run in a `testing/synctest`
 
 ## Coverage policy
 
-Coverage counts every package except `e2e`, `interop`, `internal/pipe` and `internal/leakcheck`, which are test code.
+Coverage counts every package except `e2e`, `interop`, `internal/pipe`, `internal/leakcheck` and `internal/cmd`, which are test code and tools for it. `internal/capture`, which reads the recorded traffic, counts.
 
 ## Contract test matrix
 

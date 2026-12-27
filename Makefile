@@ -3,7 +3,7 @@
 # A go build that writes a binary uses -o bin/<name>, also from a nested module (GO-013).
 
 .DEFAULT_GOAL := help
-.PHONY: help check fmt fmt-check vet lint lint-ci vuln test coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream cross docs-check e2e interop
+.PHONY: help check fmt fmt-check vet lint lint-ci vuln test coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop
 
 help: ## This help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -38,6 +38,7 @@ vet: ## go vet (host, linux, windows)
 	@go vet ./...
 	@GOOS=linux go vet ./...
 	@GOOS=windows go vet ./...
+	@go vet -tags captures ./...
 
 lint: lint-ci ## Alias of lint-ci
 
@@ -89,6 +90,22 @@ bench: ## Benchmarks
 
 adsdef-upstream: ## Compare the constants of Beckhoff's current AdsDef.h with the copy (network)
 	@ADSDEF_URL=https://raw.githubusercontent.com/Beckhoff/ADS/master/AdsLib/standalone/AdsDef.h go test -count=1 -run '^TestAdsDefUpstream$$' ./adscodec
+
+# Recorded traffic, see testdata/captures/README.md. The originals are kept
+# outside of the repository: some have no terms that allow to distribute them.
+CAPTURES_DIR ?= $(HOME)/.cache/go-ads/captures
+
+captures-verify: ## Recorded traffic: checksums, decoding and replay (offline, part of make test)
+	@go test -count=1 -run '^Test(Capture|Corpus|Exchanges|Load|Recorded|Seeds|Tables|Values)' ./adscodec ./client ./discovery ./internal/capture ./server
+
+captures-extended: ## Same for the captures that are not in the repository (network, tshark, Docker)
+	@go run ./internal/cmd/captures extended "$(CAPTURES_DIR)/extended"
+	@ADS_CAPTURES="$(CAPTURES_DIR)/extended" go test -count=1 -tags captures -run 'Extended$$' ./client ./internal/capture ./server
+
+captures-generate: ## Make testdata/captures again from the originals (network, tshark, Docker)
+	@go run ./internal/cmd/captures fetch "$(CAPTURES_DIR)/originals"
+	@go run ./internal/cmd/captures generate "$(CAPTURES_DIR)/originals"
+	@go run ./internal/cmd/captures verify "$(CAPTURES_DIR)/originals"
 
 cross: ## Cross-compile without cgo for supported platforms
 	@for p in linux/amd64 linux/arm64 linux/arm darwin/arm64 windows/amd64; do \

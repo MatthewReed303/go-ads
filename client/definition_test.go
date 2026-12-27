@@ -136,6 +136,8 @@ func TestDefinition(t *testing.T) {
 		"a structure without an entry":             {typed{types: outer(typeEntry("a", "ST_Y", bigType, 4))}, typed{types: outer(typeEntry("a", "ST_Y", bigType, 4))}, false},
 		"the same, from a whole table":             {typed{types: outer(typeEntry("a", "ST_Y", bigType, 4)), noSingle: adscodec.CodeServiceNotSupported}, base, false},
 		"a structure without members":              {typed{types: outer()}, typed{types: outer()}, false},
+		"INT as TwinCAT 2 names it":                {typed{types: outer(typeEntry("a", "INT16", 2, 4))}, typed{types: outer(typeEntry("a", "INT16", 2, 4))}, true},
+		"a type with that name":                    {typed{types: outer(typeEntry("a", "INT16", bigType, 4))}, typed{types: outer(typeEntry("a", "INT16", bigType, 4))}, false},
 		"what a pointer points to":                 {typed{types: outer(typeEntry("a", "POINTER TO ST_Y", bigType, 4))}, typed{types: outer(typeEntry("a", "POINTER TO ST_Y", bigType, 4))}, true},
 		"a pointer to something else":              {typed{types: outer(typeEntry("a", "POINTER TO ST_Y", bigType, 4))}, typed{types: outer(typeEntry("a", "POINTER TO ST_Z", bigType, 4))}, false},
 	} {

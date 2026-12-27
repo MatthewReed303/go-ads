@@ -27,7 +27,7 @@ Planned, not promised. The version numbers show the order.
 No release waits for a test with a TwinCAT device. The project has none, and does not plan on one. What a release needs can be repeated by anyone, in CI on amd64 and arm64:
 
 - interoperability with implementations written by others: Beckhoff's .NET server and AdsLib, and the open clients and servers of [ads-interop](https://github.com/otfabric/ads-interop)
-- the type tables that another project recorded from a TwinCAT 3.1.4026 runtime
+- [traffic](../testdata/captures/README.md) and tables that others recorded from TwinCAT 2 and TwinCAT 3 devices, replayed against the client and the server. A recording shows what a device once did, and is no test with one
 - tests in virtual time, which give the same result every time
 - injected faults: cut and silent connections, refused, late and malformed answers, changes of the program
 

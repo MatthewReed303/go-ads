@@ -264,7 +264,7 @@ func (t *Types) from(d *Device, symbol string) error {
 
 // describes checks that the table has the type of the symbol, with its size.
 func (t *Types) describes(s adscodec.Symbol) error {
-	n, err := t.table.SizeOf(s.Type)
+	n, err := t.table.SizeOf(t.table.TypeOf(s))
 	if err != nil {
 		return fmt.Errorf("symbol %q: %w: %w", s.Name, ErrNotSent, err)
 	}

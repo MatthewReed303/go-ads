@@ -372,3 +372,27 @@ func TestOnlineChangeWhileReadingTypes(t *testing.T) {
 		t.Error("no table has a revision")
 	}
 }
+
+// A TwinCAT 2 has the name INT16 for the type of an INT, and does not describe it.
+func TestIntOfTwinCAT2(t *testing.T) {
+	run(t, nil, func(t *testing.T, cl *Client, d *device) {
+		p := newProgram(t)
+		p.entry = adscodec.Symbol{Name: "x", Type: "INT16", DataType: 2, Size: 2}
+		p.vars["x"] = []byte{0xFE, 0xFF}
+		go p.run(t, d, nil)
+		dev := cl.Device(plcAddr)
+		if v, err := dev.ReadValue(t.Context(), "x"); err != nil || v != int64(-2) {
+			t.Errorf("%v, %v", v, err)
+		}
+		if err := dev.WriteValue(t.Context(), "x", 7); err != nil || len(p.written) != 1 || !bytes.Equal(p.written[0], []byte{7, 0}) {
+			t.Errorf("%x, %v", p.written, err)
+		}
+		types, err := dev.Types(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v, err := dev.ReadTyped(t.Context(), types, "x"); err != nil || v != int64(-2) {
+			t.Errorf("%v, %v", v, err)
+		}
+	})
+}

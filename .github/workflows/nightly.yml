@@ -64,3 +64,17 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make adsdef-upstream
+
+  # The captures whose terms do not allow to keep them in the repository. This
+  # needs the network and other sites, so it is no part of the pull request gate.
+  captures:
+    name: Recorded traffic from elsewhere
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tshark
+      - run: make captures-extended
