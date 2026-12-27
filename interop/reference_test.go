@@ -48,10 +48,16 @@ func (f Fixture) symbol(t *testing.T, name string) Symbol {
 	return f.Symbols[i]
 }
 
-// dial connects to a server in a container from the host.
+// connect connects to a server in a container from the host.
+func connect(t *testing.T, net lan, id string, local ams.NetID, opts ...client.Option) (*client.Client, error) {
+	t.Helper()
+	return client.Dial(t.Context(), net.address(t, id), net.options(append(opts, client.WithLocalAddr(ams.Addr{NetID: local, Port: 33000}))...)...)
+}
+
+// dial is connect to a server that is ready.
 func dial(t *testing.T, net lan, id string, local ams.NetID, opts ...client.Option) *client.Client {
 	t.Helper()
-	c, err := client.Dial(t.Context(), net.address(t, id), net.options(append(opts, client.WithLocalAddr(ams.Addr{NetID: local, Port: 33000}))...)...)
+	c, err := connect(t, net, id, local, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,11 +398,15 @@ func testTypesServer(t *testing.T, net lan, f Fixture, raw []byte, target ams.Ad
 						}
 						id := container(t, flags...)
 						eventually(t, "the server runs", func() bool { return docker(t, "inspect", "-f", "{{.State.Running}}", id) == "true" })
-						// Docker accepts connections before the server listens, and ends them.
+						// Docker accepts connections before the server listens, and ends them:
+						// with TLS connect fails then, and without it the first request.
 						eventually(t, "the server answers", func() bool {
-							c := dial(t, net, id, host)
+							c, err := connect(t, net, id, host)
+							if err != nil {
+								return false
+							}
 							defer func() { _ = c.Close() }()
-							_, err := c.Device(target).State(t.Context())
+							_, err = c.Device(target).State(t.Context())
 							return err == nil
 						})
 						d, p := dial(t, net, id, host).Device(target), newPeer(t, net, adapter, 220+n, local, address, f)
