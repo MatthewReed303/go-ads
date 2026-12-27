@@ -15,4 +15,4 @@ One file per decision that is hard to reverse, numbered in order. The maintainer
 | [0009](0009-files-and-system-service.md) | Remote files: a new file is compared before it replaces the old one, and every failure says what is known about the target | Accepted |
 | [0010](0010-secure-ads-transport.md) | Secure ADS: what follows the TLS handshake, which TwinCAT settings can work, and who is trusted | Accepted |
 | [0011](0011-values-as-go-types.md) | Values as Go types: compared with the type table before anything is sent, never laid over memory, and only types that hold every value. Several variables at once, with an error for each | Accepted |
-| [0012](0012-routes-and-connections.md) | Registration with a local router, a login that adds a route, connecting by address, and noticing a restart. Nothing changes a device unless the caller asked for it | Proposed |
+| [0012](0012-routes-and-connections.md) | Registration with a local router, a login that adds a route, connecting by address, and noticing a restart. Several clients on one connection own nothing of each other, and a restart ends all that came from before | Accepted |
