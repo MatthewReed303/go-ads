@@ -36,22 +36,35 @@ type Symbol struct {
 	Data []byte
 }
 
+// supplied is a symbol whose value the application gives.
+type supplied struct {
+	entry        entry
+	read, change Handler
+}
+
+func (t *table) application(name string) *supplied {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.supplied[strings.ToLower(name)]
+}
+
 // maxMemory is how many bytes the symbols can have: each bit of them has an offset.
 const maxMemory = math.MaxUint32 / 8
 
 // table holds the symbols and their memory.
 type table struct {
-	mu      sync.RWMutex
-	frame   int // the limit of the server or its router
-	entries []entry
-	byName  map[string]int // lower case
-	mem     []byte
-	areas   [len(areaKinds)]area // the first is that of the symbols, and not used
-	streams map[string]*stream   // of each VARIANT; by its name in lower case
-	utf8    bool                 // every STRING is
-	page    adscodec.CodePage
-	upload  []byte
-	version uint8
+	mu       sync.RWMutex
+	frame    int // the limit of the server or its router
+	entries  []entry
+	byName   map[string]int // lower case
+	mem      []byte
+	areas    [len(areaKinds)]area // the first is that of the symbols, and not used
+	streams  map[string]*stream   // of each VARIANT; by its name in lower case
+	supplied map[string]*supplied // symbols of the application; by name in lower case
+	utf8     bool                 // every STRING is
+	page     adscodec.CodePage
+	upload   []byte
+	version  uint8
 
 	types      *adscodec.Types
 	typeUpload []byte
@@ -103,7 +116,7 @@ func (s *Server) AddSymbol(sym Symbol) error {
 	}
 
 	key := strings.ToLower(sym.Name)
-	if _, ok := t.byName[key]; ok {
+	if _, ok := t.byName[key]; ok || t.supplied[key] != nil {
 		return fail("exists")
 	}
 	if uint64(len(t.mem))+uint64(size) > maxMemory {
@@ -165,7 +178,11 @@ func describe(types *adscodec.Types, typ string) (size int, id, flags uint32, er
 // symbolsHoldLocked reports a symbol that says something else about its type than
 // the type table does.
 func (t *table) symbolsHoldLocked() error {
-	for _, e := range t.entries {
+	all := slices.Clone(t.entries)
+	for _, v := range t.supplied {
+		all = append(all, v.entry)
+	}
+	for _, e := range all {
 		size, id, flags, err := describe(t.types, e.Type)
 		if err != nil {
 			size = int(e.Size) // the table does not describe the type

@@ -11,21 +11,30 @@ import (
 
 // Flags of a [DataType]; a device may set others.
 const (
-	TypeFlagDataType   uint32 = 1 << 0  // an entry of the table
-	TypeFlagDataItem   uint32 = 1 << 1  // a member
-	TypeFlagBitValues  uint32 = 1 << 5  // offset and size of a member count bits
-	TypeFlagProperty   uint32 = 1 << 6  // a property: it has no bytes in the structure
-	TypeFlagGUID       uint32 = 1 << 7  // the entry has a GUID
-	TypeFlagCopyMask   uint32 = 1 << 9  // the entry has a copy mask
-	TypeFlagMethods    uint32 = 1 << 11 // the entry has methods
-	TypeFlagAttributes uint32 = 1 << 12 // the entry has attributes
-	TypeFlagEnum       uint32 = 1 << 13 // the entry has the names of an enumeration
-	TypeFlagStatic     uint32 = 1 << 17 // a static member: it has no bytes in the structure
-	TypeFlagRefactor   uint32 = 1 << 24 // the entry has earlier names, which this package does not read
-	TypeFlagTargets    uint32 = 1 << 28 // the entry has the Targets of a pointer or reference
-	TypeFlagEnumInfo   uint32 = 1 << 29 // the names of the enumeration have comments and attributes
-	TypeFlagExtended   uint32 = 1 << 31 // the entry has ExtendedFlags
+	TypeFlagDataType uint32 = 1 << 0 // an entry of the table
+	TypeFlagDataItem uint32 = 1 << 1 // a member
+	// TypeFlagOversampling is that of an array with the samples of one cycle. It has one
+	// more element without a place in it, whose name has a T and the number of samples as
+	// the index: "Main.a[T4]" for four.
+	TypeFlagOversampling uint32 = 1 << 4
+	TypeFlagBitValues    uint32 = 1 << 5  // offset and size of a member count bits
+	TypeFlagProperty     uint32 = 1 << 6  // a property: it has no bytes in the structure
+	TypeFlagGUID         uint32 = 1 << 7  // the entry has a GUID
+	TypeFlagCopyMask     uint32 = 1 << 9  // the entry has a copy mask
+	TypeFlagMethods      uint32 = 1 << 11 // the entry has methods
+	TypeFlagAttributes   uint32 = 1 << 12 // the entry has attributes
+	TypeFlagEnum         uint32 = 1 << 13 // the entry has the names of an enumeration
+	TypeFlagStatic       uint32 = 1 << 17 // a static member: it has no bytes in the structure
+	TypeFlagAnySize      uint32 = 1 << 20 // an array whose length another variable has; see [AttributeArrayLength]
+	TypeFlagRefactor     uint32 = 1 << 24 // the entry has earlier names, which this package does not read
+	TypeFlagTargets      uint32 = 1 << 28 // the entry has the Targets of a pointer or reference
+	TypeFlagEnumInfo     uint32 = 1 << 29 // the names of the enumeration have comments and attributes
+	TypeFlagExtended     uint32 = 1 << 31 // the entry has ExtendedFlags
 )
+
+// AttributeArrayLength is the attribute of a pointer to an array in a structure: its value
+// is the name of the member that has the number of elements.
+const AttributeArrayLength = "TcArrayLengthIs"
 
 // typeFlagsData are the flags that announce data behind the members. [DataType]
 // does not keep the copy mask, the levels of software protection (1<<18) and the earlier

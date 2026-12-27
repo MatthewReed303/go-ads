@@ -14,7 +14,8 @@ import (
 // sumItem is one item of a sum command: a Read, Write or ReadWrite request.
 type sumItem struct {
 	adscodec.ReadWriteRequest
-	fn Handler // of the application, for its index groups
+	fn   Handler             // of the application, for its index groups
+	none adscodec.ReturnCode // without one
 }
 
 // readsOnly reports whether a sum command has nothing but Read requests.
@@ -32,11 +33,8 @@ func (c *conn) sumItems(r adscodec.ReadWriteRequest) (cmd uint16, items []sumIte
 		return 0, nil, 0, errSumItems
 	}
 	add := func(i adscodec.ReadWriteRequest) {
-		g, fn := c.s.group(i.Group), Handler(nil)
-		if fn = g.change; cmd == adscodec.CmdRead {
-			fn = g.read
-		}
-		items = append(items, sumItem{i, fn})
+		fn, none := c.external(cmd, i.Group, i.Offset, i.Data)
+		items = append(items, sumItem{i, fn, none})
 	}
 	switch r.Group {
 	case adscodec.GroupSumRead, adscodec.GroupSumReadEx, adscodec.GroupSumReadEx2:
@@ -184,7 +182,7 @@ func (c *conn) sumHandler(ctx context.Context, h ams.Header, i sumItem) (code ad
 	code = adscodec.CodeDeviceError
 	defer func() {
 		_ = recover() // code is still CodeDeviceError
-		if h.Command != adscodec.CmdRead {
+		if h.Command != adscodec.CmdRead && i.Group != adscodec.GroupValueByName {
 			reason := ""
 			if ctx.Err() != nil {
 				reason = lateReason
@@ -193,7 +191,7 @@ func (c *conn) sumHandler(ctx context.Context, h ams.Header, i sumItem) (code ad
 		}
 	}()
 	if i.fn == nil {
-		return c.noHandler(i.Group), nil
+		return i.none, nil
 	}
 	r := Request{ConnID: c.id, Remote: c.remote, Source: h.Source, Command: h.Command, Group: i.Group, Offset: i.Offset, ReadLength: int(i.ReadLength), Data: i.Data}
 	out, err := i.fn(ctx, r)

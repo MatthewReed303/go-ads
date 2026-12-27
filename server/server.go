@@ -3,8 +3,10 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -80,6 +82,72 @@ func (s *Server) HandleRead(indexGroup uint32, h Handler) error {
 // group. Without one they are refused.
 func (s *Server) HandleChange(indexGroup uint32, h Handler) error {
 	return s.setGroup(indexGroup, func(g *group) { g.change = h })
+}
+
+// HandleSymbol adds a symbol whose value the application gives, and which has no bytes in
+// the memory: a property of a function block ("Main.pump.speed"), the element of an
+// oversampling array that stands for the samples ("Main.samples[T4]"), or any other. typ
+// has a size, as in [Server.AddTypes]. Clients find it by name and use it by name or handle,
+// not by address and not in a subscription; it is not in the symbol table. A handle that is
+// open when the symbol is removed keeps it.
+//
+// read returns the bytes of the type, and change gets them. Without one of them, that is
+// refused with [adscodec.CodeInvalidAccess]. Without both, the symbol is removed. They run
+// as those of [Server.HandleRead] and [Server.HandleChange] do.
+func (s *Server) HandleSymbol(name, typ string, read, change Handler) error {
+	t := &s.table
+	fail := func(why string) error { return fmt.Errorf("%w %q: %s", ErrSymbol, name, why) }
+	key := strings.ToLower(name)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if read == nil && change == nil {
+		delete(t.supplied, key)
+		return nil
+	}
+	if name == "" || strings.ContainsAny(name, reserved) {
+		return fail("invalid name")
+	}
+	if _, ok := t.findLocked(name); ok {
+		return fail("exists")
+	}
+	size, id, flags, err := describe(t.types, typ)
+	if err != nil {
+		return fail(err.Error())
+	}
+	if size <= 0 || size > t.frame/2 {
+		return fail(fmt.Sprintf("size %d", size))
+	}
+	if change == nil {
+		flags |= adscodec.SymbolFlagReadOnly
+	}
+	e := entry{adscodec.Symbol{Name: name, Type: typ, Group: adscodec.GroupProperty, Size: uint32(size), DataType: id, Flags: flags}, change != nil}
+	if _, err := t.page.AppendSymbol(nil, e.Symbol); err != nil {
+		return fail(err.Error())
+	}
+	v := &supplied{entry: e}
+	if read != nil {
+		v.read = func(ctx context.Context, r Request) ([]byte, error) {
+			b, err := read(ctx, r)
+			if err == nil && len(b) != size {
+				return nil, adscodec.CodeDeviceError
+			}
+			return b[:min(len(b), r.ReadLength)], err
+		}
+	}
+	if change != nil {
+		v.change = func(ctx context.Context, r Request) ([]byte, error) {
+			if len(r.Data) != size {
+				return nil, adscodec.CodeInvalidSize
+			}
+			_, err := change(ctx, r)
+			return nil, err
+		}
+	}
+	if t.supplied == nil {
+		t.supplied = map[string]*supplied{}
+	}
+	t.supplied[key] = v
+	return nil
 }
 
 func (s *Server) setGroup(id uint32, set func(*group)) error {
