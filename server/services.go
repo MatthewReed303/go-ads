@@ -18,14 +18,20 @@ import (
 type service struct {
 	id           uint32
 	read, change Handler
-	looks        func(offset uint32) bool // which ReadWrite requests change nothing; nil: none
+	looks        func(offset uint32, data []byte) bool // which ReadWrite requests change nothing; nil: none
 }
 
-func always(uint32) bool { return true }
+func always(uint32, []byte) bool { return true }
 
 // serve gives the server the index groups of a service in place of those that it had from
 // the same service: all, or none with an error.
 func (s *Server) serve(name string, services ...service) error {
+	return s.serveWith(name, func() {}, services...)
+}
+
+// serveWith is serve for a service that has more than its index groups: set changes the rest
+// at the same moment.
+func (s *Server) serveWith(name string, set func(), services ...service) error {
 	s.deviceMu.Lock()
 	defer s.deviceMu.Unlock()
 	services = slices.DeleteFunc(services, func(v service) bool { return v.read == nil && v.change == nil })
@@ -38,6 +44,7 @@ func (s *Server) serve(name string, services ...service) error {
 	for _, v := range services {
 		s.groups[v.id] = group{read: v.read, change: v.change, service: name, looks: v.looks}
 	}
+	set()
 	return nil
 }
 
@@ -161,7 +168,7 @@ func (s *Server) ServeRealtime(r RealtimeService) error {
 	}), offsets(map[uint32]Handler{
 		adscodec.OffsetRealtimeLatency:      latency(r.Latency),
 		adscodec.OffsetRealtimeLatencyReset: latency(r.ResetLatency),
-	}), func(offset uint32) bool { return offset == adscodec.OffsetRealtimeLatency }})
+	}), func(offset uint32, _ []byte) bool { return offset == adscodec.OffsetRealtimeLatency }})
 }
 
 // TaskService is what clients see of a task, at the AMS port of the task. See
@@ -360,7 +367,7 @@ func (s *Server) ServeComputer(v ComputerService) error {
 			return nil, v.ShutDown(ctx, ShutDownRequest{r.DeviceState == adscodec.DeviceStateRestart, time.Duration(binary.LittleEndian.Uint32(r.Data)) * time.Second})
 		}
 	}
-	err := s.serve("computer",
+	return s.serveWith("computer", func() { s.shutDown = down },
 		service{adscodec.GroupHostName, offsets(map[uint32]Handler{0: reading(v.HostName, encodeText)}), nil, nil},
 		service{adscodec.GroupTargetDescription, offsets(map[uint32]Handler{
 			1:                             described(v.TargetDescription),
@@ -371,13 +378,8 @@ func (s *Server) ServeComputer(v ComputerService) error {
 		service{adscodec.GroupStartProgram, nil, start, nil},
 		service{adscodec.GroupSharedCores, nil, offsets(map[uint32]Handler{0: cores}), nil},
 	)
-	if err != nil {
-		return err
-	}
-	s.deviceMu.Lock()
-	defer s.deviceMu.Unlock()
-	s.shutDown = down
-	return nil
 }
 
-func (g group) onlyLooks(offset uint32) bool { return g.looks != nil && g.looks(offset) }
+func (g group) onlyLooks(offset uint32, data []byte) bool {
+	return g.looks != nil && g.looks(offset, data)
+}

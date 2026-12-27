@@ -473,9 +473,13 @@ func (s *SystemService) Diagnosis() *Diagnosis { return &Diagnosis{s.d} }
 // after a start of the device: read the modules again then.
 type Module struct{ Type, ID uint16 }
 
-// Object returns an entry of a table of the module, in the configuration area.
-func (m Module) Object(table, subindex uint8) Object {
-	return Object{Index: 0x8000 | (m.ID&0xFF)<<4 | uint16(table&0xF), Subindex: subindex}
+// Object returns an entry of a table of the module, in the configuration area. A module has
+// an ID of at most 0xFF, and tables up to 15.
+func (m Module) Object(table, subindex uint8) (Object, error) {
+	if m.ID > 0xFF || table > 0xF {
+		return Object{}, fmt.Errorf("table %d of module %#x: %w: no index has it", table, m.ID, adscodec.ErrValue)
+	}
+	return Object{Index: 0x8000 | m.ID<<4 | uint16(table), Subindex: subindex}, nil
 }
 
 // diagnosisModules is the table that lists the modules.

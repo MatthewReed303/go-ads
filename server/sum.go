@@ -193,7 +193,8 @@ func (c *conn) sumHandler(ctx context.Context, h ams.Header, i sumItem) (code ad
 	code = adscodec.CodeDeviceError
 	defer func() {
 		_ = recover() // code is still CodeDeviceError
-		if h.Command != adscodec.CmdRead && i.Group != adscodec.GroupValueByName {
+		looks := h.Command == adscodec.CmdReadWrite && c.s.group(i.Group).onlyLooks(i.Offset, i.Data)
+		if h.Command != adscodec.CmdRead && i.Group != adscodec.GroupValueByName && !looks {
 			reason := ""
 			if ctx.Err() != nil {
 				reason = lateReason

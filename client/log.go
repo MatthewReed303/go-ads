@@ -35,7 +35,8 @@ const logEntryLen = 1 << 10
 // for the handler are those of [Device.Subscribe]. Messages can hold names and values of
 // the application.
 func (l *Log) Subscribe(ctx context.Context, handler func(LogMessage)) (*Subscription, error) {
-	r := SubscribeRequest{Group: adscodec.GroupLog, Offset: adscodec.OffsetLog, Length: logEntryLen}
+	// The mode and the cycle are those of the engineering tools, as recorded.
+	r := SubscribeRequest{Group: adscodec.GroupLog, Offset: adscodec.OffsetLog, Length: logEntryLen, Mode: adscodec.TransCyclic, noCycle: true}
 	if handler == nil {
 		return l.d.Subscribe(ctx, r, nil)
 	}

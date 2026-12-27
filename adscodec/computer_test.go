@@ -4,7 +4,9 @@ package adscodec_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -26,7 +28,7 @@ func TestProductVersion(t *testing.T) {
 func TestProgramStart(t *testing.T) {
 	p := adscodec.ProgramStart{Path: `C:\a.exe`, Arguments: "-v"}
 	b, err := p.Append(nil)
-	if err != nil || string(b) != "C:\\a.exe\x00\x00-v\x00" {
+	if err != nil || string(b) != "\x08\x00\x00\x00\x00\x00\x00\x00\x02\x00\x00\x00C:\\a.exe\x00\x00-v\x00" {
 		t.Fatalf("%q, %v", b, err)
 	}
 	if got, err := adscodec.ParseProgramStart(b); err != nil || got != p {
@@ -37,10 +39,24 @@ func TestProgramStart(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	for _, s := range []string{"", "a\x00b\x00", "a\x00b\x00c", "\x00b\x00c\x00", "a\x00b\x00c\x00d\x00"} {
-		if _, err := adscodec.ParseProgramStart([]byte(s)); !errors.Is(err, adscodec.ErrMalformed) {
-			t.Errorf("%q: %v", s, err)
+	for _, c := range []struct {
+		lengths [3]uint32
+		texts   string
+	}{
+		{[3]uint32{1, 1, 1}, ""}, {[3]uint32{1, 1, 1}, "a\x00b\x00"}, {[3]uint32{1, 1, 1}, "a\x00b\x00c"}, {[3]uint32{0, 1, 1}, "\x00b\x00c\x00"},
+		{[3]uint32{1, 1, 1}, "a\x00b\x00c\x00d"}, {[3]uint32{2, 1, 1}, "a\x00b\x00c\x00"}, {[3]uint32{1, 1, 1}, "aa\x00b\x00c\x00"}, {[3]uint32{math.MaxUint32, 1, 1}, "a\x00b\x00c\x00"},
+		{[3]uint32{adscodec.MaxProgramStart + 1, 0, 0}, strings.Repeat("a", adscodec.MaxProgramStart+1) + "\x00\x00\x00"},
+	} {
+		var b []byte
+		for _, n := range c.lengths {
+			b = binary.LittleEndian.AppendUint32(b, n)
 		}
+		if _, err := adscodec.ParseProgramStart(append(b, c.texts...)); !errors.Is(err, adscodec.ErrMalformed) {
+			t.Errorf("%d %.20q: %v", c.lengths, c.texts, err)
+		}
+	}
+	if _, err := adscodec.ParseProgramStart(make([]byte, 11)); !errors.Is(err, adscodec.ErrMalformed) {
+		t.Error(err)
 	}
 }
 

@@ -51,33 +51,51 @@ func ParseProductVersion(b []byte) (ProductVersion, error) {
 	return ProductVersion{Minor: le.Uint16(b), Major: le.Uint16(b[2:]), Revision: le.Uint16(b[4:]), Build: le.Uint16(b[6:])}, nil
 }
 
-// ProgramStart is a program to start on a device.
+// ProgramStart is a program to start on a device. AdsLib and tcads-rs send the lengths of the
+// three texts, 4 bytes each and without the zero bytes, and then the texts, each with one.
 type ProgramStart struct{ Path, Directory, Arguments string }
 
 // MaxProgramStart is the most bytes of the texts of a [ProgramStart] together. It is a
 // limit of this package.
 const MaxProgramStart = 32 << 10
 
-// Append appends the three texts, each with a zero byte.
+const programStartLen = 12
+
+// Append appends the encoded request.
 func (p ProgramStart) Append(b []byte) ([]byte, error) {
 	if p.Path == "" || len(p.Path)+len(p.Directory)+len(p.Arguments) > MaxProgramStart {
 		return nil, fmt.Errorf("%w: a program without a path, or with texts of more than %d bytes", ErrValue, MaxProgramStart)
 	}
-	for _, s := range []string{p.Path, p.Directory, p.Arguments} {
+	texts := []string{p.Path, p.Directory, p.Arguments}
+	for _, s := range texts {
 		if !plainText(s) {
 			return nil, fmt.Errorf("%w: a program has ASCII texts without a zero byte", ErrValue)
 		}
+		b = le.AppendUint32(b, uint32(len(s)))
+	}
+	for _, s := range texts {
 		b = append(append(b, s...), 0)
 	}
 	return b, nil
 }
 
-// ParseProgramStart decodes the texts, as the bytes that were sent. They need not be ASCII, and
+// ParseProgramStart decodes a request, with the texts as the bytes that were sent. They need not be ASCII, and
 // which code page they have is not in the request.
 func ParseProgramStart(b []byte) (ProgramStart, error) {
-	parts := bytes.Split(b, []byte{0})
-	if len(parts) != 4 || len(parts[3]) > 0 || len(parts[0]) == 0 {
-		return ProgramStart{}, malformed("a program to start without three texts that each end with a zero byte")
+	if len(b) < programStartLen || len(b) > programStartLen+MaxProgramStart+3 {
+		return ProgramStart{}, malformed("a program to start of %d bytes", len(b))
 	}
-	return ProgramStart{string(parts[0]), string(parts[1]), string(parts[2])}, nil
+	var texts [3]string
+	rest := b[programStartLen:]
+	for i := range texts {
+		n := le.Uint32(b[4*i:])
+		if uint64(n) >= uint64(len(rest)) || bytes.IndexByte(rest, 0) != int(n) {
+			return ProgramStart{}, malformed("a program to start with a text that does not have its length, or no zero byte behind it")
+		}
+		texts[i], rest = string(rest[:n]), rest[n+1:]
+	}
+	if texts[0] == "" || len(rest) > 0 {
+		return ProgramStart{}, malformed("a program to start without a path, or with %d bytes behind the texts", len(rest))
+	}
+	return ProgramStart{texts[0], texts[1], texts[2]}, nil
 }

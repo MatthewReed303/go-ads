@@ -52,9 +52,15 @@ func (s *SystemService) HostName(ctx context.Context) (string, error) {
 	return s.text(ctx, "host name", adscodec.GroupHostName, 0)
 }
 
+// maxText is the most that is read of a text. One that fills it may have been cut.
+const maxText = 1 << 10
+
 func (s *SystemService) text(ctx context.Context, op string, group, offset uint32) (string, error) {
-	return readAs(ctx, s.d, op, group, offset, 1<<10, func(b []byte) (string, error) {
-		b, _, _ = bytes.Cut(b, []byte{0})
+	return readAs(ctx, s.d, op, group, offset, maxText, func(b []byte) (string, error) {
+		b, _, ended := bytes.Cut(b, []byte{0})
+		if !ended && len(b) == maxText {
+			return "", fmt.Errorf("%w: a text without an end in %d bytes", adscodec.ErrMalformed, maxText)
+		}
 		return string(b), nil
 	})
 }

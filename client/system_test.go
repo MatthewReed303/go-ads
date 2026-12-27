@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -43,10 +44,10 @@ func TestChangesOfTheSystem(t *testing.T) {
 			"registry key": {10000, w, writeRequest(207, 0, []byte("A\\B\x00")...), func(ctx context.Context) error {
 				return reg.DeleteKey(ctx, DeleteKey{adscodec.RegistryCurrentUser, `A\B`, true})
 			}},
-			"program": {10000, w, writeRequest(500, 0, []byte("p.exe\x00C:\x00-x 1\x00")...), func(ctx context.Context) error {
+			"program": {10000, w, writeRequest(500, 0, []byte("\x05\x00\x00\x00\x02\x00\x00\x00\x04\x00\x00\x00p.exe\x00C:\x00-x 1\x00")...), func(ctx context.Context) error {
 				return s.StartProgram(ctx, StartProgram{Path: "p.exe", Directory: "C:", Arguments: "-x 1", Confirm: true})
 			}},
-			"hidden program": {10000, w, writeRequest(500, 0x10000, []byte("p\x00\x00\x00")...), func(ctx context.Context) error {
+			"hidden program": {10000, w, writeRequest(500, 0x10000, []byte("\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00p\x00\x00\x00")...), func(ctx context.Context) error {
 				return s.StartProgram(ctx, StartProgram{Path: "p", Hidden: true, Confirm: true})
 			}},
 			"shut down": {10000, adscodec.CmdWriteControl, []byte{12, 0, 0, 0, 4, 0, 0, 0, 5, 0, 0, 0}, func(ctx context.Context) error {
@@ -67,7 +68,9 @@ func TestChangesOfTheSystem(t *testing.T) {
 			"parameter": {1001, w, writeRequest(0xF420, 0x01400020, 7), func(ctx context.Context) error {
 				return slave.WriteParameter(ctx, Parameter{Drive: 1, IDN: 32}, []byte{7})
 			}},
-			"module":        {10000, w, writeRequest(0xF302, 0x80310002, 7), func(ctx context.Context) error { return s.Diagnosis().Write(ctx, Module{2, 3}.Object(1, 2), []byte{7}) }},
+			"module": {10000, w, writeRequest(0xF302, 0x80310002, 7), func(ctx context.Context) error {
+				return s.Diagnosis().Write(ctx, Object{Index: 0x8031, Subindex: 2}, []byte{7})
+			}},
 			"latency reset": {200, rw, readWriteRequest(1, 0xB, 12, 1, 0, 0, 0), func(ctx context.Context) error { _, err := c.Realtime(systemID).ResetLatency(ctx, 1); return err }},
 			"exceeded":      {301, w, writeRequest(0xF200, 0x100, 0, 0, 0, 0), c.Task(ams.Addr{NetID: systemID, Port: 301}).ResetExceeded},
 			"command": {0xFFFF, rw, readWriteRequest(0x2C, 0, 16, 2, 0xFF, 1, 0, 0x20, 1, 4, 0, 0, 0, 8, 0, 0, 0, 0, 0), func(ctx context.Context) error {
@@ -330,14 +333,44 @@ func TestDiagnosis(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(got, []Module{{0xC, 0}, {2, 3}}) {
 			t.Fatal(got, err)
 		}
-		if o := got[1].Object(1, 2); o != (Object{Index: 0x8031, Subindex: 2}) {
-			t.Errorf("%+v", o)
+		if o, err := got[1].Object(1, 2); err != nil || o != (Object{Index: 0x8031, Subindex: 2}) {
+			t.Errorf("%+v, %v", o, err)
+		}
+		_, module := Module{2, 0x103}.Object(1, 2)
+		_, table := Module{2, 3}.Object(0x11, 2)
+		if !errors.Is(module, adscodec.ErrValue) || !errors.Is(table, adscodec.ErrValue) {
+			t.Error("the entry of another module:", module, table)
 		}
 		for what, answers := range map[string][][]byte{"length": {refusal}, "no length": {counted(1)}, "too many": {counted(0, 1)}, "entry": {counted(1, 0), refusal}, "short entry": {counted(1, 0), counted(1, 0)}} {
 			d.answers(t, answers...)
 			if got, err := g.Modules(ctx); err == nil || got != nil {
 				t.Errorf("%s: %v, %v", what, got, err)
 			}
+		}
+	})
+}
+
+// What a device does not send whole is no result.
+func TestSystemAnswerNotWhole(t *testing.T) {
+	run(t, []Option{WithLimits(Limits{Memory: 1 << 20, FileEntries: 200})}, func(t *testing.T, c *Client, d *device) {
+		ctx, s := t.Context(), c.SystemService(systemID)
+		for _, licenses := range []int{0, 1} {
+			d.answers(t, counted(3, 0, 0, 0), counted(make([]byte, licenses*adscodec.LicenseLen)...))
+			if all, err := c.Licenses(systemID).List(ctx); !errors.Is(err, ErrInvalidAnswer) || all != nil {
+				t.Errorf("%d of 3 licences: %v, %v", licenses, all, err)
+			}
+		}
+		d.answers(t, counted(bytes.Repeat([]byte("a"), 1024)...))
+		if name, err := s.HostName(ctx); !errors.Is(err, ErrInvalidAnswer) || name != "" {
+			t.Errorf("a name without an end: %.20q, %v", name, err)
+		}
+		value := append([]byte("v\x00\x03\x00\x00\x00"), make([]byte, 60_000)...)
+		d.answers(t, slices.Repeat([][]byte{counted(value...)}, 18)...)
+		if all, err := s.Registry().Values(ctx, adscodec.RegistryLocalMachine, "A"); !errors.Is(err, ErrLimit) || all != nil {
+			t.Errorf("%d values without an end, %v", len(all), err)
+		}
+		if _, err := s.Registry().Data(ctx, adscodec.RegistryLocalMachine, "A", ""); !errors.Is(err, ErrNotSent) || !errors.Is(err, adscodec.ErrValue) {
+			t.Error("a value without a name:", err)
 		}
 	})
 }
@@ -352,8 +385,8 @@ func TestLog(t *testing.T) {
 		got := make(chan LogMessage, 2)
 		go func() {
 			h, b := d.next()
-			// As it was recorded, with other times.
-			if h.Target.Port != 100 || h.Command != adscodec.CmdAddNotification || !bytes.Equal(b[:12], []byte{1, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 4, 0, 0}) {
+			// As it was recorded.
+			if h.Target.Port != 100 || h.Command != adscodec.CmdAddNotification || !bytes.Equal(b[:24], []byte{1, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 4, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}) {
 				t.Errorf("%+v % x", h, b)
 			}
 			d.send(answerTo(h), append(ok(), 7, 0, 0, 0))

@@ -201,7 +201,10 @@ func (s *Server) ServeEtherCAT(m EtherCATService) error {
 		service{adscodec.GroupEtherCATClocks, offsets(map[uint32]Handler{0: reading(m.Clocks, func(v adscodec.ClockStatistics) []byte { return v.Append(nil) })}), offsets(map[uint32]Handler{
 			adscodec.OffsetClocksClear: written(m.ClearClocks, 0), adscodec.OffsetClocksStart: written(m.StartClocks, 0), adscodec.OffsetClocksStop: written(m.StopClocks, 0),
 		}), nil},
-		service{adscodec.GroupEtherCATCommand, nil, command, nil},
+		service{adscodec.GroupEtherCATCommand, nil, command, func(_ uint32, data []byte) bool {
+			c, err := adscodec.ParseEtherCATCommand(data)
+			return err == nil && c.Type.OnlyReads()
+		}},
 	)
 }
 

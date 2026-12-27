@@ -349,7 +349,9 @@ func (c *link) route(h ams.Header, from *program) error {
 	defer d.carriedOut()
 	reserved := int64(h.Length)
 	if !c.h.reserve(reserved) {
-		d.answer(h, adscodec.CodeNoMemory, nil)
+		if h.Command != adscodec.CmdNotification { // it has no answer
+			d.answer(h, adscodec.CodeNoMemory, nil)
+		}
 		return nil
 	}
 	body, err := c.t.Body()
@@ -720,7 +722,7 @@ func (c *conn) readWriteRequest(h ams.Header, r adscodec.ReadWriteRequest) bool 
 		return false
 	}
 	fn, none := c.external(h.Command, r.Group, r.Offset, r.Data)
-	return c.handle(h, fn, none, r.Group != adscodec.GroupValueByName && !c.s.group(r.Group).onlyLooks(r.Offset), Request{Group: r.Group, Offset: r.Offset, ReadLength: c.readLength(r.ReadLength), Data: r.Data})
+	return c.handle(h, fn, none, r.Group != adscodec.GroupValueByName && !c.s.group(r.Group).onlyLooks(r.Offset, r.Data), Request{Group: r.Group, Offset: r.Offset, ReadLength: c.readLength(r.ReadLength), Data: r.Data})
 }
 
 // readWriteOwn carries out a ReadWrite to an index group of the server. None of
@@ -867,7 +869,9 @@ func (c *conn) run(h ams.Header, limit int, held *int64, event func(adscodec.Ret
 	default:
 		s.stats.busy.Add(1)
 		event(adscodec.CodeBusy, "")
-		c.answer(h, adscodec.CodeBusy, nil)
+		if h.Command != adscodec.CmdNotification { // it has no answer
+			c.answer(h, adscodec.CodeBusy, nil)
+		}
 		return false
 	}
 	ctx, cancel := context.WithCancel(c.ctx)

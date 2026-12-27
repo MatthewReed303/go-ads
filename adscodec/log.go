@@ -51,24 +51,20 @@ type LogEntry struct {
 	Text   []byte // UTF-8 with [LogUTF8], and otherwise in the code page of the device
 }
 
-// ParseLogEntry decodes an entry. Bytes after the text are ignored: a sample can
-// be as long as the subscription asked for.
+// ParseLogEntry decodes an entry. The text ends at its first zero byte, and with the entry
+// when there is none: a sample can be longer than the text, or cut where the subscription
+// ends. The length in the entry is not used. ads-async reports that TwinCAT gives a wrong one
+// with a text near 255 bytes and longer.
 func ParseLogEntry(b []byte) (LogEntry, error) {
 	if len(b) < logEntryLen {
 		return LogEntry{}, malformed("log entry of %d bytes, want %d or more", len(b), logEntryLen)
 	}
-	text := b[logEntryLen:]
-	if n := le.Uint32(b[32:]); uint64(n) > uint64(len(text)) {
-		return LogEntry{}, malformed("log entry with a text of %d bytes, and %d are there", n, len(text))
-	} else {
-		text = text[:n]
-	}
 	sender, _, _ := bytes.Cut(b[16:16+logSenderLen], []byte{0})
-	text, _, _ = bytes.Cut(text, []byte{0})
+	text, _, _ := bytes.Cut(b[logEntryLen:], []byte{0})
 	return LogEntry{timeOfFile(le.Uint64(b)), LogKind(le.Uint32(b[8:])), le.Uint16(b[12:]), bytes.Clone(sender), bytes.Clone(text)}, nil
 }
 
-// Append appends the encoded entry, the text with a zero byte. A longer name of
+// Append appends the encoded entry, the text with a zero byte that its length does not count. A longer name of
 // the sender is cut.
 func (e LogEntry) Append(b []byte) []byte {
 	b = le.AppendUint64(b, fileTime(e.Time))
@@ -77,7 +73,7 @@ func (e LogEntry) Append(b []byte) []byte {
 	var sender [logSenderLen]byte
 	copy(sender[:logSenderLen-1], e.Sender)
 	b = append(b, sender[:]...)
-	b = le.AppendUint32(b, uint32(len(e.Text)+1))
+	b = le.AppendUint32(b, uint32(len(e.Text)))
 	return append(append(b, e.Text...), 0)
 }
 

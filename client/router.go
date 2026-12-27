@@ -97,7 +97,13 @@ func (l *Licenses) List(ctx context.Context) ([]adscodec.License, error) {
 	if n > maxLicenses {
 		return nil, fmt.Errorf("%s: %w: %d, at most %d", op, ErrLimit, n, maxLicenses)
 	}
-	return readAs(ctx, l.d, op, adscodec.GroupLicenses, 0, int(n)*adscodec.LicenseLen, adscodec.ParseLicenses)
+	return readAs(ctx, l.d, op, adscodec.GroupLicenses, 0, int(n)*adscodec.LicenseLen, func(b []byte) ([]adscodec.License, error) {
+		all, err := adscodec.ParseLicenses(b)
+		if err == nil && len(all) != int(n) {
+			err = fmt.Errorf("%w: %d licences, and the device said %d", adscodec.ErrMalformed, len(all), n)
+		}
+		return all, err
+	})
 }
 
 // Name reads the name of the product that a licence is for.

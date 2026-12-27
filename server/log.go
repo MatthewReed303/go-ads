@@ -19,8 +19,10 @@ type LogService struct {
 	// Subscribe lets clients subscribe to the messages of [Server.Log]. They can hold names
 	// and values of the application.
 	Subscribe bool
-	// Receive gets the lines that clients write. The protocol has no answer to a line: when
-	// it comes while the handlers of the server are busy, or cannot be read, it is only counted.
+	// Receive gets the lines that clients write, each in a goroutine of its own: two can come
+	// at the same time, or not in the order in which they were sent. The protocol has no answer
+	// to a line: when it comes while the handlers of the server are busy or its memory is in
+	// use, or cannot be read, it is only counted.
 	Receive func(context.Context, LogLine)
 }
 
@@ -42,18 +44,16 @@ func (s *Server) ServeLog(l LogService) error {
 	if l.Subscribe { // the group is only for subscriptions
 		none = func(context.Context, Request) ([]byte, error) { return nil, adscodec.CodeServiceNotSupported }
 	}
-	if err := s.serve("log", service{adscodec.GroupLog, none, none, nil}); err != nil {
-		return err
-	}
-	s.log.mu.Lock()
-	defer s.log.mu.Unlock()
-	s.log.service = l
-	return nil
+	return s.serveWith("log", func() {
+		s.log.mu.Lock()
+		defer s.log.mu.Unlock()
+		s.log.service = l
+	}, service{adscodec.GroupLog, none, none, nil})
 }
 
 // Log gives a message to the clients that subscribed to the logger. It never waits. A
 // client that is slow, or subscribed with a long cycle, misses messages when more than 256
-// come in between. A text that is longer than the client asked for is cut.
+// come in between, or when the memory of the server is in use. A text that is longer than the client asked for is cut.
 func (s *Server) Log(e adscodec.LogEntry) error {
 	s.log.mu.Lock()
 	defer s.log.mu.Unlock()
@@ -71,6 +71,7 @@ const (
 	maxLogText     = 4 << 10
 	logEntryHead   = 36
 	minLogSample   = logEntryHead + 1 // a message without text
+	maxLogSample   = logEntryHead + maxLogText + 1
 )
 
 // logger keeps the last messages, for each subscription to take at its own pace.
@@ -90,29 +91,30 @@ func (l *logger) handler() func(context.Context, LogLine) {
 	return l.service.Receive
 }
 
-func (l *logger) serves(group uint32) bool {
+// follow returns a cursor for the next message, or nil when the index group is not that of
+// the log, or clients may not subscribe.
+func (l *logger) follow(group uint32) *logCursor {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return group == adscodec.GroupLog && l.service.Subscribe
-}
-
-func (l *logger) follow() *logCursor {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	if group != adscodec.GroupLog || !l.service.Subscribe {
+		return nil
+	}
 	return &logCursor{l.count}
 }
 
-func (l *logger) since(c *logCursor) (all []adscodec.LogEntry, lost uint64) {
+// after returns the next message for a cursor and moves it on. lost is how many it missed.
+func (l *logger) after(c *logCursor) (e adscodec.LogEntry, lost uint64, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if n := l.count - c.next; n > keptLogEntries {
 		lost = n - keptLogEntries
 		c.next += lost
 	}
-	for ; c.next < l.count; c.next++ {
-		all = append(all, l.kept[c.next%keptLogEntries])
+	if c.next == l.count {
+		return e, 0, false
 	}
-	return all, lost
+	c.next++
+	return l.kept[(c.next-1)%keptLogEntries], lost, true
 }
 
 // fitLog encodes a message in at most size bytes.

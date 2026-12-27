@@ -45,6 +45,7 @@ func (r *Registry) list(ctx context.Context, op string, root adscodec.RegistryRo
 	if err != nil {
 		return err
 	}
+	size := 0
 	for i := uint32(0); ; i++ {
 		b, err := r.d.ReadWrite(ctx, root.Group(), first+i, length, path)
 		if errors.Is(err, adscodec.CodeNotFound) {
@@ -56,6 +57,9 @@ func (r *Registry) list(ctx context.Context, op string, root adscodec.RegistryRo
 		if limit := r.d.c.cfg.limits.FileEntries; int64(i) >= int64(limit) {
 			return fmt.Errorf("%s: %w: more than %d entries", op, ErrLimit, limit)
 		}
+		if size += len(b); size > r.d.c.cfg.limits.Memory {
+			return fmt.Errorf("%s: %w: more than %d bytes", op, ErrLimit, r.d.c.cfg.limits.Memory)
+		}
 		if err := add(b); err != nil {
 			return r.d.invalid(op, err)
 		}
@@ -63,7 +67,8 @@ func (r *Registry) list(ctx context.Context, op string, root adscodec.RegistryRo
 }
 
 // Keys reads the names of the keys below a key, one request for each. A key that
-// is not there looks like one without keys. At most [Limits].FileEntries.
+// is not there looks like one without keys. At most [Limits].FileEntries, with
+// [Limits].Memory bytes together.
 func (r *Registry) Keys(ctx context.Context, root adscodec.RegistryRoot, key string) ([]string, error) {
 	var all []string
 	err := r.list(ctx, "registry keys", root, key, adscodec.OffsetRegistryKeys, registryNameLen, func(b []byte) error {
@@ -81,7 +86,8 @@ func (r *Registry) Keys(ctx context.Context, root adscodec.RegistryRoot, key str
 }
 
 // Values reads the values of a key, one request for each. A key that is not there
-// looks like one without values. At most [Limits].FileEntries.
+// looks like one without values. At most [Limits].FileEntries, with [Limits].Memory
+// bytes together.
 func (r *Registry) Values(ctx context.Context, root adscodec.RegistryRoot, key string) ([]adscodec.RegistryValue, error) {
 	var all []adscodec.RegistryValue
 	err := r.list(ctx, "registry values", root, key, adscodec.OffsetRegistryValues, registryValueLen, func(b []byte) error {
@@ -97,10 +103,14 @@ func (r *Registry) Values(ctx context.Context, root adscodec.RegistryRoot, key s
 
 // Data reads the bytes of one value by its name. The device does not tell the type
 // here; [Registry.Values] has it. TwinCAT answers a value that is not there with
-// an error, or with no bytes.
+// an error, or with no bytes. Without a name nothing is sent: the request would be one for a
+// list. [Registry.Values] has the default value of a key.
 func (r *Registry) Data(ctx context.Context, root adscodec.RegistryRoot, key, name string) ([]byte, error) {
 	const op = "registry data"
 	b, err := registryKey(op, root, key)
+	if err == nil && name == "" {
+		err = fmt.Errorf("%s: %w: %w: a value without a name", op, ErrNotSent, adscodec.ErrValue)
+	}
 	if err == nil {
 		b, err = adscodec.AppendRegistryName(b, name)
 		if err != nil {

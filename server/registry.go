@@ -42,6 +42,7 @@ type registryKey struct {
 	name   string
 	keys   []*registryKey // sorted
 	values []adscodec.RegistryValue
+	places map[string]int // of the values, by their names in lower case
 }
 
 const (
@@ -71,11 +72,13 @@ func (r *Registry) root(root adscodec.RegistryRoot) (*registryKey, error) {
 
 // registryPath splits the path of a key.
 func registryPath(key string) ([]string, error) {
-	parts := strings.Split(key, `\`)
-	if _, err := adscodec.AppendRegistryName(nil, key); err != nil || len(key) > maxRegistryPath || len(parts) > maxRegistryDepth || slices.Contains(parts, "") {
-		return nil, fmt.Errorf("%w: the path of a key has 1 to %d names, that are not empty, in %d characters", ErrRegistry, maxRegistryDepth, maxRegistryPath)
+	if len(key) <= maxRegistryPath { // before anything is made from it
+		parts := strings.Split(key, `\`)
+		if _, err := adscodec.AppendRegistryName(nil, key); err == nil && len(parts) <= maxRegistryDepth && !slices.Contains(parts, "") {
+			return parts, nil
+		}
 	}
-	return parts, nil
+	return nil, fmt.Errorf("%w: the path of a key has 1 to %d names, that are not empty, in %d characters", ErrRegistry, maxRegistryDepth, maxRegistryPath)
 }
 
 func (k *registryKey) find(name string) (int, bool) {
@@ -83,7 +86,10 @@ func (k *registryKey) find(name string) (int, bool) {
 }
 
 func (k *registryKey) value(name string) int {
-	return slices.IndexFunc(k.values, func(v adscodec.RegistryValue) bool { return strings.EqualFold(v.Name, name) })
+	if at, ok := k.places[strings.ToLower(name)]; ok {
+		return at
+	}
+	return -1
 }
 
 // lookup returns the key above the one with a path, its place there, and whether it exists.
@@ -119,11 +125,16 @@ func registrySize(v adscodec.RegistryValue) int { return len(v.Name) + len(v.Dat
 
 // SetValue writes a value, and makes the key when it is not there.
 func (r *Registry) SetValue(root adscodec.RegistryRoot, key string, v adscodec.RegistryValue) error {
+	fits := len(v.Name) <= maxRegistryPath && len(v.Data) <= maxRegistryData
+	if fits { // before anything is made from it
+		_, err := adscodec.AppendRegistryName(nil, v.Name)
+		fits = err == nil
+	}
+	if !fits {
+		return fmt.Errorf("%w: the name of a value is ASCII, with %d characters at most, and its data have %d bytes at most", ErrRegistry, maxRegistryPath, maxRegistryData)
+	}
 	if err := v.Check(); err != nil {
 		return fmt.Errorf("%w: %w", ErrRegistry, err)
-	}
-	if _, err := adscodec.AppendRegistryName(nil, v.Name); err != nil || len(v.Name) > maxRegistryPath || len(v.Data) > maxRegistryData {
-		return fmt.Errorf("%w: the name of a value is ASCII, with %d characters at most, and its data have %d bytes at most", ErrRegistry, maxRegistryPath, maxRegistryData)
 	}
 	path, err := registryPath(key)
 	if err != nil {
@@ -169,6 +180,10 @@ func (r *Registry) SetValue(root adscodec.RegistryRoot, key string, v adscodec.R
 		v.Name = k.values[at].Name
 		k.values[at] = v
 	} else {
+		if k.places == nil {
+			k.places = map[string]int{}
+		}
+		k.places[strings.ToLower(v.Name)] = len(k.values)
 		k.values = append(k.values, v)
 	}
 	return nil

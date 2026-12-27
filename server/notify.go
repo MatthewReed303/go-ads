@@ -140,13 +140,9 @@ func (c *conn) sumFits(h ams.Header, r adscodec.ReadWriteRequest, size uint64) b
 // newSubscription makes a subscription that has not started: write starts it
 // behind the answer. It returns nil and a code when the server refuses it.
 func (c *conn) newSubscription(r adscodec.AddNotificationRequest) (*subscription, adscodec.ReturnCode) {
-	reg, own, code := c.watched(r)
+	reg, own, messages, code := c.watched(r)
 	if code != adscodec.CodeOK {
 		return nil, code
-	}
-	var messages *logCursor
-	if c.s.log.serves(r.Group) {
-		messages = c.s.log.follow()
 	}
 	sub := &subscription{conn: c, reg: reg, own: own, log: messages, cyclic: r.Mode == adscodec.TransCyclic, cycle: max(r.Cycle, c.s.cfg.minCycle), delay: r.MaxDelay,
 		reserved: subscriptionOverhead + int64(reg.size)}
@@ -164,9 +160,9 @@ func (c *conn) newSubscription(r adscodec.AddNotificationRequest) (*subscription
 	return sub, adscodec.CodeOK
 }
 
-// watched says which value a notification is for: a region of the symbols, or
-// own.
-func (c *conn) watched(r adscodec.AddNotificationRequest) (reg region, own func() []byte, code adscodec.ReturnCode) {
+// watched says what a notification is for: a region of the symbols, own, or the
+// messages of the log.
+func (c *conn) watched(r adscodec.AddNotificationRequest) (reg region, own func() []byte, messages *logCursor, code adscodec.ReturnCode) {
 	switch r.Group {
 	case adscodec.GroupValueByHandle:
 		full, ok := c.byHandle(r.Offset)
@@ -193,8 +189,8 @@ func (c *conn) watched(r adscodec.AddNotificationRequest) (reg region, own func(
 		}
 		own = func() []byte { return c.s.State().Append(nil)[r.Offset:][:r.Length] }
 	default:
-		if c.s.log.serves(r.Group) {
-			if reg.size = r.Length; r.Offset != adscodec.OffsetLog {
+		if messages = c.s.log.follow(r.Group); messages != nil {
+			if reg.size = min(r.Length, maxLogSample); r.Offset != adscodec.OffsetLog {
 				code = adscodec.CodeInvalidIndexOffset
 			} else if r.Length < minLogSample {
 				code = adscodec.CodeInvalidSize
@@ -212,7 +208,7 @@ func (c *conn) watched(r adscodec.AddNotificationRequest) (reg region, own func(
 	if code == adscodec.CodeOK && uint64(reg.size)+adscodec.NotificationOverhead > uint64(c.h.cfg.limits.FrameData) {
 		code = adscodec.CodeInvalidSize // no frame can hold a sample
 	}
-	return reg, own, code
+	return reg, own, messages, code
 }
 
 // start makes the first samples of subs due. write calls it when the answer with
@@ -365,12 +361,12 @@ func (c *conn) sendDue(now time.Time) time.Duration {
 			continue
 		}
 		if !sub.due.After(now) {
+			sub.due = now.Add(sub.cycle)
 			if sub.log == nil {
 				c.sample(sub, now)
-			} else {
-				c.messages(sub, now)
+			} else if !c.messages(sub, now) {
+				sub.due = now.Add(min(sub.cycle, firstSample))
 			}
-			sub.due = now.Add(sub.cycle)
 		}
 		if sub.due.Before(next) {
 			next = sub.due
@@ -400,7 +396,7 @@ func (c *conn) release(h held) {
 // memory is short, the sample is put off to the next cycle, which takes the value
 // of that time.
 func (c *conn) sample(sub *subscription, now time.Time) {
-	c.add(sub, now, func() []byte {
+	c.add(sub, now, int(sub.reg.size), func() []byte {
 		if sub.own != nil {
 			return sub.own()
 		}
@@ -408,19 +404,26 @@ func (c *conn) sample(sub *subscription, now time.Time) {
 	})
 }
 
-// messages adds what the log got since the last time.
-func (c *conn) messages(sub *subscription, now time.Time) {
-	entries, lost := c.s.log.since(sub.log)
-	c.h.stats.delayed.Add(lost)
-	for _, e := range entries {
+// messages adds what the log got since the last time. It returns false when it left some in
+// the log, because the frames before them have to be sent first.
+func (c *conn) messages(sub *subscription, now time.Time) bool {
+	for len(c.out) <= cap(c.out)/2 {
+		e, lost, ok := c.s.log.after(sub.log)
+		if !ok {
+			return true
+		}
+		c.h.stats.delayed.Add(lost)
 		sub.last = nil // two equal messages are two
-		c.add(sub, now, func() []byte { return fitLog(e, int(sub.reg.size)) })
+		value := fitLog(e, int(sub.reg.size))
+		c.add(sub, now, len(value), func() []byte { return value })
 	}
+	return false
 }
 
-func (c *conn) add(sub *subscription, now time.Time, get func() []byte) {
-	reserved := heldOverhead + int64(sub.reg.size)
-	alone := adscodec.NotificationOverhead+int64(sub.reg.size) >= batchSize // it never waits in a batch
+// add adds a sample of size bytes at most to the batch.
+func (c *conn) add(sub *subscription, now time.Time, size int, get func() []byte) {
+	reserved := heldOverhead + int64(size)
+	alone := adscodec.NotificationOverhead+size >= batchSize // it never waits in a batch
 	full := c.held.Load()+reserved > batchMemory && !alone
 	ok := !full && c.h.reserve(reserved)
 	if !ok {

@@ -47,8 +47,8 @@ type Server struct {
 
 type group struct {
 	read, change Handler
-	service      string                   // that it belongs to; empty for a group of the application
-	looks        func(offset uint32) bool // see [service]
+	service      string                                // that it belongs to; empty for a group of the application
+	looks        func(offset uint32, data []byte) bool // see [service]
 }
 
 // New returns a server for the device at addr. It has the ADS state Run.

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -107,6 +108,19 @@ func TestSystemServicesRoundTrip(t *testing.T) {
 	if got, err := adscodec.ParseLogEntry(append(entry.Append(nil), 1, 2, 3)); err != nil || !reflect.DeepEqual(got, entry) {
 		t.Errorf("log entry %+v, %v", got, err)
 	}
+	// The length does not count the zero byte. It is not used: some are wrong, and a sample can be cut.
+	raw := entry.Append(nil)
+	if n := binary.LittleEndian.Uint32(raw[32:]); n != 7 || len(raw) != 36+7+1 {
+		t.Errorf("length %d in % x", n, raw)
+	}
+	for _, n := range []uint32{0, 3, math.MaxUint32} {
+		binary.LittleEndian.PutUint32(raw[32:], n)
+		for _, b := range [][]byte{raw, raw[:len(raw)-1]} {
+			if got, err := adscodec.ParseLogEntry(b); err != nil || string(got.Text) != "too hot" {
+				t.Errorf("length %d: %+v, %v", n, got, err)
+			}
+		}
+	}
 }
 
 // More devices than fit in an answer: the number is that of all.
@@ -159,18 +173,16 @@ func TestSystemServicesMalformed(t *testing.T) {
 		b[at] = v
 		return b
 	}
-	entry := adscodec.LogEntry{Text: []byte("x")}.Append(nil)
 	for name, err := range map[string]error{
-		"settings":              second(adscodec.ParseProcessorSettings(make([]byte, 31))),
-		"latency":               second(adscodec.ParseLatency(make([]byte, 11))),
-		"counters":              second(adscodec.ParseTaskCounters(make([]byte, 11))),
-		"short status":          second(adscodec.ParseRouterStatus(make([]byte, 31))),
-		"status in between":     second(adscodec.ParseRouterStatus(make([]byte, 33))),
-		"ports":                 second(adscodec.ParseRouterPorts(make([]byte, 49))),
-		"PCI ID":                second(adscodec.ParsePCIID(make([]byte, 7))),
-		"licences":              second(adscodec.ParseLicenses(make([]byte, 47))),
-		"short entry":           second(adscodec.ParseLogEntry(make([]byte, 35))),
-		"entry without its end": second(adscodec.ParseLogEntry(entry[:len(entry)-1])),
+		"settings":          second(adscodec.ParseProcessorSettings(make([]byte, 31))),
+		"latency":           second(adscodec.ParseLatency(make([]byte, 11))),
+		"counters":          second(adscodec.ParseTaskCounters(make([]byte, 11))),
+		"short status":      second(adscodec.ParseRouterStatus(make([]byte, 31))),
+		"status in between": second(adscodec.ParseRouterStatus(make([]byte, 33))),
+		"ports":             second(adscodec.ParseRouterPorts(make([]byte, 49))),
+		"PCI ID":            second(adscodec.ParsePCIID(make([]byte, 7))),
+		"licences":          second(adscodec.ParseLicenses(make([]byte, 47))),
+		"short entry":       second(adscodec.ParseLogEntry(make([]byte, 35))),
 	} {
 		if !errors.Is(err, adscodec.ErrMalformed) {
 			t.Errorf("%s: %v", name, err)
