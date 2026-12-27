@@ -35,6 +35,9 @@ var (
 	// ErrRouterStopped reports that the router of this machine said that it stops. It
 	// comes with [ErrConnectionLost].
 	ErrRouterStopped = transport.ErrRouterStopped
+	// ErrSkipped reports an item that was not sent, because an item before it had no
+	// answer or could not be sent; see [WithSingleRequests].
+	ErrSkipped = errors.New("ads: skipped")
 	// ErrLimit reports that a limit of the client was reached.
 	ErrLimit = errors.New("ads: limit reached")
 	// ErrInvalidAnswer reports an answer that does not fit the request.

@@ -225,10 +225,14 @@ func closeAll(ctx context.Context, list []*bound, failed func(i int, err error))
 			return
 		}
 		results, err := d.SumClose(ctx, handles[:last-first])
+		some, _ := errors.AsType[*ItemsError](err)
 		for i := first; i < last; i++ {
 			if b := list[i]; b != nil {
 				one := err
-				if err == nil {
+				switch {
+				case some != nil:
+					one = some.Errors[i-first]
+				case err == nil:
 					one = results[i-first].Err()
 				}
 				if one != nil {
@@ -361,7 +365,7 @@ func (d *Device) bindMany(ctx context.Context, types *Types, names []string, fai
 			}
 			results, err := d.SumReadWrite(ctx, items)
 			if err != nil {
-				return fail(err)
+				return fail(whole(err))
 			}
 			for i, r := range results {
 				found[missing[i]] = r

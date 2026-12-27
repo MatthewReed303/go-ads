@@ -58,7 +58,7 @@ func (l *localTest) dial(context.Context, string, string) (net.Conn, error) {
 			}
 			switch h.InvokeID {
 			case 1:
-				d := device{l.t, r, b}
+				d := device{l.t, r, b, nil}
 				d.send(answerTo(h), ok(5, 0, 0, 0))
 			case 2:
 				_ = r.WriteControl(transport.KindRouterNote, []byte{1, 0, 0, 0})
@@ -148,7 +148,7 @@ func TestRegistrationSession(t *testing.T) {
 func TestRegistrationClosing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, b := pipe.Conns("127.0.0.1:50000", "127.0.0.1:48898")
-		d := &device{t, transport.NewTCP(b, 1<<20, time.Hour), b}
+		d := &device{t, transport.NewTCP(b, 1<<20, time.Hour), b, nil}
 		closes := make(chan struct{}, 1)
 		d.OnControl(func(kind uint16, _ []byte) error {
 			if kind == transport.KindPortConnect {

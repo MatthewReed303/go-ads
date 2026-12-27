@@ -33,7 +33,7 @@ func TestSumNotifications(t *testing.T) {
 		t.Errorf("%x", answer)
 	}
 	answer[12] = 9 // the handle of an item that failed says nothing
-	if got, err := ParseSumHandles(answer, 2); err != nil || !reflect.DeepEqual(got, results) || got[0].Err() != nil || got[1].Err() != CodeInvalidIndexGroup {
+	if got, err := ParseSumHandles(answer, 2); err != nil || !reflect.DeepEqual(got, results) || got[0].Err() != nil || !errors.Is(got[1].Err(), CodeInvalidIndexGroup) {
 		t.Error(got, err)
 	}
 	handles := AppendSumDeleteNotificationRequest(nil, []uint32{5, 6})

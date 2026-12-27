@@ -61,7 +61,7 @@ func TestSumSubscribe(t *testing.T) {
 			d.notifyRaw(samples)
 		}()
 		got, err := dev.SumSubscribe(ctx, items)
-		if err != nil || len(got) != 3 || got[1].Subscription != nil || got[1].Err != adscodec.CodeInvalidIndexGroup || got[0].Err != nil || got[2].Err != nil {
+		if err != nil || len(got) != 3 || got[1].Subscription != nil || !errors.Is(got[1].Err, adscodec.CodeInvalidIndexGroup) || got[0].Err != nil || got[2].Err != nil {
 			t.Fatal(got, err)
 		}
 		if a, b := <-first, <-third; a.Data[0] != 1 || b.Data[0] != 3 {
@@ -84,7 +84,7 @@ func TestSumSubscribe(t *testing.T) {
 		}()
 		subs := []*Subscription{got[0].Subscription, nil, got[2].Subscription}
 		ended, err := dev.SumUnsubscribe(ctx, subs)
-		if err != nil || len(ended) != 3 || ended[0].Err() != nil || ended[1].Err() != nil || ended[2].Err() != adscodec.CodeInvalidNotifyHandle {
+		if err != nil || len(ended) != 3 || ended[0].Err() != nil || ended[1].Err() != nil || !errors.Is(ended[2].Err(), adscodec.CodeInvalidNotifyHandle) {
 			t.Error(ended, err)
 		}
 		if err := subs[2].Wait(ctx); err != nil {

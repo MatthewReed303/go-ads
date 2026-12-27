@@ -80,7 +80,7 @@
 - A date or a time has no time zone on the wire: a `time.Time` here is in UTC and shows the clock of the device. What is no such value is given as its number, a `uint64`: an `LTIME` of more than 292 years, a time of day of 24 hours or more, a `DATE` that is not at midnight, and an `LDATE` or `LDT` with the highest bit set. Beckhoff has two ranges for these, 1677 to 2262 and 1970 to 2554, so such a number can be a date before 1970 or after 2262; a write of such a date is refused.
 - A sum write is not atomic: an item that fails does not undo the others.
 - `SumWrite` with the index groups and offsets of symbols can write to other symbols after an online change. `SumWriteHandles` uses handles, which the device can refuse then. Neither protects a structure whose layout changed.
-- `SumOpen`, `SumReadHandles`, `SumWriteHandles` and `SumClose` do not fall back to single requests on a device without sum commands.
+- On a device without sum commands every function that takes one fails, until the client has `WithSingleRequests`. The values are then from different moments, and a write takes as many round trips as it has items.
 - `Handle.Close` waits for the operations that use the handle.
 - The server looks at values once in each cycle, so a value that changes twice within a cycle gives one sample.
 - The server collects samples for the maximum delay that a client asks for, and sends them in one frame. It sends them sooner when the frame has 4 KiB, when the batches of a connection take 1 MiB, or when memory is short. A larger sample goes alone, and at once.

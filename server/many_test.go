@@ -121,10 +121,15 @@ func TestGoTypes(t *testing.T) {
 	})
 }
 
-func TestMany(t *testing.T) {
+func TestMany(t *testing.T) { testMany(t) }
+
+// Without sum commands the result is the same.
+func TestManySingle(t *testing.T) { testMany(t, client.WithSingleRequests()) }
+
+func testMany(t *testing.T, opts ...client.Option) {
 	run(t, nil, func(t *testing.T, b *bench) {
 		plant(t, b)
-		d, ctx := dial(t, b), t.Context()
+		d, ctx := dial(t, b, opts...), t.Context()
 		types, err := d.Types(ctx)
 		if err != nil {
 			t.Fatal(err)

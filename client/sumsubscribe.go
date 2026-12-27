@@ -40,6 +40,9 @@ func (d *Device) SumSubscribe(ctx context.Context, items []SubscribeItem) ([]Sub
 	if len(items) == 0 {
 		return nil, nil
 	}
+	if d.c.cfg.single {
+		return d.subscribeEach(ctx, op, items)
+	}
 	subs := make([]*Subscription, len(items))
 	wire := make([]adscodec.AddNotificationRequest, len(items))
 	for i, item := range items {
@@ -84,6 +87,31 @@ func (d *Device) SumSubscribe(ctx context.Context, items []SubscribeItem) ([]Sub
 	return out, nil
 }
 
+// subscribeEach is SumSubscribe with [WithSingleRequests]. Every item has its own error.
+func (d *Device) subscribeEach(ctx context.Context, op string, items []SubscribeItem) ([]SubscribeResult, error) {
+	if limit := d.c.cfg.limits.SumItems; len(items) > limit {
+		return nil, fmt.Errorf("%s %s: %w: %w: %d items, at most %d", op, d.addr, ErrNotSent, ErrLimit, len(items), limit)
+	}
+	for i, item := range items {
+		if _, _, err := item.prepare(item.Handler); err != nil {
+			return nil, fmt.Errorf("%s %s: item %d: %w", op, d.addr, i, err)
+		}
+	}
+	out := make([]SubscribeResult, len(items))
+	var stop error
+	for i, item := range items {
+		if stop != nil {
+			out[i].Err = &skipped{stop}
+			continue
+		}
+		var code adscodec.ReturnCode
+		if out[i].Subscription, out[i].Err = d.Subscribe(ctx, item.SubscribeRequest, item.Handler); out[i].Err != nil && !errors.As(out[i].Err, &code) {
+			stop = out[i].Err
+		}
+	}
+	return out, nil
+}
+
 // SumUnsubscribe ends several subscriptions with one command (0xF086), as
 // [Subscription.Unsubscribe] does for one. All of them end here in any case. The
 // results are in the order of the subscriptions, and one that is nil or has
@@ -119,25 +147,38 @@ func (d *Device) SumUnsubscribe(ctx context.Context, subs []*Subscription) ([]ad
 		return out, nil
 	}
 	known := d.c.holdPruning(g, d.addr)
-	got, err := d.sum(g.in(ctx), op, adscodec.GroupSumDeleteNotification, len(handles), 4*uint64(len(handles)), func(b []byte) ([]byte, error) {
-		return adscodec.AppendSumDeleteNotificationRequest(b, handles), nil
-	}, 4*uint64(len(handles)), func(b []byte) ([]adscodec.SumResult, error) {
-		return adscodec.ParseSumWriteAnswer(b, len(handles))
-	})
+	got, err := d.deleteAll(g.in(ctx), op, handles)
 	known(true)
 	if errors.Is(err, ErrRestarted) {
 		err, got = nil, make([]adscodec.SumResult, len(handles))
 	}
+	some, _ := errors.AsType[*ItemsError](err)
 	for i, place := range at {
-		if err != nil {
+		switch {
+		case some != nil:
+			d.c.changed(some.Errors[i])
+		case err != nil:
 			d.c.changed(err)
-			continue
+		default:
+			out[place] = got[i]
+			d.c.changed(got[i].Err())
 		}
-		out[place] = got[i]
-		d.c.changed(got[i].Err())
 	}
 	if err != nil {
-		return nil, err
+		return nil, itemsAt(err, at, len(subs))
 	}
 	return out, nil
+}
+
+func (d *Device) deleteAll(ctx context.Context, op string, handles []uint32) ([]adscodec.SumResult, error) {
+	if d.c.cfg.single {
+		return d.eachChange(ctx, op, len(handles), func(ctx context.Context, i int) ([]byte, error) {
+			return nil, d.empty(ctx, "unsubscribe", adscodec.CmdDeleteNotification, raw(adscodec.AppendHandle(nil, handles[i])))
+		})
+	}
+	return d.sum(ctx, op, adscodec.GroupSumDeleteNotification, len(handles), 4*uint64(len(handles)), func(b []byte) ([]byte, error) {
+		return adscodec.AppendSumDeleteNotificationRequest(b, handles), nil
+	}, 4*uint64(len(handles)), func(b []byte) ([]adscodec.SumResult, error) {
+		return adscodec.ParseSumWriteAnswer(b, len(handles))
+	})
 }

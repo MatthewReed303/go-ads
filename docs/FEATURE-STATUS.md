@@ -23,6 +23,7 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Sum read with lengths (0xF083) | tested | independently verified, with a failing item too |
 | Sum read with only the bytes read (0xF084) | tested | independently verified, with a failing item too |
 | Sum add and delete notification (0xF085, 0xF086) | tested | independently verified with ads-rs, with a failing item too; with the .NET client for handles that are not there |
+| Single requests in place of a sum command, when asked for | independently verified with the .NET server | n/a |
 | Type table (0xF00E) | independently verified; a table recorded from TwinCAT 3.1.4026 too | independently verified |
 | One type by name (0xF011), one value by name (0xF004) | tested | independently verified for the value |
 | Reading structures, arrays, enumerations and aliases | independently verified, types of the fixture | independently verified, same |

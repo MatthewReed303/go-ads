@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: MIT
+
+package client
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/synctest"
+
+	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/ams"
+)
+
+// answers gives one answer to each request, nil for none. The function it returns waits
+// until all of them came, and returns their commands. It fails the test for a sum command.
+func (d *device) answers(t *testing.T, list ...[]byte) (commands func() []uint16) {
+	var got []uint16
+	done := make(chan struct{})
+	before := d.answering
+	d.answering = done
+	go func() {
+		defer close(done)
+		if before != nil {
+			<-before
+		}
+		for _, b := range list {
+			h, data := d.next()
+			got = append(got, h.Command)
+			if len(data) >= 4 {
+				if group := binary.LittleEndian.Uint32(data); group >= adscodec.GroupSumRead && group <= adscodec.GroupSumDeleteNotification {
+					t.Errorf("sum command %#x", group)
+				}
+			}
+			if b != nil {
+				d.send(answerTo(h), b)
+			}
+		}
+	}()
+	return func() []uint16 { <-done; return got }
+}
+
+var refusal = []byte{2, 7, 0, 0} // CodeInvalidIndexGroup
+
+func single(limit int) []Option {
+	return []Option{WithSingleRequests(), WithLimits(Limits{SumItems: limit})}
+}
+
+func TestSingleRequests(t *testing.T) {
+	run(t, single(3), func(t *testing.T, c *Client, d *device) {
+		dev, ctx := c.Device(plcAddr), t.Context()
+		reads := []adscodec.ReadRequest{{Group: 1, Length: 1}, {Group: 2, Length: 2}, {Group: 3, Length: 1}}
+		for name, read := range map[string]func(context.Context, []adscodec.ReadRequest) ([]adscodec.SumResult, error){"SumRead": dev.SumRead, "SumReadEx": dev.SumReadEx, "SumReadEx2": dev.SumReadEx2, "SumReadAll": dev.SumReadAll} {
+			commands := d.answers(t, counted(7), refusal, counted(9))
+			got, err := read(ctx, reads)
+			if want := []adscodec.SumResult{{Data: []byte{7}}, {Code: adscodec.CodeInvalidIndexGroup}, {Data: []byte{9}}}; err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: %v, %v", name, got, err)
+			}
+			if !reflect.DeepEqual(commands(), []uint16{2, 2, 2}) {
+				t.Errorf("%s: commands %v", name, commands())
+			}
+			if got, err := read(ctx, nil); len(got) != 0 || err != nil {
+				t.Errorf("%s of nothing: %v, %v", name, got, err)
+			}
+		}
+		d.answers(t, ok(), refusal)
+		got, err := dev.SumWrite(ctx, []adscodec.WriteRequest{{Group: 1, Data: []byte{1}}, {Group: 2, Data: []byte{2}}})
+		if want := []adscodec.SumResult{{}, {Code: adscodec.CodeInvalidIndexGroup}}; err != nil || !reflect.DeepEqual(got, want) {
+			t.Error(got, err)
+		}
+		d.answers(t, counted(1, 2))
+		got, err = dev.SumReadWrite(ctx, []adscodec.ReadWriteRequest{{Group: 1, ReadLength: 2, Data: []byte{1}}})
+		if want := []adscodec.SumResult{{Data: []byte{1, 2}}}; err != nil || !reflect.DeepEqual(got, want) {
+			t.Error(got, err)
+		}
+		for name, call := range sumCalls(ctx, dev, 4) {
+			if _, err := call(); !errors.Is(err, ErrNotSent) || !errors.Is(err, ErrLimit) {
+				t.Errorf("%s of too many: %v", name, err)
+			}
+		}
+	})
+}
+
+// A request without an answer ends the rest, and each item tells what is known of it.
+func TestSingleRequestsStop(t *testing.T) {
+	run(t, single(9), func(t *testing.T, c *Client, d *device) {
+		dev, ctx := c.Device(plcAddr), t.Context()
+		writes := make([]adscodec.WriteRequest, 4)
+		commands := d.answers(t, ok(), refusal, nil)
+		got, err := dev.SumWrite(ctx, writes)
+		items, isItems := errors.AsType[*ItemsError](err)
+		if len(got) != 2 || !isItems || len(items.Errors) != 4 {
+			t.Fatal(got, err)
+		}
+		if items.Errors[0] != nil || !errors.Is(items.Errors[1], adscodec.CodeInvalidIndexGroup) {
+			t.Error(items.Errors)
+		}
+		want(t, items.Errors[2], ErrOutcomeUnknown, ErrTimeout)
+		want(t, items.Errors[3], ErrSkipped, ErrTimeout, context.DeadlineExceeded)
+		if e := items.Errors[3]; errors.Is(e, ErrNotSent) || errors.Is(e, ErrOutcomeUnknown) || !strings.Contains(e.Error(), "skipped") {
+			t.Error(e)
+		}
+		if errors.Is(err, ErrNotSent) {
+			t.Error("some were sent:", err)
+		}
+		if len(commands()) != 3 {
+			t.Error(commands())
+		}
+
+		// The first item has no answer: with others behind it, they are named too.
+		d.answers(t, nil)
+		_, err = dev.SumWrite(ctx, writes[:1])
+		want(t, err, ErrOutcomeUnknown)
+		if _, isItems := errors.AsType[*ItemsError](err); isItems {
+			t.Error(err)
+		}
+		d.answers(t, nil)
+		_, err = dev.SumWrite(ctx, writes[:2])
+		if items, isItems := errors.AsType[*ItemsError](err); !isItems || !errors.Is(items.Errors[0], ErrOutcomeUnknown) || !errors.Is(items.Errors[1], ErrSkipped) {
+			t.Error(err)
+		}
+		d.answers(t, counted(1), nil)
+		if got, err := dev.SumRead(ctx, []adscodec.ReadRequest{{Length: 1}, {Length: 1}, {Length: 1}}); got != nil || !errors.Is(err, ErrOutcomeUnknown) {
+			t.Error(got, err)
+		}
+
+		// It ends before an item is sent.
+		ended, cancel := context.WithCancel(ctx)
+		cancel()
+		_, err = dev.SumWrite(ended, writes)
+		want(t, err, ErrNotSent, context.Canceled)
+		if _, isItems := errors.AsType[*ItemsError](err); isItems {
+			t.Error(err)
+		}
+		between, cancel := context.WithCancel(ctx)
+		d.answers(t)()
+		go func() { h, _ := d.next(); cancel(); synctest.Wait(); d.send(answerTo(h), ok()) }()
+		_, err = dev.SumWrite(between, writes[:2])
+		if items, isItems := errors.AsType[*ItemsError](err); !isItems || !errors.Is(items.Errors[0], ErrOutcomeUnknown) || !errors.Is(items.Errors[1], ErrSkipped) {
+			t.Error(err)
+		}
+	})
+}
+
+// An item that does not fit is not sent, and those before it were.
+func TestSingleRequestsNotSent(t *testing.T) {
+	run(t, append(single(9), WithLimits(Limits{FrameData: 1000})), func(t *testing.T, c *Client, d *device) {
+		d.answers(t, ok())
+		_, err := c.Device(plcAddr).SumWrite(t.Context(), []adscodec.WriteRequest{{}, {Data: make([]byte, 2000)}, {}})
+		items, isItems := errors.AsType[*ItemsError](err)
+		if !isItems || errors.Is(err, ErrNotSent) || items.Errors[0] != nil {
+			t.Fatal(err)
+		}
+		want(t, items.Errors[1], ErrSkipped, ErrLimit)
+		want(t, items.Errors[2], ErrSkipped, ErrLimit)
+	})
+}
+
+func TestSingleHandles(t *testing.T) {
+	run(t, single(9), func(t *testing.T, c *Client, d *device) {
+		dev, ctx := c.Device(plcAddr), t.Context()
+		names := []string{"Main.a", "Main.b", "Main.c"}
+		entry := func(name string) []byte {
+			b, err := adscodec.Symbol{Name: name, Type: "BYTE", Size: 1}.Append(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return counted(b...)
+		}
+		d.answers(t, counted(1, 0, 0, 0), []byte{0x10, 7, 0, 0}, counted(3, 0, 0, 0), entry("Main.a"), entry("Main.c"))
+		opened, err := dev.SumOpen(ctx, names)
+		if err != nil || opened[0].Err != nil || opened[2].Err != nil {
+			t.Fatal(opened, err)
+		}
+		want(t, opened[1].Err, ErrNoHandle, adscodec.CodeSymbolNotFound)
+		// The second release has no answer.
+		handles := []*Handle{nil, opened[0].Handle, nil, opened[2].Handle}
+		d.answers(t, ok(), nil)
+		_, err = dev.SumClose(ctx, handles)
+		items, isItems := errors.AsType[*ItemsError](err)
+		if !isItems || len(items.Errors) != 4 || items.Errors[1] != nil || !errors.Is(items.Errors[3], ErrOutcomeUnknown) {
+			t.Error(err)
+		}
+
+		// When SumOpen fails in the middle, what it got is released, and the error is for all.
+		commands := d.answers(t, counted(1, 0, 0, 0), nil, ok())
+		_, err = dev.SumOpen(ctx, names)
+		want(t, err, ErrOutcomeUnknown)
+		if _, isItems := errors.AsType[*ItemsError](err); isItems || !reflect.DeepEqual(commands(), []uint16{9, 9, 3}) {
+			t.Error(err, commands())
+		}
+		d.answers(t, counted(1, 0, 0, 0), nil, nil) // nor has the release
+		_, err = dev.SumOpen(ctx, names[:2])
+		want(t, err, ErrOutcomeUnknown)
+		d.answers(t, counted(1, 0, 0, 0), counted(2, 0, 0, 0), entry("Main.a"), nil, ok(), ok())
+		_, err = dev.SumOpen(ctx, names[:2])
+		want(t, err, ErrOutcomeUnknown)
+		if _, isItems := errors.AsType[*ItemsError](err); isItems {
+			t.Error(err)
+		}
+		// Variables too have an error each.
+		d.answers(t, counted(1, 0, 0, 0), counted(2, 0, 0, 0), entry("Main.a"), entry("Main.b"), ok(), nil)
+		opened, err = dev.SumOpen(ctx, names[:2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		failed := map[int]error{}
+		closeAll(ctx, []*bound{{h: opened[0].Handle, types: &Types{}}, nil, {h: opened[1].Handle, types: &Types{}}}, func(i int, err error) { failed[i] = err })
+		if len(failed) != 1 || !errors.Is(failed[2], ErrOutcomeUnknown) {
+			t.Error(failed)
+		}
+		if n := c.Stats().Handles; n != 0 {
+			t.Error(n, "handles")
+		}
+	})
+}
+
+func TestSingleSubscriptions(t *testing.T) {
+	run(t, single(4), func(t *testing.T, c *Client, d *device) {
+		dev, ctx := c.Device(plcAddr), t.Context()
+		if _, err := dev.SumSubscribe(ctx, ignored(5)); !errors.Is(err, ErrLimit) || !errors.Is(err, ErrNotSent) {
+			t.Error(err)
+		}
+		bad := ignored(2)
+		bad[1].Handler = nil
+		if _, err := dev.SumSubscribe(ctx, bad); !errors.Is(err, ErrNotSent) {
+			t.Error(err)
+		}
+		d.answers(t, ok(7, 0, 0, 0), refusal, ok(8, 0, 0, 0), nil)
+		got, err := dev.SumSubscribe(ctx, ignored(4))
+		if err != nil || got[0].Err != nil || got[2].Err != nil || !errors.Is(got[1].Err, adscodec.CodeInvalidIndexGroup) || !errors.Is(got[3].Err, ErrOutcomeUnknown) {
+			t.Fatal(got, err)
+		}
+		d.answers(t, ok(9, 0, 0, 0), nil)
+		more, err := dev.SumSubscribe(ctx, ignored(3))
+		if err != nil || more[0].Err != nil || !errors.Is(more[2].Err, ErrSkipped) {
+			t.Fatal(more, err)
+		}
+		subs := []*Subscription{got[0].Subscription, nil, got[2].Subscription, more[0].Subscription}
+		d.answers(t, ok(), nil)
+		_, err = dev.SumUnsubscribe(ctx, subs)
+		items, isItems := errors.AsType[*ItemsError](err)
+		if !isItems || len(items.Errors) != 4 || items.Errors[0] != nil || items.Errors[1] != nil || !errors.Is(items.Errors[2], ErrOutcomeUnknown) || !errors.Is(items.Errors[3], ErrSkipped) {
+			t.Error(err)
+		}
+		synctest.Wait()
+		if n := c.Stats().Subscriptions; n != 0 {
+			t.Error(n, "subscriptions")
+		}
+	})
+}
+
+// A device that restarts between two of them has released everything.
+func TestSingleRestart(t *testing.T) {
+	run(t, single(4), func(t *testing.T, c *Client, d *device) {
+		dev := c.Device(plcAddr)
+		d.answers(t, ok(7, 0, 0, 0), ok(8, 0, 0, 0))
+		got, err := dev.SumSubscribe(t.Context(), ignored(2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.answers(t)()
+		go func() { d.next(); c.restarted(ams.NetID(plcAddr.NetID)) }()
+		if _, err := dev.SumUnsubscribe(t.Context(), []*Subscription{got[0].Subscription, got[1].Subscription}); err != nil {
+			t.Error(err)
+		}
+	})
+}

@@ -56,11 +56,12 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `RegisterSecure` | **Experimental.** The first route with Secure ADS: sends a user and a password once, after the certificate matched a fingerprint. `Dial` never sends a password |
 | `Session.WatchRestarts`, `RestartWatch`, `Restart`, `DefaultRestartInterval` | Notices that TwinCAT started again while the connection stayed, and ends what came from before: see [Restarts](#restarts) |
 | `Session.Restart` | Asks a device to start TwinCAT again, once, and waits until it did |
+| `WithSingleRequests` | For devices without sum commands: a request for each item instead |
 | `WithPruning` | Deletes notifications of an earlier connection at the device. **Only for the sole user of an AMS address** |
 | `WithLocalAddr`, `WithRequestTimeout`, `WithFrameTimeout`, `WithLimits`, `WithLogger`, `WithDialer` | Options (`Option`, `Limits`) |
 | `WithUTF8Strings` | Take every `STRING` for UTF-8, on a device that does not say so |
 | `WithCompatibility`, `Compatibility`, `DotNetNotificationLength` | Accept a known deviation |
-| `ErrNotSent`, `ErrOutcomeUnknown`, `ErrTimeout`, `ErrClosed`, `ErrConnectionLost`, `ErrLimit`, `ErrInvalidAnswer`, `ErrPortRefused`, `ErrRouterStopped`, `ErrRestarted`, `ErrNoRestartCounter`, `ErrOtherDevice`, `ErrOverflow`, `ErrHandler`, `ErrNoHandle`, `ErrHandleClosed`, `ErrStaleTypes`, `ErrProgramChanged`, `ErrInvalidated`, `ErrNoOnlineChangeDetection`, `ErrMethodResultUnavailable` | See [ERRORS.md](ERRORS.md) |
+| `ErrNotSent`, `ErrOutcomeUnknown`, `ErrSkipped`, `ErrTimeout`, `ErrClosed`, `ErrConnectionLost`, `ErrLimit`, `ErrInvalidAnswer`, `ErrPortRefused`, `ErrRouterStopped`, `ErrRestarted`, `ErrNoRestartCounter`, `ErrOtherDevice`, `ErrOverflow`, `ErrHandler`, `ErrNoHandle`, `ErrHandleClosed`, `ErrStaleTypes`, `ErrProgramChanged`, `ErrInvalidated`, `ErrNoOnlineChangeDetection`, `ErrMethodResultUnavailable` | See [ERRORS.md](ERRORS.md) |
 
 | `DialSession`, `Session`, `Reconnect` | One client after the other for one address: it connects again after a loss |
 | `Session.Client`, `Session.WaitClient` | The client of now, or `ErrNotSent` at once; or wait for one |

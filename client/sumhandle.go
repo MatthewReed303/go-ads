@@ -58,7 +58,8 @@ func (d *Device) sumOpen(ctx context.Context, names []string, seen func(error) e
 	got, err := d.SumReadWrite(ctx, get)
 	if err != nil {
 		d.c.releaseHandles(len(names))
-		return nil, noHandle(err)
+		d.releaseGot(ctx, got)
+		return nil, noHandle(whole(err))
 	}
 	out := make([]OpenResult, len(names))
 	var opened []*Handle
@@ -84,7 +85,7 @@ func (d *Device) sumOpen(ctx context.Context, names []string, seen func(error) e
 	}
 	if got, err = d.SumReadWrite(ctx, info); err != nil {
 		d.sumRelease(ctx, opened, seen)
-		return nil, err
+		return nil, whole(err)
 	}
 	var failed []*Handle
 	for i, r := range got {
@@ -210,12 +211,25 @@ func (d *Device) SumClose(ctx context.Context, handles []*Handle) ([]adscodec.Su
 		return out, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, itemsAt(err, at, len(handles))
 	}
 	for i, r := range got {
 		out[at[i]] = r
 	}
 	return out, nil
+}
+
+// releaseGot releases the handles in the answers to single requests, after one had none.
+func (d *Device) releaseGot(ctx context.Context, got []adscodec.SumResult) {
+	var items []adscodec.WriteRequest
+	for _, r := range got {
+		if len(r.Data) == 4 {
+			items = append(items, adscodec.WriteRequest{Group: adscodec.GroupReleaseHandle, Data: r.Data})
+		}
+	}
+	if _, err := d.SumWrite(context.WithoutCancel(ctx), items); err != nil {
+		d.c.logRelease(err)
+	}
 }
 
 // sumRelease closes handles that the caller never saw, even when ctx ended.

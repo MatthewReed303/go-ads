@@ -33,7 +33,8 @@ var (
 type device struct {
 	t testing.TB
 	*transport.TCP
-	raw net.Conn
+	raw       net.Conn
+	answering chan struct{} // closed when the last call of answers has ended
 }
 
 // run gives the test a client and the device it is connected to, in a bubble:
@@ -47,7 +48,7 @@ func run(t *testing.T, opts []Option, test func(t *testing.T, c *Client, d *devi
 		if err != nil {
 			t.Fatal(err)
 		}
-		d := &device{t, transport.NewTCP(b, 1<<20, time.Hour), b}
+		d := &device{t, transport.NewTCP(b, 1<<20, time.Hour), b, nil}
 		test(t, c, d)
 		_ = c.Close()
 		_ = c.Close()
@@ -673,7 +674,7 @@ func TestBlockedLogger(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		d := &device{t, transport.NewTCP(b, 1<<20, time.Hour), b}
+		d := &device{t, transport.NewTCP(b, 1<<20, time.Hour), b, nil}
 		for range 70 {
 			d.notify(1) // no subscription
 			time.Sleep(time.Second)

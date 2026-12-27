@@ -61,7 +61,7 @@ The package `internal/transaction`, which is [not supported for use](docs/TRANSA
 | Sum read-write (0xF082) | ads-rs | Works, with an error for each item that fails |
 | Sum write by handle: 0xF005 in 0xF081, with a handle from 0xF082 | ads-rs | Works, with an error for the item with an unknown handle. Its only symbol was used, through `SumReadWrite` and `SumWrite` |
 | Release of handles: 0xF006 in 0xF081 | none | ads-rs wants the handle in another place than Beckhoff, see [docs/STANDARDS.md](docs/STANDARDS.md#sum-commands) |
-| Sum read | Beckhoff .NET | It has no sum commands: `CodeServiceNotSupported` |
+| Sum read | Beckhoff .NET | It has no sum commands: `CodeServiceNotSupported`. With `WithSingleRequests`, several variables are read and written there |
 
 The server of ads-rs is the device that the tests of that crate run against.
 

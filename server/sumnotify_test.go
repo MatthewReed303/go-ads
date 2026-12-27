@@ -3,6 +3,7 @@
 package server_test
 
 import (
+	"errors"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -21,7 +22,7 @@ func TestSumSubscribe(t *testing.T) {
 			return client.SubscribeItem{SubscribeRequest: client.SubscribeRequest{Group: server.SymbolGroup, Offset: offset, Length: 2, Cycle: 10 * time.Millisecond}, Handler: func(s client.Sample) { got <- s }}
 		}
 		made, err := d.SumSubscribe(ctx, []client.SubscribeItem{item(0), item(1000), item(2), item(4)})
-		if err != nil || made[1].Err != adscodec.CodeInvalidIndexOffset || made[0].Err != nil || made[2].Err != nil || made[3].Err != nil {
+		if err != nil || !errors.Is(made[1].Err, adscodec.CodeInvalidIndexOffset) || made[0].Err != nil || made[2].Err != nil || made[3].Err != nil {
 			t.Fatal(made, err)
 		}
 		time.Sleep(time.Second)
@@ -37,7 +38,7 @@ func TestSumSubscribe(t *testing.T) {
 		}
 		// The limit is for each of them.
 		more, err := d.SumSubscribe(ctx, []client.SubscribeItem{item(0)})
-		if err != nil || more[0].Err != adscodec.CodeNoMoreHandles {
+		if err != nil || !errors.Is(more[0].Err, adscodec.CodeNoMoreHandles) {
 			t.Error(more, err)
 		}
 		ended, err := d.SumUnsubscribe(ctx, []*client.Subscription{made[0].Subscription, made[2].Subscription, made[3].Subscription})
