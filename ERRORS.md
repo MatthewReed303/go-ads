@@ -31,6 +31,8 @@ The reason comes with the first two:
 | `client.ErrProgramChanged` | The program of the device changed while `Device.Revision` read its revision: ask again. `Types` and `Types.Check` return it with `client.ErrStaleTypes` |
 | `client.ItemsError` | Some of several variables failed, and the others did not. `Errors` has one for each, nil when it is done; `errors.Is` looks at all of them. An error of `ReadMany`, `WriteMany`, `OpenMany`, `CloseMany`, `ReadAll` or `WriteAll` that is not an `ItemsError` is for all variables. For a write that `client.ErrNotSent` matches, nothing was written |
 | `client.ErrRestarted` | The device started again, and what was used is from before: a handle, a variable, a type table, an open file. With `client.ErrNotSent`, nothing was sent; open it again. With `client.ErrOutcomeUnknown`, the request was on its way when the restart was seen. Only a `Session.WatchRestarts` or `Session.Restart` finds it out |
+| `client.ErrNotConfirmed` | A function that can stop a machine was called without `Confirm: true`; comes with `client.ErrNotSent` |
+| `client.ErrSlavesChanged` | The slaves of an EtherCAT master, or their order, were not the same before and after their states were read. There is no list; read it again |
 | `client.ErrInvalidated` | Not an error of a request: the reason of a `Gap` when the device ended a subscription of a `Session` and the connection stayed |
 | `client.ErrNoOnlineChangeDetection` | A method was not opened, because the device does not tell about online changes; comes with `client.ErrNotSent`. See `client.AllowUndetectedOnlineChange` |
 
@@ -146,6 +148,7 @@ Only `ErrRouteMissing` makes `Dial` add the route of its options. With Secure AD
 | `adscodec.CodeBusy` from a program at `Router.ServeLocal` | Another connection uses the same AMS address there: choose another one with `client.WithLocalAddr`. Or the program has too many requests of this connection |
 | `server.ErrPortRefused` | `Server.Register`: the router did not give the port. `Router.ServeLocal` or `Router.Add`: a program or device has it |
 | `server.ErrRouterStopped` | `Registration.Err`: the router said that it stops |
+| `server.ErrRegistry` | A key or value cannot be in a `Registry`, is not there, or a limit is reached |
 | `server.ErrSymbol` | A symbol cannot be added, does not exist, or has another size |
 | `server.ErrType` | A type cannot be added; none of the call was |
 

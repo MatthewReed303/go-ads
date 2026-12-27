@@ -84,8 +84,8 @@ All of them are free of state for a client, so they go into one package with a s
 | G48 | Registry (`service.registry`) | AdsLib | H, in full | Reads of single values, 44 times, also of missing ones. AdsLib never sends that form | AdsLib against the server here | `registry`, writes with `--yes` | M | v0.20.0 |
 | G49 | Licences (`service.license`), versions and project of the target, network settings (`service.target-project`, `service.product-version`, `service.net-info`) | AdsLib, ads-rs | H and O for the first two | Three kinds of requests, 9 times | AdsLib against the server here | `system license`, `info` | S | v0.20.0 |
 | G50 | Start a program, shut down or restart the computer (`service.start-process`, `service.host-shutdown`) | AdsLib; tcads-rs | H; O, one source | No | AdsLib against the server here, which only records it | With `--yes`, never repeated | S | v0.20.0 |
-| G51 | Time of the device, read and set (`service.time`, `service.time-set`) | None. Beckhoff's PLC library | B for the function block, not for the bytes: section 3 | No | No reference has it | – | S | v0.20.0, if the bytes can be found |
-| G52 | Files: a position in a file, directories, copy, attributes of one file (`service.file-seek`, `file-manage`, `file-stat`) | ads-async for the last | H for the numbers, O for one layout | No | – | `file` | S | v0.20.0, what has a layout |
+| G51 | Time of the device, read and set (`service.time`, `service.time-set`) | None. Beckhoff's PLC library | B for the function block, not for the bytes: section 3 | No | No reference has it | – | S | Open: they were not found |
+| G52 | Files: a position in a file, directories, copy, attributes of one file (`service.file-seek`, `file-manage`, `file-stat`) | ads-async for the last | H for the numbers, O for one layout | No | – | `file` | S | The attributes of one file are in `Files.Stat` since v0.13.0. The others are open: section 3 |
 | G15 | CoE and SoE, EtherCAT master with its slaves, clocks and raw commands, I/O devices, PCI search, diagnosis of an industrial PC (`service.coe`, `soe`, `ethercat-master`, `ethercat-dc-diagnosis`, `ethercat-command`, `io-devices`, `pci-scan`, `ipc-diagnostics`), and NetIDs relative to the system (`transport.relative-net-id`) | AdsLib, .NET in part | B for CoE, SoE and most of the master, H for the rest | CoE over EtherCAT, in two recordings of the extended list | AdsLib against the server here | `ethercat`, `coe` | L | v0.20.0 |
 | G24 | Axes of the NC (`service.nc`), persistent data (`service.persistent-data`) | None | B: tables of index groups | No | No reference has it | – | M | After v1.0.0 |
 
@@ -121,6 +121,8 @@ What is missing for each. Reports and recordings that fill a line are welcome, s
 | The sums 0x4090 and 0x4091 of the PLC runtime (`sum.plc-specific`) | Whether a PLC answers them, and how. .NET sends them, and Beckhoff's documentation calls that experimental and not verified with a PLC. They come as soon as an answer is known |
 | Levels of software protection (`type-table.protection-levels`) | The layout. .NET has names in an internal class. The entry is skipped until then |
 | Event logger, port 110 (`service.event-logger`) | Any request. Every implementation has the number of the port at most |
+| A position in a file, directories, copy (`service.file-seek`, `file-manage`) | The data of the requests. The numbers are published, and no reference sends them |
+| Network adapters of a device (`service.net-info`), GUID of a project | What the fields mean. One answer with the adapters is recorded, and no reference reads it. The name of the computer is there |
 | Time of the device (`service.time`) | The index groups behind the function blocks of Beckhoff's PLC library |
 | The symbol and type tables in parts (`symbol.upload-chunked`) | What the index offset of 0xF00B and 0xF00E means. RuneRoven takes it for a position in bytes, did not see it work on TwinCAT 2, and nobody else uses it |
 | Bit fields of more than one bit | How TwinCAT places them |
@@ -168,7 +170,7 @@ What the tables above name for adsctl comes in the release after the library has
 | T7 | Several samples in a frame, and the maximum delay | Clients of .NET, AdsLib and pyads against the server here | v0.16.0 |
 | T8 | A client with many requests and subscriptions, and after it is gone | Clients of .NET, AdsLib and ads-client | v0.16.0 |
 | T9 | Texts in UTF-8 | .NET and ads-client in both directions | v0.16.0 |
-| T10 | Requests to the log, the registry, the tasks and the router | Replay of the recordings against client and server | v0.20.0 |
+| T10 | Requests to the log, the registry, the tasks and the router | Done: replay of the recordings against client and server, byte for byte | v0.20.0 |
 | T11 | Independent servers: none has a sum with a failed item, 0xF084 to 0xF086, files, unions, properties or a `VARIANT` | No open project was found that has them. Recordings and strict comparison of requests stay the evidence | – |
 
 Four more projects are worth an adapter in ads-interop, because their code is independent: Beckhoff's pair for MQTT, aioads, tcads-rs with the most functions of an open client, and kevinherron/beckhoff-secure-ads.

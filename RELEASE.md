@@ -2,6 +2,32 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.20.0
+
+**Date:** 2026-12-28
+**Previous release:** v0.19.1
+
+The services of TwinCAT besides the PLC, for the client and the server: the registry, licences, load, logger, router, I/O devices, EtherCAT, and the hardware diagnosis of industrial PCs. All of it is **experimental**. Beckhoff documents a part of the requests; the others come from the source of AdsLib and other projects, some from one only. [docs/STANDARDS.md](docs/STANDARDS.md#services-of-the-system) says which. No TwinCAT device was tested.
+
+### Added, in the client
+
+- **System service**: name, platform, project and version (`HostName`, `Platform`, `Project`, `ProductVersion`), the registry (`Registry`), `StartProgram`, `ShutDown`, `SetSharedCores`, and the hardware diagnosis (`Diagnosis`).
+- **`Client.Realtime`, `Client.Task`**: load, latency and settings of the real-time system, and the counters of a task.
+- **`Client.RouterService`, `Client.Licenses`**: memory and ports of the router, a search for PCI devices, licences.
+- **`Client.Log`**: the messages of the logger as they come, and lines of your own.
+- **`Client.IO`, `Client.EtherCATMaster`**: the I/O devices, an EtherCAT master with its slaves, frame counters, clocks and raw commands, and the objects (CoE) and drive parameters (SoE) of a slave.
+- What can stop a machine is refused with `ErrNotConfirmed` unless the call has `Confirm: true`. That holds for starting a program, shutting down, shared cores, the state of an EtherCAT master, deleting a registry key, and an EtherCAT command that writes. Nothing is repeated.
+
+### Added, in the server
+
+- **`ServeComputer`, `ServeRegistry`, `ServeRealtime`, `ServeTask`, `ServeRouterInfo`, `ServeLicenses`, `ServeLog`, `ServeIO`, `ServeEtherCAT`, `ServeMailbox`** give clients the same services. A server has none of them unless the application asks for it, and changes are enabled apart from reads. A request only calls the functions that the application gives: nothing in go-ads starts a program, shuts a computer down or touches its registry.
+
+### Fixed
+
+- **A router that answers for a silent device, in more places.** v0.19.1 made 0x719, 0x745, 10053, 10054 and 10060 an `ErrOutcomeUnknown` for writes and subscriptions. The same now holds when a symbol handle is asked for, when a file or a listing is opened, and for `Session.Restart`. For a handle, `ErrNoHandle` does not come with these codes any more, because the device may have made one.
+
+---
+
 ## v0.19.1
 
 **Date:** 2026-12-27

@@ -66,7 +66,11 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Files, experimental: rename, with and without replacing | the same | independently verified with AdsLib, also what is on the disk |
 | Files, experimental: list a directory | tested, with the same server | independently verified |
 | State of the system service (index group 240) | tested, with the same server | with handlers of the application; read by Beckhoff .NET |
-| Target description (700) | independently verified, with Beckhoff's package SystemServer | with handlers of the application only |
+| Target description (700) | independently verified, with Beckhoff's package SystemServer | tested; the same bytes as recorded |
+| Name of the computer, load of the processor, counters of a task, one registry value by name; experimental | tested | tested; the same bytes as recorded from devices |
+| Registry, licences, real-time settings and latency, PCI search, I/O devices, clocks and commands of an EtherCAT master, starting a program, shared cores; experimental | tested | tested |
+| Memory and ports of a router, version of TwinCAT, project, shutdown, messages and lines of the logger; experimental | tested | tested |
+| EtherCAT master and slaves, objects and drive parameters, hardware diagnosis; experimental | tested | tested |
 | Position in a file, directories, time of the device | not implemented | not implemented |
 | Secure ADS, experimental: shared CA | independently verified, with Beckhoff's .NET router | independently verified, with Beckhoff's .NET router and AdsLib |
 | Secure ADS, experimental: fingerprint | independently verified as far as the test target of AdsLib goes: the handshake, the identification and the state | independently verified, with Beckhoff's .NET router and AdsLib |
@@ -86,8 +90,9 @@ What the [recorded traffic](../testdata/captures/README.md) of Beckhoff devices 
 | An AMS port that does not exist: AMS error 6 without data | CX1020 | An error | The same answer |
 | Read and ReadWrite with a result that is not 0: the result and a length of 0 | CX1020 | An error | The same answer |
 | WriteControl | TwinCAT 3.1.4024, to the ports 200 and 300 | The same requests | The same answers |
-| Subscribe and unsubscribe | CX1020 | The same requests | The same answers, for a symbol. The recorded ones are for the log at port 100, which the server refuses |
+| Subscribe and unsubscribe | CX1020 | The same requests | The same answers, for a symbol. The recorded ones are for the log at port 100, which the server takes with `ServeLog` |
 | Handles by name, reads by handle, sum read (0xF080) of 23 types | Controller with TwinCAT 3 | The same requests, and the values that the program declares | The same answers |
+| Load of the processor, 1123 times and more; counters of a task; name of the computer; target description; one registry value | CX1020, TwinCAT 3.1.4024 and others, some not in the repository | The same requests | The same answers, from the decoded content |
 | Identification, adding a route | CX1020 | The same datagrams | The same, without the version of Windows |
 | A read of 0xF00F that is too short, and a sum write whose data is shorter than announced: 0x705 | CX9000 and CX8190, recording not in the repository | | The same answers |
 
@@ -105,6 +110,6 @@ What the [recorded traffic](../testdata/captures/README.md) of Beckhoff devices 
 
 **Only the format of the data:** the tables of TwinCAT 2.11 and 3.1.4026 in [adscodec/testdata/types](../adscodec/testdata/types/README.md), and sum reads with a failing item.
 
-**Recorded, and not implemented.** The client reads the bytes with raw requests, and what they mean is not published: the log (port 100), the registry (group 200), connections of the router (port 1, group 3), group 1 of the I/O service (port 200), groups 220, 702, 703 and 900 of the system service, group 0x850000E and others of the PLC runtime that the engineering tool uses.
+**Recorded, and not implemented.** The client reads the bytes with raw requests, and what they mean is not published: connections of the router (port 1, group 3), groups 220, 701, 703 and 900 of the system service, group 0x850000E and others of the PLC runtime that the engineering tool uses.
 
 **In no recording:** method calls, files, sum write and sum read-write with a success, 0xF083 to 0xF086, the route table over ADS, an online change, a refused route, notifications in context, more than one sample for a subscription with a known cycle time, ADS over MQTT, Secure ADS.

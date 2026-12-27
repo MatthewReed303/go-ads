@@ -52,6 +52,7 @@ An address has two parts, written together as `192.0.2.10.1.1:851`.
 | 851, 852, 853 | The first, second and third PLC runtime of TwinCAT 3 |
 | 801, 811, 821 | The same for TwinCAT 2 |
 | 10000 | The system service |
+| 100, 200, 300 | The logger, the real-time system, the I/O devices |
 
 So a client needs three things: the IP address to connect to, the NetID of the machine, and the AMS port of the part. It has an address of its own as well, because the answer has to go somewhere.
 

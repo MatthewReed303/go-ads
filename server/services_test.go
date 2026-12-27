@@ -245,6 +245,29 @@ func TestSystemServices(t *testing.T) {
 	})
 }
 
+func TestTargetDescription(t *testing.T) {
+	system(t, []uint16{10000}, func(t *testing.T, on map[uint16]*server.Server, c *client.Client, _ *routed) {
+		ctx, computer := t.Context(), c.SystemService(plc.NetID)
+		works(t, "serve", on[10000].ServeComputer(server.ComputerService{TargetDescription: yields("<TcTargetDesc/>"), Platform: yields("TwinCAT RT (x64)"), Project: yields("Line 1")}))
+		text, err := computer.TargetDescription(ctx)
+		gives(t, "description", text, err, "<TcTargetDesc/>")
+		text, err = computer.Platform(ctx)
+		gives(t, "platform", text, err, "TwinCAT RT (x64)")
+		text, err = computer.Project(ctx)
+		gives(t, "project", text, err, "Line 1")
+		b, err := computer.Device().Read(ctx, adscodec.GroupTargetDescription, 1, 4)
+		gives(t, "length", b, err, []byte{15, 0, 0, 0})
+
+		works(t, "serve", on[10000].ServeComputer(server.ComputerService{TargetDescription: func(context.Context) (string, error) { return "", adscodec.CodeNotReady }}))
+		if _, err := computer.TargetDescription(ctx); !errors.Is(err, adscodec.CodeNotReady) {
+			t.Error(err)
+		}
+		if _, err := computer.Platform(ctx); err == nil {
+			t.Error("a platform that nobody gives")
+		}
+	})
+}
+
 // A group belongs to one service, or to the application.
 func TestServicesOfOneGroup(t *testing.T) {
 	s := device(t, plc, 0)
@@ -323,9 +346,11 @@ func TestLogger(t *testing.T) {
 		_, err = at(c, 100).Read(ctx, 1, 0xFFFF, 100)
 		code(t, "a read", err, adscodec.CodeServiceNotSupported)
 
+		synctest.Wait()
 		sofar := c.Stats()
 		works(t, "write", log.Write(ctx, adscodec.LogLine{Kind: adscodec.LogHint, Sender: "me", Text: "100 %d"}))
 		l := <-received
+		synctest.Wait() // the client counts the request after it was written
 		if l.Sender != "me" || string(l.Format) != "%s" || string(l.Argument) != "100 %d" || l.Source.NetID != clientID || l.ConnID == 0 || c.Stats().Requests != sofar.Requests+1 {
 			t.Errorf("%+v", l)
 		}
