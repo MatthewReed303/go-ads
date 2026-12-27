@@ -72,7 +72,8 @@ func (p ProgramStart) Append(b []byte) ([]byte, error) {
 	return b, nil
 }
 
-// ParseProgramStart decodes the texts.
+// ParseProgramStart decodes the texts, as the bytes that were sent. They need not be ASCII, and
+// which code page they have is not in the request.
 func ParseProgramStart(b []byte) (ProgramStart, error) {
 	parts := bytes.Split(b, []byte{0})
 	if len(parts) != 4 || len(parts[3]) > 0 || len(parts[0]) == 0 {
