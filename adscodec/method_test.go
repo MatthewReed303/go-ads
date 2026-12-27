@@ -20,7 +20,7 @@ func param(name, typ string, id, size, flags uint32) Parameter {
 // encoder gives them; see testdata/methods.
 func golden(t *testing.T) map[string][2][]byte {
 	t.Helper()
-	b, err := os.ReadFile("testdata/methods/ads-interop_v0.4.0_calls.txt")
+	b, err := os.ReadFile("testdata/methods/ads-interop_v0.10.0_calls.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func golden(t *testing.T) map[string][2][]byte {
 }
 
 func TestMethodCodec(t *testing.T) {
-	types := recorded(t, methods, 11)
+	types := recorded(t, methods, 14)
 	sample := func(flag bool, count int64, ratio float64) map[string]any {
 		return map[string]any{"flag": flag, "count": count, "ratio": ratio}
 	}
@@ -47,6 +47,8 @@ func TestMethodCodec(t *testing.T) {
 		"Interleaved": {map[string]any{"x": int64(9), "y": uint64(4000000000)}, true, map[string]any{"total": int64(305419896), "part": int64(-3)}},
 		"Text":        {map[string]any{"s": "Gr\u00fc\u00dfe", "n": int64(5)}, "xyz", map[string]any{}},
 		"Structure":   {map[string]any{"n": uint64(7), "s": sample(true, 77, -0.25)}, sample(false, -77, 0.5), map[string]any{"ok": true}},
+		"Lists":       {map[string]any{"n": uint64(3), "samples": []any{int64(100), int64(-200), int64(32767)}}, []any{int64(-200), int64(32767)}, map[string]any{"totals": []any{int64(32667), int64(-70000)}}},
+		"Exchange":    {map[string]any{"add": int64(-5), "total": int64(70000)}, true, map[string]any{"total": int64(69995), "old": int64(70000)}},
 		"Nothing":     {map[string]any{}, nil, map[string]any{}},
 	}
 	want := golden(t)

@@ -8,4 +8,4 @@ Answers to a read of index group 0xF00E (`type-upload`) or 0xF00B (`symbol-uploa
 | `plc4x_twincat-2.11.2623_type-upload.bin` | 12 | TwinCAT CE 2.11, PLC runtime 2.11.2623, AMS port 801 | [twincat2_tables_test.go](https://github.com/apache/plc4x/blob/9a44c409da465fcfd3d0d605ab30ebd99d8b8515/plc4go/internal/ads/twincat2_tables_test.go) of Apache PLC4X, with the same licence; its hexadecimal text was converted to binary |
 | `plc4x_twincat-2.11.2623_symbol-upload.bin` | 26 symbols | The same | The same file |
 | `beckhoff-dotnet_symbolic-server-8.0.123_type-upload.bin` | 16 | Beckhoff.TwinCAT.Ads.SymbolicServer 8.0.123 with the baseline fixture of [ads-interop](https://github.com/otfabric/ads-interop) v0.3.0 | Recorded by this project on 2026-12-25 |
-| `beckhoff-dotnet_symbolic-server-8.0.123_methods_type-upload.bin` | 11 | The same server with the fixture `methods` of ads-interop v0.4.0 | Recorded by this project on 2026-12-25 |
+| `beckhoff-dotnet_symbolic-server-8.0.123_methods-v0.10.0_type-upload.bin` | 14 | The same server with the fixture `methods` of ads-interop v0.10.0 | Recorded by this project on 2026-12-27 |

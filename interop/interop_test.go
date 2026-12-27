@@ -6,6 +6,7 @@ package interop
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/hex"
@@ -37,15 +38,15 @@ var clients = []string{"beckhoff-dotnet", "adslib", "ads-rs", "ads-client"}
 // references are the clients of all implementations.
 var references = []string{"beckhoff-dotnet", "adslib", "ads-rs", "ads-client", "ads-async", "plc4x", "pyads"}
 
-// The images of ads-interop v0.9.0, from the manifest.json of its release.
+// The images of ads-interop v0.10.0, from the manifest.json of its release.
 var images = map[string]string{
-	"beckhoff-dotnet": "ghcr.io/otfabric/ads-interop-beckhoff-dotnet@sha256:5bcb9a6db44ac05655163a25fa7dd5618f0a15f97bac6a0cfb3aedec5dc8636c",
-	"adslib":          "ghcr.io/otfabric/ads-interop-adslib@sha256:9b0f8bce0eaf9b81378b446d61983fee4343c1f3aa51d82d848d5bf6deaa9179",
-	"ads-rs":          "ghcr.io/otfabric/ads-interop-ads-rs@sha256:d3ba11d376435e4965321bada7f7e502a465c47de46c478613c483d10562f68d",
-	"ads-client":      "ghcr.io/otfabric/ads-interop-ads-client@sha256:51ab37140664ff9a2d357abf9dc8b2fe7f39857e5a83cc6c0b50bfdca41ba1df",
-	"ads-async":       "ghcr.io/otfabric/ads-interop-ads-async@sha256:67d1e27eb5eb9736abaa24a82122e964f4c9da7454f659dbb7fcc7d678ae697e",
-	"plc4x":           "ghcr.io/otfabric/ads-interop-plc4x@sha256:d9f91394ef860722bf609fa89d5a4cd6f9ac4ee093b599afe8f6ea7229dad0f2",
-	"pyads":           "ghcr.io/otfabric/ads-interop-pyads@sha256:963b7298bec023f89d839f3d1018d2b65f06827e8870ca7ccdee88b2bd43d717",
+	"beckhoff-dotnet": "ghcr.io/otfabric/ads-interop-beckhoff-dotnet@sha256:e8aec70e3c64ac8d8f99809b1d33011d8859a0f0c8958d5af0d74f25e0af8353",
+	"adslib":          "ghcr.io/otfabric/ads-interop-adslib@sha256:8b3e66101ec4921c38a5b439d68bb1b29a9bf901b48dcd16602f4e1b06414db8",
+	"ads-rs":          "ghcr.io/otfabric/ads-interop-ads-rs@sha256:1d8807f7fc11f0c86fc23c5bc3d27fb5b3a2327d28b19ad69944776126ac959c",
+	"ads-client":      "ghcr.io/otfabric/ads-interop-ads-client@sha256:9899b9b42ba60d35fe22c9e9fca0c7d278a0dbb3efb59aeee15a380bd9930bac",
+	"ads-async":       "ghcr.io/otfabric/ads-interop-ads-async@sha256:f9bdb80f08e39db60b61bdc381d4e32192120f2271271aeb3e1449e3ee6df056",
+	"plc4x":           "ghcr.io/otfabric/ads-interop-plc4x@sha256:b865fd830c4b3cfc2d50731fcb4e128ecf10e3447eeb12c08a44a0e11ebb76b0",
+	"pyads":           "ghcr.io/otfabric/ads-interop-pyads@sha256:932c56c702a4b3d083c4eade859276893a5cd63f32ade45cb0a58b844e61fa20",
 }
 
 // image returns the image of an adapter: the pinned one, unless
@@ -985,6 +986,22 @@ func testMethods(t *testing.T, net lan) {
 			t.Errorf("the fixture has %d calls", n)
 		}
 		return n
+	}
+	// The bytes of the inputs are those of an encoder in Python. The server of the tests
+	// answers a call only when a client sends exactly them.
+	golden, err := os.ReadFile("../adscodec/testdata/methods/ads-interop_v0.10.0_calls.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range f.Types {
+		for _, m := range typ.Methods {
+			for _, c := range m.Calls {
+				input := cmp.Or(hex.EncodeToString(c.Input), "-")
+				if line := fmt.Sprintf("%s %s %s ", typ.Name, m.Name, input); !strings.Contains(string(golden), line) {
+					t.Errorf("%q is not in the golden calls", line)
+				}
+			}
+		}
 	}
 	block := f.Symbols[0].Name
 	t.Run("client", func(t *testing.T) {

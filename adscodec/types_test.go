@@ -18,7 +18,7 @@ import (
 const (
 	twincat = "testdata/types/plc4x_twincat-3.1.4026_type-upload.bin"
 	dotnet  = "testdata/types/beckhoff-dotnet_symbolic-server-8.0.123_type-upload.bin"
-	methods = "testdata/types/beckhoff-dotnet_symbolic-server-8.0.123_methods_type-upload.bin"
+	methods = "testdata/types/beckhoff-dotnet_symbolic-server-8.0.123_methods-v0.10.0_type-upload.bin"
 )
 
 const (
