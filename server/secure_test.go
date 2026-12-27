@@ -332,6 +332,7 @@ func TestSecureLimits(t *testing.T) {
 						t.Errorf("%v after %s", err, time.Since(start))
 					}
 				}
+				synctest.Wait() // a connection counts until the server is done with it
 				c, err := secured(t, b, client.WithTLS(s))
 				if err != nil {
 					t.Fatal(err)

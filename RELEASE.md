@@ -22,6 +22,7 @@ Secure ADS: ADS over TLS, with certificates on both sides. It is **experimental*
 ### Fixed
 
 - `client.Dial` takes an IPv6 address in brackets without a port, such as `[2001:db8::1]`.
+- The server gives the memory of a request back before the client can see the answer. A client that sent its next request at once could be told that there is no memory (`0x70A`) when `Limits.Memory` was nearly used up.
 
 ### Not included
 
