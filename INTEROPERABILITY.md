@@ -137,7 +137,7 @@ The fixture `shapes` of ads-interop, in our server. No server of the other imple
 |---|---|---|
 | A union | Read as a whole and by member, written by member | The same |
 | A structure with bits | Read. A bit is written by its name | It does not decode a structure with a bit. A bit alone is read and written |
-| `VARIANT` | Reads INT, DINT, BOOL, STRING, an array and an empty one. Writes a string and an empty one | Not supported by it |
+| `VARIANT` | Reads DINT, BOOL, STRING, an array of INT and an empty one. Writes a string and an empty one | Not supported by it |
 | A property | Read and written by name | Refused: it asks for the index group and offset of the entry, and a property has none |
 | An oversampling array | The element `[T4]` stands for all samples | Not supported by it |
 
