@@ -164,3 +164,34 @@ func TestOpenOlderSymbols(t *testing.T) {
 		}
 	})
 }
+
+// Only the structure says that its member is an address. A device that tells no more than
+// where the structure is has not said that the member is none, so nothing is written.
+func TestPlaceDeclaresNothing(t *testing.T) {
+	table, err := adscodec.NewTypes([]adscodec.DataType{{Name: "ST", DataType: 65, Size: 4, Members: []adscodec.DataType{
+		{Name: "p", Type: "UDINT", DataType: 19, Size: 4, Flags: 1 << 2}}}}, adscodec.TypeLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := adscodec.Symbol{Name: "Main.s.p", Type: "UDINT", Group: 0x4020, Offset: 6, Size: 4, DataType: 19}.Append(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	place := counted(0x20, 0x40, 0, 0, 6, 0, 0, 0, 4, 0, 0, 0)
+	run(t, single(9), func(t *testing.T, c *Client, d *device) {
+		dev, ctx := c.Device(plcAddr), t.Context()
+		types := &Types{d: *dev, table: table}
+		d.answers(t, counted(1, 0, 0, 0), counted(entry...), noSuchService, place, ok())
+		_, err := dev.bind(ctx, types, "Main.s.p")
+		want(t, err, adscodec.ErrUnsupportedType)
+		d.answers(t, counted(1, 0, 0, 0), counted(entry...), noSuchService, place, ok())
+		var many error
+		if _, err := dev.bindMany(ctx, types, []string{"Main.s.p"}, func(_ int, err error) { many = err }); err != nil {
+			t.Error(err)
+		}
+		want(t, many, adscodec.ErrUnsupportedType)
+		if n := c.Stats().Handles; n != 0 {
+			t.Error(n, "handles")
+		}
+	})
+}

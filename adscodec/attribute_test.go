@@ -405,3 +405,16 @@ func TestUTF8Strings(t *testing.T) {
 		t.Errorf("%x, %v", b, err)
 	}
 }
+
+// A structure or an array of which only the place is known says nothing about its parts.
+func TestDeclarationPlace(t *testing.T) {
+	types := table(t, structure("S", 4, item("n", "UDINT", 19, 0, 4)))
+	for name, place := range map[string]string{"M.s.n": "M.s", "M.l[1]": "M.l", "l[1]": "l"} {
+		_, err := types.Declaration(Symbol{Type: "UDINT", Size: 4, DataType: 19}, name, func(name string) (Symbol, bool, error) {
+			return Symbol{Name: name, Size: 4}, name == place, nil
+		})
+		if !errors.Is(err, ErrUnsupportedType) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

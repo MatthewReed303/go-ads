@@ -100,6 +100,9 @@ func (t *Types) declared(e, typ encoding) encoding {
 // When there is a structure around the symbol that the table does not describe, a
 // STRING with characters that are not ASCII is not converted: its encoding is not
 // known.
+//
+// When find returns a symbol that has bytes and no type, the device told only where it is.
+// Then nobody knows whether s is an address, and the error is [ErrUnsupportedType].
 func (t *Types) Declaration(s Symbol, name string, find func(name string) (Symbol, bool, error)) (Symbol, error) {
 	if len(t.List()) == 0 && t.resolve(s.Type).value.kind != kindString {
 		return s, nil // nothing that find returns could tell more
@@ -108,7 +111,7 @@ func (t *Types) Declaration(s Symbol, name string, find func(name string) (Symbo
 	dot := strings.LastIndexByte(name, '.')
 	member, _, element := strings.Cut(name[dot+1:], "[")
 	if dot > 0 {
-		outer, ok, err := find(name[:dot])
+		outer, ok, err := around(find, name[:dot])
 		if err != nil {
 			return s, err
 		}
@@ -123,7 +126,7 @@ func (t *Types) Declaration(s Symbol, name string, find func(name string) (Symbo
 		unclear = ok && outer.Type != "" // a server lists the name of a program without a type
 	}
 	if element {
-		array, ok, err := find(name[:dot+1+len(member)])
+		array, ok, err := around(find, name[:dot+1+len(member)])
 		if err != nil {
 			return s, err
 		}
@@ -139,6 +142,16 @@ func (t *Types) Declaration(s Symbol, name string, find func(name string) (Symbo
 		s.unread()
 	}
 	return s, nil
+}
+
+// around is find for a symbol with another one in it. A name such as that of a program has
+// no type either, and no bytes.
+func around(find func(name string) (Symbol, bool, error), name string) (Symbol, bool, error) {
+	s, ok, err := find(name)
+	if err == nil && ok && s.Type == "" && s.Size > 0 {
+		err = unsupported("the device does not tell what %q is, and so not whether something in it is an address", name)
+	}
+	return s, ok, err
 }
 
 // within adds what a declaration says, which is that of the symbol or of the array
