@@ -78,7 +78,7 @@ Experimental. The files are on AMS port 10000. The test looks at the directory o
 | here | Beckhoff .NET with files | Works: upload with SHA-256, replacing, append, rename, list, delete, the boot directory. AdsLib reads the content after each step |
 | here | Beckhoff .NET | Target description and list of routes, both answered by Beckhoff's package SystemServer itself |
 
-**The files of that .NET server are not Beckhoff's.** Its package passes the requests on, and the adapter of ads-interop keeps the files in memory and gives the state. It was written from the same sources as this module, by the same author. So it shows that our client does its steps in the right order and that AdsLib understands the same bytes, and not how TwinCAT behaves. See [its documentation](https://github.com/otfabric/ads-interop/blob/v0.7.0/docs/FILES.md).
+**The files of that .NET server are not Beckhoff's.** Its package passes the requests on, and the adapter of ads-interop keeps the files in memory and gives the state. It was written from the same sources as this module, by the same author. So it shows that our client does its steps in the right order and that AdsLib understands the same bytes, and not how TwinCAT behaves. See [its documentation](https://github.com/otfabric/ads-interop/blob/v0.8.0/docs/FILES.md).
 
 ## Secure ADS
 
