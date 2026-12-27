@@ -33,6 +33,10 @@ Symbols, types, method calls, sum commands and notifications: what the other imp
 - **The server answers a sum read without results** (0xF080 with the index offset 0). The client does not offer it, since nothing tells which item failed.
 - Return codes 0x721 and 0x722.
 
+### Changed
+
+- The symbols of a server can have 512 MiB together, where it was 2 GiB: every bit of them has an address now.
+
 ---
 
 ## v0.18.0

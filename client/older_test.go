@@ -3,7 +3,9 @@
 package client
 
 import (
+	"encoding/binary"
 	"errors"
+	"os"
 	"reflect"
 	"testing"
 
@@ -14,6 +16,25 @@ var (
 	noSuchService = []byte{1, 7, 0, 0} // CodeServiceNotSupported
 	noSuchSymbol  = []byte{0x10, 7, 0, 0}
 )
+
+// The symbols of a TwinCAT 2.11, read from a device without 0xF00F.
+func TestRecordedSymbolsOfOlderDevice(t *testing.T) {
+	table, err := os.ReadFile("../adscodec/testdata/types/plc4x_twincat-2.11.2623_symbol-upload.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, nil, func(t *testing.T, c *Client, d *device) {
+		size := binary.LittleEndian.AppendUint32([]byte{26, 0, 0, 0}, uint32(len(table)))
+		d.answers(t, noSuchService, counted(size...), counted(table...))
+		got, err := c.Device(plcAddr).Symbols(t.Context())
+		if err != nil || len(got) != 26 {
+			t.Fatalf("%d symbols, %v", len(got), err)
+		}
+		if s := got[25]; s.Name != "MAIN.TN_SAYAC" || s.Type != "TON" || s.Offset != 0 {
+			t.Errorf("%+v", s)
+		}
+	})
+}
 
 // Devices that have only the services of the first TwinCAT 2.
 func TestOlderSymbols(t *testing.T) {

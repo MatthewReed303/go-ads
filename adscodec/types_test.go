@@ -76,6 +76,12 @@ func TestRecordedTwinCAT2(t *testing.T) {
 			t.Errorf("TON.%s: offset %#x, want %#x", m.Name, m.Offset, want)
 		}
 	}
+	// A timer of this device cannot be written as a whole, but its members can.
+	timer := Symbol{Name: "MAIN.TN_SAYAC", Type: "TON", Size: ton.Size, DataType: ton.DataType}
+	parts, err := types.Parts(timer, map[string]any{"PT": 5 * time.Second, "IN": true})
+	if want := []Part{{"MAIN.TN_SAYAC.IN", true}, {"MAIN.TN_SAYAC.PT", 5 * time.Second}}; err != nil || !reflect.DeepEqual(parts, want) {
+		t.Errorf("parts %+v, %v, want %+v", parts, err, want)
+	}
 	// It has the elementary types in no table.
 	if _, ok := types.Lookup("BOOL"); ok || len(ton.Members) != 6 {
 		t.Errorf("BOOL is there: %v, %+v", ok, ton)
