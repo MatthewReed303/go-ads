@@ -14,7 +14,7 @@ Traffic of Beckhoff devices and TwinCAT installations that others recorded and p
 
 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) has the notices.
 
-The files are not the originals. Of those of ITI and PLC4X, only the packets of TCP port 48898 and UDP port 48899 are here, and passwords, names of client computers and hardware addresses of clients were replaced by others of the same length, in whole messages and in every packet that has a part of one. The tool looks for each replaced value in all files that it made, except for those of less than four bytes. The checksums of IP and TCP were computed again. Nothing in an AMS message was changed otherwise, except in the requests for routes that have the password and the name. Those of `dsian/` were converted from the format of Microsoft Network Monitor.
+The files are not the originals. Of those of ITI and PLC4X, only the packets of TCP port 48898 and UDP port 48899 are here, and passwords, names of client computers and hardware addresses of clients were replaced by others of the same length, in whole messages and in every packet that has a part of one. The tool looks for each replaced value in all files that it made, except for those of less than four bytes. That is for what it knows to replace in these recordings, and no proof that any other recording has nothing personal in it. The checksums of IP and TCP were computed again. Nothing in an AMS message was changed otherwise, except in the requests for routes that have the password and the name. Those of `dsian/` were converted from the format of Microsoft Network Monitor.
 
 ## Evidence
 

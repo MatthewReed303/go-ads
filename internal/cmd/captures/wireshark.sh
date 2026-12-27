@@ -19,7 +19,12 @@ for program in wireshark stratoshark strato rawshark dumpcap text2pcap mergecap 
 	off="$off -DBUILD_$program=OFF"
 done
 # shellcheck disable=SC2086 # a list of options
-cmake -G Ninja -S "wireshark-$version" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$to" -DENABLE_PLUGINS=OFF -DENABLE_LUA=OFF -DBUILD_tshark=ON $off >cmake.log || { tail -50 cmake.log; exit 1; }
-ninja -C build tshark >ninja.log || { tail -50 ninja.log; exit 1; }
+cmake -G Ninja -S "wireshark-$version" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$to" -DENABLE_LUA=OFF -DBUILD_tshark=ON $off >cmake.log || { tail -50 cmake.log; exit 1; }
+ninja -C build >ninja.log || { tail -50 ninja.log; exit 1; }
 cmake --install build >install.log || { tail -20 install.log; exit 1; }
 "$to/bin/tshark" --version | head -1
+# The dissectors of ADS and EtherCAT are plugins.
+"$to/bin/tshark" -G protocols >protocols
+for protocol in ams ecat; do
+	cut -f3 protocols | grep -qx "$protocol" || { echo "tshark has no $protocol" >&2; exit 1; }
+done
