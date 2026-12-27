@@ -269,3 +269,42 @@ func TestSingleRestart(t *testing.T) {
 		}
 	})
 }
+
+// Values for the layout of an earlier program are not written.
+func TestSingleRequestsAfterChange(t *testing.T) {
+	run(t, single(4), func(t *testing.T, c *Client, d *device) {
+		dev, ctx := c.Device(plcAddr), t.Context()
+		changed := []byte{0x11, 7, 0, 0} // CodeSymbolVersionInvalid
+		handles := []adscodec.WriteRequest{{Group: adscodec.GroupValueByHandle, Offset: 1, Data: []byte{1}}, {Group: adscodec.GroupValueByHandle, Offset: 2, Data: []byte{1}}, {Group: adscodec.GroupValueByHandle, Offset: 3, Data: []byte{1}}}
+		commands := d.answers(t, ok(), changed)
+		_, err := dev.SumWrite(ctx, handles)
+		items, isItems := errors.AsType[*ItemsError](err)
+		if !isItems || items.Errors[0] != nil || !errors.Is(items.Errors[1], adscodec.CodeSymbolVersionInvalid) || !errors.Is(items.Errors[2], ErrSkipped) || errors.Is(items.Errors[2], adscodec.CodeSymbolVersionInvalid) {
+			t.Error(err)
+		}
+		if len(commands()) != 2 {
+			t.Error(commands())
+		}
+		d.answers(t, changed)
+		_, err = dev.SumReadWrite(ctx, make([]adscodec.ReadWriteRequest, 2))
+		if items, isItems := errors.AsType[*ItemsError](err); !isItems || !errors.Is(items.Errors[1], ErrSkipped) {
+			t.Error(err)
+		}
+		// The last one is an answer like any other, and handles are released in any case.
+		d.answers(t, changed)
+		if got, err := dev.SumWrite(ctx, handles[:1]); err != nil || got[0].Code != adscodec.CodeSymbolVersionInvalid {
+			t.Error(got, err)
+		}
+		release := adscodec.WriteRequest{Group: adscodec.GroupReleaseHandle, Data: []byte{1, 0, 0, 0}}
+		d.answers(t, changed, ok())
+		if got, err := dev.SumWrite(ctx, []adscodec.WriteRequest{release, release}); err != nil || got[1].Code != adscodec.CodeOK {
+			t.Error(got, err)
+		}
+		// What is unknown is not that there is no handle.
+		d.answers(t, noSuchSymbol, nil)
+		_, err = dev.SumOpen(ctx, []string{"a", "b"})
+		if want(t, err, ErrOutcomeUnknown); errors.Is(err, ErrNoHandle) {
+			t.Error(err)
+		}
+	})
+}

@@ -4,8 +4,10 @@ package adscodec
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"math"
 	"reflect"
 	"testing"
 )
@@ -25,6 +27,8 @@ func TestVariant(t *testing.T) {
 		{Name: "PLIST", Type: "POINTER TO ST_List", DataType: 65, Size: 8},
 		{Name: "ARRAY [0..1] OF INT", Type: "INT", DataType: 2, Size: 4, GUID: GUID{2}, Dimensions: []Dimension{{Length: 2}}},
 		{Name: "ST_Huge", DataType: 65, Size: maxSize + 1, GUID: GUID{5}},
+		{Name: "ST_Flags", DataType: 65, Size: 20, GUID: GUID{6}, Members: []DataType{{Name: "a", Type: "ARRAY [0..19] OF BOOL", DataType: 33, Size: 20}}},
+		{Name: "ARRAY [0..19] OF BOOL", Type: "BOOL", DataType: 33, Size: 20, Dimensions: []Dimension{{Length: 20}}},
 		{Name: "ST_Odd", DataType: 1000, Size: 2, GUID: GUID{4}, Members: []DataType{{Name: "a", Type: "INT", DataType: 2, Size: 2}}},
 	}, TypeLimits{})
 	if err != nil {
@@ -111,6 +115,19 @@ func TestVariant(t *testing.T) {
 		if b, err := types.EncodeVariant(c.v); !errors.Is(err, c.want) || b != nil {
 			t.Errorf("%s: %x, %v", name, b, err)
 		}
+	}
+	// The limits are for all elements together. A look at the header needs no memory for them.
+	many := make([]byte, variantHeader+20*math.MaxUint16)
+	many[0], many[20], many[21] = 6, 0xFF, 0xFF
+	binary.LittleEndian.PutUint32(many[16:], 20*math.MaxUint16)
+	if v, err := types.DecodeVariant(many); !errors.Is(err, ErrTypeLimit) || v.Value != nil {
+		t.Errorf("many values: %v", err)
+	}
+	if err := types.CheckVariant(many); err != nil {
+		t.Error(err)
+	}
+	if err := types.CheckVariant(many[:100]); !errors.Is(err, ErrMalformed) {
+		t.Error(err)
 	}
 	texts, err := types.EncodeVariant(Variant{Type: "STRING(1)", Value: []string{"a", "é"}, Array: true})
 	if err != nil {

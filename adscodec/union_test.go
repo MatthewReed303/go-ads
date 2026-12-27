@@ -178,3 +178,69 @@ func TestParts(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// Elementary types that stand for each other in a circle end every search.
+func TestTypesInCircle(t *testing.T) {
+	types := table(t, DataType{Name: "BYTE", Type: "USINT", DataType: 17, Size: 1}, DataType{Name: "USINT", Type: "BYTE", DataType: 17, Size: 1})
+	if types.IsVariant("BYTE") || types.pointer("USINT") {
+		t.Error("a VARIANT or a pointer")
+	}
+	if v, err := types.Decode("BYTE", []byte{7}); err != nil || v != uint64(7) {
+		t.Error(v, err)
+	}
+}
+
+// Its bytes are an address, however a table describes them.
+func TestVariantInValue(t *testing.T) {
+	variant := DataType{Name: "VariantType", DataType: 21, Size: 8}
+	types := table(t, variant, structure("S", 8, item("v", "VARIANTTYPE", 21, 0, 8)))
+	for _, typ := range []string{"S", VariantType} {
+		if v, err := types.Decode(typ, make([]byte, 8)); !errors.Is(err, ErrUnsupportedType) || v != nil {
+			t.Errorf("%s: %v, %v", typ, v, err)
+		}
+		if b, err := types.Encode(typ, map[string]any{"v": 1}); !errors.Is(err, ErrUnsupportedType) || b != nil {
+			t.Errorf("%s: %x, %v", typ, b, err)
+		}
+	}
+	if _, err := Bind[uint64](types, Symbol{Name: "x", Type: VariantType, Size: 8, DataType: 21}); !errors.Is(err, ErrUnsupportedType) {
+		t.Error(err)
+	}
+	if _, err := Bind[struct{ V uint64 }](types, Symbol{Name: "x", Type: "S", Size: 8, DataType: 65}); !errors.Is(err, ErrUnsupportedType) {
+		t.Error(err)
+	}
+	if _, err := types.Method("S", "M"); err == nil {
+		t.Error("a method")
+	}
+}
+
+func TestPartsOfMaps(t *testing.T) {
+	list := DataType{Name: "ARRAY [1..2] OF P", Type: "P", DataType: 65, Size: 8, Dimensions: []Dimension{{1, 2}}}
+	types := table(t, structure("P", 4, item("a", "INT", 2, 0, 2), item("b", "INT", 2, 2, 2)), list)
+	s := Symbol{Name: "l", Type: list.Name, Size: 8, DataType: 65}
+	parts, err := types.Parts(s, []map[string]any{{"a": 1}, {"b": 2}})
+	if want := []Part{{"l[1].a", 1}, {"l[2].b", 2}}; err != nil || !reflect.DeepEqual(parts, want) {
+		t.Error(parts, err)
+	}
+	if parts, err := types.Parts(s, []map[string]any{}); err != nil || len(parts) != 1 {
+		t.Error(parts, err)
+	}
+	var none *Types
+	if parts, err := none.Parts(Symbol{Name: "n", Type: "INT"}, 5); err != nil || !reflect.DeepEqual(parts, []Part{{"n", 5}}) {
+		t.Error(parts, err)
+	}
+	if _, err := none.Parts(Symbol{Name: "n", Type: "S"}, map[string]any{"a": 1}); !errors.Is(err, ErrValue) {
+		t.Error(err)
+	}
+}
+
+// An element of an array has what the entry of the array says about addresses.
+func TestDeclarationExtended(t *testing.T) {
+	for _, flags := range []uint32{SymbolExtendedPointer, ExtendedFlagsUnknown} {
+		s, err := table(t, DataType{Name: "T_L", Type: "UDINT", DataType: 19, Size: 8, Dimensions: []Dimension{{0, 2}}}).Declaration(Symbol{Type: "UDINT", Size: 4, DataType: 19}, "M.a[0]", func(name string) (Symbol, bool, error) {
+			return Symbol{Name: name, Type: "T_L", Size: 8, DataType: 19, ExtendedFlags: flags}, name == "M.a", nil
+		})
+		if err != nil || s.ExtendedFlags != flags {
+			t.Errorf("%#x: %+v, %v", flags, s, err)
+		}
+	}
+}

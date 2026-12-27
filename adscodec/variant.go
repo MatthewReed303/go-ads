@@ -39,7 +39,7 @@ type Variant struct {
 
 // IsVariant reports whether a type is a VARIANT, or another name of it.
 func (t *Types) IsVariant(typ string) bool {
-	for {
+	for range t.depthLimit() { // elementary types can stand for each other in a circle
 		if strings.EqualFold(typ, VariantType) {
 			return true
 		}
@@ -51,6 +51,15 @@ func (t *Types) IsVariant(typ string) bool {
 			return false
 		}
 	}
+	return false
+}
+
+// variantEntry reports a VARIANT as a value of its own kind: its bytes are an address.
+func variantEntry(e *DataType) error {
+	if strings.EqualFold(e.Name, VariantType) {
+		return unsupported("a VARIANT is read by the name of its symbol, and not as a part")
+	}
+	return nil
 }
 
 // holdsVariant reports whether a value of a type has a VARIANT in it. Then it has another
@@ -83,49 +92,70 @@ func (t *Types) holdsVariant(typ string) bool {
 // A structure with a VARIANT in it gives [ErrUnsupportedType], and so does a type that t
 // does not have.
 func (t *Types) DecodeVariant(b []byte) (Variant, error) {
+	v, count, data, err := t.variant(b)
+	if err != nil || v.Type == "" {
+		return Variant{}, err
+	}
+	c := t.conversion() // one for all elements, so that they share its limits
+	list := make([]any, max(count, 1))
+	if t == nil {
+		c.left = len(list) // elementary values only
+	}
+	each := len(data) / len(list)
+	for i := range list {
+		if list[i], err = c.decode(v.Type, 0, encodingDefault, data[i*each:][:each]); err != nil {
+			return Variant{}, err
+		}
+	}
+	if v.Value = list[0]; v.Array {
+		v.Value = list
+	}
+	return v, nil
+}
+
+// CheckVariant reports whether [Types.DecodeVariant] would know the type in b, and b has the
+// size for it. It does not look at the value, and allocates little.
+func (t *Types) CheckVariant(b []byte) error {
+	_, _, _, err := t.variant(b)
+	return err
+}
+
+// variant returns what is in the header of a VARIANT, and its data. Without a type it is empty.
+func (t *Types) variant(b []byte) (v Variant, count int, data []byte, err error) {
+	fail := func(err error) (Variant, int, []byte, error) { return Variant{}, 0, nil, err }
 	if len(b) < variantHeader+variantData {
-		return Variant{}, malformed("a VARIANT of %d bytes, want at least %d", len(b), variantHeader+variantData)
+		return fail(malformed("a VARIANT of %d bytes, want at least %d", len(b), variantHeader+variantData))
 	}
 	id := GUID(b)
-	size, count, number := binary.LittleEndian.Uint32(b[16:]), int(binary.LittleEndian.Uint16(b[20:])), b[22]
+	size, number := binary.LittleEndian.Uint32(b[16:]), b[22]
+	count = int(binary.LittleEndian.Uint16(b[20:]))
 	// The last byte of the header has flags. Nothing says what they mean, and the packages
 	// of Beckhoff do not look at them.
 	if id == (GUID{}) && size == 0 && count == 0 && number == 0 {
-		return Variant{}, nil
+		return fail(nil)
 	}
 	if uint64(size) > uint64(len(b)-variantHeader) {
-		return Variant{}, malformed("a VARIANT with %d bytes in it has only %d", size, len(b)-variantHeader)
+		return fail(malformed("a VARIANT with %d bytes in it has only %d", size, len(b)-variantHeader))
 	}
-	data := b[variantHeader:][:size]
-	v := Variant{Type: t.byGUID(id), Array: count > 0}
+	data = b[variantHeader:][:size]
+	v = Variant{Type: t.byGUID(id), Array: count > 0}
 	if v.Type == "" {
 		v.Type = variantName(number, len(data)/max(count, 1))
 	}
 	if v.Type == "" {
-		return Variant{}, unsupported("a VARIANT with a value of the type %s, which is not in the table", id)
+		return fail(unsupported("a VARIANT with a value of the type %s, which is not in the table", id))
 	}
 	if t.holdsVariant(v.Type) {
-		return Variant{}, unsupported("a VARIANT inside %s in a VARIANT", v.Type)
+		return fail(unsupported("a VARIANT inside %s in a VARIANT", v.Type))
 	}
 	each, err := t.SizeOf(v.Type)
 	if err != nil {
-		return Variant{}, err
+		return fail(err)
 	}
 	if uint64(size) != uint64(each)*uint64(max(count, 1)) {
-		return Variant{}, malformed("a VARIANT with %d bytes for %d of %s, which has %d", size, max(count, 1), v.Type, each)
+		return fail(malformed("a VARIANT with %d bytes for %d of %s, which has %d", size, max(count, 1), v.Type, each))
 	}
-	if !v.Array {
-		v.Value, err = t.Decode(v.Type, data)
-		return v, err
-	}
-	list := make([]any, count)
-	for i := range list {
-		if list[i], err = t.Decode(v.Type, data[i*each:][:each]); err != nil {
-			return Variant{}, err
-		}
-	}
-	v.Value = list
-	return v, nil
+	return v, count, data, nil
 }
 
 // EncodeVariant converts a value to the bytes that a device takes for a VARIANT. The type

@@ -3,6 +3,7 @@
 package server_test
 
 import (
+	"bytes"
 	"errors"
 	"reflect"
 	"strings"
@@ -94,6 +95,29 @@ func TestVariant(t *testing.T) {
 			if !errors.Is(err, server.ErrSymbol) {
 				t.Errorf("%s: %v", name, err)
 			}
+		}
+
+		// The bytes of the symbol are an address on a PLC, and its value may be no value.
+		s, err := d.Symbol(ctx, "M.v")
+		if err != nil {
+			t.Fatal(err)
+		}
+		code(t, "its address", d.Write(ctx, s.Group, s.Offset, make([]byte, 24)), adscodec.CodeInvalidAccess)
+		odd, err := (*adscodec.Types)(nil).EncodeVariant(adscodec.Variant{Type: "STRING(5)", Value: "hello"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h, err = d.OpenHandle(ctx, "M.v$"); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Write(ctx, odd); err != nil {
+			t.Error(err)
+		}
+		if got, err := h.Read(ctx); err != nil || !bytes.Equal(got[:len(odd)], odd) {
+			t.Errorf("%x, %v", got, err)
+		}
+		if err := h.Close(ctx); err != nil {
+			t.Error(err)
 		}
 
 		// What changes the program between two requests is noticed.

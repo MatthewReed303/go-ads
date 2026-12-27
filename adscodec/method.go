@@ -423,9 +423,10 @@ func (c *MethodCodec) Sizes(b []byte) (in, out int, err error) {
 	out = c.out
 	for _, a := range c.outputs {
 		if a.length >= 0 {
-			if out += lengths[a.length]; out > c.limit {
+			if lengths[a.length] > c.limit-out {
 				return 0, 0, fmt.Errorf("%w: the result of %s has more than %d bytes", ErrTypeLimit, c.method.Name, c.limit)
 			}
+			out += lengths[a.length]
 		}
 	}
 	return in, out, nil

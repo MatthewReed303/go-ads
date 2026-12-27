@@ -12,13 +12,30 @@ import (
 // areaGroups are the index groups of a part of the memory, and where it starts in them.
 type areaGroups struct {
 	bytes, bits, size uint32 // bits is 0 for an area without them
+	eight             uint32 // the first of eight groups, one for each bit of a byte, or 0
 	base              uint32
+}
+
+// bit returns the byte and the bit that an address stands for, when the group is one of bits.
+func (a areaGroups) bit(group, offset uint32) (at uint32, mask byte, ok bool) {
+	switch {
+	case a.bits != 0 && group == a.bits:
+		return offset / 8, 1 << (offset % 8), true
+	case a.eight != 0 && group-a.eight < 8:
+		return offset, 1 << (group - a.eight), true
+	}
+	return 0, 0, false
+}
+
+func (a areaGroups) has(group uint32) bool {
+	_, _, bit := a.bit(group, 0)
+	return bit || group == a.bytes || group == a.size
 }
 
 var areaKinds = [...]areaGroups{
 	{bytes: adscodec.GroupMemory, bits: adscodec.GroupMemoryBit, size: adscodec.GroupMemorySize}, // of the symbols
 	{bytes: adscodec.GroupRetain, size: adscodec.GroupRetainSize},
-	{bytes: adscodec.GroupData, size: adscodec.GroupDataSize},
+	{bytes: adscodec.GroupData, size: adscodec.GroupDataSize, eight: adscodec.GroupDataBit0},
 	{bytes: adscodec.GroupInput, bits: adscodec.GroupInputBit, size: adscodec.GroupInputSize, base: 0x1F400},
 	{bytes: adscodec.GroupOutput, bits: adscodec.GroupOutputBit, size: adscodec.GroupOutputSize, base: 0x3E800},
 }
@@ -36,17 +53,13 @@ type region struct {
 	area         int  // in areaKinds
 }
 
-func areaOf(group uint32) (kind int, bits, ok bool) {
+func areaOf(group uint32) (kind int, ok bool) {
 	for i, a := range areaKinds {
-		if group == a.bytes || group == a.bits {
-			return i, group == a.bits, true
+		if a.has(group) {
+			return i, true
 		}
 	}
-	return 0, false, false
-}
-
-func ownArea(group uint32) bool {
-	return group == adscodec.GroupMemory || group == adscodec.GroupMemoryBit || group == adscodec.GroupMemorySize
+	return 0, false
 }
 
 // AddArea gives the device a part of the memory of a PLC that clients read by address, with
@@ -57,8 +70,8 @@ func ownArea(group uint32) bool {
 //
 // It fails when the server has the area already, or a handler for one of its groups.
 func (s *Server) AddArea(group uint32, size int, writable bool) error {
-	kind, bits, ok := areaOf(group)
-	if !ok || bits || ownArea(group) {
+	kind, _ := areaOf(group)
+	if kind == 0 || group != areaKinds[kind].bytes {
 		return fmt.Errorf("ads: index group %#x is no area that can be added", group)
 	}
 	if size <= 0 || uint64(size) > maxMemory/2 {
@@ -66,9 +79,8 @@ func (s *Server) AddArea(group uint32, size int, writable bool) error {
 	}
 	s.deviceMu.Lock()
 	defer s.deviceMu.Unlock()
-	a := areaKinds[kind]
-	for _, id := range []uint32{a.bytes, a.size} {
-		if _, taken := s.groups[id]; taken {
+	for id := range s.groups {
+		if areaKinds[kind].has(id) {
 			return fmt.Errorf("ads: index group %#x has a handler", id)
 		}
 	}
@@ -132,8 +144,8 @@ func (t *table) memLocked(kind int) []byte {
 // at returns the region of n bytes, or the bit, at an address, when it is in the memory. It
 // returns false for a group that has none.
 func (t *table) at(group, offset, n uint32) (region, adscodec.ReturnCode, bool) {
-	kind, bits, ok := areaOf(group)
-	if !ok {
+	kind, ok := areaOf(group)
+	if !ok || group == areaKinds[kind].size {
 		return region{}, 0, false
 	}
 	t.mu.RLock()
@@ -143,8 +155,9 @@ func (t *table) at(group, offset, n uint32) (region, adscodec.ReturnCode, bool) 
 		return region{}, 0, false
 	}
 	r := region{offset: offset, size: n, area: kind}
+	at, mask, bits := areaKinds[kind].bit(group, offset)
 	if bits {
-		r.offset, r.mask = offset/8, 1<<(offset%8)
+		r.offset, r.mask = at, mask
 	}
 	base := areaKinds[kind].base
 	r.offset -= base // checked below
@@ -169,12 +182,13 @@ func (t *table) areaSize(group uint32) (uint32, bool) {
 	return 0, false
 }
 
-// appendTo appends the bytes of a region, which exists, to b.
+// appendTo appends the bytes of a region, which exists, to b. A client can ask for none of
+// them: a region with the size 0.
 func (t *table) appendTo(b []byte, r region) []byte {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	mem := t.memLocked(r.area)
-	if r.mask != 0 {
+	if r.mask != 0 && r.size != 0 {
 		if mem[r.offset]&r.mask != 0 {
 			return append(b, 1)
 		}

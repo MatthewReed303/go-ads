@@ -266,6 +266,9 @@ func (b *binder) value(typ string, id uint32, enc encoding, size int, g reflect.
 		return n, b.leaf(n, name, enc, g)
 	}
 	e := &b.list[r.entry]
+	if err := variantEntry(e); err != nil {
+		return nil, err
+	}
 	if uint64(e.Size) != uint64(size) {
 		return nil, malformed("%s of %d bytes, want %d", typ, size, e.Size)
 	}

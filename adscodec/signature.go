@@ -108,6 +108,9 @@ func (s *signature) named(typ string, size uint64, level int) (described, error)
 	}
 	if r.entry >= 0 {
 		e := &s.list[r.entry]
+		if err := variantEntry(e); err != nil {
+			return described{}, err
+		}
 		if s.Types.flags(r.entry)&TypeFlagMethods != 0 {
 			return described{}, unsupported("%s is a function block: it has methods", e.Name)
 		}

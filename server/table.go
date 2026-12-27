@@ -151,6 +151,7 @@ func (s *Server) AddSymbol(sym Symbol) error {
 		}
 		empty, _ := t.types.EncodeVariant(adscodec.Variant{})
 		t.streams[key] = &stream{value: empty, writable: sym.Writable}
+		t.entries[len(t.entries)-1].writable = false // the address, not the value
 	}
 	if sym.Data != nil {
 		t.mem = append(t.mem, sym.Data...)

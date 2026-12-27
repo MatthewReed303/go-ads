@@ -287,7 +287,7 @@ The data of the ADS commands. It does no I/O.
 | `Types.SizeOfSymbol` | The size of the value of a symbol, also when the device gives 0 |
 | `Types.EncodePointer` | An address for a pointer or a reference, which `Encode` refuses |
 | `Types.Parts`, `Part` | Takes the value of a structure or a function block apart into members that can be written one by one |
-| `VariantType`, `VariantName`, `Variant`, `Types.IsVariant`, `Types.DecodeVariant`, `Types.EncodeVariant` | A `VARIANT`: the value, its type, and the name under which a device gives it |
+| `VariantType`, `VariantName`, `Variant`, `Types.IsVariant`, `Types.CheckVariant`, `Types.DecodeVariant`, `Types.EncodeVariant` | A `VARIANT`: the value, its type, and the name under which a device gives it |
 | `Method`, `Parameter`, `DataType.Methods` | The methods that a type lists |
 | `MethodFlagPLCCall`, `MethodFlagCallUnlocked`, `MethodFlagNotCallable`, `MethodFlagAttributes` | `Method.Flags` |
 | `ParameterFlagIn`, `ParameterFlagOut`, `ParameterFlagReference`, `ParameterFlagOutPointer`, `ParameterFlagAttributes` | `Parameter.Flags` |

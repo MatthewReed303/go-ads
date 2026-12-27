@@ -429,6 +429,9 @@ func (c *conversion) decode(typ string, id uint32, enc encoding, b []byte) (any,
 		return c.decodeUnknown(r.platform, id, enc, b, false)
 	}
 	e := &c.list[r.entry]
+	if err := variantEntry(e); err != nil {
+		return nil, err
+	}
 	if uint64(e.Size) != uint64(len(b)) {
 		return nil, malformed("%s of %d bytes, want %d", typ, len(b), e.Size)
 	}
@@ -633,7 +636,8 @@ func (c *conversion) decodeStruct(index int, b []byte) (any, error) {
 // that differs only in upper and lower case.
 //
 // A union takes one of its members, as a map with that one, if it has all the bytes of the
-// union. It takes several when they give the same bytes, as those that Decode returned do.
+// union. It takes several when they give the same bytes, as those that Decode returned
+// do, unless a STRING has bytes behind its end, or a structure between its members.
 // Anything else is an [ErrValue].
 //
 // A structure needs every member, and an array every element: [ErrValue]

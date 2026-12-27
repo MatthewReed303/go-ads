@@ -129,6 +129,7 @@ func (t *Types) Declaration(s Symbol, name string, find func(name string) (Symbo
 		}
 		if ok {
 			s.Flags |= array.Flags & symbolFlagsAddress
+			s.ExtendedFlags |= array.ExtendedFlags
 			s.attribute(array.Attributes, array.Flags&SymbolFlagAttributes != 0)
 			s.within(t, DataType{Type: array.Type}, true)
 		}

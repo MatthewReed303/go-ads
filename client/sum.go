@@ -114,9 +114,13 @@ func (d *Device) readEach(ctx context.Context, op string, items []adscodec.ReadR
 // PLC program changed. [Device.SumWriteHandles] writes symbols by handle.
 func (d *Device) SumWrite(ctx context.Context, items []adscodec.WriteRequest) ([]adscodec.SumResult, error) {
 	if d.c.cfg.single {
-		return d.eachChange(ctx, "sum write", len(items), func(ctx context.Context, i int) ([]byte, error) {
+		send := func(ctx context.Context, i int) ([]byte, error) {
 			return nil, d.Write(ctx, items[i].Group, items[i].Offset, items[i].Data)
-		})
+		}
+		if len(items) > 0 && items[0].Group != adscodec.GroupReleaseHandle {
+			send = untilChanged(send)
+		}
+		return d.eachChange(ctx, "sum write", len(items), send)
 	}
 	size := 12 * uint64(len(items))
 	for _, r := range items {
@@ -138,10 +142,10 @@ func (d *Device) SumWrite(ctx context.Context, items []adscodec.WriteRequest) ([
 // and the caller has to release them. [Device.SumOpen] does both.
 func (d *Device) SumReadWrite(ctx context.Context, items []adscodec.ReadWriteRequest) ([]adscodec.SumResult, error) {
 	if d.c.cfg.single {
-		return d.eachChange(ctx, "sum read-write", len(items), func(ctx context.Context, i int) ([]byte, error) {
+		return d.eachChange(ctx, "sum read-write", len(items), untilChanged(func(ctx context.Context, i int) ([]byte, error) {
 			r := items[i]
 			return d.ReadWrite(ctx, r.Group, r.Offset, int(r.ReadLength), r.Data)
-		})
+		}))
 	}
 	size := 16 * uint64(len(items))
 	for _, r := range items {

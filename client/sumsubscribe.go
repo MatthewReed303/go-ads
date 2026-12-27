@@ -33,8 +33,12 @@ type SubscribeResult struct {
 //
 // More items than [Limits].SumItems or [Limits].Subscriptions allow give
 // [ErrLimit], and nothing is sent. TwinCAT 2 is reported not to have the
-// command and to answer with [adscodec.CodeServiceNotSupported]. The client does
-// not add the subscriptions one by one instead.
+// command and to answer with [adscodec.CodeServiceNotSupported]. Only
+// [WithSingleRequests] makes the client add the subscriptions one by one instead.
+//
+// A sample that arrives before the answer is dropped, as nothing tells whose it is. A
+// device that sends the first samples while it still adds other subscriptions can so lose
+// some. With notifications on change, read such a value once.
 func (d *Device) SumSubscribe(ctx context.Context, items []SubscribeItem) ([]SubscribeResult, error) {
 	const op = "sum subscribe"
 	if len(items) == 0 {

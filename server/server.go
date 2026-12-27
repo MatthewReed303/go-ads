@@ -156,7 +156,8 @@ func jsonGroup(id uint32) bool { return id >= adscodec.GroupJSON && id <= adscod
 
 func (s *Server) setGroup(id uint32, set func(*group)) error {
 	imageCommand := id == adscodec.GroupInputClear || id == adscodec.GroupOutputClear || id == adscodec.GroupImageExchange || id == adscodec.GroupImageWatchdog
-	if ownArea(id) || id >= 0xF000 && id <= 0xFFFF && !imageCommand && !jsonGroup(id) {
+	kind, inArea := areaOf(id)
+	if inArea && kind == 0 || id >= 0xF000 && id <= 0xFFFF && !imageCommand && !jsonGroup(id) {
 		return fmt.Errorf("ads: index group %#x belongs to the server", id)
 	}
 	s.deviceMu.Lock()
@@ -164,11 +165,9 @@ func (s *Server) setGroup(id uint32, set func(*group)) error {
 	if s.files != nil && fileGroup(id) {
 		return fmt.Errorf("ads: index group %d is one of the files", id)
 	}
-	for _, a := range areaKinds {
-		if id == a.bytes || id == a.size {
-			if _, taken := s.table.areaSize(a.size); taken {
-				return fmt.Errorf("ads: index group %#x is that of an area", id)
-			}
+	if inArea {
+		if _, taken := s.table.areaSize(areaKinds[kind].size); taken {
+			return fmt.Errorf("ads: index group %#x is that of an area", id)
 		}
 	}
 	g := s.groups[id]

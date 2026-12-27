@@ -22,6 +22,11 @@ func TestAreas(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		for _, id := range []uint32{0, 0x4050} { // next to those of the areas
+			if err := b.HandleRead(id, func(context.Context, server.Request) ([]byte, error) { return []byte{42}, nil }); err != nil {
+				t.Fatal(err)
+			}
+		}
 		for group, writable := range map[uint32]bool{adscodec.GroupRetain: true, adscodec.GroupInput: false, adscodec.GroupOutput: true} {
 			if err := b.AddArea(group, 8, writable); err != nil {
 				t.Fatal(err)
@@ -64,6 +69,12 @@ func TestAreas(t *testing.T) {
 			}
 		}
 
+		for _, id := range []uint32{0, 0x4050} {
+			if got, err := d.Read(ctx, id, 0, 1); err != nil || !bytes.Equal(got, []byte{42}) {
+				t.Errorf("%#x: %x, %v", id, got, err)
+			}
+		}
+
 		// What the device changes in the image reaches a client that reads or watches.
 		in, err := adscodec.ParseAddress("%IX1.3")
 		if err != nil {
@@ -102,6 +113,8 @@ func TestAreas(t *testing.T) {
 		code(t, "two bits", err, adscodec.CodeInvalidSize)
 		_, err = d.Read(ctx, adscodec.GroupData, 0, 1)
 		code(t, "of no area", err, adscodec.CodeInvalidIndexGroup)
+		_, err = d.Read(ctx, adscodec.GroupDataBit0, 0, 1)
+		code(t, "a bit of no area", err, adscodec.CodeInvalidIndexGroup)
 		h, err := d.Open(ctx, "M.a")
 		if err != nil {
 			t.Fatal(err)
@@ -135,6 +148,19 @@ func TestAreas(t *testing.T) {
 				t.Errorf("%s: set", name)
 			}
 		}
+		// The data have an index group for each bit of a byte.
+		if err := b.AddArea(adscodec.GroupData, 4, true); err != nil {
+			t.Fatal(err)
+		}
+		if bit, ok := (adscodec.Address{Group: adscodec.GroupData, Offset: 3, Size: 1}).Bit(7); !ok || d.Write(ctx, bit.Group, bit.Offset, []byte{1}) != nil {
+			t.Error(bit, ok)
+		}
+		if got, err := d.Read(ctx, adscodec.GroupData, 0, 4); err != nil || !bytes.Equal(got, []byte{0, 0, 0, 0x80}) {
+			t.Errorf("%x, %v", got, err)
+		}
+		if got, err := d.Read(ctx, adscodec.GroupDataBit0+7, 3, 1); err != nil || !bytes.Equal(got, []byte{1}) {
+			t.Errorf("%x, %v", got, err)
+		}
 		if err := b.SetValueAt(in, nil); err == nil {
 			t.Error("a bit without a value")
 		}
@@ -161,6 +187,7 @@ func TestAddAreaRefused(t *testing.T) {
 		"with a handler":      s.AddArea(adscodec.GroupRetain, 4, false),
 		"twice":               s.AddArea(adscodec.GroupData, 4, false),
 		"handler of an area":  s.HandleChange(adscodec.GroupData, none),
+		"handler of a bit":    s.HandleRead(adscodec.GroupDataBit0+7, none),
 		"handler of a size":   s.HandleRead(adscodec.GroupMemorySize, none),
 		"handler of a symbol": s.HandleRead(adscodec.GroupValueByName, none),
 	} {
@@ -234,6 +261,47 @@ func TestBitMember(t *testing.T) {
 		}
 		if err := errors.Join(sub.Unsubscribe(ctx), v.Close(ctx)); err != nil {
 			t.Error(err)
+		}
+	})
+}
+
+// A client can ask for no bytes of a bit, in every way that leads to one.
+func TestNothingOfBit(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		if err := b.AddTypes(adscodec.DataType{Name: "ST_Bit", DataType: 65, Size: 1, Members: []adscodec.DataType{{Name: "x", Type: "BIT", DataType: 33, Offset: 3, Size: 1, Flags: adscodec.TypeFlagBitValues}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.AddSymbol(server.Symbol{Name: "M.b", Type: "ST_Bit"}); err != nil {
+			t.Fatal(err)
+		}
+		d, ctx := dial(t, b), t.Context()
+		name := []byte("M.b.x\x00")
+		if got, err := d.ReadWrite(ctx, adscodec.GroupValueByName, 0, 0, name); err != nil || len(got) != 0 {
+			t.Errorf("by name: %x, %v", got, err)
+		}
+		h, err := d.OpenHandle(ctx, "M.b.x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close(ctx)
+		item := rd(adscodec.GroupValueByHandle, 1, 0)
+		if got, err := d.Read(ctx, item.Group, item.Offset, 0); err != nil || len(got) != 0 {
+			t.Errorf("by handle: %x, %v", got, err)
+		}
+		for _, group := range []uint32{adscodec.GroupSumRead, adscodec.GroupSumReadEx, adscodec.GroupSumReadEx2} {
+			if got, err := d.ReadWrite(ctx, group, 1, 100, item.Append(nil)); err != nil || !bytes.Equal(got, make([]byte, len(got))) || len(got) > 8 {
+				t.Errorf("%#x: %x, %v", group, got, err)
+			}
+		}
+		if got, err := d.ReadWrite(ctx, adscodec.GroupSumRead, 0, 0, item.Append(nil)); err != nil || len(got) != 0 {
+			t.Errorf("without results: %x, %v", got, err)
+		}
+		request, err := rw(adscodec.GroupValueByName, 0, 0, name).Append(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := d.ReadWrite(ctx, adscodec.GroupSumReadWrite, 1, 8, request); err != nil || !bytes.Equal(got, make([]byte, 8)) {
+			t.Errorf("read-write: %x, %v", got, err)
 		}
 	})
 }

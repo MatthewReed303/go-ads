@@ -272,9 +272,10 @@ func (d *Device) askHandle(ctx context.Context, name string, length int) (*Handl
 	return &Handle{d: d, of: of, handle: number, symbol: adscodec.Symbol{Name: name}}, b, nil
 }
 
-// noHandle adds ErrNoHandle to an error that the device answered with.
+// noHandle adds ErrNoHandle to an error that the device answered with. With an outcome
+// that is unknown, the code is that of another item of the same call.
 func noHandle(err error) error {
-	if _, ok := errors.AsType[adscodec.ReturnCode](err); ok {
+	if _, ok := errors.AsType[adscodec.ReturnCode](err); ok && !errors.Is(err, ErrOutcomeUnknown) {
 		return fmt.Errorf("%w: %w", ErrNoHandle, err)
 	}
 	return err

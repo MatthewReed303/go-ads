@@ -134,7 +134,7 @@ func (t *Types) EncodePointer(s Symbol, address uint64) ([]byte, error) {
 
 // pointer reports whether a type is an address that its own name gives access to.
 func (t *Types) pointer(name string) bool {
-	for { // NewTypes has checked that it ends
+	for range t.depthLimit() {
 		if isPointer(name) {
 			return !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(name)), "REFERENCE TO ")
 		}
@@ -152,6 +152,7 @@ func (t *Types) pointer(name string) bool {
 			return false
 		}
 	}
+	return false
 }
 
 // Part is a member or an element with the value for it.
@@ -168,7 +169,10 @@ type Part struct {
 // A name that is no member is an [ErrValue]. So is a map with more than one member of a
 // union: they are the same bytes.
 func (t *Types) Parts(s Symbol, v any) ([]Part, error) {
-	p := parts{Types: t, left: t.limits.Values}
+	p := parts{Types: t, left: t.conversion().left}
+	if t == nil {
+		p.Types = new(Types)
+	}
 	if err := p.add(s.Name, DataType{Type: s.Type}, v); err != nil {
 		return nil, err
 	}
@@ -188,6 +192,14 @@ func (p *parts) add(name string, item DataType, v any) error {
 	switch v := v.(type) {
 	case map[string]any:
 		return p.members(name, item, v)
+	case []map[string]any:
+		list := make([]any, len(v))
+		for i := range v {
+			list[i] = v[i]
+		}
+		if len(list) > 0 {
+			return p.elements(name, item, list)
+		}
 	case []any:
 		for _, e := range v {
 			switch e.(type) {

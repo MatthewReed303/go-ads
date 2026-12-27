@@ -19,8 +19,9 @@ type stream struct {
 
 // SetVariant sets the value of a symbol that is a VARIANT, writable or not. A symbol is one
 // when its type is [adscodec.VariantType], which [Server.AddTypes] has to have. It is empty
-// at first. A client reads and writes the value under a name of its own; the bytes of the
-// symbol itself would be an address on a PLC, and nothing changes them here.
+// at first. A client reads and writes the value under a name of its own. The bytes of the
+// symbol itself would be an address on a PLC: a client cannot write them, and they do not
+// change with the value.
 func (s *Server) SetVariant(name string, value adscodec.Variant) error {
 	t := &s.table
 	t.mu.Lock()
@@ -40,7 +41,8 @@ func (s *Server) SetVariant(name string, value adscodec.Variant) error {
 	return nil
 }
 
-// Variant returns the value of a symbol that is a VARIANT.
+// Variant returns the value of a symbol that is a VARIANT. A client can have written bytes
+// that are no value of their type, or more than [adscodec.TypeLimits] allows: then it fails.
 func (s *Server) Variant(name string) (adscodec.Variant, error) {
 	t := &s.table
 	t.mu.RLock()
@@ -49,7 +51,7 @@ func (s *Server) Variant(name string) (adscodec.Variant, error) {
 	if !ok {
 		return adscodec.Variant{}, fmt.Errorf("%w %q: no VARIANT with that name", ErrSymbol, name)
 	}
-	return t.types.DecodeVariant(v.value) // which was checked
+	return t.types.DecodeVariant(v.value)
 }
 
 // stream finds the value of a VARIANT by its name on the wire.
@@ -64,10 +66,11 @@ func (t *table) stream(name string) (*stream, bool) {
 func (t *table) readStream(v *stream, length uint32) outcome {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return bytesOutcome(slices.Clone(v.value[:min(uint64(len(v.value)), uint64(length))]))
+	return bytesOutcome(v.value[:min(uint64(len(v.value)), uint64(length))]) // replaced, and never changed
 }
 
-// writeStream takes what a client sent, when it is a value of the types that there are.
+// writeStream takes what a client sent, when it has the size of a type that there is. It
+// does not convert the value, which can take many times the memory.
 func (t *table) writeStream(v *stream, data []byte) adscodec.ReturnCode {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -77,7 +80,7 @@ func (t *table) writeStream(v *stream, data []byte) adscodec.ReturnCode {
 	if len(data) > t.frame/2 {
 		return adscodec.CodeInvalidSize
 	}
-	if _, err := t.types.DecodeVariant(data); err != nil {
+	if err := t.types.CheckVariant(data); err != nil {
 		return adscodec.CodeInvalidData
 	}
 	v.value = slices.Clone(data)

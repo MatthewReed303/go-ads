@@ -26,6 +26,9 @@ import (
 //     and [ErrSkipped] for those after it. No item is sent twice. When it stops before the
 //     first item was sent, the error is for all and matches [ErrNotSent].
 //
+// Functions that write also stop when the device refuses an item because the PLC program
+// changed ([adscodec.CodeSymbolVersionInvalid]). The rest is [ErrSkipped].
+//
 // [Limits].SumItems applies too.
 func WithSingleRequests() Option { return func(c *config) { c.single = true } }
 
@@ -58,6 +61,20 @@ func (d *Device) each(ctx context.Context, op string, n int, send one) (results 
 		results = append(results, adscodec.SumResult{Code: code, Data: b})
 	}
 	return results, nil
+}
+
+// untilChanged ends a series of writes at the answer that the PLC program changed: the
+// bytes of the others can be for an old layout.
+func untilChanged(send one) one {
+	changed := false
+	return func(ctx context.Context, i int) ([]byte, error) {
+		if changed { // not %w: it is no answer to this item
+			return nil, fmt.Errorf("%w: an item before it was refused: %s", ErrNotSent, adscodec.CodeSymbolVersionInvalid.Error())
+		}
+		b, err := send(ctx, i)
+		changed = errors.Is(err, adscodec.CodeSymbolVersionInvalid)
+		return b, err
+	}
 }
 
 // eachRead is each for items that change nothing: they succeed or fail together.
