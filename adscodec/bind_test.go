@@ -24,7 +24,7 @@ type (
 // mapped has a member of every kind.
 func mapped(t testing.TB) *Types {
 	return table(t,
-		DataType{Name: "E", Type: "INT", DataType: 2, Size: 2, Enum: []EnumValue{{"Off", int64(0)}, {"On", int64(1)}}},
+		DataType{Name: "E", Type: "INT", DataType: 2, Size: 2, Enum: []EnumValue{{Name: "Off", Value: int64(0)}, {Name: "On", Value: int64(1)}}},
 		DataType{Name: "Level", Type: "INT (1..5)", DataType: 2, Size: 2},
 		DataType{Name: "INT (1..5)", Type: "INT", DataType: 2, Size: 2},
 		DataType{Name: "Inner", DataType: 65, Size: 16, Members: []DataType{{Name: "small", Type: "BYTE", DataType: 17, Size: 1}, {Name: "large", Type: "LINT", DataType: 20, Size: 8, Offset: 8}}},

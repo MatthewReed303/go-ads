@@ -30,9 +30,9 @@ func enum(typ string, size uint32, values ...EnumValue) DataType {
 func TestEnumDuplicates(t *testing.T) {
 	var values []EnumValue
 	for i := range 40 { // enough that an unstable sort would show
-		values = append(values, EnumValue{fmt.Sprintf("Seven%02d", 39-i), int64(7)}, EnumValue{"Same", int64(i - 20)})
+		values = append(values, EnumValue{Name: fmt.Sprintf("Seven%02d", 39-i), Value: int64(7)}, EnumValue{Name: "Same", Value: int64(i - 20)})
 	}
-	values = append(values, EnumValue{"SAME", int64(100)}, EnumValue{"other", int64(-7)}, EnumValue{"OTHER", int64(8)}, EnumValue{"Other", uint64(9)})
+	values = append(values, EnumValue{Name: "SAME", Value: int64(100)}, EnumValue{Name: "other", Value: int64(-7)}, EnumValue{Name: "OTHER", Value: int64(8)}, EnumValue{Name: "Other", Value: uint64(9)})
 	types := table(t, enum("INT", 2, values...), DataType{Name: "T", Type: "E", Size: 2, DataType: 2})
 	for v, want := range map[any]string{int64(7): "Seven39", uint64(7): "Seven39", 7: "Seven39", int64(-20): "Same", int64(-7): "Same", int64(100): "SAME", 8: "Same", 101: "", int64(math.MinInt64): "", uint64(math.MaxUint64): "", "7": "", nil: ""} {
 		for _, typ := range []string{"E", "e", "T"} {
@@ -72,7 +72,7 @@ func FuzzEnum(f *testing.F) {
 					v = uint64(numbers[i])
 				}
 			}
-			values = append(values, EnumValue{s, v})
+			values = append(values, EnumValue{Name: s, Value: v})
 		}
 		types := table(t, enum("LINT", 8, values...))
 		var wantName string
@@ -123,7 +123,7 @@ const maxNames = math.MaxUint16 // the most that the wire format has
 func largeEnum(n int) DataType {
 	values := make([]EnumValue, n)
 	for i := range values {
-		values[i] = EnumValue{fmt.Sprintf("Name%05d", i), int64(i - 32768)}
+		values[i] = EnumValue{Name: fmt.Sprintf("Name%05d", i), Value: int64(i - 32768)}
 	}
 	return enum("INT", 2, values...)
 }

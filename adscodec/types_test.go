@@ -143,7 +143,7 @@ func TestRecordedTwinCAT(t *testing.T) {
 		t.Fatalf("%d types, %+v", len(got), got[0])
 	}
 	e, _ := types.Lookup("e_enum")
-	if want := []EnumValue{{"Disabled", int64(0)}, {"Starting", int64(50)}, {"Running", int64(100)}, {"Stopping", int64(200)}, {"Unknown", int64(-99)}}; !reflect.DeepEqual(e.Enum, want) {
+	if want := []EnumValue{{Name: "Disabled", Value: int64(0)}, {Name: "Starting", Value: int64(50)}, {Name: "Running", Value: int64(100)}, {Name: "Stopping", Value: int64(200)}, {Name: "Unknown", Value: int64(-99)}}; !reflect.DeepEqual(e.Enum, want) {
 		t.Errorf("%+v", e.Enum)
 	}
 	if e, _ := types.Lookup("E_LintEnum"); len(e.Enum) != 3 || e.Enum[0].Value != int64(math.MinInt64) || e.Enum[2].Value != int64(math.MaxInt64) {
@@ -688,7 +688,7 @@ func TestTypesLookup(t *testing.T) {
 }
 
 func TestDataTypeCodec(t *testing.T) {
-	enum := DataType{Name: "E", Type: "UINT", Comment: "c", DataType: 18, Size: 2, Flags: TypeFlagDataType | TypeFlagEnum, Enum: []EnumValue{{"A", uint64(1)}, {"B", uint64(65535)}}}
+	enum := DataType{Name: "E", Type: "UINT", Comment: "c", DataType: 18, Size: 2, Flags: TypeFlagDataType | TypeFlagEnum, Enum: []EnumValue{{Name: "A", Value: uint64(1)}, {Name: "B", Value: uint64(65535)}}}
 	m := item("m", "INT", 2, 2, 2)
 	m.Flags = TypeFlagDataItem
 	m.Dimensions = []Dimension{{-1, 1}}
@@ -729,10 +729,10 @@ func TestDataTypeCodec(t *testing.T) {
 	long := strings.Repeat("x", 65536)
 	for name, d := range map[string]DataType{
 		"depth": deep, "name": {Name: long}, "text": {Name: "\u20ac"}, "dimensions": {Dimensions: make([]Dimension, 65536)},
-		"enumeration of LREAL": {DataType: 5, Size: 8, Enum: []EnumValue{{"a", 1}}},
-		"enumeration value":    {DataType: 2, Size: 2, Enum: []EnumValue{{"a", 70000}}},
-		"enumeration name":     {DataType: 2, Size: 2, Enum: []EnumValue{{long[:256], 1}}},
-		"enumeration text":     {DataType: 2, Size: 2, Enum: []EnumValue{{"\u20ac", 1}}},
+		"enumeration of LREAL": {DataType: 5, Size: 8, Enum: []EnumValue{{Name: "a", Value: 1}}},
+		"enumeration value":    {DataType: 2, Size: 2, Enum: []EnumValue{{Name: "a", Value: 70000}}},
+		"enumeration name":     {DataType: 2, Size: 2, Enum: []EnumValue{{Name: long[:256], Value: 1}}},
+		"enumeration text":     {DataType: 2, Size: 2, Enum: []EnumValue{{Name: "\u20ac", Value: 1}}},
 	} {
 		if _, err := d.Append(nil); err == nil {
 			t.Errorf("%s: no error", name)
@@ -765,7 +765,7 @@ func TestEnumBehindOtherData(t *testing.T) {
 		"alone":      build(0, names),
 		"everything": build(all, guid+"ffff"+"0100 06000000 aabb"+"0100 01 02 6100 626300"+names),
 	} {
-		if !reflect.DeepEqual(e.Enum, []EnumValue{{"A", int64(7)}}) {
+		if !reflect.DeepEqual(e.Enum, []EnumValue{{Name: "A", Value: int64(7)}}) {
 			t.Errorf("%s: %+v", name, e.Enum)
 		}
 	}

@@ -245,7 +245,8 @@ The data of the ADS commands. It does no I/O.
 | `ParseNotification`, `Notification`, `Notification.Samples`, `AppendNotification`, `NotificationOverhead`, `Sample` | Notification streams, decoded one sample at a time |
 | `NotificationLength`, `NotificationLengthError`, `NotificationLengthError.Short` | A stream length that does not fit |
 | `Symbol`, `ParseSymbol`, `ParseSymbols` | Symbol tables |
-| `SymbolFlagPersistent`, `SymbolFlagBitValue`, `SymbolFlagReference`, `SymbolFlagTypeGUID`, `SymbolFlagInterfacePointer`, `SymbolFlagReadOnly`, `SymbolFlagAttributes` | Flags of a symbol |
+| `SymbolFlagPersistent`, `SymbolFlagBitValue`, `SymbolFlagReference`, `SymbolFlagTypeGUID`, `SymbolFlagInterfacePointer`, `SymbolFlagReadOnly`, `SymbolFlagMethodAccess`, `SymbolFlagMethodDeref`, `SymbolFlagsContext`, `SymbolFlagAttributes`, `SymbolFlagStatic`, `SymbolFlagInitOnReset`, `SymbolFlagExtended`, `Symbol.Context` | Flags of a symbol, and the task context in them |
+| `SymbolExtendedPointer`, `SymbolExtendedRedundancyIgnore`, `SymbolExtendedRefactorInfo`, `SymbolExtendedOnlineChangePointer`, `SymbolExtendedVariant`, `ExtendedFlagsUnknown` | `Symbol.ExtendedFlags`; the last says that they could not be read, also in `DataType.ExtendedFlags` |
 | `UploadInfo`, `ParseUploadInfo`, `UploadInfoLen`, `UploadFlag64Bit`, `UploadFlagBaseTypes`, `UploadFlagUTF8Strings` | The size of the tables, their code page, and what the device says about itself |
 | `CodePage`, `CodePageWindows1252`, `CodePageUTF8`, `CodePageASCII`, `CodePageUnknown`, `CodePage.ParseSymbol`, `CodePage.ParseSymbols`, `CodePage.ParseDataType`, `CodePage.ParseDataTypes`, `CodePage.AppendSymbol`, `CodePage.AppendDataType`, `CodePage.EncodeName`, `CodePage.DecodeName` | Names, comments and attributes in the code page of the device |
 | `ServiceMessage`, `ServiceMessage.Append`, `ServiceMessage.Tag`, `ParseServiceMessage`, `ServiceMessageLen`, `ServiceIdentify`, `ServiceAddRoute`, `ServiceAnswer` | The datagrams of the system service |
@@ -261,7 +262,7 @@ The data of the ADS commands. It does no I/O.
 | `SystemFlags`, `SystemFlags.Names`, `SystemFlags.Starts`, `SystemRouterOnly`, `SystemInOperation`, `SystemRedundant`, `SystemPrimary`, `SystemActive`, `SystemSuspended`, `SystemDataFolder` | `SystemState.Flags`, with the state of a redundant controller |
 | `GUID`, `GUID.String` | Names a type, in `DataType.GUID` and `Symbol.TypeGUID` |
 | `DataType`, `DataType.Append`, `Attribute`, `Dimension`, `EnumValue`, `OffsetNone`, `ParseDataType`, `ParseDataTypes` | Type tables |
-| `TypeFlagDataType`, `TypeFlagDataItem`, `TypeFlagBitValues`, `TypeFlagProperty`, `TypeFlagGUID`, `TypeFlagCopyMask`, `TypeFlagMethods`, `TypeFlagAttributes`, `TypeFlagEnum`, `TypeFlagStatic` | Flags of a type or a member |
+| `TypeFlagDataType`, `TypeFlagDataItem`, `TypeFlagBitValues`, `TypeFlagProperty`, `TypeFlagGUID`, `TypeFlagCopyMask`, `TypeFlagMethods`, `TypeFlagAttributes`, `TypeFlagEnum`, `TypeFlagStatic`, `TypeFlagRefactor`, `TypeFlagTargets`, `TypeFlagEnumInfo`, `TypeFlagExtended` | Flags of a type or a member |
 | `NewTypes`, `Types`, `TypeLimits` | A table that converts values |
 | `Bind[T]`, `Binding[T]`, `ErrMapping` | Compares a Go type with a symbol, and converts between them: `Decode`, `DecodeInto`, `Encode`, `Writable`. The client uses it; it needs no connection |
 | `Types.Find` | The symbols, members and elements whose names match a pattern, one by one |

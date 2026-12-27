@@ -17,7 +17,7 @@ func limitTypes(t *testing.T, limits TypeLimits) *Types {
 		{Name: "Grid", Type: "INT", DataType: 2, Size: 12, Dimensions: []Dimension{{0, 2}, {1, 3}}},
 		{Name: "Map", Type: "Grid", DataType: 2, Size: 12},
 		{Name: "Speed", Type: "INT", DataType: 2, Size: 2},
-		{Name: "E", Type: "INT", DataType: 2, Size: 2, Enum: []EnumValue{{"on", int64(1)}}},
+		{Name: "E", Type: "INT", DataType: 2, Size: 2, Enum: []EnumValue{{Name: "on", Value: int64(1)}}},
 		{Name: "All", DataType: 65, Size: 100, Members: []DataType{
 			{Name: "unions", Type: "Unions", DataType: 65, Size: 64},
 			{Name: "again", Type: "Union", DataType: 65, Size: 32, Offset: 16},

@@ -170,7 +170,8 @@ func elementary(typ string) bool {
 // undescribed says what is missing in the entry of a type.
 func undescribed(e adscodec.DataType) string {
 	unread := func(e *adscodec.DataType) bool {
-		return e.Flags&adscodec.TypeFlagAttributes != 0 && e.Attributes == nil || e.Flags&adscodec.TypeFlagEnum != 0 && e.Enum == nil
+		return e.Flags&adscodec.TypeFlagAttributes != 0 && e.Attributes == nil || e.Flags&adscodec.TypeFlagEnum != 0 && e.Enum == nil ||
+			e.Flags&adscodec.TypeFlagTargets != 0 && e.Targets == nil || e.ExtendedFlags == adscodec.ExtendedFlagsUnknown
 	}
 	// Only a size and a data type ID: no other type, no members and no names of values.
 	opaque := e.Size > 0 && (e.Type == "" || strings.EqualFold(e.Type, e.Name)) && len(e.Members) == 0 && len(e.Enum) == 0
@@ -194,6 +195,10 @@ func undecoded(e *adscodec.DataType) bool {
 // meaning leaves out of an entry what says nothing about the bytes.
 func meaning(e adscodec.DataType) adscodec.DataType {
 	e.Comment, e.Methods = "", nil
+	e.Enum = slices.Clone(e.Enum)
+	for i := range e.Enum {
+		e.Enum[i].Comment = ""
+	}
 	members := make([]adscodec.DataType, len(e.Members))
 	for i, m := range e.Members {
 		members[i] = meaning(m)

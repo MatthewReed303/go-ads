@@ -81,8 +81,8 @@ func Bind[T any](t *Types, s Symbol) (*Binding[T], error) {
 	if b.root, err = c.value(s.Type, 0, s.encoding(), size, g); err != nil {
 		return nil, fmt.Errorf("%s: %w", s.Name, err)
 	}
-	if s.Flags&symbolFlagsAddress != 0 {
-		c.refuse(unsupported("%s is flagged as an address: %#x", s.Name, s.Flags&symbolFlagsAddress))
+	if err := s.address(); err != nil {
+		c.refuse(err)
 	} else if _, err := t.signature(false).value(s.Type, 0, uint64(size), 0); err != nil {
 		c.refuse(err)
 	}

@@ -143,15 +143,18 @@ func TestTypesKeepMethods(t *testing.T) {
 func TestTypesKeepTheirFlags(t *testing.T) {
 	for name, c := range map[string]struct {
 		flags, member uint32
+		kept          bool // the entry says it, so the client finds out
 	}{"copy mask": {flags: adscodec.TypeFlagCopyMask}, "member with a copy mask": {member: adscodec.TypeFlagCopyMask}, "dereferenced type": {flags: 1 << 28},
-		"extended flags": {flags: 1 << 31}, "extended flags of a member": {member: 1 << 31}, "methods that cannot be read": {flags: adscodec.TypeFlagMethods}} {
+		"extended flags": {flags: 1 << 31, kept: true}, "extended flags of a member": {member: 1 << 31, kept: true}, "methods that cannot be read": {flags: adscodec.TypeFlagMethods}} {
 		t.Run(name, func(t *testing.T) {
 			run(t, nil, func(t *testing.T, b *bench) {
 				s := adscodec.DataType{Name: "S", DataType: 65, Size: 4, Flags: c.flags, Members: []adscodec.DataType{{Name: "x", Type: "DINT", DataType: 3, Size: 4, Flags: c.member}}}
-				if err := b.AddTypes(s, block("FB", takes("Start", "S", 65, 4))); !errors.Is(err, server.ErrType) || !errors.Is(err, adscodec.ErrUnsupportedType) {
+				if err := b.AddTypes(s, block("FB", takes("Start", "S", 65, 4))); c.kept != (err == nil) || !c.kept && (!errors.Is(err, server.ErrType) || !errors.Is(err, adscodec.ErrUnsupportedType)) {
 					t.Errorf("added: %v", err)
 				}
-				if b.AddSymbol(server.Symbol{Name: "Main.fb", Type: "FB"}) != nil {
+				if err := b.AddSymbol(server.Symbol{Name: "Main.fb", Type: "FB"}); c.kept != (err == nil) {
+					t.Fatal(err)
+				} else if err != nil {
 					return // there is no such type
 				}
 				_ = b.HandleMethod("Main.fb", "Start", ran(t, name))

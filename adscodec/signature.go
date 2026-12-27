@@ -29,16 +29,7 @@ const typeFlagsValue = TypeFlagDataType | TypeFlagDataItem | TypeFlagGUID | Type
 	1<<24 | // RefactorInfo
 	1<<29 // ExtendedEnumInfos
 
-// typeFlagsLost announce data that [DataType] does not keep, and that can change
-// what the bytes of a value mean or whether they may be written: a copy mask, the
-// type behind an address, and more flags.
-const typeFlagsLost = TypeFlagCopyMask | 1<<28 | 1<<31
-
-// symbolFlagMethodDeref is ADS_SYMBOL_FLAGS.MethodDeref of ads-client. AdsDef.h
-// does not have it.
-const symbolFlagMethodDeref uint32 = 1 << 7
-
-const symbolFlagsAddress = SymbolFlagReference | SymbolFlagInterfacePointer | symbolFlagMethodDeref
+const symbolFlagsAddress = SymbolFlagReference | SymbolFlagInterfacePointer | SymbolFlagMethodDeref
 
 // signature checks the descriptions behind a type, on every level, before a
 // value of it is made or written. That a value of zeros can be converted does
@@ -309,7 +300,7 @@ func (s *signature) member(e, m *DataType, level int) (described, error) {
 
 // AddressFlags returns the flags of a symbol that is item, when the table says
 // with a flag that item is an address: SymbolFlagReference,
-// SymbolFlagInterfacePointer, or a bit that Beckhoff's header does not name. item
+// SymbolFlagInterfacePointer or SymbolFlagMethodDeref. item
 // is a member, or DataType{Type: name} for a type by its name. The flags are
 // those of item and of every type that it stands for. An address without a flag
 // of its own for symbols, such as a pointer, gives SymbolFlagReference. The name of a
@@ -331,7 +322,7 @@ func (t *Types) AddressFlags(item DataType) uint32 {
 		}
 	}
 	out := uint32(0)
-	for _, f := range [][2]uint32{{1 << 2, SymbolFlagReference}, {1 << 3, symbolFlagMethodDeref}, {1 << 10, SymbolFlagInterfacePointer}, {1 << 23, SymbolFlagReference}, {1 << 27, SymbolFlagReference}} {
+	for _, f := range [][2]uint32{{1 << 2, SymbolFlagReference}, {1 << 3, SymbolFlagMethodDeref}, {1 << 10, SymbolFlagInterfacePointer}, {1 << 23, SymbolFlagReference}, {1 << 27, SymbolFlagReference}} {
 		if flags&f[0] != 0 {
 			out |= f[1]
 		}
@@ -344,8 +335,8 @@ func (t *Types) AddressFlags(item DataType) uint32 {
 // whose own flags say that it is an address: its type does not show that, when it is
 // a member of a structure.
 func (t *Types) EncodeSymbol(s Symbol, v any) ([]byte, error) {
-	if s.Flags&symbolFlagsAddress != 0 {
-		return nil, unsupported("%s is flagged as an address: %#x", s.Name, s.Flags&symbolFlagsAddress)
+	if err := s.address(); err != nil {
+		return nil, err
 	}
 	b, err := t.encode(s.Type, s.encoding(), v)
 	if err == nil && uint64(len(b)) != uint64(s.Size) {
