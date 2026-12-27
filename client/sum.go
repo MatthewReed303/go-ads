@@ -135,19 +135,7 @@ func (d *Device) sum(ctx context.Context, op string, group uint32, n int, size u
 	if n == 0 {
 		return nil, nil
 	}
-	refuse := func(format string, args ...any) ([]adscodec.SumResult, error) {
-		return nil, fmt.Errorf("%s %s: %w: %w: %s", op, d.addr, ErrNotSent, ErrLimit, fmt.Sprintf(format, args...))
-	}
-	if limit := d.c.cfg.limits.SumItems; n > limit {
-		return refuse("%d items, a sum command has %d", n, limit)
-	}
-	if limit := uint64(d.c.cfg.limits.FrameData); size+16 > limit || length+8 > limit {
-		return refuse("%d bytes to send and %d to receive, a frame has %d", size+16, length+8, limit)
-	}
-	header := adscodec.ReadRequest{Group: group, Offset: uint32(n), Length: uint32(length)}
-	b, err := d.do(ctx, op, adscodec.CmdReadWrite, payload{16 + int(size), func(b []byte) ([]byte, error) {
-		return encode(binary.LittleEndian.AppendUint32(header.Append(b), uint32(size)))
-	}}, uint32(length)+4)
+	b, err := d.sumRequest(ctx, op, group, n, size, encode, length, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -159,4 +147,25 @@ func (d *Device) sum(ctx context.Context, op string, group uint32, n int, size u
 		return nil, d.invalid(op, err)
 	}
 	return results, nil
+}
+
+// sumRequest sends a sum command that is within the limits. See [call] for confirm.
+func (d *Device) sumRequest(ctx context.Context, op string, group uint32, n int, size uint64, encode func([]byte) ([]byte, error), length uint64, confirm func(*call, []byte) error) ([]byte, error) {
+	refuse := func(format string, args ...any) ([]byte, error) {
+		return nil, fmt.Errorf("%s %s: %w: %w: %s", op, d.addr, ErrNotSent, ErrLimit, fmt.Sprintf(format, args...))
+	}
+	if limit := d.c.cfg.limits.SumItems; n > limit {
+		return refuse("%d items, a sum command has %d", n, limit)
+	}
+	if limit := uint64(d.c.cfg.limits.FrameData); size+16 > limit || length+8 > limit {
+		return refuse("%d bytes to send and %d to receive, a frame has %d", size+16, length+8, limit)
+	}
+	header := adscodec.ReadRequest{Group: group, Offset: uint32(n), Length: uint32(length)}
+	b, err := d.c.request(ctx, d.addr, adscodec.CmdReadWrite, payload{16 + int(size), func(b []byte) ([]byte, error) {
+		return encode(binary.LittleEndian.AppendUint32(header.Append(b), uint32(size)))
+	}}, uint32(length)+4, confirm)
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", op, d.addr, err)
+	}
+	return b, nil
 }

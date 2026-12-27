@@ -82,9 +82,9 @@ type outFrame struct {
 	reserved     int64
 	control      uint16 // the kind, when it is no AMS command
 	notification bool
-	of           ender         // for whom it is, or nil: dropped when that has ended
-	starts       *subscription // of which this is the answer
-	slot         *slot         // of the handler that this is the answer for
+	of           ender           // for whom it is, or nil: dropped when that has ended
+	starts       []*subscription // of which this is the answer
+	slot         *slot           // of the handler that this is the answer for
 }
 
 // ender is a client or a program, which can end before its connection.
@@ -182,7 +182,7 @@ func (c *link) transmit(f outFrame) {
 		c.h.stats.notifications.Add(1)
 	}
 	if f.starts != nil {
-		f.starts.conn.start(f.starts)
+		f.starts[0].conn.start(f.starts)
 	}
 }
 
@@ -624,6 +624,12 @@ func (c *conn) readWriteRequest(h ams.Header, r adscodec.ReadWriteRequest) bool 
 	switch r.Group {
 	case adscodec.GroupSumRead, adscodec.GroupSumWrite, adscodec.GroupSumReadWrite, adscodec.GroupSumReadEx, adscodec.GroupSumReadEx2:
 		return c.sumRequest(h, r)
+	case adscodec.GroupSumAddNotification:
+		c.subscribeSum(h, r)
+		return false
+	case adscodec.GroupSumDeleteNotification:
+		c.unsubscribeSum(h, r)
+		return false
 	case adscodec.GroupValueByHandle:
 		c.handleMu.Lock()
 		to := c.handles[r.Offset].method

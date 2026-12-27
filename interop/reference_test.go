@@ -605,7 +605,7 @@ func testOperations(t *testing.T, r *report, p peer, can capabilities, d *client
 		t.Fatal(err)
 	}
 	at := fmt.Sprintf("%d:%d", e.Group, e.Offset)
-	const unknown, unsupported = "ads-error 1808", "ads-error 1793"
+	const unknown = "ads-error 1808"
 	v := f.DeviceVersion
 	info := fmt.Sprintf(`{"name":"Types.int","type":"INT","size":2,"indexGroup":%d,"indexOffset":%d}`, e.Group, e.Offset)
 	for _, c := range []struct {
@@ -633,8 +633,9 @@ func testOperations(t *testing.T, r *report, p peer, can capabilities, d *client
 		{"sum read", "sum-read", `{"items":[{"adsError":0,"data":"0080"},{"adsError":1794,"data":""}]}`, []string{"--items", at + ":2,1:0:2"}},
 		{"sum read ex", "sum-read-ex", `{"items":[{"adsError":0,"data":"0080"},{"adsError":1794,"data":""}]}`, []string{"--items", at + ":2,1:0:2"}},
 		{"sum read ex 2", "sum-read-ex2", `{"items":[{"adsError":0,"data":"0080"},{"adsError":1794,"data":""}]}`, []string{"--items", at + ":2,1:0:2"}},
-		// What this server does not have, see LIMITATIONS.md.
-		{"sum notify", "sum-notify", unsupported, []string{"--items", at + ":2,1:0:2"}},
+		{"sum notify", "sum-notify", `{"items":[{"adsError":0},{"adsError":1794}],"removed":[{"adsError":0}]}`, []string{"--items", at + ":2,1:0:2"}},
+		// The .NET client subscribes to handles only, and the adapter gets none before.
+		{"sum notify, unknown handles", "sum-notify", `{"items":[{"adsError":1808},{"adsError":1808}],"removed":[]}`, []string{"--items", "61445:98:2,61445:99:2"}},
 		{"unknown", "subscribe", unknown, []string{"--symbol", "Types.nope", "--mode", "cyclic", "--cycle-ms", "50", "--max-delay-ms", "0", "--count", "1"}},
 	} {
 		if c.op == "device-info" && !slices.Contains(can.Client, c.op) {

@@ -386,7 +386,7 @@ func TestLimits(t *testing.T) {
 			_, err := dev.Symbols(ctx)
 			want(t, err, ErrLimit)
 		}
-		if !c.takeHandles(1) || c.takeHandles(1) || c.takeSubscription() != nil || !errors.Is(c.takeSubscription(), ErrLimit) {
+		if !c.takeHandles(1) || c.takeHandles(1) || c.takeSubscriptions(1) != nil || !errors.Is(c.takeSubscriptions(1), ErrLimit) {
 			t.Error("limits of handles and subscriptions")
 		}
 		_, err = dev.Subscribe(ctx, SubscribeRequest{Length: 1}, func(Sample) {})

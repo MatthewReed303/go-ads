@@ -181,10 +181,14 @@ func ParseAddNotificationRequest(b []byte, acceptShort bool) (AddNotificationReq
 	if len(b) != AddNotificationLen && (len(b) != 24 || !acceptShort) {
 		return AddNotificationRequest{}, malformed("add notification request of %d bytes, want 40", len(b))
 	}
+	return parseAddNotification(b), nil
+}
+
+func parseAddNotification(b []byte) AddNotificationRequest {
 	return AddNotificationRequest{
 		Group: le.Uint32(b), Offset: le.Uint32(b[4:]), Length: le.Uint32(b[8:]), Mode: TransMode(le.Uint32(b[12:])),
 		MaxDelay: time.Duration(le.Uint32(b[16:])) * tick, Cycle: time.Duration(le.Uint32(b[20:])) * tick,
-	}, nil
+	}
 }
 
 // ParseHandle decodes the data of a DeleteDeviceNotification request, or of a

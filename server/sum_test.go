@@ -69,8 +69,8 @@ func TestSum(t *testing.T) {
 		}
 
 		// No sum command in another.
-		got, err = d.SumReadWrite(ctx, []adscodec.ReadWriteRequest{rw(adscodec.GroupSumRead, 1, 6, rd(server.SymbolGroup, 0, 2).Append(nil)), rw(adscodec.GroupSumReadEx2, 1, 0, nil)})
-		same(t, "nested", got, err, fail(adscodec.CodeServiceNotSupported), fail(adscodec.CodeServiceNotSupported))
+		got, err = d.SumReadWrite(ctx, []adscodec.ReadWriteRequest{rw(adscodec.GroupSumRead, 1, 6, rd(server.SymbolGroup, 0, 2).Append(nil)), rw(adscodec.GroupSumReadEx2, 1, 0, nil), rw(adscodec.GroupSumAddNotification, 1, 8, nil), rw(adscodec.GroupSumDeleteNotification, 1, 4, nil)})
+		same(t, "nested", got, err, fail(adscodec.CodeServiceNotSupported), fail(adscodec.CodeServiceNotSupported), fail(adscodec.CodeServiceNotSupported), fail(adscodec.CodeServiceNotSupported))
 	})
 }
 

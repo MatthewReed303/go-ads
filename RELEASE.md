@@ -2,6 +2,18 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.19.0
+
+**Status:** draft
+**Date:** 2026-12-28
+**Previous release:** v0.18.0
+
+### Added
+
+- **Many subscriptions at once.** `Device.SumSubscribe` and `Device.SumUnsubscribe` add and remove up to 500 with one command (0xF085, 0xF086), each with a result of its own. The server answers both. Beckhoff's documents leave the format open in two places, where this follows what the .NET client and ads-rs do. No TwinCAT was asked.
+
+---
+
 ## v0.18.0
 
 **Date:** 2026-12-27

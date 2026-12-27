@@ -6,7 +6,7 @@
 - Method calls with pointers, references, interfaces, `VAR_IN_OUT`, `TcRpcLengthIs`, or an array as a parameter or return value. A structure with an array in it works. The same holds for a type that the table does not describe down to its elementary types, or that has a flag that is not known to be harmless, such as a copy mask. Such a method is refused when it is opened. No callable method of a TwinCAT device was seen yet, so this may refuse more than it has to.
 - Method calls in a sum command.
 - Bit fields of more than one bit: no source for their layout was found. A value with one is refused.
-- The sum commands 0xF085 and 0xF086, which add and remove notifications. The published sources contradict each other about them, see [docs/STANDARDS.md](docs/STANDARDS.md#sum-commands). The server refuses them with 0x701.
+- `SumSubscribe` and `SumUnsubscribe` send one command and nothing else: a device without it answers with an error, as TwinCAT 2 is reported to do, and the subscriptions are not made one by one instead. No TwinCAT was asked.
 - Notifications "in context" in the server: it refuses these modes. `Device.Subscribe` sends them, and no device was tested.
 - Parts of a symbol that are bits, by name, in the server.
 - Removing a route over UDP, and route requests with an encrypted password ([docs/STANDARDS.md](docs/STANDARDS.md#discovery-and-routes)). Over ADS, `client.Device.RemoveRoute` removes a route.

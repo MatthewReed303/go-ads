@@ -97,47 +97,67 @@ func (d *Device) Subscribe(ctx context.Context, r SubscribeRequest, handler func
 	fail := func(err error) (*Subscription, error) {
 		return nil, fmt.Errorf("subscribe %s: %w", d.addr, err)
 	}
-	if r.Mode == 0 {
-		r.Mode = adscodec.TransOnChange
-	}
-	if r.Cycle == 0 {
-		r.Cycle = 100 * time.Millisecond
-	}
-	if r.QueueSamples == 0 {
-		r.QueueSamples = 256
-	}
-	if r.QueueBytes == 0 {
-		r.QueueBytes = 1 << 20
-	}
-	length, err := answerLength(r.Length)
+	r, wire, err := r.prepare(handler)
 	if err != nil {
 		return fail(err)
 	}
-	if handler == nil || r.QueueSamples < 0 || r.QueueBytes < r.Length+sampleOverhead {
-		return fail(fmt.Errorf("%w: no handler, or a queue that cannot hold one sample", ErrNotSent))
-	}
-	data, err := adscodec.AddNotificationRequest{Group: r.Group, Offset: r.Offset, Length: length, Mode: r.Mode, MaxDelay: r.MaxDelay, Cycle: r.Cycle}.Append(nil)
+	data, err := wire.Append(nil)
 	if err != nil {
 		return fail(fmt.Errorf("%w: %w", ErrNotSent, err))
 	}
-	ctx, g := d.hold(ctx)
-	if err := d.c.takeSubscription(); err != nil {
-		return fail(fmt.Errorf("%w: %w", ErrNotSent, err))
-	}
-	var kept error
-	defer func() { d.c.changed(kept) }()
-	s := &Subscription{c: d.c, req: r, handler: handler, done: make(chan struct{}), wake: make(chan struct{}, 1)}
-	made := d.c.holdPruning(g, d.addr)
-	_, err = d.c.request(ctx, d.addr, adscodec.CmdAddNotification, raw(data), 4, s)
-	made(!errors.Is(err, ErrOutcomeUnknown))
+	s := d.c.newSubscription(r, handler)
+	err = d.subscribing(ctx, 1, func(ctx context.Context) error {
+		_, err := d.c.request(ctx, d.addr, adscodec.CmdAddNotification, raw(data), 4, func(r *call, data []byte) error {
+			handle, err := adscodec.ParseHandle(data)
+			if err != nil {
+				return r.invalid(err)
+			}
+			return d.c.subscribed(r, []*Subscription{s}, []uint32{handle})
+		})
+		return err
+	})
 	if err != nil {
-		d.c.releaseSubscription()
-		if errors.Is(err, ErrOutcomeUnknown) && !errors.Is(err, ErrRestarted) {
-			kept = err
-		}
 		return fail(err)
 	}
 	return s, nil
+}
+
+// prepare fills in what the caller left out, and returns the request to send.
+func (r SubscribeRequest) prepare(handler func(Sample)) (SubscribeRequest, adscodec.AddNotificationRequest, error) {
+	r.Mode = cmp.Or(r.Mode, adscodec.TransOnChange)
+	r.Cycle = cmp.Or(r.Cycle, 100*time.Millisecond)
+	r.QueueSamples = cmp.Or(r.QueueSamples, 256)
+	r.QueueBytes = cmp.Or(r.QueueBytes, 1<<20)
+	length, err := answerLength(r.Length)
+	if err == nil && (handler == nil || r.QueueSamples < 0 || r.QueueBytes < r.Length+sampleOverhead) {
+		err = fmt.Errorf("%w: no handler, or a queue that cannot hold one sample", ErrNotSent)
+	}
+	return r, adscodec.AddNotificationRequest{Group: r.Group, Offset: r.Offset, Length: length, Mode: r.Mode, MaxDelay: r.MaxDelay, Cycle: r.Cycle}, err
+}
+
+func (c *Client) newSubscription(r SubscribeRequest, handler func(Sample)) *Subscription {
+	return &Subscription{c: c, req: r, handler: handler, done: make(chan struct{}), wake: make(chan struct{}, 1)}
+}
+
+// subscribing sends one request that adds n subscriptions, all or none of which
+// the client then has.
+func (d *Device) subscribing(ctx context.Context, n int, send func(context.Context) error) error {
+	ctx, g := d.hold(ctx)
+	if err := d.c.takeSubscriptions(n); err != nil {
+		return fmt.Errorf("%w: %w", ErrNotSent, err)
+	}
+	made := d.c.holdPruning(g, d.addr)
+	err := send(ctx)
+	made(!errors.Is(err, ErrOutcomeUnknown))
+	var kept error
+	if err != nil {
+		d.c.releaseSubscriptions(n)
+		if errors.Is(err, ErrOutcomeUnknown) && !errors.Is(err, ErrRestarted) {
+			kept = err
+		}
+	}
+	d.c.changed(kept)
+	return err
 }
 
 // StateSample is one state of a device, see [Device.SubscribeState].
@@ -171,22 +191,22 @@ func (d *Device) SubscribeState(ctx context.Context, handler func(StateSample)) 
 	})
 }
 
-// takeSubscription begins to add one, until changed is called.
-func (c *Client) takeSubscription() error {
+// takeSubscriptions begins to add n of them, until changed is called.
+func (c *Client) takeSubscriptions(n int) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.ending {
 		return ErrClosed
 	}
-	if c.subCount >= c.cfg.limits.Subscriptions {
+	if n > c.cfg.limits.Subscriptions-c.subCount {
 		return fmt.Errorf("%w: subscriptions", ErrLimit)
 	}
-	c.subCount++
+	c.subCount += n
 	c.changing++
 	return nil
 }
 
-// changed ends what takeSubscription or detach began. kept is why the device may
+// changed ends what takeSubscriptions or detach began. kept is why the device may
 // still have the subscription, or nil.
 func (c *Client) changed(kept error) {
 	c.mu.Lock()
@@ -198,31 +218,33 @@ func (c *Client) changed(kept error) {
 	}
 }
 
-func (c *Client) releaseSubscription() {
+func (c *Client) releaseSubscriptions(n int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.subCount--
+	c.subCount -= n
 }
 
-// subscribed starts a subscription when the device confirmed it. The reader
-// calls it before the next frame, which may have the first sample.
-func (c *Client) subscribed(r *call, data []byte) error {
-	handle, err := adscodec.ParseHandle(data)
-	if err != nil {
-		return r.invalid(err)
-	}
-	s := r.sub
-	s.key, s.of = subKey{r.target, handle}, r.of
+// subscribed starts subscriptions that the device confirmed with these handles,
+// all or none. The reader calls it before the next frame, which may have the
+// first sample.
+func (c *Client) subscribed(r *call, subs []*Subscription, handles []uint32) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.err != nil {
 		return r.failed(c.err)
 	}
-	if c.subs[s.key] != nil {
-		return r.invalid(fmt.Errorf("notification handle %d is in use", handle))
+	seen := make(map[uint32]bool, len(handles))
+	for _, handle := range handles {
+		if seen[handle] || c.subs[subKey{r.target, handle}] != nil {
+			return r.invalid(fmt.Errorf("notification handle %d is in use", handle))
+		}
+		seen[handle] = true
 	}
-	c.subs[s.key] = s
-	c.startLocked(false, s.run)
+	for i, s := range subs {
+		s.key, s.of = subKey{r.target, handles[i]}, r.of
+		c.subs[s.key] = s
+		c.startLocked(false, s.run)
+	}
 	return nil
 }
 
@@ -305,7 +327,7 @@ func (s *Subscription) takeFirst() Sample {
 // run calls the handler until the subscription ends.
 func (s *Subscription) run() {
 	defer func() {
-		s.c.releaseSubscription()
+		s.c.releaseSubscriptions(1)
 		close(s.done)
 	}()
 	for {
