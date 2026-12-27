@@ -77,6 +77,22 @@ So go by `Report.Target` here, and not by `client.ErrNotSent`: that is about the
 | `client.ErrSearchOpen` | A listing ended before its last entry. The device may keep it open: no request that ends it is known |
 | `client.ErrFileOpen` | Opening or closing a file was not confirmed, so the device may keep it open |
 
+## Secure ADS
+
+`client.Dial` gives these with `client.WithTLS`. No request was sent then. `client.DialSession` returns them for its first connection. After a loss, the session tries again whatever the error is.
+
+| Error | Returned when |
+|---|---|
+| `secure.ErrConfig` | The settings cannot work: no certificate, nothing to trust, or both ways at once. `server.New` and `server.NewRouter` return it too |
+| `secure.ErrUntrusted` | The certificate of the router is not the expected one, is not valid now, or has another name |
+| `secure.ErrNoCommonTLS` | The two sides have no version of TLS or no cipher suite in common. A TwinCAT router with its default settings: see [LIMITATIONS.md](LIMITATIONS.md#secure-ads) |
+| `secure.ErrRefused` | The router refused after the handshake, or allows no ADS. It comes with a `secure.Refusal` when the router gave a reason: `RefusedVersion`, `RefusedName`, `RefusedCertificate`, `RefusedLogin` |
+| `secure.ErrMalformed` | What the router sent after the handshake is not valid |
+
+With TLS 1.3 a server can refuse the certificate of the client after the client has finished its part. That is an error of the connection, with the alert of TLS in its text.
+
+A connection that breaks later gives a request the same errors as without TLS. `client.ErrNotSent` then means that not one byte of it was handed to the network, encrypted or not. When some of it was, the error is `client.ErrOutcomeUnknown`.
+
 ## Discovery
 
 The errors of package `discovery` have the same meaning as those of the client with the same name: `ErrNotSent`, `ErrOutcomeUnknown`, `ErrTimeout`, `ErrInvalidAnswer`, `ErrLimit`. They are values of their own.

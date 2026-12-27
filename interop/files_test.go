@@ -34,16 +34,16 @@ var everyByte = func() []byte {
 // testFiles has the reference clients use the files of package server, and
 // package client those of the reference server. It looks at the directory
 // itself, and not only at the answers.
-func testFiles(t *testing.T, net string, f Fixture, target ams.Addr, raw []byte) {
+func testFiles(t *testing.T, net lan, f Fixture, target ams.Addr, raw []byte) {
 	t.Run("server", func(t *testing.T) {
 		t.Parallel()
 		args := serverArgs(t, net, raw)
-		for i, adapter := range []string{"adslib", "ads-rs", "ads-async"} {
+		for i, adapter := range net.only([]string{"adslib", "ads-rs", "ads-async"}, secureClients) {
 			t.Run(adapter, func(t *testing.T) {
 				t.Parallel()
-				host, local := fmt.Sprintf("%s%d", subnet, 120+i), fmt.Sprintf("192.0.2.%d.1.1", 130+i)
+				host, local := fmt.Sprintf("%s%d", net.subnet, 120+i), fmt.Sprintf("192.0.2.%d.1.1", 130+i)
 				server := append([]string{"--ip", host, "--tmpfs", "/data:mode=1777"}, args...)
-				id := container(t, append(server, "-files", "/data", "-route", fmt.Sprintf("%s=%s%d", local, subnet, 130+i))...)
+				id := container(t, append(server, "-files", "/data", "-route", fmt.Sprintf("%s=%s%d", local, net.subnet, 130+i))...)
 				service := f
 				service.Port = adscodec.PortSystemService
 				p := newPeer(t, net, adapter, 130+i, local, host, service)
@@ -136,8 +136,8 @@ func testFiles(t *testing.T, net string, f Fixture, target ams.Addr, raw []byte)
 	})
 	t.Run("system-state", func(t *testing.T) {
 		t.Parallel()
-		host, local := subnet+"123", "192.0.2.133.1.1"
-		container(t, append(append([]string{"--ip", host, "--tmpfs", "/data:mode=1777"}, serverArgs(t, net, raw)...), "-files", "/data", "-route", local+"="+subnet+"133")...)
+		host, local := net.subnet+"123", "192.0.2.133.1.1"
+		container(t, append(append([]string{"--ip", host, "--tmpfs", "/data:mode=1777"}, serverArgs(t, net, raw)...), "-files", "/data", "-route", local+"="+net.subnet+"133")...)
 		service := f
 		service.Port = adscodec.PortSystemService
 		got := newPeer(t, net, "beckhoff-dotnet", 133, local, host, service).run(t, "system-state").String()
@@ -146,14 +146,16 @@ func testFiles(t *testing.T, net string, f Fixture, target ams.Addr, raw []byte)
 		}
 	})
 	t.Run("store", func(t *testing.T) { t.Parallel(); testStore(t, net, f, target) })
+	if net.tls != nil {
+		return // the server of ads-rs has none, see testWithout
+	}
 	// The reference server of ads-rs has one file, with the same bytes whatever is
 	// written, and no list. So it shows that a file is opened, read to its end and
 	// closed, and that an upload that cannot be checked changes nothing.
 	t.Run("client", func(t *testing.T) {
 		t.Parallel()
-		id := container(t, "--network", net, "--ip", subnet+"18", "-p", "127.0.0.1::48898", image("ads-rs"), "server")
-		healthy(t, id)
-		c := dial(t, id, ams.NetID{192, 0, 2, 33, 1, 1})
+		id := net.serve(t, net.subnet+"18", "ads-rs")
+		c := dial(t, net, id, ams.NetID{192, 0, 2, 33, 1, 1})
 		files, ctx := c.SystemService(target.NetID).Files(), context.Background()
 		var got bytes.Buffer
 		if n, err := files.ReadFile(ctx, "/etc/passwd", &got, client.ReadOptions{AllowGrowing: true}); err != nil || n != 888 || !bytes.Equal(got.Bytes(), make([]byte, 888)) {
@@ -171,11 +173,9 @@ func testFiles(t *testing.T, net string, f Fixture, target ams.Addr, raw []byte)
 // testStore has package client change the files of the reference server that
 // keeps them, and a second library look at what is there. The state, the target
 // description and the routes come from the same server.
-func testStore(t *testing.T, net string, f Fixture, target ams.Addr) {
-	host, local, second := subnet+"19", ams.NetID{192, 0, 2, 34, 1, 1}, "192.0.2.134.1.1"
-	id := container(t, "--network", net, "--ip", host, "-p", "127.0.0.1::48898", image("beckhoff-dotnet"), "server",
-		"--fixture", "files", "--route", local.String()+"="+subnet+"1", "--route", second+"="+subnet+"134")
-	healthy(t, id)
+func testStore(t *testing.T, net lan, f Fixture, target ams.Addr) {
+	host, local, second := net.subnet+"19", ams.NetID{192, 0, 2, 34, 1, 1}, "192.0.2.134.1.1"
+	id := net.serve(t, host, "beckhoff-dotnet", "--fixture", "files", "--route", local.String()+"="+net.subnet+"1", "--route", second+"="+net.subnet+"134")
 	f.Port = adscodec.PortSystemService
 	peer := newPeer(t, net, "adslib", 134, second, host, f)
 	content := func(path string) []byte {
@@ -192,7 +192,7 @@ func testStore(t *testing.T, net string, f Fixture, target ams.Addr) {
 		return b
 	}
 	ctx := t.Context()
-	system := dial(t, id, local).SystemService(target.NetID)
+	system := dial(t, net, id, local).SystemService(target.NetID)
 
 	want := adscodec.SystemState{DeviceState: adscodec.DeviceState{ADS: adscodec.StateRun}, RestartIndex: 7, Version: 3, Revision: 1, Build: 4024}
 	if s, err := system.State(ctx); err != nil || s != want {
@@ -201,7 +201,11 @@ func testStore(t *testing.T, net string, f Fixture, target ams.Addr) {
 	if d, err := system.TargetDescription(ctx); err != nil || !strings.HasPrefix(d, "<TcTargetDesc>") || !strings.HasSuffix(d, "</TcTargetDesc>") {
 		t.Errorf("%q %v", d, err)
 	}
-	if r, err := system.Device().Routes(ctx); err != nil || len(r) != 2 {
+	routes := 2
+	if net.tls != nil { // it lets clients in by their certificate, and has no routes
+		routes = 0
+	}
+	if r, err := system.Device().Routes(ctx); err != nil || len(r) != routes {
 		t.Errorf("%+v %v", r, err)
 	}
 

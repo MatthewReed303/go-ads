@@ -56,15 +56,15 @@ To add a recording: check its terms, take out what is personal or secret, and ad
 
 ## Interoperability tests
 
-`make interop` uses the published images of ads-interop v0.7.0, pinned by digest in `interop/interop_test.go`. A reference client that answers otherwise than expected needs an entry in `differences` in `interop/reference_test.go`. An entry names every case it is for and the whole outcome, for a write with all bytes of the device that changed. Each of those cases has to run and to differ in that way: a case that passes, does not run, or differs in another way fails the test. These variables name other images, for example the `:dev` images that the Makefile of ads-interop builds (target `images`): `ADS_INTEROP_BECKHOFF_DOTNET_IMAGE`, `ADS_INTEROP_ADSLIB_IMAGE`, `ADS_INTEROP_ADS_RS_IMAGE`, `ADS_INTEROP_ADS_CLIENT_IMAGE`, `ADS_INTEROP_ADS_ASYNC_IMAGE`, `ADS_INTEROP_PLC4X_IMAGE`, `ADS_INTEROP_PYADS_IMAGE`. The tests use the Docker network 10.214.0.0/24.
+`make interop` uses the published images of ads-interop v0.8.0, pinned by digest in `interop/interop_test.go`. A reference client that answers otherwise than expected needs an entry in `differences` in `interop/reference_test.go`. An entry names every case it is for and the whole outcome, for a write with all bytes of the device that changed. Each of those cases has to run and to differ in that way: a case that passes, does not run, or differs in another way fails the test. These variables name other images, for example the `:dev` images that the Makefile of ads-interop builds (target `images`): `ADS_INTEROP_BECKHOFF_DOTNET_IMAGE`, `ADS_INTEROP_ADSLIB_IMAGE`, `ADS_INTEROP_ADS_RS_IMAGE`, `ADS_INTEROP_ADS_CLIENT_IMAGE`, `ADS_INTEROP_ADS_ASYNC_IMAGE`, `ADS_INTEROP_PLC4X_IMAGE`, `ADS_INTEROP_PYADS_IMAGE`. The tests use the Docker network 10.214.0.0/24.
 
 ## Time and goroutines
 
-Tests of `client`, `server` and `internal/transport` run in a `testing/synctest` bubble on `internal/pipe`, a network in memory. Time limits are exact and take no real time, and a goroutine left at the end fails the test. `e2e` runs on real TCP and `discovery` on real UDP, both on loopback; they use `internal/leakcheck`.
+Tests of `client`, `server` and `internal/transport` run in a `testing/synctest` bubble on `internal/pipe`, a network in memory. Time limits are exact and take no real time, and a goroutine left at the end fails the test. The certificates of their tests come from `internal/testcert` and are valid from 1986 on, because a bubble starts in the year 2000. `e2e` runs on real TCP and `discovery` on real UDP, both on loopback; they use `internal/leakcheck`.
 
 ## Coverage policy
 
-Coverage counts every package except `e2e`, `interop`, `internal/pipe`, `internal/leakcheck` and `internal/cmd`, which are test code and tools for it. `internal/capture`, which reads the recorded traffic, counts.
+Coverage counts every package except `e2e`, `interop`, `internal/pipe`, `internal/leakcheck`, `internal/testcert` and `internal/cmd`, which are test code and tools for it. `internal/capture`, which reads the recorded traffic, counts.
 
 ## Contract test matrix
 

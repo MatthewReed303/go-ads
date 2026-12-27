@@ -40,7 +40,7 @@ The seven references together provide 130 of 162 in a client and 94 in a server.
 | G10 | Value by name in one request (0xF004), one type by name (0xF011) in the client | Fewer round trips on slow links; devices with large type tables | ads-client, .NET | | S | P2 | v0.10.0 |
 | G11 | Files: open, read, write, seek, close, delete, find | Recipes, logs, boot files | AdsLib, ads-rs, ads-async | A device, as the one test server simulates a single file | M | P2 | v0.13.0 |
 | G12 | System service: time, router and target information, state of the system | Asset inventory, diagnostics | AdsLib, .NET, ads-client, each a part | Several AMS ports for the server; a device | M | P3 | v0.13.0 |
-| G13 | Secure ADS | Plants that forbid plain text on the network | .NET, AdsLib after v113.0.33 | [ADR 0005](adr/0005-secure-ads-tls.md); a device | L | P1 for production use | v0.15.0 |
+| G13 | Secure ADS | Plants that forbid plain text on the network | .NET, AdsLib after v113.0.33 | [ADR 0005](adr/0005-secure-ads-tls.md); a device | L | P1 for production use | v0.15.0, experimental |
 | G14 | ADS over MQTT | Machines behind NAT, central brokers | None of the seven | A module of its own; a device | L | P3 | after v1.0.0 |
 | G15 | CoE, SoE, EtherCAT master, NC | Drives and terminals | AdsLib for the master | Raw requests carry them today | M each | P3 | on demand |
 | G24 | What the engineering tool of TwinCAT asks and nobody publishes: the version of the system service (group 700, offset 3), its registry (200), the log (port 100), the connections of the router (port 1, group 3) | Asset inventory, diagnostics | None. [Recorded](FEATURE-STATUS.md#recorded-devices) | A published layout, or several versions of a device. Raw requests carry them today | S each | P3 | on demand |
@@ -101,10 +101,11 @@ No reference server has it, so a test would only compare this module with itself
 | 0xF084 | Only the .NET client knows it; no server |
 | 0xF085, 0xF086 | Client and server of ads-rs only, and one author wrote both |
 | Sum read where one item fails | The servers of ads-async and pyads fail as a whole or do not answer. Covered by answers recorded from TwinCAT 2.11 and 3.1.4026 |
-| Files | AdsLib and ads-rs agree with the server here on open, read, write, append and delete, and AdsLib alone on rename. No reference server has files of its own: that of ads-rs simulates one and returns the same bytes whatever was written, and those of ads-interop v0.7.0 are ours |
+| Files | AdsLib and ads-rs agree with the server here on open, read, write, append and delete, and AdsLib alone on rename. No reference server has files of its own: that of ads-rs simulates one and returns the same bytes whatever was written, and those of ads-interop v0.8.0 are ours |
 | Adding and removing a route over ADS | No reference server has it. The list is confirmed by Beckhoff's package SystemServer |
 | Counter of online changes | The .NET server has a constant one |
-| Secure ADS, MQTT | No open server |
+| Secure ADS | One server that others wrote, Beckhoff's .NET router, and with a CA only. The test target of AdsLib has the state and refuses nobody |
+| MQTT | No open server |
 
 ## 6. Only a TwinCAT device can tell
 

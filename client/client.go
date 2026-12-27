@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,11 +19,16 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/internal/events"
+	"github.com/otfabric/go-ads/internal/handshake"
 	"github.com/otfabric/go-ads/internal/transport"
+	"github.com/otfabric/go-ads/secure"
 )
 
 // DefaultPort is the TCP port of an AMS router.
 const DefaultPort = "48898"
+
+// DefaultSecurePort is the TCP port of an AMS router for Secure ADS.
+const DefaultSecurePort = "8016"
 
 const defaultAMSPort = 33000
 
@@ -42,6 +48,7 @@ type Client struct {
 	cfg      config
 	local    ams.Addr
 	remote   string
+	router   *secure.Connection // nil without TLS
 
 	out  chan *call    // to the writer
 	dead chan struct{} // closed when the connection ended
@@ -104,7 +111,8 @@ type result struct {
 // ctx limits connecting only.
 //
 // It does not check that the router accepts the client: ADS has no handshake.
-// Use [Device.State] for that.
+// Use [Device.State] for that. With [WithTLS] there is one: each side has verified
+// the other when Dial returns.
 func Dial(ctx context.Context, address string, opts ...Option) (*Client, error) {
 	cfg := config{timeout: defaultTimeout, ioTimeout: 10 * time.Second}
 	for _, o := range opts {
@@ -117,8 +125,20 @@ func Dial(ctx context.Context, address string, opts ...Option) (*Client, error) 
 	if cfg.timeout <= 0 || cfg.ioTimeout <= 0 {
 		return nil, errors.New("ads: a timeout is not positive")
 	}
-	if _, _, err := net.SplitHostPort(address); err != nil {
-		address = net.JoinHostPort(address, DefaultPort)
+	port := DefaultPort
+	if cfg.tls != nil {
+		port = DefaultSecurePort
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		host = strings.Trim(address, "[]")
+		address = net.JoinHostPort(host, port)
+	}
+	var secured *handshake.Client
+	if cfg.tls != nil {
+		if secured, err = handshake.NewClient(*cfg.tls, host); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.dial == nil {
 		cfg.dial = new(net.Dialer).DialContext
@@ -134,7 +154,25 @@ func Dial(ctx context.Context, address string, opts ...Option) (*Client, error) 
 			return nil, errors.New("ads: the local address is not IPv4: set WithLocalAddr")
 		}
 	}
-	return start(transport.NewTCP(conn, uint32(cfg.limits.FrameData), cfg.ioTimeout), *local, address, cfg), nil
+	if secured == nil {
+		return start(transport.NewTCP(conn, uint32(cfg.limits.FrameData), cfg.ioTimeout), *local, address, cfg), nil
+	}
+	protected, about, err := secured.Connect(ctx, conn, cfg.ioTimeout, local.NetID)
+	if err != nil {
+		return nil, fmt.Errorf("ads: connect to %s: %w", address, err)
+	}
+	c := start(transport.NewBare(protected, uint32(cfg.limits.FrameData), cfg.ioTimeout), *local, address, cfg)
+	c.router = &about
+	return c, nil
+}
+
+// Secure says what is known about the router at the other end, with [WithTLS].
+// Without it, ok is false. The router is not the device: see [secure.Connection].
+func (c *Client) Secure() (about secure.Connection, ok bool) {
+	if c.router == nil {
+		return about, false
+	}
+	return *c.router, true
 }
 
 func localFrom(a net.Addr) *ams.Addr {

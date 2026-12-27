@@ -6,16 +6,19 @@ go-ads/
 ├── adscodec/             data of the ADS commands, symbols, types, notifications, values
 ├── client/               one connection to a router; devices, handles, subscriptions; the session that reconnects
 ├── server/               one device: symbols, handlers, notifications; the router for several
+├── secure/               who is trusted with Secure ADS: settings and errors, no I/O
 ├── tmc/                  types and symbols from the .tmc file of a TwinCAT project
 ├── discovery/            UDP: finds devices, adds routes; the responder for both
 ├── internal/
 │   ├── transport/        frames on a connection: limits and time limits
+│   ├── handshake/        Secure ADS: TLS, the certificates, and who each side is
 │   ├── events/           bounded queue to application code that observes; log rate limit
 │   ├── transaction/      client of the transactions of ADR 0007: receipts and outcomes
 │   │   ├── model/        the rules of the program, without a wire format
 │   │   ├── contract/     its methods and structures on the wire, version 0
 │   │   └── reference/    a function block for `server` that follows the model
 │   ├── pipe/             a network in memory, for tests
+│   ├── testcert/         certificates for tests
 │   └── leakcheck/        finds goroutines a test left behind
 ├── e2e/                  client against server on loopback TCP
 └── interop/              against other implementations (build tag)
@@ -44,6 +47,12 @@ A slot for a handler has two holders: the handler, until it returns, and the ans
 All writes of clients to symbols go through one function, which checks every symbol that the range touches before it changes a byte.
 
 The type table is built and checked when `AddTypes` is called. It refuses a type that would change the size, the data type or the flags of a symbol that exists: a client may have read that symbol, and one that does not read the table goes by it alone. A name that is no symbol is looked up as a part of one, so `Main.motor.speed` gets a handle to its bytes inside `Main.motor`, with the access rights of that symbol.
+
+## Secure ADS
+
+`internal/handshake` turns a TCP connection into one that both sides have verified. It does the TLS handshake, checks the certificate, and exchanges the identification that follows. Then `internal/transport` reads and writes frames on it, without the AMS/TCP header. Everything above does not know the difference, except that a server compares the NetID of each request with that of the connection.
+
+TLS can send a part of what it was given. The connection counts the encrypted bytes that went out, so that a request is only reported as not sent when there were none. The server does each handshake on a goroutine of its own, so that a slow one holds up no other.
 
 ## Types
 

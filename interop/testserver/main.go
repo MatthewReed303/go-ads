@@ -13,6 +13,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -25,6 +27,7 @@ import (
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/discovery"
 	"github.com/otfabric/go-ads/interop"
+	"github.com/otfabric/go-ads/secure"
 	"github.com/otfabric/go-ads/server"
 )
 
@@ -38,6 +41,7 @@ func main() {
 func run() error {
 	fixture := flag.String("fixture", "", "fixture file")
 	listen := flag.String("listen", "", "TCP address")
+	var peers []ams.NetID
 	var opts, device []server.Option // of the router, and of the device
 	flag.Func("route", "NETID=IP of a client, repeatable", func(s string) error {
 		id, ip, _ := strings.Cut(s, "=")
@@ -46,7 +50,7 @@ func run() error {
 			return err
 		}
 		addr, err := netip.ParseAddr(ip)
-		opts = append(opts, server.WithRoute(netID, addr))
+		opts, peers = append(opts, server.WithRoute(netID, addr)), append(peers, netID)
 		return err
 	})
 	flag.BoolFunc("dotnet", "accept what the .NET client sends", func(string) error {
@@ -56,7 +60,17 @@ func run() error {
 	declared := flag.Bool("declarations", false, "add symbols whose value depends on more than their type")
 	udp := flag.String("udp", "", "UDP address")
 	files := flag.String("files", "", "directory for the file service")
+	cert := flag.String("tls", "", "PEM file with a certificate and its key: serve Secure ADS. Every client with a route is a peer")
+	ca := flag.String("tls-ca", "", "PEM file of the CA that signed the certificates of the peers, which have the name client")
+	pin := flag.String("tls-fingerprint", "", "fingerprint of the certificate of the peers")
 	flag.Parse()
+	if *cert != "" {
+		s, err := settings(*cert, *ca, *pin, peers)
+		if err != nil {
+			return err
+		}
+		opts = append(opts, server.WithTLS(s))
+	}
 	b, err := os.ReadFile(*fixture)
 	if err != nil {
 		return err
@@ -120,6 +134,36 @@ func run() error {
 		}
 	}
 	return router.ListenAndServe(*listen)
+}
+
+// settings returns those of Secure ADS. The Net ID of the router is not that of the
+// device.
+func settings(cert, ca, pin string, peers []ams.NetID) (s secure.Server, err error) {
+	if s.Certificate, err = tls.LoadX509KeyPair(cert, cert); err != nil {
+		return s, err
+	}
+	s.NetID = ams.NetID{192, 0, 2, 9, 1, 1}
+	peer := secure.Peer{Name: "client"}
+	if ca != "" {
+		b, err := os.ReadFile(ca)
+		if err != nil {
+			return s, err
+		}
+		if s.Roots = x509.NewCertPool(); !s.Roots.AppendCertsFromPEM(b) {
+			return s, errors.New("no CA in " + ca)
+		}
+	} else {
+		f, err := secure.ParseFingerprint(pin)
+		if err != nil {
+			return s, err
+		}
+		peer = secure.Peer{Fingerprints: []secure.Fingerprint{f}}
+	}
+	for _, id := range peers {
+		peer.NetID = id
+		s.Peers = append(s.Peers, peer)
+	}
+	return s, nil
 }
 
 // addFiles adds a system service.

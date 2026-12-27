@@ -2,7 +2,7 @@
 
 `make interop` tests this module against the reference implementations of [ads-interop](https://github.com/otfabric/ads-interop).
 
-**Evidence:** the Interop workflow runs on linux/amd64 and linux/arm64 for every pull request that changes code, and every night. It uses the images of ads-interop v0.7.0, pinned by digest in [interop/interop_test.go](interop/interop_test.go).
+**Evidence:** the Interop workflow runs on linux/amd64 and linux/arm64 for every pull request that changes code, and every night. It uses the images of ads-interop v0.8.0, pinned by digest in [interop/interop_test.go](interop/interop_test.go).
 
 | Implementation | Version |
 |---|---|
@@ -78,7 +78,23 @@ Experimental. The files are on AMS port 10000. The test looks at the directory o
 | here | Beckhoff .NET with files | Works: upload with SHA-256, replacing, append, rename, list, delete, the boot directory. AdsLib reads the content after each step |
 | here | Beckhoff .NET | Target description and list of routes, both answered by Beckhoff's package SystemServer itself |
 
-**The files of that .NET server are not Beckhoff's.** Its package passes the requests on, and the adapter of ads-interop keeps the files in memory and gives the state. It was written from the same sources as this module, by the same author. So it shows that our client does its steps in the right order and that AdsLib understands the same bytes, and not how TwinCAT behaves. See [its documentation](https://github.com/otfabric/ads-interop/blob/v0.7.0/docs/FILES.md).
+**The files of that .NET server are not Beckhoff's.** Its package passes the requests on, and the adapter of ads-interop keeps the files in memory and gives the state. It was written from the same sources as this module, by the same author. So it shows that our client does its steps in the right order and that AdsLib understands the same bytes, and not how TwinCAT behaves. See [its documentation](https://github.com/otfabric/ads-interop/blob/v0.8.0/docs/FILES.md).
+
+## Secure ADS
+
+Experimental. `TestInteropSecure` runs the tests above over TLS, as far as the other side has it.
+
+| Client | Server | Trust | What runs |
+|---|---|---|---|
+| here | Beckhoff .NET router | shared CA | All tests of the client with that server: information, symbols, types, values, notifications, requests at the same time, a session that reconnects, method calls, transactions, and files |
+| Beckhoff .NET | here | shared CA, fingerprint | With a CA all tests of the server with that client, and with fingerprints the main ones |
+| AdsLib | here | shared CA, fingerprint | The same |
+| here | Test target of AdsLib | fingerprint | TLS 1.2 and 1.3, the state, and each reason to refuse |
+
+- Refused, as they should be: a certificate of another CA, one that expired, another fingerprint, another name, a NetID that is not that of the certificate, and a connection without TLS.
+- **The .NET router is not a TwinCAT router**, and takes incoming connections with a CA only.
+- **The test target of AdsLib is no device.** Beckhoff wrote it for the unit tests of that library. It takes any certificate, so it shows that the messages agree and not who would be let in.
+- No server that others wrote has sum commands and Secure ADS, so our client was not tested with both at once.
 
 ## Discovery and routes over UDP
 

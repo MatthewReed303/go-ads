@@ -31,8 +31,8 @@ var ErrDevice = errors.New("ads: device")
 type Router struct{ *host }
 
 // NewRouter returns a router without devices. It takes [WithRoute],
-// [InsecureAllowAnyClient], [WithLimits], [WithFrameTimeout] and [WithEvents]. The
-// other options are for a device, and an error here.
+// [InsecureAllowAnyClient], [WithTLS], [WithLimits], [WithFrameTimeout] and
+// [WithEvents]. The other options are for a device, and an error here.
 func NewRouter(opts ...Option) (*Router, error) {
 	h, err := newHost(opts)
 	if err != nil {

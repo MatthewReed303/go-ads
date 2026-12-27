@@ -133,6 +133,45 @@ func TestTimeouts(t *testing.T) {
 	})
 }
 
+// Without the header of AMS/TCP only the AMS header says where a frame ends. Frames
+// can come in pieces, and several at a time.
+func TestBare(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stream := append(append(frame(t, []byte{1, 2}), frame(t, nil)...), frame(t, []byte{3})...)
+		for _, size := range []int{1, 7, len(stream)} {
+			a, b := net.Pipe()
+			go func() {
+				for rest := stream; len(rest) > 0; rest = rest[min(size, len(rest)):] {
+					_, _ = a.Write(rest[:min(size, len(rest))])
+				}
+			}()
+			in := NewBare(b, 100, time.Second)
+			for _, want := range [][]byte{{1, 2}, {}, {3}} {
+				if _, err := in.Next(); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := in.Body(); err != nil || !bytes.Equal(got, want) {
+					t.Errorf("pieces of %d: %x, %v, want %x", size, got, err, want)
+				}
+			}
+			go func() { _, _ = in.Write(frame(t, []byte{9})) }()
+			got := make([]byte, 33)
+			if _, err := io.ReadFull(a, got); err != nil || !bytes.Equal(got, frame(t, []byte{9})) {
+				t.Errorf("%x, %v", got, err)
+			}
+			if n, err := in.Write(frame(t, make([]byte, 101))); !errors.Is(err, ErrFraming) || n != 0 {
+				t.Errorf("wrote %d, %v", n, err)
+			}
+			tooLong := frame(t, nil)
+			tooLong[20] = 101
+			go func() { _, _ = a.Write(tooLong) }()
+			if _, err := in.Next(); !errors.Is(err, ErrFraming) {
+				t.Errorf("over the limit: %v", err)
+			}
+		}
+	})
+}
+
 type script struct {
 	net.Conn
 	io.Reader

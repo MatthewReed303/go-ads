@@ -32,22 +32,20 @@ import (
 	"github.com/otfabric/go-ads/server"
 )
 
-const subnet = "10.214.0."
-
 var clients = []string{"beckhoff-dotnet", "adslib", "ads-rs", "ads-client"}
 
 // references are the clients of all implementations.
 var references = []string{"beckhoff-dotnet", "adslib", "ads-rs", "ads-client", "ads-async", "plc4x", "pyads"}
 
-// The images of ads-interop v0.7.0, from the manifest.json of its release.
+// The images of ads-interop v0.8.0, from the manifest.json of its release.
 var images = map[string]string{
-	"beckhoff-dotnet": "ghcr.io/otfabric/ads-interop-beckhoff-dotnet@sha256:6bb554e18135a19fcaf3d8981d65e90c84c45fbaa81a36dac0e7de039458e269",
-	"adslib":          "ghcr.io/otfabric/ads-interop-adslib@sha256:6889fa782b275aa2b844cd7ccb1f05473808c9a68aae7a59c7b887e5555f2a36",
-	"ads-rs":          "ghcr.io/otfabric/ads-interop-ads-rs@sha256:85b431485dc6bfefafdf341372cfdac4fbf0936896ef72a57575fcc244309a3f",
-	"ads-client":      "ghcr.io/otfabric/ads-interop-ads-client@sha256:c2ed1b41bb912770a47b321a90878c6b449bcfb7fd8319aea2ec11479aa02b51",
-	"ads-async":       "ghcr.io/otfabric/ads-interop-ads-async@sha256:4d164cf8ee2b81e8cb88dda2d3b43c65e503652620138f8d1e52831d9b783911",
-	"plc4x":           "ghcr.io/otfabric/ads-interop-plc4x@sha256:891989ff0af1e6b2b537073b3a77561be04cb53872d350cb49eb291b6f4483a8",
-	"pyads":           "ghcr.io/otfabric/ads-interop-pyads@sha256:8573a59d8f02247b2de46762b7a0e93f7f797d4adbf911019d3d01f88aeec970",
+	"beckhoff-dotnet": "ghcr.io/otfabric/ads-interop-beckhoff-dotnet@sha256:0563077bef7f2ea502448a3e0cf26b7795abe50c6683bc1aadb13853a819569f",
+	"adslib":          "ghcr.io/otfabric/ads-interop-adslib@sha256:763e3a653a8b304b6320da25e841608fde9880c07177b3252ae7732d246d1adb",
+	"ads-rs":          "ghcr.io/otfabric/ads-interop-ads-rs@sha256:ce1f782cac5b2cb0d2ade669d7fac7be42b248cd0a7eee0befaf8592be9b20ab",
+	"ads-client":      "ghcr.io/otfabric/ads-interop-ads-client@sha256:6b13db8578288714d81f5667408ee0888e6e37cd907724327d1ab688fa54678e",
+	"ads-async":       "ghcr.io/otfabric/ads-interop-ads-async@sha256:08f13682d00b6130944762ce3533cbb386a80d58f039720d8ab5e1ae5d859ccd",
+	"plc4x":           "ghcr.io/otfabric/ads-interop-plc4x@sha256:1970ca4cda7e125a03cbf6561bbb51d6cee035291134c60795a6a39d7cc5f2ef",
+	"pyads":           "ghcr.io/otfabric/ads-interop-pyads@sha256:c450656541d10a080d4863475ed38ee6c85eac4cc7924556a1300270e7bb8d1f",
 }
 
 // image returns the image of an adapter: the pinned one, unless
@@ -95,9 +93,9 @@ func require(t *testing.T) {
 	}
 }
 
-func network(t *testing.T) string {
+func network(t *testing.T, subnet string) string {
 	t.Helper()
-	name := fmt.Sprintf("go-ads-interop-%d", os.Getpid())
+	name := fmt.Sprintf("go-ads-interop-%d-%s", os.Getpid(), strings.Split(subnet, ".")[1])
 	docker(t, "network", "create", "--subnet", subnet+"0/24", name)
 	t.Cleanup(func() { docker(t, "network", "rm", name) })
 	return name
@@ -140,7 +138,29 @@ func eventually(t *testing.T, what string, ok func() bool) {
 // address. Every reference client has its own server and runs in parallel.
 func TestInterop(t *testing.T) {
 	require(t)
-	net := network(t)
+	testAll(t, lan{network(t, "10.214.0."), "10.214.0.", nil})
+}
+
+// TestInteropSecure is TestInterop with Secure ADS, as far as the references have it.
+func TestInteropSecure(t *testing.T) {
+	require(t)
+	net := lan{network(t, "10.215.0."), "10.215.0.", nil}
+	t.Run("shared CA", func(t *testing.T) {
+		net.tls = newIdentities(t, net.subnet, false)
+		testAll(t, net)
+	})
+	// The .NET server has no fingerprints, so here package server is on the other side.
+	t.Run("fingerprint", func(t *testing.T) {
+		net.tls = newIdentities(t, net.subnet, true)
+		t.Run("target", func(t *testing.T) { t.Parallel(); testTarget(t, net) })
+		f, raw := fixture(t, "baseline")
+		t.Run("server", func(t *testing.T) { t.Parallel(); testServer(t, net, f, raw) })
+	})
+	t.Run("refusals", func(t *testing.T) { testRefusals(t, net) })
+	t.Run("without", testWithout)
+}
+
+func testAll(t *testing.T, net lan) {
 	f, raw := fixture(t, "baseline")
 	if len(f.Symbols) < 16 || len(f.Types) < 3 {
 		t.Fatalf("the fixture has %d symbols and %d types", len(f.Symbols), len(f.Types))
@@ -151,8 +171,10 @@ func TestInterop(t *testing.T) {
 	}
 	t.Run("client", func(t *testing.T) { t.Parallel(); testClient(t, net, f, target) })
 	t.Run("server", func(t *testing.T) { t.Parallel(); testServer(t, net, f, raw) })
-	t.Run("sum", func(t *testing.T) { t.Parallel(); testSum(t, net, f, target) })
-	t.Run("udp", func(t *testing.T) { t.Parallel(); testUDP(t, net, f, target, raw) })
+	if net.tls == nil { // UDP has no TLS, and no server with sum commands has Secure ADS: see testWithout
+		t.Run("sum", func(t *testing.T) { t.Parallel(); testSum(t, net, f, target) })
+		t.Run("udp", func(t *testing.T) { t.Parallel(); testUDP(t, net, f, target, raw) })
+	}
 	t.Run("methods", func(t *testing.T) { t.Parallel(); testMethods(t, net) })
 	t.Run("declarations", func(t *testing.T) { t.Parallel(); testDeclarations(t, net) })
 	t.Run("types", func(t *testing.T) { t.Parallel(); testTypes(t, net) })
@@ -161,7 +183,8 @@ func TestInterop(t *testing.T) {
 }
 
 type capabilities struct {
-	Client []string `json:"clientOperations"`
+	Client []string                                       `json:"clientOperations"`
+	Secure *struct{ Client, Server, TestTarget []string } `json:"secureAds"`
 }
 
 func capabilitiesOf(t *testing.T, adapter string) (c capabilities) {
@@ -176,11 +199,11 @@ func capabilitiesOf(t *testing.T, adapter string) (c capabilities) {
 // testUDP runs package discovery in both directions: its functions against the
 // server of ads-rs, and three reference clients against its Responder. The
 // servers have the user Administrator with the password 1.
-func testUDP(t *testing.T, net string, f Fixture, target ams.Addr, raw []byte) {
+func testUDP(t *testing.T, net lan, f Fixture, target ams.Addr, raw []byte) {
 	v := f.DeviceVersion
 	t.Run("client", func(t *testing.T) {
 		t.Parallel()
-		id := container(t, "--network", net, "--ip", subnet+"13", "-p", "127.0.0.1::48899/udp", image("ads-rs"), "server")
+		id := container(t, "--network", net.name, "--ip", net.subnet+"13", "-p", "127.0.0.1::48899/udp", image("ads-rs"), "server")
 		eventually(t, "the server is healthy", func() bool { return docker(t, "inspect", "-f", "{{.State.Health.Status}}", id) == "healthy" })
 		address := docker(t, "port", id, "48899/udp")
 		ctx := t.Context()
@@ -203,11 +226,11 @@ func testUDP(t *testing.T, net string, f Fixture, target ams.Addr, raw []byte) {
 		for i, adapter := range []string{"adslib", "ads-rs", "ads-async"} {
 			t.Run(adapter, func(t *testing.T) {
 				t.Parallel()
-				host, local := fmt.Sprintf("%s%d", subnet, 50+i), fmt.Sprintf("192.0.2.%d.1.1", 60+i)
+				host, local := fmt.Sprintf("%s%d", net.subnet, 50+i), fmt.Sprintf("192.0.2.%d.1.1", 60+i)
 				id := container(t, append(append([]string{"--ip", host}, args...), "-udp", ":48899")...)
 				eventually(t, "the server runs", func() bool { return docker(t, "inspect", "-f", "{{.State.Running}}", id) == "true" })
 				run := func(op string, flags ...string) string {
-					cmd := exec.Command("docker", append([]string{"run", "--rm", "--network", net, "--ip", fmt.Sprintf("%s%d", subnet, 60+i), image(adapter), "client", op,
+					cmd := exec.Command("docker", append([]string{"run", "--rm", "--network", net.name, "--ip", fmt.Sprintf("%s%d", net.subnet, 60+i), image(adapter), "client", op,
 						"--host", host, "--target-netid", f.NetID, "--target-port", fmt.Sprint(f.Port), "--local-netid", local}, flags...)...)
 					out, _ := cmd.Output()
 					var a answer
@@ -235,7 +258,7 @@ func testUDP(t *testing.T, net string, f Fixture, target ams.Addr, raw []byte) {
 				if err := errors.Join(json.Unmarshal([]byte(identity), &got), json.Unmarshal(fmt.Appendf(nil, `{"netId":%q,"name":%s,"version":%s}`, f.NetID, name, version), &want)); err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
 					t.Errorf("identify: %s, want %v (%v)", identity, want, err)
 				}
-				add := []string{"--route-name", "me", "--route-address", fmt.Sprintf("%s%d", subnet, 60+i), "--username", "Administrator", "--password"}
+				add := []string{"--route-name", "me", "--route-address", fmt.Sprintf("%s%d", net.subnet, 60+i), "--username", "Administrator", "--password"}
 				if got := run("add-route", append(add, "1")...); got != "{}" {
 					t.Errorf("add-route: %s", got)
 				}
@@ -247,7 +270,7 @@ func testUDP(t *testing.T, net string, f Fixture, target ams.Addr, raw []byte) {
 					t.Errorf("add-route with a wrong password: %s, want %s", got, refusal)
 				}
 				// The server got the route as the client was told to send it.
-				if want := fmt.Sprintf(`route "me" to %s at "%s%d", user "Administrator", temporary false`, local, subnet, 60+i); !strings.Contains(docker(t, "logs", id), want) {
+				if want := fmt.Sprintf(`route "me" to %s at "%s%d", user "Administrator", temporary false`, local, net.subnet, 60+i); !strings.Contains(docker(t, "logs", id), want) {
 					t.Errorf("the server did not log %s", want)
 				}
 			})
@@ -268,12 +291,10 @@ func dialAnd(made func(io.Closer)) func(context.Context, string, string) (net.Co
 	}
 }
 
-func testClient(t *testing.T, net string, f Fixture, target ams.Addr) {
+func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 	local := ams.Addr{NetID: ams.NetID{192, 0, 2, 30, 1, 1}, Port: 33000}
-	id := container(t, "--network", net, "--ip", subnet+"10", "-p", "127.0.0.1::48898", image("beckhoff-dotnet"),
-		"server", "--route", local.NetID.String()+"="+subnet+"1")
-	eventually(t, "the server is healthy", func() bool { return docker(t, "inspect", "-f", "{{.State.Health.Status}}", id) == "healthy" })
-	address := docker(t, "port", id, "48898/tcp")
+	id := net.serve(t, net.subnet+"10", "beckhoff-dotnet", "--route", local.NetID.String()+"="+net.subnet+"1")
+	address := net.address(t, id)
 
 	connect := func(t *testing.T, opts ...client.Option) (*client.Client, *client.Device, context.Context) {
 		t.Helper()
@@ -283,7 +304,7 @@ func testClient(t *testing.T, net string, f Fixture, target ams.Addr) {
 		// it has noticed the end of the last one, answers go there.
 		eventually(t, "the server answers", func() bool {
 			var err error
-			if c, err = client.Dial(ctx, address, append([]client.Option{client.WithLocalAddr(local)}, opts...)...); err != nil {
+			if c, err = client.Dial(ctx, address, net.options(append([]client.Option{client.WithLocalAddr(local)}, opts...)...)...); err != nil {
 				return false
 			}
 			once, stop := context.WithTimeout(ctx, time.Second)
@@ -586,12 +607,12 @@ func testClient(t *testing.T, net string, f Fixture, target ams.Addr) {
 		_ = probe.Close() // the server has one connection for a NetID
 		var mu sync.Mutex
 		var conn io.Closer
-		s, err := client.DialSession(ctx, address, client.Reconnect{MinWait: 200 * time.Millisecond}, client.WithLocalAddr(ams.Addr{NetID: local.NetID, Port: 33001}),
+		s, err := client.DialSession(ctx, address, client.Reconnect{MinWait: 200 * time.Millisecond}, net.options(client.WithLocalAddr(ams.Addr{NetID: local.NetID, Port: 33001}),
 			client.WithCompatibility(client.DotNetNotificationLength), client.WithDialer(dialAnd(func(c io.Closer) {
 				mu.Lock()
 				defer mu.Unlock()
 				conn = c
-			})))
+			})))...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -698,14 +719,13 @@ func testClient(t *testing.T, net string, f Fixture, target ams.Addr) {
 
 // testSum runs the sum commands of package client against the servers that have
 // them: ads-async has 0xF080, ads-rs the others and 0xF083.
-func testSum(t *testing.T, net string, f Fixture, target ams.Addr) {
+func testSum(t *testing.T, net lan, f Fixture, target ams.Addr) {
 	serve := func(t *testing.T, adapter string, n int) (*client.Client, *client.Device, context.Context) {
 		t.Helper()
 		local := ams.Addr{NetID: ams.NetID{192, 0, 2, 31, 1, 1}, Port: 33000}
-		id := container(t, "--network", net, "--ip", fmt.Sprintf("%s%d", subnet, n), "-p", "127.0.0.1::48898", image(adapter), "server", "--route", local.NetID.String()+"="+subnet+"1")
-		eventually(t, "the server is healthy", func() bool { return docker(t, "inspect", "-f", "{{.State.Health.Status}}", id) == "healthy" })
+		id := net.serve(t, fmt.Sprint(net.subnet, n), adapter, "--route", local.NetID.String()+"="+net.subnet+"1")
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		c, err := client.Dial(ctx, docker(t, "port", id, "48898/tcp"), client.WithLocalAddr(local))
+		c, err := client.Dial(ctx, net.address(t, id), net.options(client.WithLocalAddr(local))...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -843,13 +863,13 @@ func testSum(t *testing.T, net string, f Fixture, target ams.Addr) {
 
 // testDeclarations has two clients decode values of package server whose meaning
 // is not in the type alone. Where they differ from this module, the text says so.
-func testDeclarations(t *testing.T, net string) {
+func testDeclarations(t *testing.T, net lan) {
 	f, raw := fixture(t, "baseline")
 	args := serverArgs(t, net, raw)
-	for i, adapter := range []string{"beckhoff-dotnet", "ads-client"} {
+	for i, adapter := range net.only([]string{"beckhoff-dotnet", "ads-client"}, secureClients) {
 		t.Run(adapter, func(t *testing.T) {
 			t.Parallel()
-			host, from := fmt.Sprintf("%s%d", subnet, 100+i), fmt.Sprintf("%s%d", subnet, 102+i)
+			host, from := fmt.Sprintf("%s%d", net.subnet, 100+i), fmt.Sprintf("%s%d", net.subnet, 102+i)
 			local := fmt.Sprintf("192.0.2.%d.1.1", 102+i)
 			id := container(t, append(append([]string{"--ip", host}, args...), "-dotnet", "-declarations", "-route", local+"="+from)...)
 			eventually(t, "the server runs", func() bool { return docker(t, "inspect", "-f", "{{.State.Running}}", id) == "true" })
@@ -866,8 +886,8 @@ func testDeclarations(t *testing.T, net string) {
 				want["own"] = `{"b":2}` // its members without those of the base, which the library has in another list
 			}
 			for name, text := range want {
-				cmd := exec.Command("docker", "run", "--rm", "--network", net, "--ip", from, image(adapter), "client", "read-value",
-					"--host", host, "--target-netid", f.NetID, "--target-port", fmt.Sprint(f.Port), "--local-netid", local, "--symbol", "Declared."+name)
+				cmd := exec.Command("docker", slices.Concat([]string{"run", "--rm"}, net.at(from), []string{image(adapter), "client", "read-value",
+					"--host", host, "--target-netid", f.NetID, "--target-port", fmt.Sprint(f.Port), "--local-netid", local, "--symbol", "Declared." + name}, net.clientFlags())...)
 				out, _ := cmd.Output()
 				var a answer
 				if err := json.Unmarshal(out, &a); err != nil {
@@ -889,7 +909,7 @@ func testDeclarations(t *testing.T, net string) {
 
 // testMethods calls the methods of the fixture "methods": package client those
 // of Beckhoff's .NET server, and two reference clients those of package server.
-func testMethods(t *testing.T, net string) {
+func testMethods(t *testing.T, net lan) {
 	f, raw := fixture(t, "methods")
 	target, err := f.Addr()
 	if err != nil {
@@ -916,12 +936,11 @@ func testMethods(t *testing.T, net string) {
 	t.Run("client", func(t *testing.T) {
 		t.Parallel()
 		local := ams.Addr{NetID: ams.NetID{192, 0, 2, 33, 1, 1}, Port: 33000}
-		id := container(t, "--network", net, "--ip", subnet+"14", "-p", "127.0.0.1::48898", image("beckhoff-dotnet"),
-			"server", "--fixture", "methods", "--route", local.NetID.String()+"="+subnet+"1")
+		id := net.serve(t, net.subnet+"14", "beckhoff-dotnet", "--fixture", "methods", "--route", local.NetID.String()+"="+net.subnet+"1")
 		eventually(t, "the server is healthy", func() bool { return docker(t, "inspect", "-f", "{{.State.Health.Status}}", id) == "healthy" })
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
-		c, err := client.Dial(ctx, docker(t, "port", id, "48898/tcp"), client.WithLocalAddr(local))
+		c, err := client.Dial(ctx, net.address(t, id), net.options(client.WithLocalAddr(local))...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -961,16 +980,16 @@ func testMethods(t *testing.T, net string) {
 	t.Run("server", func(t *testing.T) {
 		t.Parallel()
 		args := serverArgs(t, net, raw)
-		for i, adapter := range []string{"beckhoff-dotnet", "ads-client"} {
+		for i, adapter := range net.only([]string{"beckhoff-dotnet", "ads-client"}, secureClients) {
 			t.Run(adapter, func(t *testing.T) {
 				t.Parallel()
-				host, local := fmt.Sprintf("%s%d", subnet, 80+i), fmt.Sprintf("192.0.2.%d.1.1", 90+i)
-				id := container(t, append(append([]string{"--ip", host}, args...), "-dotnet", "-route", fmt.Sprintf("%s=%s%d", local, subnet, 90+i))...)
+				host, local := fmt.Sprintf("%s%d", net.subnet, 80+i), fmt.Sprintf("192.0.2.%d.1.1", 90+i)
+				id := container(t, append(append([]string{"--ip", host}, args...), "-dotnet", "-route", fmt.Sprintf("%s=%s%d", local, net.subnet, 90+i))...)
 				eventually(t, "the server runs", func() bool { return docker(t, "inspect", "-f", "{{.State.Running}}", id) == "true" })
 				run := func(method, arguments string) answer {
-					cmd := exec.Command("docker", "run", "--rm", "--network", net, "--ip", fmt.Sprintf("%s%d", subnet, 90+i), image(adapter), "client", "call",
+					cmd := exec.Command("docker", slices.Concat([]string{"run", "--rm"}, net.at(fmt.Sprint(net.subnet, 90+i)), []string{image(adapter), "client", "call",
 						"--host", host, "--target-netid", f.NetID, "--target-port", fmt.Sprint(f.Port), "--local-netid", local,
-						"--symbol", strings.ToUpper(block), "--method", method, "--arguments", arguments)
+						"--symbol", strings.ToUpper(block), "--method", method, "--arguments", arguments}, net.clientFlags())...)
 					out, _ := cmd.Output()
 					var a answer
 					if err := json.Unmarshal(out, &a); err != nil {
@@ -1022,7 +1041,7 @@ type answer struct {
 
 // serverArgs builds the test server and returns the arguments of docker run
 // that start it in a container.
-func serverArgs(t *testing.T, net string, raw []byte) []string {
+func serverArgs(t *testing.T, net lan, raw []byte) []string {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "fixture.json"), raw, 0o644); err != nil {
@@ -1036,21 +1055,26 @@ func serverArgs(t *testing.T, net string, raw []byte) []string {
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return []string{"--network", net, "-v", dir + ":/srv:ro", "--entrypoint", "/srv/testserver", "--no-healthcheck", image("adslib"),
-		"-fixture", "/srv/fixture.json", "-listen", ":48898"}
+	args := []string{"--network", net.name, "-v", dir + ":/srv:ro", "--entrypoint", "/srv/testserver", "--no-healthcheck", image("adslib"),
+		"-fixture", "/srv/fixture.json", "-listen", ":" + net.port()}
+	if net.tls != nil {
+		args = append([]string{"-v", net.tls.dir + ":/tls:ro"}, append(args, net.serverFlags()...)...)
+	}
+	return args
 }
 
 // testServer runs every reference client against package server.
-func testServer(t *testing.T, net string, f Fixture, raw []byte) {
+func testServer(t *testing.T, net lan, f Fixture, raw []byte) {
 	args := serverArgs(t, net, raw)
 	netID := func(i int) string { return fmt.Sprintf("192.0.2.%d.1.1", 40+i) }
+	clients := net.only(clients, secureClients)
 	for i := range clients {
-		args = append(args, "-route", fmt.Sprintf("%s=%s%d", netID(i), subnet, 40+i))
+		args = append(args, "-route", fmt.Sprintf("%s=%s%d", netID(i), net.subnet, 40+i))
 	}
 	for i, adapter := range clients {
 		t.Run(adapter, func(t *testing.T) {
 			t.Parallel()
-			host := fmt.Sprintf("%s%d", subnet, 20+i)
+			host := fmt.Sprintf("%s%d", net.subnet, 20+i)
 			args := append([]string{"--ip", host}, args...)
 			if adapter == "beckhoff-dotnet" {
 				args = append(args, "-dotnet")

@@ -14,7 +14,8 @@
 - Registration with the AMS router of a local TwinCAT. Beckhoff does not specify it on the wire, see [ADR 0008](docs/adr/0008-router-and-reconnection.md).
 - In `server.Router`: forwarding to devices on other machines, the services of a router on AMS port 1, and the assignment of ports.
 - Files: a position in a file, text mode, directories (making and removing them), copy, status and hash. There is no convenience function for the time of the device, the registry or starting a program, on purpose: see [ADR 0009](docs/adr/0009-files-and-system-service.md).
-- ADS over MQTT and Secure ADS. See [docs/ROADMAP.md](docs/ROADMAP.md).
+- ADS over MQTT. See [docs/ROADMAP.md](docs/ROADMAP.md).
+- Of [Secure ADS](#secure-ads): pre-shared keys, a login, and the request for a route in the handshake.
 
 ## Behaviour to know about
 
@@ -81,6 +82,22 @@
 - `tmc` gives symbols without an index group and offset, and leaves out methods, properties, initial values, and attributes other than `TcEncoding`.
 - `tmc` reads UTF-8 and ISO-8859-1. It refuses files of more than 64 MiB, with more than a million elements for types, members, symbols and the like, with a name of more than 4096 bytes, or whose types and symbols take more than 128 MiB, where every use of a type counts with its name. The largest file seen has 350 KB, and the longest type name 87 bytes.
 - `tmc` refuses a file that declares a type with the name of an elementary type, or one that starts with `ARRAY`, `POINTER TO` or `REFERENCE TO`, and one with a document type declaration.
+
+## Secure ADS
+
+`client.WithTLS` and `server.WithTLS` are experimental. They were tested with Beckhoff's .NET router and AdsLib, and **not with a TwinCAT router**. They are not ready for production before that.
+
+- **A TwinCAT 3.1.4026 router with its default settings refuses the connection.** It has TLS 1.2 then, with two DHE-CBC cipher suites that Go does not have, and this module adds none. Set the router to TLS 1.3, in `StaticRoutes.xml`:
+
+```xml
+<RemoteConnections><Server><Tls><Version>tlsv1.3</Version></Tls></Server></RemoteConnections>
+```
+
+  Then set `TLS13Only` too. According to [Beckhoff](https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads.TcpRouter/8.0.123), the router has one of the two versions and not both, and refuses Secure ADS over 127.0.0.1.
+- What follows the TLS handshake is not specified. It was read from the source of AdsLib, and Beckhoff's .NET router understands it.
+- A NetID is no name in a certificate. The client learns which router it talks to, by its certificate, and not whether a device behind it has the NetID that it claims: `Client.Secure` tells both.
+- Certificates are not checked for revocation. Take a fingerprint or a CA out of the settings, and make a new client or server: neither reads them again, nor does it end a connection when a certificate expires.
+- Discovery and `discovery.AddRoute` use UDP, which has no TLS.
 
 ## Verification
 

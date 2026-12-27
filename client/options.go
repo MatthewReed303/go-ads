@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/secure"
 )
 
 // Limits bounds what a client accepts and keeps. A zero field means the
@@ -72,6 +73,7 @@ type config struct {
 	limits     Limits
 	compatible Compatibility
 	logger     *slog.Logger
+	tls        *secure.Client
 	dial       func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
@@ -101,6 +103,13 @@ func WithCompatibility(m Compatibility) Option { return func(c *config) { c.comp
 // kind each second at most. It never gets values of symbols. The default logs
 // nothing.
 func WithLogger(l *slog.Logger) Option { return func(c *config) { c.logger = l } }
+
+// WithTLS connects with Secure ADS, to port [DefaultSecurePort] when the address has
+// no other. It is experimental, and does not reach a TwinCAT router with its default
+// settings: see package secure. When it fails, [Dial] fails: nothing is sent without
+// TLS. The time of [WithFrameTimeout] limits the TLS handshake, and what follows it
+// before the first request.
+func WithTLS(s secure.Client) Option { return func(c *config) { c.tls = &s } }
 
 // WithDialer sets the function that opens the TCP connection. [Dial] calls it
 // once, with its own context.

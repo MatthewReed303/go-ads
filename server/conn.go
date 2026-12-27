@@ -26,6 +26,7 @@ type link struct {
 	h      *host
 	id     uint64
 	remote netip.AddrPort
+	router *ams.NetID // the only source of requests, with TLS; nil without
 	t      transport.Conn
 	ctx    context.Context // ends with the connection
 	cancel context.CancelFunc
@@ -251,6 +252,9 @@ func (c *link) read() {
 
 // request handles one frame. An error ends the connection.
 func (c *link) request(h ams.Header) error {
+	if c.router != nil && h.Source.NetID != *c.router {
+		return fmt.Errorf("AMS NetID %s on the connection of %s", h.Source.NetID, *c.router)
+	}
 	if !c.h.allowed(h.Source.NetID, c.remote.Addr()) {
 		return fmt.Errorf("no route for AMS NetID %s", h.Source.NetID)
 	}
@@ -668,8 +672,9 @@ func (c *conn) run(h ams.Header, limit int, held *int64, event func(adscodec.Ret
 	place.holders.Store(2)
 	var answered atomic.Bool
 	// finish answers once, and reports whether it did. It cancels the handler
-	// first: a client that does not read can hold up the answer.
-	finish := func(code adscodec.ReturnCode, data []byte) bool {
+	// first: a client that does not read can hold up the answer. It calls made
+	// when nothing needs data any more, and before the client can see the answer.
+	finish := func(code adscodec.ReturnCode, data []byte, made func()) bool {
 		if !answered.CompareAndSwap(false, true) {
 			return false
 		}
@@ -686,6 +691,7 @@ func (c *conn) run(h ams.Header, limit int, held *int64, event func(adscodec.Ret
 			f = answerFrame(h, code, nil)
 		}
 		f.slot = place
+		made()
 		c.send(f)
 		return true
 	}
@@ -701,20 +707,24 @@ func (c *conn) run(h ams.Header, limit int, held *int64, event func(adscodec.Ret
 		defer timer.Stop()
 		select {
 		case <-timer.C:
-			finish(adscodec.CodeDeviceTimeout, nil)
+			finish(adscodec.CodeDeviceTimeout, nil, func() {}) // fn still has its memory
 		case <-ctx.Done():
 		}
 	})
 	s.goLocked(false, func() {
 		code, data := adscodec.CodeDeviceError, []byte(nil)
+		give := func() {
+			s.memory.Add(-*held)
+			*held = 0
+		}
 		defer func() {
 			_ = recover()   // code is still CodeDeviceError
 			place.release() // before the client can see the answer
-			if !finish(code, data) {
+			if !finish(code, data, give) {
 				s.stats.late.Add(1)
 				event(code, lateReason)
 			}
-			s.memory.Add(-*held)
+			give() // when there was no answer
 		}()
 		code, data = fn(ctx)
 	})

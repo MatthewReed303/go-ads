@@ -124,7 +124,7 @@ var recipeSchema = transaction.Schema([]byte("ads-interop-rec1"))
 // testTransactions runs package transaction against a program that shares no
 // code with internal/transaction. It is C# and no PLC code: this says nothing
 // about TwinCAT.
-func testTransactions(t *testing.T, net string) {
+func testTransactions(t *testing.T, net lan) {
 	hosts := atomic.Int32{} // so that no server gets an address of another test
 	server := func(t *testing.T, name string) *recipeBench {
 		t.Helper()
@@ -139,14 +139,12 @@ func testTransactions(t *testing.T, net string) {
 			t.Fatal(err)
 		}
 		local := ams.Addr{NetID: ams.NetID{192, 0, 2, 34, 1, 1}, Port: 33000}
-		id := container(t, "--network", net, "--ip", fmt.Sprintf("%s%d", subnet, 150+hosts.Add(1)), "-p", "127.0.0.1::48898", image("beckhoff-dotnet"),
-			"server", "--fixture", name, "--route", local.NetID.String()+"="+subnet+"1")
-		eventually(t, "the server is healthy", func() bool { return docker(t, "inspect", "-f", "{{.State.Health.Status}}", id) == "healthy" })
+		id := net.serve(t, fmt.Sprint(net.subnet, 150+hosts.Add(1)), "beckhoff-dotnet", "--fixture", name, "--route", local.NetID.String()+"="+net.subnet+"1")
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		t.Cleanup(cancel)
 		b := &recipeBench{T: t, ctx: ctx}
 		b.dial = func() *client.Client {
-			c, err := client.Dial(ctx, docker(t, "port", id, "48898/tcp"), client.WithLocalAddr(local), client.WithRequestTimeout(2*time.Second))
+			c, err := client.Dial(ctx, net.address(t, id), net.options(client.WithLocalAddr(local), client.WithRequestTimeout(2*time.Second))...)
 			if err != nil {
 				t.Fatal(err)
 			}

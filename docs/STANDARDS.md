@@ -19,7 +19,7 @@ Every wire field is taken from a published Beckhoff page, or marked here as obse
 | State of the system service (index group 240) | The number is in `AdsDef.h`. The 16 bytes are those of [AdsLib](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLib/SysServAccess.cpp), of the .NET packages and of ads-client | Implemented in `adscodec` |
 | Target description (index group 700, offset 1) | Observed: the server of Beckhoff's .NET package SystemServer, and ads-rs | Read as text |
 | ADS over MQTT | [ADS-over-MQTT manual](https://download.beckhoff.com/download/document/automation/twincat3/ADS-over-MQTT_en.pdf) | Planned |
-| Secure ADS | [Secure ADS manual](https://download.beckhoff.com/download/document/automation/twincat3/Secure_ADS_EN.pdf) | Planned |
+| Secure ADS (TCP 8016) | Routes, certificates and errors: [Secure ADS manual](https://download.beckhoff.com/download/document/automation/twincat3/Secure_ADS_EN.pdf). TLS versions and cipher suites of TwinCAT: the documentation of [Beckhoff.TwinCAT.Ads.TcpRouter](https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads.TcpRouter/8.0.123). What follows the TLS handshake: the source of [AdsLib](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLib/TlsSocket.h) only. [ADR 0010](adr/0010-secure-ads-transport.md) keeps them apart | Certificates, by fingerprint or CA; experimental. No pre-shared key and no login |
 
 ## Sum commands
 

@@ -18,7 +18,7 @@ Planned, not promised. The version numbers show the order.
 | v0.12.0 | Hardening: a stricter check that a connection works, and statistics of a session over all connections |
 | v0.13.0 | File access and the system service ([ADR 0009](adr/0009-files-and-system-service.md)), files experimental |
 | v0.14.0 | [Traffic recorded from devices](../testdata/captures/README.md) in the tests, and `INT` of TwinCAT 2 |
-| v0.15.0 | An experimental TLS transport for Secure ADS ([ADR 0005](adr/0005-secure-ads-tls.md)) |
+| v0.15.0 | An experimental TLS transport for Secure ADS ([ADR 0010](adr/0010-secure-ads-transport.md)) |
 | v1.0.0 | A stable API, and the evidence of [automated tests](#evidence) for it |
 
 [GAP-ANALYSIS.md](GAP-ANALYSIS.md) has the content of each release in detail, and why in this order.
