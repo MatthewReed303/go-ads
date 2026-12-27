@@ -19,7 +19,9 @@ Planned, not promised. The version numbers show the order.
 | v0.13.0 | File access and the system service ([ADR 0009](adr/0009-files-and-system-service.md)), files experimental |
 | v0.14.0 | [Traffic recorded from devices](../testdata/captures/README.md) in the tests, and `INT` of TwinCAT 2 |
 | v0.15.0 | An experimental TLS transport for Secure ADS ([ADR 0010](adr/0010-secure-ads-transport.md)) |
-| v1.0.0 | A stable API, and the evidence of [automated tests](#evidence) for it |
+| v0.16.0 | Texts of projects where every `STRING` is UTF-8, the state of a device by notification, and more tests with other implementations |
+| v0.17.0 | The API as it will stay: a review of all of it, and runs of hours |
+| v1.0.0 | That API as stable, without what is experimental, and the evidence of [automated tests](#evidence) for it |
 
 [GAP-ANALYSIS.md](GAP-ANALYSIS.md) has the content of each release in detail, and why in this order.
 
@@ -34,7 +36,7 @@ No release waits for a test with a TwinCAT device. The project has none, and doe
 
 go-ads against go-ads proves little on its own, because both sides can share a mistake.
 
-**TwinCAT devices stay an unverified environment**, and every document and release note that touches on them says so. What only a device can confirm is not claimed: method calls, transactions and Secure ADS stay experimental, also in v1.0.0, and outside its promise of a stable API. Reports of tests with a device are welcome, with the exact version and a capture or a log. [GAP-ANALYSIS.md](GAP-ANALYSIS.md#6-only-a-twincat-device-can-tell) has the questions.
+**TwinCAT devices stay an unverified environment**, and every document and release note that touches on them says so. What only a device can confirm is not claimed: method calls, transactions and Secure ADS stay experimental, also in v1.0.0, and outside its promise of a stable API. Reports of tests with a device are welcome, with the exact version and a capture or a log. [DEVICE-VALIDATION.md](DEVICE-VALIDATION.md) has the steps, and [GAP-ANALYSIS.md](GAP-ANALYSIS.md#6-only-a-twincat-device-can-tell) the questions.
 
 Experimental does not mean less tested. Secure ADS gets the full set of tests that needs no device: verification of certificates, authentication of both sides, interoperability, and failures that must send nothing in plain ADS. What stays open is whether a TwinCAT router takes it.
 
