@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/otfabric/go-ads/ams"
@@ -82,6 +83,7 @@ type listener struct {
 	accept   chan *conn
 	online   message
 	farewell message
+	waits    atomic.Bool // a document waits for its turn to be said again
 
 	mu    sync.Mutex
 	conns map[ams.NetID]*conn
@@ -193,12 +195,20 @@ func peerGone(about Station) Event {
 	return e
 }
 
-// say publishes the document without waiting: the library waits for its caller.
+// say publishes the document without waiting: the library waits for its caller. While one
+// waits for its turn, it is the answer to every other reason to say the same: there are two
+// goroutines at most, one that publishes and one that waits.
 func (l *listener) say() {
+	if !l.waits.CompareAndSwap(false, true) {
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), l.s.cfg.Timeout)
 		defer cancel()
-		_ = l.s.say(ctx, l.online) // when it fails, the connection has ended or will
+		var once sync.Once
+		turn := func() { once.Do(func() { l.waits.Store(false) }) }
+		defer turn()                         // without a turn, too
+		_ = l.s.sayThen(ctx, l.online, turn) // when it fails, the connection has ended or will
 	}()
 }
 

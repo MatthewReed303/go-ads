@@ -143,9 +143,9 @@ func (q *apart) takeSum(r adscodec.ReadWriteRequest, most int, add func(command 
 	n := r.Offset
 	if r.Group == adscodec.GroupSumRead && n == 0 { // the form without return codes, see sumRequest
 		q.bare = true
-		n = uint32(len(r.Data) / 12)
+		n = count32(len(r.Data) / 12)
 	}
-	if uint64(n) > uint64(most) {
+	if int64(n) > int64(most) {
 		return errSumItems
 	}
 	q.sum, q.most = r.Group, int64(r.ReadLength)
@@ -342,8 +342,8 @@ func (q *apart) leaveOut(h ams.Header, b []byte) (ams.Header, []byte) {
 	f := b[ams.HeaderLen:]
 	binary.LittleEndian.PutUint32(f[4:], n)
 	binary.LittleEndian.PutUint32(f[8:], uint32(q.most-q.longest(q.left)))
-	binary.LittleEndian.PutUint32(f[12:], uint32(len(f)-16))
-	h.Length = uint32(len(f))
+	binary.LittleEndian.PutUint32(f[12:], count32(len(f)-16))
+	h.Length = count32(len(f))
 	return h, b
 }
 
@@ -389,7 +389,7 @@ func (q *apart) putBack(b []byte) ([]byte, error) {
 // counted is the body of an answer to a ReadWrite that did not fail.
 func counted(b []byte) []byte {
 	body := adscodec.AppendResult(make([]byte, 0, 8+len(b)), adscodec.CodeOK)
-	return append(binary.LittleEndian.AppendUint32(body, uint32(len(b))), b...)
+	return append(binary.LittleEndian.AppendUint32(body, count32(len(b))), b...)
 }
 
 // refusedAll is the answer when the device gets no part, without the return code.

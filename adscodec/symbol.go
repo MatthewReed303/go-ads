@@ -114,23 +114,25 @@ func (s Symbol) append(b []byte, page CodePage) ([]byte, error) {
 		}
 	}
 	var texts [3][]byte
+	var lengths [3]uint16
 	total := symbolFixed + len(guid) + len(attributes) + len(extended)
 	for i, t := range []string{s.Name, s.Type, s.Comment} {
 		enc, err := page.encode(t)
 		if err != nil {
 			return nil, err
 		}
-		if len(enc) > 0xFFFF {
-			return nil, malformed("symbol text of %d bytes, want 65535 or less", len(enc))
+		n := len(enc)
+		if n > 0xFFFF {
+			return nil, malformed("symbol text of %d bytes, want 65535 or less", n)
 		}
-		texts[i] = enc
-		total += len(enc) + 1
+		texts[i], lengths[i] = enc, uint16(n)
+		total += n + 1
 	}
 	for _, v := range []uint32{uint32(total), s.Group, s.Offset, s.Size, s.DataType, flags} {
 		b = le.AppendUint32(b, v)
 	}
-	for _, t := range texts {
-		b = le.AppendUint16(b, uint16(len(t)))
+	for _, n := range lengths {
+		b = le.AppendUint16(b, n)
 	}
 	for _, t := range texts {
 		b = append(append(b, t...), 0)

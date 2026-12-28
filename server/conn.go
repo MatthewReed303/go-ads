@@ -36,8 +36,11 @@ type link struct {
 
 	conns         map[owner]*conn // h.mu guards it; nil when the connection has ended
 	handles, subs atomic.Int32    // of all clients and devices, for the limits
+	files         atomic.Int32    // open files and listings of its clients at devices on other machines
 	held          atomic.Int64    // memory of the samples in all batches
+	ended         int             // subscriptions that its clients had at devices on other machines; h.mu guards it
 	local         *local          // of a program on this machine, or to its router; nil without
+	uses          uses            // what its clients with a route have at programs; h.mu guards it
 
 	// The numbers of the last symbol and notification handle. They go on when a
 	// device leaves and another one comes, so what a client kept from the first
@@ -279,7 +282,7 @@ func (c *link) refuseFrame(h ams.Header, code adscodec.ReturnCode) {
 // answerHeader returns the header of an answer with room for n bytes of data.
 func answerHeader(req ams.Header, code adscodec.ReturnCode, n int) []byte {
 	h := ams.Header{Target: req.Source, Source: req.Target, Command: req.Command, StateFlags: adscodec.FlagCommand | adscodec.FlagResponse,
-		Length: uint32(n), ErrorCode: uint32(code), InvokeID: req.InvokeID}
+		Length: count32(n), ErrorCode: uint32(code), InvokeID: req.InvokeID}
 	return h.Append(make([]byte, 0, ams.HeaderLen+n))
 }
 
@@ -291,14 +294,14 @@ func (c *conn) data(h ams.Header, size int, limit uint32, add func(b []byte) []b
 }
 
 func (c *conn) dataFrame(h ams.Header, size int, limit uint32, add func(b []byte) []byte) outFrame {
-	if uint64(size) > uint64(limit) || size+8 > c.frame {
+	if int64(size) > int64(limit) || int64(size)+8 > int64(c.frame) {
 		return answerFrame(h, adscodec.CodeInvalidSize, nil)
 	}
 	if !c.h.reserve(int64(size)) {
 		return answerFrame(h, adscodec.CodeNoMemory, nil)
 	}
 	b := adscodec.AppendResult(answerHeader(h, 0, size+8), adscodec.CodeOK)
-	b = binary.LittleEndian.AppendUint32(b, uint32(size))
+	b = binary.LittleEndian.AppendUint32(b, count32(size))
 	return outFrame{b: add(b), reserved: int64(size)}
 }
 
@@ -452,6 +455,18 @@ func take(n *atomic.Int32, limit int) bool {
 	return true
 }
 
+// takeSome is take for n at once: all of them or none.
+func takeSome(of *atomic.Int32, n, limit int) bool {
+	if n > 0 && int(of.Add(some32(n))) > limit {
+		of.Add(-some32(n))
+		return false
+	}
+	return true
+}
+
+// some32 is a count for a counter of 32 bits: no count of a server is beyond it.
+func some32(n int) int32 { return int32(min(max(n, 0), math.MaxInt32)) }
+
 // command carries out one request. It returns true when a handler took over
 // the body, and with it the memory reserved for it.
 func (c *conn) command(h ams.Header, body []byte) bool {
@@ -559,7 +574,7 @@ func (c *conn) readRequest(h ams.Header, r adscodec.ReadRequest) bool {
 }
 
 // readLength is what a handler may return for a request of n bytes.
-func (c *conn) readLength(n uint32) int { return int(min(n, uint32(c.frame))) }
+func (c *conn) readLength(n uint32) int { return int(min(int64(n), int64(c.frame))) }
 
 // readOwn reads from an index group of the server. It returns false for any
 // other.
@@ -675,7 +690,7 @@ func (c *conn) writeRequest(h ams.Header, r adscodec.WriteRequest) bool {
 // if it can change a symbol. It returns false for any other group.
 func (c *conn) writeOwn(h ams.Header, r adscodec.WriteRequest) (adscodec.ReturnCode, bool) {
 	code := adscodec.CodeSymbolNotFound
-	if reg, code, ok := c.s.table.at(r.Group, r.Offset, uint32(len(r.Data))); ok {
+	if reg, code, ok := c.s.table.at(r.Group, r.Offset, count32(len(r.Data))); ok {
 		if code == adscodec.CodeOK {
 			code = c.s.table.write(reg, r.Data)
 		}
@@ -767,7 +782,10 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		if !ok {
 			return failed(adscodec.CodeSymbolNotFound), true
 		}
-		b, _ := page.AppendDataType(nil, e) // AddTypes has checked it
+		b, err := page.AppendDataType(nil, e)
+		if err != nil { // AddTypes has checked it
+			return failed(adscodec.CodeDeviceError), true
+		}
 		return bytesOutcome(b), true
 	}
 	var method *callee
@@ -778,7 +796,7 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 	}
 	if isValue && r.Group == adscodec.GroupHandleByName {
 		all := c.s.table.readStream(value, math.MaxUint32)
-		e.Type, e.Size, ok = adscodec.VariantType, uint32(all.size), true
+		e.Type, e.Size, ok = adscodec.VariantType, count32(all.size), true
 	}
 	external := c.s.table.application(name)
 	if external != nil {
@@ -805,13 +823,18 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		b = binary.LittleEndian.AppendUint32(b, e.Offset)
 		return bytesOutcome(binary.LittleEndian.AppendUint32(b, e.Size)), true
 	case adscodec.GroupInfoByNameEx:
-		b, _ := page.AppendSymbol(nil, e.Symbol) // AddSymbol has checked it
+		b, err := page.AppendSymbol(nil, e.Symbol)
+		if err != nil { // AddSymbol has checked it; a part has what its whole has
+			return failed(adscodec.CodeDeviceError), true
+		}
 		return bytesOutcome(b), true
 	}
 	// With room for more than the handle, the answer has the size and the type too.
 	info := adscodec.AppendHandle(nil, 0)
 	if r.ReadLength > 4 {
-		info, _ = page.AppendHandleInfo(nil, adscodec.HandleInfo{Size: e.Size, Type: e.Type}) // AddSymbol has checked it
+		if info, err = page.AppendHandleInfo(nil, adscodec.HandleInfo{Size: e.Size, Type: e.Type}); err != nil {
+			return failed(adscodec.CodeDeviceError), true // AddSymbol and AddTypes have checked it
+		}
 	}
 	if uint64(r.ReadLength) < uint64(len(info)) {
 		return failed(adscodec.CodeInvalidSize), true

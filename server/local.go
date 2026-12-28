@@ -3,6 +3,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -121,6 +122,33 @@ type program struct {
 	next    uint32
 	load    map[*link]int // how many of them are of a connection
 	clients map[ams.Addr]*claim
+	uses    uses // what it has at other programs
+}
+
+// uses is what a party has at programs: the addresses that it uses there, and its
+// requests that wait. The end of a party costs what it has, whatever the others have.
+// The mutex of the host guards it.
+type uses struct {
+	claims  map[*program]map[ams.Addr]struct{}
+	waiting map[*program]map[uint32]struct{}
+}
+
+func note[K comparable](m *map[*program]map[K]struct{}, at *program, key K) {
+	if *m == nil {
+		*m = map[*program]map[K]struct{}{}
+	}
+	if (*m)[at] == nil {
+		(*m)[at] = map[K]struct{}{}
+	}
+	(*m)[at][key] = struct{}{}
+}
+
+func unnote[K comparable](m map[*program]map[K]struct{}, at *program, key K) {
+	if of := m[at]; of != nil {
+		if delete(of, key); len(of) == 0 {
+			delete(m, at)
+		}
+	}
 }
 
 // claim says who uses an address at a program. The program sees the address only: when
@@ -132,10 +160,11 @@ type claim struct {
 	unsure   int             // requests for one whose answer is not known
 	requests int             // that wait for an answer
 	used     bool            // the program got a request of it
+	sums     bool            // one of them was a sum of notifications, whose handles the router does not read
 }
 
 // holds reports whether the program may have a notification for the client.
-func (c *claim) holds() bool { return len(c.subs)+c.unsure > 0 }
+func (c *claim) holds() bool { return len(c.subs)+c.unsure > 0 || c.sums }
 
 func (p *program) hasEnded() bool { return p.ended.Load() }
 
@@ -146,6 +175,14 @@ type party struct {
 }
 
 func (p party) gone() bool { return p.link.ctx.Err() != nil || p.from != nil && p.from.hasEnded() }
+
+// uses returns where the party keeps what it has at programs.
+func (p party) uses() *uses {
+	if p.from != nil {
+		return &p.from.uses
+	}
+	return &p.link.uses
+}
 
 // of returns the ender for a frame to the party.
 func (p party) of() ender {
@@ -194,9 +231,9 @@ const (
 //
 // What a program holds at the devices of the router ends with its port: symbol handles,
 // subscriptions, files, and requests on their way. What it holds at another program is up
-// to that one. When the client may have had a notification there, the router tells it
-// about the end, with the frame of a notification that came back with
-// [adscodec.CodeTargetPortNotFound].
+// to that one. When that program got a request of the client, the router tells it about
+// the end before the address has another owner, with the frame of a notification that came
+// back with [adscodec.CodeTargetPortNotFound]. A [Server] releases all of the client then.
 //
 // When the router closes, it tells each program so before the connection ends. A client
 // of go-ads then has the error client.ErrRouterStopped, and a [Server] [ErrRouterStopped].
@@ -363,34 +400,36 @@ func (h *host) endProgramLocked(p *program) []*conn {
 	p.ended.Store(true)
 	delete(h.ports.programs, p.addr.Port)
 	delete(p.link.local.programs, p.addr.Port)
-	for _, w := range p.waiting {
+	for id, w := range p.waiting {
 		if !w.gone() {
 			w.link.putRefusal(w.header, w.of())
 		}
+		unnote(w.uses().waiting, p, id)
+	}
+	for addr, c := range p.clients {
+		unnote(c.uses().claims, p, addr)
 	}
 	p.waiting, p.load, p.clients = nil, nil, nil
-	h.forgetPartiesLocked()
+	endPartyLocked(&p.uses)
 	left, _ := h.endClientLocked(p.link, p.addr)
 	return left
 }
 
-// forgetPartiesLocked drops what programs remember about others that have ended.
-func (h *host) forgetPartiesLocked() {
-	if h.ports == nil {
-		return
-	}
-	for _, p := range h.ports.programs {
-		for id, w := range p.waiting {
-			if w.gone() {
-				p.forget(id)
-			}
-		}
-		for addr, c := range p.clients {
-			if c.gone() {
-				p.free(addr)
-			}
+// endPartyLocked drops what programs remember about a party that has ended: its requests
+// that wait, and its addresses, of which the programs are told. It looks at what the
+// party has, and at nothing of the others.
+func endPartyLocked(u *uses) {
+	for at, ids := range u.waiting {
+		for id := range ids {
+			at.forget(id)
 		}
 	}
+	for at, addrs := range u.claims {
+		for addr := range addrs {
+			at.free(addr) // when the program does not read, the address waits for its next client
+		}
+	}
+	u.waiting, u.claims = nil, nil
 }
 
 // endLinkLocked ends everybody on a connection that has ended.
@@ -406,7 +445,7 @@ func (h *host) endLinkLocked(c *link) []*conn {
 		left = append(left, d)
 	}
 	c.conns = nil
-	h.forgetPartiesLocked()
+	endPartyLocked(&c.uses)
 	h.endGuestsLocked(func(g *guest) bool { return g.link == c })
 	return left
 }
@@ -553,7 +592,15 @@ func (p *program) takeBack(id uint32) {
 		w.unsure--
 	}
 	if !w.used {
-		delete(p.clients, w.header.Source)
+		p.drop(w.header.Source)
+	}
+}
+
+// drop forgets who has an address.
+func (p *program) drop(addr ams.Addr) {
+	if c := p.clients[addr]; c != nil {
+		unnote(c.uses().claims, p, addr)
+		delete(p.clients, addr)
 	}
 }
 
@@ -562,6 +609,7 @@ func (p *program) forget(id uint32) (waiting, bool) {
 	w, ok := p.waiting[id]
 	if ok {
 		delete(p.waiting, id)
+		unnote(w.uses().waiting, p, id)
 		w.requests--
 		if p.load[w.link]--; p.load[w.link] == 0 {
 			delete(p.load, w.link)
@@ -570,15 +618,16 @@ func (p *program) forget(id uint32) (waiting, bool) {
 	return w, ok
 }
 
-// free makes an address free for another client. When the program may have a
-// notification for the one before, it is told first. As everything for the program is in
-// one queue, that is before any request of the next client. It returns false when the
-// queue is full.
+// free makes an address free for another client. When the program got a request of the
+// one before, it is told first: it may keep something for the address, such as a symbol
+// handle, a file or a notification, and the router does not know what. As everything for
+// the program is in one queue, that is before any request of the next client. It returns
+// false when the queue is full.
 func (p *program) free(addr ams.Addr) bool {
-	if p.clients[addr].holds() && !p.link.putRefusal(ams.Header{Source: p.addr, Target: addr, Command: adscodec.CmdNotification}, p) {
+	if c := p.clients[addr]; (c.used || c.holds()) && !p.link.putRefusal(ams.Header{Source: p.addr, Target: addr, Command: adscodec.CmdNotification}, p) {
 		return false
 	}
-	delete(p.clients, addr)
+	p.drop(addr)
 	return true
 }
 
@@ -590,18 +639,31 @@ func (p *program) claim(who party, addr ams.Addr) (*claim, adscodec.ReturnCode) 
 		return c, adscodec.CodeOK
 	case c != nil && (!c.gone() || !p.free(addr)):
 		return nil, adscodec.CodeBusy
-	case !p.room(who.link):
+	case !p.room(who.link) && !p.makeRoom(who.link):
 		return nil, adscodec.CodeNoMemory // as a device of the router
 	}
 	c = &claim{party: who, subs: map[uint32]bool{}}
 	p.clients[addr] = c
+	note(&who.uses().claims, p, addr)
 	return c, adscodec.CodeOK
 }
 
+// makeRoom frees the addresses of clients that have ended, of which the program could not
+// be told when they did, and reports whether there is room then.
+func (p *program) makeRoom(l *link) bool {
+	for addr, c := range p.clients {
+		if c.gone() {
+			p.free(addr)
+		}
+	}
+	return p.room(l)
+}
+
 // room reports whether there is room for one more address of a connection. It never makes
-// room: the program may have something for each client, such as a symbol handle, and the
-// router does not know what. Were an address forgotten while its client is there, another
-// connection could take it, and with it what the program has for the first one.
+// room of a client that is there: the program may have something for each client, such as
+// a symbol handle, and the router does not know what. Were an address forgotten while its
+// client is there, another connection could take it, and with it what the program has for
+// the first one.
 func (p *program) room(l *link) bool {
 	n := 0
 	for _, c := range p.clients {
@@ -642,6 +704,10 @@ func (p *program) admit(who party, h ams.Header, body []byte) adscodec.ReturnCod
 		c.unsure++
 	case adscodec.CmdDeleteNotification:
 		w.handle, _ = adscodec.ParseHandle(body) // the program refuses another body
+	case adscodec.CmdReadWrite:
+		if len(body) >= 4 && binary.LittleEndian.Uint32(body) == adscodec.GroupSumAddNotification {
+			c.sums = true // its samples are for this client
+		}
 	}
 	c.requests++
 	p.load[who.link]++
@@ -652,6 +718,7 @@ func (p *program) admit(who party, h ams.Header, body []byte) adscodec.ReturnCod
 		}
 	}
 	p.waiting[p.next] = w
+	note(&who.uses().waiting, p, p.next)
 	return adscodec.CodeOK
 }
 
@@ -713,7 +780,7 @@ func (c *link) forwardNotification(p *program, h ams.Header) error {
 	who := p.clients[h.Target]
 	there := who != nil && !who.gone()
 	if !there && c.putRefusal(h, p) { // with the mutex: before any request of the next client with this address
-		delete(p.clients, h.Target)
+		p.drop(h.Target)
 	}
 	// Without a notification of its own it would get one of the client before, which was on
 	// its way when that one ended.
@@ -874,13 +941,16 @@ func (h *host) Clients() []ClientInfo {
 				Handles: g.count[aSymbol], Subscriptions: g.count[aSubscription], Files: g.count[aFile], Requests: g.waiting, LastRequest: g.last})
 		}
 	}
-	slices.SortFunc(list, func(a, b ClientInfo) int {
-		if a.ConnID != b.ConnID {
-			return int(int64(a.ConnID) - int64(b.ConnID))
-		}
-		return strings.Compare(a.Client.String()+" "+a.Device.String(), b.Client.String()+" "+b.Device.String())
-	})
+	slices.SortFunc(list, byConnection)
 	return list
+}
+
+// byConnection orders the clients of a host: by connection, then by their addresses.
+func byConnection(a, b ClientInfo) int {
+	if c := cmp.Compare(a.ConnID, b.ConnID); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Client.String()+" "+a.Device.String(), b.Client.String()+" "+b.Device.String())
 }
 
 // ReleaseClient ends all that a client holds on a connection, as if the connection of
@@ -971,7 +1041,7 @@ func (s *Server) registerAt(ctx context.Context, nc net.Conn) (*Registration, er
 		_ = nc.Close()
 		return nil, err
 	}
-	t, addr, err := transport.Register(ctx, nc, s.addr.Port, uint32(s.cfg.limits.FrameData), s.cfg.ioTimeout)
+	t, addr, err := transport.Register(ctx, nc, s.addr.Port, s.cfg.limits.frame(), s.cfg.ioTimeout)
 	if err != nil {
 		return nil, err
 	}

@@ -204,7 +204,7 @@ func (c *conn) call(h ams.Header, r adscodec.ReadWriteRequest, to *callee) bool 
 		return refuse(adscodec.CodeServiceNotSupported)
 	}
 	in, out, err := m.codec.Sizes(r.Data)
-	if most := min(c.h.cfg.limits.FrameData/2, c.frame-8); err != nil || !fits(m.codec, r.Data, in) || uint64(r.ReadLength) < uint64(out) || in > most || out > most {
+	if most := min(c.h.cfg.limits.FrameData/2, c.frame-8); err != nil || !fits(m.codec, r.Data, in) || int64(r.ReadLength) < int64(out) || in > most || out > most {
 		return refuse(adscodec.CodeInvalidSize)
 	}
 	r.Data = r.Data[:in]

@@ -10,6 +10,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/capture"
 	"github.com/otfabric/go-ads/secure"
@@ -18,7 +19,7 @@ import (
 // Limits bounds what a client accepts and keeps. A zero field means the
 // default.
 type Limits struct {
-	FrameData     int // bytes of data in a frame, sent or received; 16 MiB
+	FrameData     int // bytes of data in a frame, sent or received; 16 MiB, and 40 at least
 	Requests      int // requests waiting for an answer; 256
 	Subscriptions int // subscriptions of the client; 1024
 	Handles       int // open symbol handles; 4096
@@ -51,8 +52,22 @@ func (l Limits) withDefaults() (Limits, error) {
 			return l, fmt.Errorf("ads: limit %s is %d", f.name, *f.v)
 		}
 	}
+	if l.FrameData < minFrameData {
+		return l, fmt.Errorf("ads: limit FrameData is %d, and a frame needs %d", l.FrameData, minFrameData)
+	}
 	return l, nil
 }
+
+// frame returns FrameData as a transport takes it, in the range that withDefaults keeps
+// it in.
+func (l Limits) frame() uint32 {
+	return uint32(min(max(l.FrameData, minFrameData), math.MaxUint32/2))
+}
+
+// minFrameData is the least that Limits.FrameData can be: the longest fixed part of a
+// command, which is the request of a subscription. What is computed from the limit
+// takes the 8 to 32 bytes around a value from it, and has to have something left.
+const minFrameData = adscodec.AddNotificationLen
 
 // Compatibility names a known deviation from the published protocol that a
 // client accepts. All are off by default.

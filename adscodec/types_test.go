@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"reflect"
@@ -850,4 +851,39 @@ func FuzzDataTypes(f *testing.F) {
 			}
 		}
 	})
+}
+
+// Several values can share a number of parts.
+func TestDecodeSymbolWithin(t *testing.T) {
+	union := DataType{Name: "U", Size: 1, DataType: 65}
+	for i := range 9 {
+		union.Members = append(union.Members, DataType{Name: fmt.Sprintf("m%d", i), Type: "BYTE", Size: 1, DataType: 17})
+	}
+	types, err := NewTypes([]DataType{union}, TypeLimits{Values: 15})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, parts := Symbol{Name: "u", Type: "U", Size: 1}, 25
+	for i, want := range []struct {
+		left int
+		err  error
+	}{{15, nil}, {5, nil}, {0, ErrTypeLimit}, {0, ErrTypeLimit}} {
+		v, err := types.DecodeSymbolWithin(s, []byte{7}, &parts)
+		if !errors.Is(err, want.err) || parts != want.left || (v == nil) != (err != nil) {
+			t.Errorf("call %d: %v, %v, %d parts left", i, v, err, parts)
+		}
+	}
+	// The limit of one value stays.
+	parts = 100
+	union.Members = append(union.Members, union.Members...)
+	if types, err = NewTypes([]DataType{union}, TypeLimits{Values: 15}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := types.DecodeSymbolWithin(s, []byte{7}, &parts); !errors.Is(err, ErrTypeLimit) || parts != 85 {
+		t.Error(err, parts)
+	}
+	parts = -3
+	if _, err := types.DecodeSymbolWithin(s, []byte{7}, &parts); !errors.Is(err, ErrTypeLimit) || parts != -3 {
+		t.Error(err, parts)
+	}
 }

@@ -388,6 +388,10 @@ type SessionSubscriptionStats struct {
 	Samples    uint64 `json:"samples"`    // given to the handler
 	Gaps       uint64 `json:"gaps"`       // given to the handler
 
+	// Unknown counts the times that it was made again and a router said that the device
+	// did not answer, on a connection that stayed. It then waits for the next connection.
+	Unknown uint64 `json:"unknown"`
+
 	// Lost counts the samples that were dropped by the full queue or the memory limit,
 	// also those that no [Sample] has reported. What is missing in a gap is not known,
 	// and not in it.
@@ -422,10 +426,19 @@ type incarnation struct {
 //   - with [adscodec.CodeSymbolNotFound] when the name is gone.
 //   - with [ErrOverflow] or [ErrHandler], as any subscription.
 //
-// After any other error, such as a PLC that is not started yet, it tries again with
-// the waits of [Reconnect]. The device can also end a subscription while the
-// connection stays; Beckhoff specifies one sample without data for that, and it is
-// treated in the same way.
+// After an answer with another error, such as that of a PLC that is not started yet,
+// it tries again with the waits of [Reconnect]. The device can also end a subscription
+// while the connection stays; Beckhoff specifies one sample without data for that, and
+// it is treated in the same way.
+//
+// No request to make it again is repeated while nobody knows what the device did with
+// it. The subscription waits for each answer as long as the connection lasts, also
+// longer than [WithRequestTimeout]. When a router says that the device did not answer,
+// the device may have made a handle or a notification that nobody has: the
+// subscription then stays interrupted and comes back on the next connection of the
+// session, and [SessionSubscriptionStats] counts that in Unknown. An application that
+// wants it back sooner closes the [Client] of the session, which then connects again;
+// what the device keeps for the connection before is up to it.
 //
 // The first subscription is made before Subscribe returns, and its error is
 // returned: nothing is tried again then. Group, Offset and Length of r have to be
@@ -625,7 +638,9 @@ func (u *SessionSubscription) again() (*incarnation, error) {
 		if err != nil {
 			return nil, ErrClosed
 		}
-		in, err := u.subscribe(u.ctx, c)
+		// It waits for each answer as long as the connection lasts: an answer that is late
+		// says what the device did, and a request that was given up does not.
+		in, err := u.subscribe(context.WithValue(u.ctx, patient{}, true), c)
 		if err == nil {
 			u.mu.Lock()
 			closed := u.closed
@@ -642,6 +657,19 @@ func (u *SessionSubscription) again() (*incarnation, error) {
 		}
 		if errors.Is(err, ErrStaleTypes) && !errors.Is(err, ErrRestarted) || errors.Is(err, adscodec.CodeSymbolNotFound) {
 			return nil, fmt.Errorf("subscribe %s %q again: %w", u.addr, u.name, err)
+		}
+		// A router said that no answer came. The device may have the handle or the
+		// notification of this attempt, and another attempt on this connection could add one
+		// more: nothing is repeated (ADR 0002). On the next connection nothing of this one
+		// counts, and after a restart the device has nothing.
+		if errors.Is(err, ErrOutcomeUnknown) && !errors.Is(err, ErrRestarted) && c.Err() == nil {
+			u.count(func(s *SessionSubscriptionStats) { s.Unknown++ })
+			select {
+			case <-c.Disconnected():
+			case <-u.ctx.Done():
+				return nil, ErrClosed
+			}
+			continue
 		}
 		if c.Err() == nil && sleep(u.ctx, b.wait()) != nil {
 			return nil, ErrClosed

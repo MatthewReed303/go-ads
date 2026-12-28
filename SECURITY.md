@@ -31,7 +31,7 @@ What the server does about it:
 - Get a fingerprint over a channel that you trust. One in an answer over UDP proves nothing.
 - Nothing falls back to plain ADS. A server with TLS answers nothing without it.
 - The server ties each NetID to a certificate (`Peers`), and ends a connection with a request from another NetID. Who has a certificate still needs a route, and each write the permission it needed before.
-- `client.RegisterSecure` sends a user and a password once, and only after the certificate matched a fingerprint that the caller gave. `Dial` never sends one. A server takes a login only with `secure.Server.Login`, which decides; after 5 failures within a minute, an address is refused without asking, and a good login does not clear that count. Who it lets in is trusted until the server is closed.
+- `client.RegisterSecure` sends a user and a password once, and only after the certificate matched a fingerprint that the caller gave. `Dial` never sends one. A server takes a login only with `secure.Server.Login`, which decides; after 5 failures within a minute, an address is refused without asking, and a good login does not clear that count. Who it lets in is trusted until the server is closed. A server keeps 1024 routes from logins and forgets none before that: with that many, a login that needs another route is refused, so let `Login` count what it lets in when a user may choose many NetIDs.
 - `secure.Login` prints as "redacted". No log record, event, error or counter has a user or a password.
 - Beside the certificate there is no authorization: every peer can do what a client with a route can do.
 - `Limits.Handshakes` and `WithFrameTimeout` bound what an unknown client can hold.

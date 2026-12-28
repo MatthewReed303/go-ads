@@ -67,6 +67,7 @@ type table struct {
 	frame int // the limit of the server or its router
 	symbols
 	byName   map[string]int  // lower case
+	longest  int             // bytes of the longest key that byName ever had
 	begins   map[string]bool // what the names of symbols begin with; see beginsLocked
 	parts    map[int][]int   // the symbols with their bytes in another one, by its index
 	mem      []byte
@@ -175,6 +176,8 @@ func (t *table) entry(sym Symbol) (entry, error) {
 	switch {
 	case sym.Name == "" || strings.ContainsAny(sym.Name, reserved):
 		return entry{}, errors.New("invalid name")
+	case strings.ContainsRune(sym.Type, 0):
+		return entry{}, errors.New("invalid type name") // a name ends with a zero on the wire
 	case err == nil && sym.Size != 0 && sym.Size != size:
 		return entry{}, fmt.Errorf("size %d, but %s has %d", sym.Size, sym.Type, size)
 	case err != nil:
@@ -196,7 +199,7 @@ func (t *table) entry(sym Symbol) (entry, error) {
 	if sym.Persistent {
 		flags |= adscodec.SymbolFlagPersistent
 	}
-	return entry{Symbol: adscodec.Symbol{Name: sym.Name, Type: sym.Type, Comment: sym.Comment, Group: SymbolGroup, Size: uint32(size), DataType: id, Flags: flags, Attributes: slices.Clone(sym.Attributes)}, writable: sym.Writable, whole: -1}, nil
+	return entry{Symbol: adscodec.Symbol{Name: sym.Name, Type: sym.Type, Comment: sym.Comment, Group: SymbolGroup, Size: count32(size), DataType: id, Flags: flags, Attributes: slices.Clone(sym.Attributes)}, writable: sym.Writable, whole: -1}, nil
 }
 
 const (
@@ -246,7 +249,7 @@ func (t *table) symbolsHoldLocked() error {
 		if err != nil {
 			size = int(e.Size) // the table does not describe the type
 		}
-		if uint64(size) != uint64(e.Size) || id != e.DataType || flags|e.inherited != e.Flags&^declaredFlags|e.inherited {
+		if int64(size) != int64(e.Size) || id != e.DataType || flags|e.inherited != e.Flags&^declaredFlags|e.inherited {
 			return fmt.Errorf("it changes the type %s of the symbol %s: add types before their symbols", e.Type, e.Name)
 		}
 	}
@@ -272,7 +275,7 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 		fail := func(format string, args ...any) error {
 			return fmt.Errorf("%w %q: %s", ErrType, e.Name, fmt.Sprintf(format, args...))
 		}
-		if e.Name == "" || strings.ContainsRune(e.Name, 0) {
+		if e.Name == "" || strings.ContainsRune(e.Name, 0) || strings.ContainsRune(e.Type, 0) {
 			return fail("invalid name")
 		}
 		methods := map[string]bool{}
@@ -287,8 +290,8 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 			}
 		}
 		for _, m := range e.Members {
-			if strings.ContainsAny(m.Name, reserved) {
-				return fail("the member %q has an invalid name", m.Name)
+			if strings.ContainsAny(m.Name, reserved) || strings.ContainsRune(m.Type, 0) {
+				return fail("the member %q has an invalid name or type", m.Name)
 			}
 			size := uint64(e.Size)
 			if m.Flags&adscodec.TypeFlagBitValues != 0 {
@@ -306,7 +309,7 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 	if len(upload) > t.frame/2 {
 		return fmt.Errorf("%w: the type table is too large for a frame", ErrType)
 	}
-	list, err := t.page.ParseDataTypes(upload, uint32(len(t.types.List())+len(types)))
+	list, err := t.page.ParseDataTypes(upload, count32(len(t.types.List())+len(types)))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrType, err)
 	}
@@ -404,7 +407,7 @@ func (t *table) write(r region, data []byte) adscodec.ReturnCode {
 		t.setLocked(r, data)
 		return adscodec.CodeOK
 	}
-	r.size = uint32(len(data))
+	r.size = count32(len(data))
 	if !t.mayWrite(r) {
 		return adscodec.CodeInvalidAccess
 	}
@@ -420,7 +423,7 @@ func (t *table) mayWrite(r region) bool {
 		to = from + 1
 	}
 	first := sort.Search(len(t.owners), func(i int) bool { return t.entries[t.owners[i]].Offset > r.offset }) - 1
-	for _, i := range t.owners[first:] {
+	for _, i := range t.owners[max(first, 0):] { // an owner is at offset 0 whenever there is one
 		a, b := t.entries[i].bits()
 		if a >= to {
 			break
@@ -439,8 +442,8 @@ func (t *table) uploadInfo() adscodec.UploadInfo {
 	if t.utf8 {
 		flags = adscodec.UploadFlagUTF8Strings
 	}
-	return adscodec.UploadInfo{CodePage: t.page, Flags: flags, Symbols: uint32(len(t.entries)), SymbolBytes: uint32(len(t.upload)),
-		Types: uint32(len(t.types.List())), TypeBytes: uint32(len(t.typeUpload))}
+	return adscodec.UploadInfo{CodePage: t.page, Flags: flags, Symbols: count32(len(t.entries)), SymbolBytes: count32(len(t.upload)),
+		Types: count32(len(t.types.List())), TypeBytes: count32(len(t.typeUpload))}
 }
 
 // uploadBytes returns the encoded symbols. They are only ever appended to, so

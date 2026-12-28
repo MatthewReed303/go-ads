@@ -172,7 +172,7 @@ func Dial(ctx context.Context, address string, opts ...Option) (*Client, error) 
 		return nil, fmt.Errorf("ads: connect to %s: %w", address, err)
 	}
 	cfg.transport = "TLS over " + conn.RemoteAddr().Network()
-	c := start(transport.NewBare(protected, uint32(cfg.limits.FrameData), cfg.ioTimeout), *local, address, cfg)
+	c := start(transport.NewBare(protected, cfg.limits.frame(), cfg.ioTimeout), *local, address, cfg)
 	c.router = &about
 	return c, nil
 }
@@ -212,7 +212,7 @@ func withPort(address, port string) (full, host string) {
 func plain(ctx context.Context, conn net.Conn, address string, cfg config) (*Client, error) {
 	cfg.transport = conn.RemoteAddr().Network()
 	if cfg.register != nil {
-		t, local, err := transport.Register(ctx, conn, *cfg.register, uint32(cfg.limits.FrameData), cfg.ioTimeout)
+		t, local, err := transport.Register(ctx, conn, *cfg.register, cfg.limits.frame(), cfg.ioTimeout)
 		if err != nil {
 			return nil, fmt.Errorf("ads: connect to %s: %w", address, err)
 		}
@@ -222,7 +222,7 @@ func plain(ctx context.Context, conn net.Conn, address string, cfg config) (*Cli
 	if err != nil {
 		return nil, err
 	}
-	return start(transport.NewTCP(conn, uint32(cfg.limits.FrameData), cfg.ioTimeout), *local, address, cfg), nil
+	return start(transport.NewTCP(conn, cfg.limits.frame(), cfg.ioTimeout), *local, address, cfg), nil
 }
 
 // from returns the address of the client on a connection, which it closes when there
@@ -425,6 +425,11 @@ func raw(data []byte) payload {
 	return payload{len(data), func(b []byte) ([]byte, error) { return append(b, data...), nil }}
 }
 
+// patient is the key of a context whose requests wait for their answer as long as the
+// connection and the context last, and not for the request timeout: see
+// [SessionSubscription.again].
+type patient struct{}
+
 // request sends one request and waits for its answer, whose data after the
 // return code has at most maxAnswer bytes.
 func (c *Client) request(ctx context.Context, target ams.Addr, cmd uint16, data payload, maxAnswer uint32, confirm func(*call, []byte) error) ([]byte, error) {
@@ -438,14 +443,17 @@ func (c *Client) tell(ctx context.Context, target ams.Addr, cmd uint16, data []b
 }
 
 func (c *Client) exchange(ctx context.Context, r *call, data payload, maxAnswer uint32) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.cfg.timeout)
-	defer cancel()
+	if ctx.Value(patient{}) == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.cfg.timeout)
+		defer cancel()
+	}
 	notSent := func(err error) ([]byte, error) { return nil, fmt.Errorf("%w: %w", ErrNotSent, err) }
 	if ctx.Err() != nil {
 		return notSent(contextError(ctx))
 	}
-	limit := uint64(c.cfg.limits.FrameData)
-	if uint64(data.size) > limit || uint64(maxAnswer)+4 > limit {
+	limit := int64(c.cfg.limits.FrameData)
+	if int64(data.size) > limit || int64(maxAnswer)+4 > limit {
 		return notSent(fmt.Errorf("%w: %d bytes to send and %d to receive, a frame has %d", ErrLimit, data.size, maxAnswer, limit))
 	}
 	r.maxAnswer, r.reserved, r.result = maxAnswer+4, int64(maxAnswer)+4+ams.HeaderLen+int64(data.size), make(chan result, 1)
@@ -791,7 +799,7 @@ func (c *Client) answer(h ams.Header) error {
 			res.err = code
 		default:
 			res.data = rest
-			valid = complete(r.cmd, rest, uint32(len(rest)))
+			valid = complete(r.cmd, rest, uint64(len(rest)))
 		}
 	}
 	valid = valid && !errors.Is(res.err, ErrInvalidAnswer)
@@ -837,7 +845,7 @@ func (c *Client) lateAnswer(h ams.Header) error {
 		if _, err := io.CopyN(io.Discard, c.conn, int64(h.Length)-int64(len(head))); err != nil {
 			return err
 		}
-		if code := binary.LittleEndian.Uint32(head); code == 0 && !complete(h.Command, head[4:], h.Length-4) {
+		if code := binary.LittleEndian.Uint32(head); code == 0 && !complete(h.Command, head[4:], uint64(h.Length-4)) {
 			return nil
 		}
 	}
@@ -848,14 +856,14 @@ func (c *Client) lateAnswer(h ams.Header) error {
 // complete reports whether the answer to a command that succeeded has the size that
 // Beckhoff specifies for it. size is that of the data after the return code, and b
 // its beginning, at least 4 bytes if it has them.
-func complete(cmd uint16, b []byte, size uint32) bool {
+func complete(cmd uint16, b []byte, size uint64) bool {
 	switch cmd {
 	case adscodec.CmdReadDeviceInfo: // version, build and name
 		return size == 20
 	case adscodec.CmdReadState, adscodec.CmdAddNotification: // two states; a handle
 		return size == 4
 	case adscodec.CmdRead, adscodec.CmdReadWrite: // a length, and as many bytes
-		return size >= 4 && binary.LittleEndian.Uint32(b) == size-4
+		return size >= 4 && uint64(binary.LittleEndian.Uint32(b)) == size-4
 	default: // the return code is all
 		return size == 0
 	}

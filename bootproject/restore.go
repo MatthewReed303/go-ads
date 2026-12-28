@@ -92,7 +92,7 @@ func (a *Archive) Validate(ctx context.Context, s *client.SystemService, except 
 		d := Difference{Path: f.Path, Old: f.version()}
 		e, there := p.now.files[keys[i]]
 		if there {
-			d.New = Version{int64(e.Size), e.Modified}
+			d.New = e.version()
 		}
 		_, dir := p.now.dirs[keys[i]]
 		_, parentDir := p.now.dirs[parent(keys[i])]
@@ -120,7 +120,7 @@ func (a *Archive) Validate(ctx context.Context, s *client.SystemService, except 
 	}
 	for k, e := range p.now.files {
 		if !slices.Contains(keys, k) {
-			p.Files = append(p.Files, Difference{Path: e.path, Status: OnlyThere, Detail: e.problem, New: Version{int64(e.Size), e.Modified}})
+			p.Files = append(p.Files, Difference{Path: e.path, Status: OnlyThere, Detail: e.problem, New: e.version()})
 		}
 	}
 	sortByPath(p.Files)

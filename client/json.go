@@ -73,7 +73,7 @@ func (d *Device) JSONDocument(ctx context.Context, path string) (json.RawMessage
 		return nil, d.invalid("json", fmt.Errorf("a length of %d bytes, want 4", len(b)))
 	}
 	n := binary.LittleEndian.Uint32(b)
-	if uint64(n) > uint64(d.jsonRoom()) {
+	if int64(n) > int64(d.jsonRoom()) {
 		return nil, fmt.Errorf("json: %w: a document of %d bytes", ErrLimit, n)
 	}
 	b, err = d.ReadWrite(ctx, adscodec.GroupJSONGet, 0, int(n), data)

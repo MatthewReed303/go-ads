@@ -4,6 +4,7 @@ package capture
 
 import (
 	"encoding/binary"
+	"math"
 
 	"github.com/otfabric/go-ads/internal/capture"
 )
@@ -52,8 +53,9 @@ func newWriter() *writer {
 }
 
 func option(b []byte, code uint16, value string) []byte {
-	b = le.AppendUint16(le.AppendUint16(b, code), uint16(len(value)))
-	return pad(append(b, value...))
+	n := min(len(value), math.MaxUint16) // the most that an option can have
+	b = le.AppendUint16(le.AppendUint16(b, code), uint16(n))
+	return pad(append(b, value[:n]...))
 }
 
 func endOptions(b []byte) []byte { return append(b, 0, 0, 0, 0) }
@@ -100,18 +102,20 @@ func (w *writer) segment(x *frame, data []byte) {
 		src, dst, srcIP, dstIP, srcPort, dstPort = dst, src, dstIP, srcIP, dstPort, srcPort
 	}
 	const heads = 14 + 20 + 20
+	size := min(len(data), maxSegment) // frame cuts it so
+	data = data[:size]
 	at := uint64(x.at.UnixNano())
-	b := le.AppendUint32(make([]byte, 0, 20+heads+len(data)+3), w.on(x.transport))
-	b = le.AppendUint32(le.AppendUint32(b, uint32(at>>32)), uint32(at))
-	b = le.AppendUint32(le.AppendUint32(b, uint32(heads+len(data))), uint32(heads+len(data)))
+	b := le.AppendUint32(make([]byte, 0, 20+heads+size+3), w.on(x.transport))
+	b = le.AppendUint32(le.AppendUint32(b, uint32(at>>32)), uint32(at&math.MaxUint32))
+	b = le.AppendUint32(le.AppendUint32(b, uint32(heads+size)), uint32(heads+size))
 	b = be.AppendUint16(append(b, make([]byte, 12)...), ipv4)
 	// The checksums stay zero, as in a recording on the machine that sends.
-	b = be.AppendUint16(append(b, 0x45, 0), uint16(20+20+len(data)))
+	b = be.AppendUint16(append(b, 0x45, 0), uint16(20+20+size))
 	b = append(b, 0, 0, 0, 0, 64, protocolTCP, 0, 0)
 	b = append(append(b, srcIP[:]...), dstIP[:]...)
 	b = be.AppendUint16(be.AppendUint16(b, srcPort), dstPort)
 	b = be.AppendUint32(be.AppendUint32(b, 1+w.next[src]), 1+w.next[dst])
 	b = append(b, 5<<4, pushAck, 0xFF, 0xFF, 0, 0, 0, 0)
 	w.block(blockPacket, pad(append(b, data...)))
-	w.next[src] += uint32(len(data))
+	w.next[src] += uint32(size)
 }

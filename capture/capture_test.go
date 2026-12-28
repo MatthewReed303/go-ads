@@ -245,7 +245,7 @@ func TestSums(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 	short := p.read(3)
-	if n := len(short.Exchanges[0].Items) + len(short.Exchanges[1].Items); n != 3 || short.Quality.LeftOut != 4 {
+	if n := len(short.Exchanges[0].Items) + len(short.Exchanges[1].Items); n != 3 || short.Quality.LeftOut != 4+2 || len(short.Subscriptions) != 0 { // the subscription and its sample too
 		t.Errorf("%d items, %+v", n, short.Quality)
 	}
 }
@@ -264,7 +264,7 @@ func TestSubscriptions(t *testing.T) {
 	}
 	p.request(adscodec.CmdAddNotification, add) // the number of the first one again
 	p.answer(adscodec.CmdAddNotification, ok(handleOf(4)...))
-	r := p.read(0)
+	r := p.read(3)
 	type sub struct {
 		handle    uint32
 		requested bool
@@ -361,4 +361,26 @@ func FuzzRead(f *testing.F) {
 			t.Errorf("%d requests and %d answers of %d", requests, answers, n)
 		}
 	})
+}
+
+// A subscription takes a place as a part of a sum command does: a file with a handle of its
+// own in every sample keeps no more of them than there is room.
+func TestSubscriptionsHaveALimit(t *testing.T) {
+	var p tape
+	add, _ := adscodec.AddNotificationRequest{Group: 0x4020, Offset: 8, Length: 2, Cycle: time.Second}.Append(nil)
+	for n := range uint32(10) {
+		p.sample(n)
+		p.sample(n)
+	}
+	for n := range uint32(4) {
+		p.request(adscodec.CmdAddNotification, add)
+		p.answer(adscodec.CmdAddNotification, ok(handleOf(100+n)...))
+	}
+	if r := p.read(100); len(r.Subscriptions) != 14 || r.Quality.LeftOut != 0 {
+		t.Errorf("%d subscriptions, %+v", len(r.Subscriptions), r.Quality)
+	}
+	r := p.read(6)
+	if len(r.Subscriptions) != 6 || r.Quality.LeftOut != 2*4+4 || r.Quality.Complete() || r.Subscriptions[5].Samples != 2 {
+		t.Errorf("%d subscriptions, %+v", len(r.Subscriptions), r.Quality)
+	}
 }

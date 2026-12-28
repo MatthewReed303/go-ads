@@ -60,7 +60,7 @@ func join(ctx context.Context, cfg Config, will *message) (*station, error) {
 		SetOrderMatters(true). // one message after the other, and none before it was handled
 		SetKeepAlive(cfg.KeepAlive).SetPingTimeout(cfg.Timeout).
 		SetConnectTimeout(cfg.Timeout).SetWriteTimeout(cfg.Timeout).
-		SetMaxIncomingPacketSize(uint32(cfg.Limits.FrameData + ams.HeaderLen + maxNetwork + 64)).
+		SetMaxIncomingPacketSize(uint32(min(max(cfg.Limits.FrameData, 0), maxFrameData) + ams.HeaderLen + maxNetwork + 64)). // the range of the limit
 		SetConnectionLostHandler(func(_ mqtt.Client, err error) {
 			s.end(fmt.Errorf("ads over mqtt: the connection to the broker is lost: %w", err))
 		}).
@@ -132,12 +132,18 @@ func (s *station) publish(ctx context.Context, m message) error {
 // say publishes a document of this station, one after the other. After the last word there is
 // no other one: the station hears that itself, and it is no reason to say that it is there.
 func (s *station) say(ctx context.Context, m message) error {
+	return s.sayThen(ctx, m, func() {})
+}
+
+// sayThen is say that calls turn when it is the turn of this document, before it leaves.
+func (s *station) sayThen(ctx context.Context, m message, turn func()) error {
 	select {
 	case s.saying <- struct{}{}:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 	defer func() { <-s.saying }()
+	turn()
 	if s.leaving.Load() && !m.acked {
 		return errStopped
 	}

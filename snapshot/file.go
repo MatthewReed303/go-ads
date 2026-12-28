@@ -251,6 +251,20 @@ func valueJSON(types *adscodec.Types, s adscodec.Symbol, b []byte) json.RawMessa
 	return out
 }
 
+// valueWithin is valueJSON for a file from a stranger. A value has about as many parts as
+// bytes; what it has more is taken from extra, which is for all values of the file.
+func valueWithin(types *adscodec.Types, s adscodec.Symbol, b []byte, extra *int) json.RawMessage {
+	free := 8*len(b) + 64 // a byte can be eight values of one bit
+	parts := free + max(*extra, 0)
+	v, err := types.DecodeSymbolWithin(s, b, &parts)
+	*extra = min(*extra, parts)
+	if err != nil {
+		return nil
+	}
+	out, _ := json.Marshal(plain(v)) // nil for a value that JSON has no form for
+	return out
+}
+
 // compact returns JSON without white space, and nil for what is none.
 func compact(b json.RawMessage) []byte {
 	var out bytes.Buffer
@@ -320,11 +334,78 @@ func (l limits) read(r io.Reader) (*Snapshot, error) {
 	if sum(compact(f.Content)) != f.SHA256 {
 		return nil, fmt.Errorf("%w: it was damaged or changed: SHA-256 differs", ErrFile)
 	}
+	if err := l.counted(f.Content); err != nil {
+		return nil, err
+	}
 	var c contentJSON
 	if err := strict(f.Content, &c); err != nil {
 		return nil, err
 	}
 	return c.snapshot(l)
+}
+
+// smallParts is how many enumeration values, attributes and dimensions a file can have for
+// each type or member that it may have.
+const smallParts = 16
+
+// counted refuses a content with more variables, types or members than the limits before
+// anything is made of them: each is small in the file and larger in memory.
+func (l limits) counted(content []byte) error {
+	variables, types, small := 0, 0, 0
+	return elements(content, func(keys []string) error {
+		if len(keys) == 0 {
+			return nil
+		}
+		switch last := keys[len(keys)-1]; {
+		case len(keys) == 1 && last == "variables":
+			variables++
+		case keys[0] == "types" && (len(keys) == 1 || last == "members"):
+			types++
+		case keys[0] == "types", len(keys) == 2 && keys[0] == "variables" && last == "attributes":
+			small++
+		}
+		if variables > l.variables || types > l.types || small/smallParts > l.types {
+			return fmt.Errorf("%w: more than %d variables, or than %d types and members, or than %d times as many values, attributes and dimensions of them",
+				ErrLimit, l.variables, l.types, smallParts)
+		}
+		return nil
+	})
+}
+
+// elements goes through the JSON in b before anything is made of it, and calls each for
+// every element of an array, with the names of the members that lead to the array. It
+// ends with the error of each. JSON that is not valid, or nested deeper than encoding/json
+// reads, ends it without an error: the decoder says what is wrong with it.
+func elements(b []byte, each func(keys []string) error) error {
+	d := json.NewDecoder(bytes.NewReader(b))
+	var arrays []bool // for what is open: whether it is an array
+	var keys []string
+	name := false // the next text is the name of a member
+	for t, err := d.Token(); err == nil; t, err = d.Token() {
+		n := len(arrays)
+		delim, opens := t.(json.Delim)
+		switch {
+		case delim == '}' || delim == ']':
+			arrays, n = arrays[:n-1], n-1
+		case n > 0 && !arrays[n-1] && name:
+			keys, name = append(keys, t.(string)), false
+			continue
+		default: // a value begins
+			if n > 0 && arrays[n-1] {
+				if err := each(keys); err != nil {
+					return err
+				}
+			}
+			if opens {
+				arrays, name = append(arrays, delim == '['), delim == '{'
+				continue
+			}
+		}
+		if n > 0 && !arrays[n-1] { // the value of a member has ended
+			keys, name = keys[:len(keys)-1], true
+		}
+	}
+	return nil
 }
 
 func strict(b []byte, into any) error {
@@ -366,10 +447,14 @@ func (c contentJSON) snapshot(l limits) (*Snapshot, error) {
 	default:
 		return nil, fmt.Errorf("%w: strings %q", ErrFile, c.Strings)
 	}
+	extra := maxLooked
 	for _, v := range c.Variables {
-		out, err := v.variable(s.Types)
+		out, err := v.variable(s.Types, &extra)
 		if err != nil {
 			return nil, err
+		}
+		if extra <= 0 {
+			return nil, fmt.Errorf("%w: the values have more than %d parts that are no bytes of them", ErrLimit, maxLooked)
 		}
 		s.Variables = append(s.Variables, out)
 	}
@@ -455,7 +540,7 @@ func fromAttributes(list []attributeJSON) []adscodec.Attribute {
 	return out
 }
 
-func (v variableJSON) variable(types *adscodec.Types) (Variable, error) {
+func (v variableJSON) variable(types *adscodec.Types, extra *int) (Variable, error) {
 	out := Variable{Missing: v.Missing, Symbol: adscodec.Symbol{Name: v.Name, Type: v.Type, Group: v.Group, Offset: v.Offset, Size: v.Size,
 		DataType: v.DataType, Flags: v.Flags, Attributes: fromAttributes(v.Attributes)}}
 	b, err := hex.DecodeString(v.Hex)
@@ -464,7 +549,7 @@ func (v variableJSON) variable(types *adscodec.Types) (Variable, error) {
 	}
 	var value json.RawMessage // of a missing one, none
 	if len(b) > 0 {
-		out.Data, value = b, valueJSON(types, out.Symbol, b)
+		out.Data, value = b, valueWithin(types, out.Symbol, b, extra)
 	}
 	if !bytes.Equal(compact(v.Value), value) {
 		return out, fmt.Errorf("%w: the value of %s is not that of its bytes", ErrFile, v.Name)

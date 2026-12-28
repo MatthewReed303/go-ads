@@ -36,7 +36,7 @@ const maxReference = 64 << 20
 // messages.
 func References(dir, file, decoder string) ([]Reference, error) {
 	name := ReferenceName(file, decoder)
-	f, err := os.Open(filepath.Join(dir, name))
+	f, err := os.OpenInRoot(dir, filepath.FromSlash(name))
 	if err != nil {
 		return nil, err
 	}

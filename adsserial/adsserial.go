@@ -69,12 +69,13 @@ func options(o Open, cfg Config, opts []client.Option) ([]client.Option, error) 
 		return nil, errNoOpen
 	}
 	all := append([]client.Option{client.WithLimits(client.Limits{FrameData: MaxData})}, opts...)
+	came := &numbers{} // of the line: a session opens one connection after the other
 	return append(all, client.WithDialer(func(ctx context.Context, _, _ string) (net.Conn, error) {
 		port, err := o(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return open(port, cfg, ams.NetID{}), nil
+		return open(port, cfg, ams.NetID{}, came), nil
 	})), nil
 }
 
@@ -101,7 +102,7 @@ func Listen(ctx context.Context, open Open, cfg Config, peer ams.NetID) (net.Lis
 	if err != nil {
 		return nil, fmt.Errorf("ads over a serial line: open the port: %w", err)
 	}
-	l := &listener{open: open, cfg: cfg, peer: peer, first: port}
+	l := &listener{open: open, cfg: cfg, peer: peer, first: port, came: &numbers{}}
 	l.ctx, l.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	return l, nil
 }
@@ -116,6 +117,7 @@ type listener struct {
 	mu    sync.Mutex
 	first io.ReadWriteCloser // the port that Listen opened, until it is used
 	last  *conn
+	came  *numbers // of the line, for one connection after the other
 }
 
 var _ server.PeerConn = (*conn)(nil)
@@ -141,7 +143,7 @@ func (l *listener) Accept() (net.Conn, error) {
 			return nil, fmt.Errorf("ads over a serial line: open the port: %w", err)
 		}
 	}
-	l.last = open(port, l.cfg, l.peer)
+	l.last = open(port, l.cfg, l.peer, l.came)
 	return l.last, nil
 }
 

@@ -171,7 +171,7 @@ func (t *Types) TypeOf(s Symbol) string {
 	if t == nil || !ok {
 		return s.Type
 	}
-	if v := elementary[name]; s.DataType != v.id || uint64(s.Size) != uint64(v.size) {
+	if v := elementary[name]; s.DataType != v.id || int64(s.Size) != int64(v.size) {
 		return s.Type
 	}
 	if _, ok := t.find(s.Type); ok {
@@ -399,6 +399,19 @@ func (t *Types) DecodeSymbol(s Symbol, b []byte) (any, error) {
 	return t.decode(s.Type, s.encoding(), b)
 }
 
+// DecodeSymbolWithin is [Types.DecodeSymbol] for one of several values that share a number of
+// parts, such as the variables of a file from a stranger: the [TypeLimits] are for each
+// value, and parts is for all of them. It takes what the call counted from parts, also when
+// it fails, and fails with [ErrTypeLimit] when parts does not have that many.
+func (t *Types) DecodeSymbolWithin(s Symbol, b []byte, parts *int) (any, error) {
+	c := t.conversion()
+	c.left = min(c.left, max(*parts, 0))
+	before := c.left
+	v, err := t.decodeWith(c, s.Type, s.encoding(), b)
+	*parts -= before - max(c.left, 0)
+	return v, err
+}
+
 // DecodeParts is [Types.DecodeSymbol] for a value with a VARIANT in it, which has no value in
 // the bytes b. It calls variant for the bytes of each one, with the name that the device knows
 // it by, such as "Main.data.list[2]", and puts the [Variant] of [Types.DecodeVariant] in its
@@ -513,8 +526,12 @@ func (c *conversion) decodeUnknown(p platform, id uint32, enc encoding, b []byte
 	return bytes.Clone(b), nil
 }
 
-// elements returns the number of elements of an array, and the size of one.
+// elements returns the number of elements of an array, and the size of one. A size
+// that the int of the platform cannot hold arrives here below zero, and is refused.
 func elements(dimensions []Dimension, size int) (n, each int, err error) {
+	if size < 0 {
+		return 0, 0, malformed("array of more bytes than fit this platform")
+	}
 	total := uint64(1)
 	for _, d := range dimensions {
 		if total *= uint64(d.Length); total > uint64(size) {
@@ -592,7 +609,7 @@ func member(e, m *DataType, b []byte) ([]byte, error) {
 
 // inside checks that a member is in the bytes of its structure.
 func inside(e, m *DataType, size int) error {
-	if uint64(m.Offset)+uint64(m.Size) > uint64(size) {
+	if int64(m.Offset)+int64(m.Size) > int64(size) {
 		return malformed("%s.%s ends after the %d bytes of its type", e.Name, m.Name, size)
 	}
 	return nil
@@ -603,7 +620,7 @@ func bit(e, m *DataType, size int) (at uint32, mask byte, err error) {
 	if m.Size != 1 {
 		return 0, 0, unsupported("%s.%s has %d bits", e.Name, m.Name, m.Size)
 	}
-	if at = m.Offset / 8; uint64(at) >= uint64(size) {
+	if at = m.Offset / 8; int64(at) >= int64(size) {
 		return 0, 0, malformed("%s.%s is after the %d bytes of its type", e.Name, m.Name, size)
 	}
 	return at, 1 << (m.Offset % 8), nil
@@ -696,7 +713,7 @@ func (t *Types) encode(typ string, enc encoding, v any) ([]byte, error) {
 	if size > c.bytes {
 		return nil, fmt.Errorf("%w: %s has %d bytes, the limit is %d", ErrTypeLimit, typ, size, c.bytes)
 	}
-	if _, err := t.signature(false).value(typ, 0, uint64(size), 0); err != nil {
+	if _, err := t.signature(false).value(typ, 0, int64(size), 0); err != nil {
 		return nil, err
 	}
 	out := make([]byte, size)
@@ -800,7 +817,7 @@ func (c *conversion) encodeArray(typ string, id uint32, enc encoding, dimensions
 		if k := v.Kind(); k != reflect.Slice && k != reflect.Array {
 			return fmt.Errorf("%w: want a slice for an array", ErrValue)
 		}
-		if uint64(v.Len()) != uint64(dimensions[0].Length) {
+		if int64(v.Len()) != int64(dimensions[0].Length) {
 			return fmt.Errorf("%w: %d elements, want %d", ErrValue, v.Len(), dimensions[0].Length)
 		}
 		if n == 0 {

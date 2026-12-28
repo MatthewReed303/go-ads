@@ -20,13 +20,29 @@ import (
 // of that in every type inside. Comments make no difference. What a table does not describe
 // is another type: nobody knows whether it is the same.
 func TypeDifference(a *adscodec.Types, x adscodec.Symbol, b *adscodec.Types, y adscodec.Symbol) string {
-	detail, _ := difference(a, x, b, y)
+	detail, _ := (&tables{a: a, b: b}).difference(x, y)
 	return detail
 }
 
+// tables are two type tables whose variables are compared. What was found for a type holds
+// for every variable that has it: a type is walked once.
+type tables struct {
+	a, b  *adscodec.Types
+	known map[string]verdict // by the name of the type in lower case
+}
+
+// verdict is what named found for a type: the difference without the place of the variable.
+type verdict struct {
+	rest    string
+	unknown bool
+}
+
 // difference also says whether the types are not different, but unknown.
-func difference(a *adscodec.Types, x adscodec.Symbol, b *adscodec.Types, y adscodec.Symbol) (detail string, unknown bool) {
-	c := comparison{a: a, b: b, seen: map[string]bool{}}
+func (t *tables) difference(x, y adscodec.Symbol) (detail string, unknown bool) {
+	if t.known == nil {
+		t.known = map[string]verdict{}
+	}
+	c := comparison{tables: t, seen: map[string]bool{}}
 	detail = c.item(x.Name, item(x), item(y))
 	return detail, c.unknown
 }
@@ -41,8 +57,8 @@ func item(s adscodec.Symbol) adscodec.DataType {
 }
 
 type comparison struct {
-	a, b *adscodec.Types
-	seen map[string]bool // types that were compared, or are being compared
+	*tables
+	seen map[string]bool // types that were compared for this variable, or are being compared
 	// unknown is set when the difference is that nobody describes a type.
 	unknown bool
 }
@@ -94,7 +110,7 @@ func (c *comparison) item(at string, x, y adscodec.DataType) string {
 			return differs(at, fmt.Sprintf("member %d is", i+1), m.Name, n.Name)
 		}
 		if m.Offset != n.Offset {
-			return differs(name, "offset", int32(m.Offset), int32(n.Offset))
+			return differs(name, "offset", m.Offset, n.Offset)
 		}
 		if d := c.item(name, m, n); d != "" {
 			return d
@@ -110,18 +126,33 @@ func (c *comparison) named(at, name string) string {
 		return ""
 	}
 	c.seen[key] = true
+	v, ok := c.known[key]
+	if !ok {
+		v.rest, v.unknown = c.describe(name)
+		c.known[key] = v
+	}
+	if c.unknown = c.unknown || v.unknown; v.rest == "" {
+		return ""
+	}
+	return at + v.rest
+}
+
+// describe compares the entries of a type, and returns the difference as it follows the
+// place of a variable that has the type.
+func (c *comparison) describe(name string) (rest string, unknown bool) {
 	x, inA := c.a.Lookup(name)
 	y, inB := c.b.Lookup(name)
 	switch {
 	case inA && inB:
-		return c.item(at+" ("+name+")", x, y)
+		inner := comparison{tables: c.tables, seen: c.seen}
+		rest = inner.item(" ("+name+")", x, y)
+		return rest, inner.unknown
 	case inA != inB && !elementary(name):
-		return fmt.Sprintf("%s: only one of the devices describes the type %s", at, name)
+		return ": only one of the devices describes the type " + name, false
 	case !inA && !elementary(name):
-		c.unknown = true
-		return fmt.Sprintf("%s: no device describes the type %s", at, name)
+		return ": no device describes the type " + name, true
 	}
-	return ""
+	return "", false
 }
 
 // elementary reports whether a type needs no description. Some devices have an entry for it.
@@ -229,6 +260,7 @@ func Diff(old, now *Snapshot) []Difference {
 		other[strings.ToLower(v.Symbol.Name)] = v
 	}
 	var out []Difference
+	both := &tables{a: old.Types, b: now.Types}
 	for _, v := range old.Variables {
 		key := strings.ToLower(v.Symbol.Name)
 		n, ok := other[key]
@@ -243,7 +275,7 @@ func Diff(old, now *Snapshot) []Difference {
 			d.Status, d.Detail = Missing, n.Missing
 		default:
 			unknown := false
-			if d.Detail, unknown = difference(old.Types, v.Symbol, now.Types, n.Symbol); unknown {
+			if d.Detail, unknown = both.difference(v.Symbol, n.Symbol); unknown {
 				d.Status = TypeUnknown
 			} else if d.Detail != "" {
 				d.Status = TypeChanged

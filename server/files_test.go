@@ -734,6 +734,95 @@ func TestFilesOfForgottenClients(t *testing.T) {
 	})
 }
 
+// The limits for open files and listings are those of a connection, whatever the
+// source ports of its requests are.
+func TestFileLimitCountsForConnection(t *testing.T) {
+	o := all
+	o.Open, o.Searches = 2, 2
+	withFiles(t, o, func(t *testing.T, b *bench, f files) {
+		f.put("a", "1")
+		connect := func() rawProgram {
+			conn, err := b.ln.Dialer("192.0.2.20:5001")(t.Context(), "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return play(t, conn)
+		}
+		from := func(port uint16) ams.Addr { return ams.Addr{NetID: clientID, Port: port} }
+		open := func(p rawProgram, port uint16) (adscodec.ReturnCode, uint32) {
+			d, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupFileOpen, Offset: modeRead, ReadLength: 4, Data: []byte("a")}.Append(nil)
+			got, b := p.ask(from(port), service, adscodec.CmdReadWrite, 1, d)
+			if got != adscodec.CodeOK {
+				return got, 0
+			}
+			return got, binary.LittleEndian.Uint32(b[4:])
+		}
+		list := func(p rawProgram, port uint16) adscodec.ReturnCode {
+			d, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupFileFind, Offset: 1, ReadLength: 324, Data: []byte("*")}.Append(nil)
+			got, _ := p.ask(from(port), service, adscodec.CmdReadWrite, 2, d)
+			return got
+		}
+		p := connect()
+		_, first := open(p, 1)
+		if got, _ := open(p, 2); got != adscodec.CodeOK {
+			t.Error("a second file:", got)
+		}
+		for _, port := range []uint16{3, 1} {
+			if got, _ := open(p, port); got != adscodec.CodeNoMoreHandles {
+				t.Errorf("a third file, from port %d: %v", port, got)
+			}
+		}
+		if got := b.FilesOfLinks(); got != [2]int{2, 0} {
+			t.Error("open files and listings of the connection:", got)
+		}
+		for _, port := range []uint16{4, 5} {
+			if got := list(p, port); got != adscodec.CodeOK {
+				t.Error("listing", port, got)
+			}
+		}
+		if got := list(p, 6); got != adscodec.CodeNoMoreHandles {
+			t.Error("a third listing:", got)
+		}
+		// Another connection has its own, and a file that is closed makes room.
+		other := connect()
+		if got, _ := open(other, 3); got != adscodec.CodeOK {
+			t.Error("another connection:", got)
+		}
+		end, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupFileClose, Offset: first}.Append(nil)
+		if got, _ := p.ask(from(1), service, adscodec.CmdReadWrite, 3, end); got != adscodec.CodeOK {
+			t.Error("close:", got)
+		}
+		if got, _ := p.ask(from(1), service, adscodec.CmdReadWrite, 3, end); got == adscodec.CodeOK {
+			t.Error("closed twice")
+		}
+		if got, _ := open(p, 3); got != adscodec.CodeOK {
+			t.Error("after a close:", got)
+		}
+		if got := b.FilesOfLinks(); got != [2]int{3, 2} {
+			t.Error("open files and listings:", got)
+		}
+		// What a client had is free when it is released, and all with the connection.
+		released := false
+		for _, c := range b.Clients() {
+			if c.Client == from(4) {
+				released = b.ReleaseClient(c.ConnID, c.Client)
+			}
+		}
+		if !released {
+			t.Error("no client to release")
+		}
+		synctest.Wait()
+		if got := list(p, 6); got != adscodec.CodeOK {
+			t.Error("after a release:", got)
+		}
+		_, _ = p.Close(), other.Close()
+		synctest.Wait()
+		if got := b.FilesOfLinks(); got != [2]int{} || b.FileOwners() != 0 {
+			t.Error("after the connections:", got, b.FileOwners())
+		}
+	})
+}
+
 // Many clients upload to the same names, each content whole or not there.
 func TestFilesTogether(t *testing.T) {
 	withFiles(t, all, func(t *testing.T, b *bench, f files) {

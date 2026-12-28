@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/otfabric/go-ads/adscodec"
 )
@@ -23,17 +24,30 @@ func (t *table) member(name string) (entry, bool) {
 	if len(name) > maxMemberName {
 		return entry{}, false
 	}
-	// The name of a symbol has dots too: the longest one that exists wins.
-	for end := len(name) - 1; end > 0; end-- {
-		if name[end] != '.' && name[end] != '[' {
-			continue
-		}
-		if i, ok := t.byName[strings.ToLower(name[:end])]; ok {
-			e, r := t.walk(t.entries[i], name[end:])
-			return e, r == inside
-		}
+	if i, end, ok := t.symbolIn(name, ".[", false); ok {
+		e, r := t.walk(t.entries[i], name[end:])
+		return e, r == inside
 	}
 	return entry{}, false
+}
+
+// symbolIn finds the symbol that a name begins with, and returns where the rest of the name
+// starts: at one of the characters in seps, or at its end when the name itself may be the
+// symbol. The name of a symbol has dots too: the longest one that exists wins.
+//
+// It looks only where a symbol of the table can end, so that the work does not grow with
+// the dots of a long name: no key of the table has more than t.longest bytes, and a letter
+// has at most four bytes for each byte of its lower case.
+func (t *table) symbolIn(name, seps string, itself bool) (i, end int, found bool) {
+	for end = min(len(name), utf8.UTFMax*t.longest); end > 0; end-- {
+		if end == len(name) && !itself || end < len(name) && strings.IndexByte(seps, name[end]) < 0 {
+			continue
+		}
+		if i, found = t.byName[strings.ToLower(name[:end])]; found {
+			return i, end, true
+		}
+	}
+	return 0, 0, false
 }
 
 // walk follows the rest of a name from a symbol to a part of it. When there is none with a
@@ -144,10 +158,10 @@ func memberOf(typ adscodec.DataType, name string) (adscodec.DataType, relation) 
 }
 
 func element(typ adscodec.DataType, indices string) (adscodec.DataType, string, bool) {
-	list := strings.Split(indices, ",")
-	if len(list) != len(typ.Dimensions) {
+	if strings.Count(indices, ",")+1 != len(typ.Dimensions) { // before it is split
 		return typ, "", false
 	}
+	list := strings.Split(indices, ",")
 	at, count := uint64(0), uint64(1)
 	for i, d := range typ.Dimensions {
 		n, err := strconv.ParseInt(list[i], 10, 32)

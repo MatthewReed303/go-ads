@@ -446,6 +446,9 @@ func TestLoad(t *testing.T) {
 		"no manifest":           {nil, "manifest.json"},
 		"no JSON":               {map[string][]byte{"manifest.json": []byte("{")}, "JSON"},
 		"none":                  {map[string][]byte{"manifest.json": manifest()}, "has no captures"},
+		"outside":               {map[string][]byte{"manifest.json": manifest("a/x.pcap", "a/../../x.pcap")}, "is no file below"},
+		"a full path":           {map[string][]byte{"manifest.json": manifest(filepath.Join(os.TempDir(), "x.pcap"))}, "is no file below"},
+		"no name":               {map[string][]byte{"manifest.json": manifest("")}, "is no file below"},
 		"missing":               {map[string][]byte{"manifest.json": manifest("a/x.pcap", "a/y.pcap")}, "y.pcap"},
 		"twice":                 {map[string][]byte{"manifest.json": manifest("a/x.pcap", "a/x.pcap")}, "twice"},
 		"unknown":               {map[string][]byte{"manifest.json": manifest("a/x.pcap"), "a/z.pcap": data}, "a/z.pcap is not in"},
@@ -537,6 +540,7 @@ func TestDistinct(t *testing.T) {
 		"c is the same as b": {one("a", "1", "2"), one("b", "3", "3"), one("c", "3", "3")},
 		"extended.json":      {one("a", "1", "2")},
 		"has no captures":    {one("a", "1", "2"), {}},
+		"is no file below":   {one("a", "1", "2"), one("../b", "3", "3")},
 		"aoe.json":           {one("a", "1", "2"), one("b", "3", "3")},
 	} {
 		dir := t.TempDir()
@@ -618,4 +622,42 @@ func FuzzRead(f *testing.F) {
 			t.Errorf("%d and %d of %d", len(all), short, len(r.Messages))
 		}
 	})
+}
+
+// A file of a list is read below the directory of the captures, also when a link there
+// leads elsewhere.
+func TestLoadStaysInside(t *testing.T) {
+	outside, dir, lists := t.TempDir(), t.TempDir(), t.TempDir()
+	data := file(up(1, 0, message("x")))
+	list, _ := json.Marshal(capture.Manifest{Captures: []capture.Capture{{File: "a/x.pcap", SHA256: capture.Sum(data)}}})
+	if err := errors.Join(os.WriteFile(filepath.Join(outside, "x.pcap"), data, 0o600), os.WriteFile(filepath.Join(lists, "extended.json"), list, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "a")); err != nil {
+		t.Log("this system makes no link:", err) // Windows without the right to
+		return
+	}
+	if _, err := capture.LoadExtended(lists, dir); err == nil {
+		t.Error("read a capture outside of the directory")
+	}
+	if err := os.Remove(filepath.Join(dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(outside, filepath.Join(dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := capture.LoadExtended(lists, dir); err != nil {
+		t.Error(err)
+	}
+}
+
+// A stream of frames without content is kept as far as a file can have messages, and the
+// rest is counted.
+func TestMessagesHaveALimit(t *testing.T) {
+	defer capture.SetMaxMessages(100)()
+	empty := strings.Repeat(message(""), 500)
+	f := read(t, file(up(6, 0, empty), down(6, 0, message("answer"))))
+	if len(f.Messages) != 100 || f.Incomplete != 2 || f.Rest != 400*6+len(message("answer")) {
+		t.Errorf("%d messages, %d incomplete, %d bytes left", len(f.Messages), f.Incomplete, f.Rest)
+	}
 }

@@ -5,7 +5,6 @@ package adscodec
 import (
 	"bytes"
 	"fmt"
-	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -37,6 +36,16 @@ const (
 var windows1252 = [32]rune{
 	0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F,
 	0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178,
+}
+
+// windows1252Byte returns the byte from 0x80 to 0x9F that Windows-1252 has for a character.
+func windows1252Byte(r rune) (byte, bool) {
+	for i := range byte(len(windows1252)) {
+		if windows1252[i] == r {
+			return 0x80 + i, true
+		}
+	}
+	return 0, false
 }
 
 // EncodeName encodes the name of a symbol, a type or a method for a request, with the
@@ -79,11 +88,11 @@ func (p CodePage) encode(s string) ([]byte, error) {
 	case CodePageWindows1252:
 		out := make([]byte, 0, len(s))
 		for _, r := range s {
-			i := slices.Index(windows1252[:], r)
-			switch {
-			case i >= 0:
-				r = rune(0x80 + i)
-			case r > 0xFF || r >= 0x80 && r < 0xA0:
+			if c, ok := windows1252Byte(r); ok {
+				out = append(out, c)
+				continue
+			}
+			if r < 0 || r > 0xFF || r >= 0x80 && r < 0xA0 {
 				return nil, fmt.Errorf("%w: %q is not Windows-1252", ErrValue, s)
 			}
 			out = append(out, byte(r))

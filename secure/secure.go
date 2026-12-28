@@ -158,6 +158,11 @@ type Server struct {
 	// after that, keep the NetID and the fingerprint, and put them into Peers, and
 	// the address into server.WithRoute.
 	//
+	// A server keeps 1024 such routes, one for each pair of a NetID and an address, and
+	// forgets none before it is closed. When it has that many, a login that would need
+	// another one is refused after Login returned true: count what Login lets in when one
+	// user may choose many NetIDs or comes from many addresses.
+	//
 	// The peer chooses its NetID. Decide whether this user may have it, also when
 	// another peer has it already: both can then use it.
 	//

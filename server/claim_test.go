@@ -73,7 +73,8 @@ func TestOneAddressTwice(t *testing.T) {
 	})
 }
 
-// What a program is told when a client ends depends on what it answered.
+// A program is told when a client ends that it got a request of, whatever it answered:
+// it may keep something for the address, and the router does not know what.
 func TestToldAboutTheEnd(t *testing.T) {
 	add, _ := adscodec.AddNotificationRequest{Group: 1, Length: 1, Mode: adscodec.TransOnChange}.Append(nil)
 	one, two := adscodec.AppendHandle(nil, 1), adscodec.AppendHandle(nil, 2)
@@ -88,12 +89,12 @@ func TestToldAboutTheEnd(t *testing.T) {
 		steps []step
 		told  bool
 	}{
-		"nothing subscribed": {[]step{{adscodec.CmdReadState, nil, slices.Concat(ok, two), 0}}, false},
+		"nothing subscribed": {[]step{{adscodec.CmdReadState, nil, slices.Concat(ok, two), 0}}, true},
 		"subscribed":         {[]step{{adscodec.CmdAddNotification, add, slices.Concat(ok, one), 0}}, true},
 		"no answer":          {[]step{{adscodec.CmdAddNotification, add, nil, 0}}, true},
-		"refused":            {[]step{{adscodec.CmdAddNotification, add, slices.Concat(no, two), 0}}, false},
-		"refused, header":    {[]step{{adscodec.CmdAddNotification, add, []byte{}, adscodec.CodeServiceNotSupported}}, false},
-		"deleted":            {[]step{{adscodec.CmdAddNotification, add, slices.Concat(ok, one), 0}, {adscodec.CmdDeleteNotification, one, ok, 0}}, false},
+		"refused":            {[]step{{adscodec.CmdAddNotification, add, slices.Concat(no, two), 0}}, true},
+		"refused, header":    {[]step{{adscodec.CmdAddNotification, add, []byte{}, adscodec.CodeServiceNotSupported}}, true},
+		"deleted":            {[]step{{adscodec.CmdAddNotification, add, slices.Concat(ok, one), 0}, {adscodec.CmdDeleteNotification, one, ok, 0}}, true},
 		"another deleted":    {[]step{{adscodec.CmdAddNotification, add, slices.Concat(ok, one), 0}, {adscodec.CmdDeleteNotification, two, ok, 0}}, true},
 		"no handle":          {[]step{{adscodec.CmdAddNotification, add, slices.Concat(ok, no[:1]), 0}}, true},
 		"not deleted":        {[]step{{adscodec.CmdAddNotification, add, slices.Concat(ok, one), 0}, {adscodec.CmdDeleteNotification, one, no, 0}}, true},

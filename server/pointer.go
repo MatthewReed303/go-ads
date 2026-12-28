@@ -50,7 +50,7 @@ func (s *Server) SetPointer(name, target string) error {
 			return fail(fmt.Errorf("the target %q: not found", target))
 		case r.mask != 0:
 			return fail(fmt.Errorf("the target %q is a bit, which has no address", target))
-		case uint64(size) > uint64(r.size):
+		case int64(size) > int64(r.size):
 			return fail(fmt.Errorf("the target %q has %d bytes, and %s has %d", target, r.size, typ, size))
 		default:
 			address = pointerBase + uint64(r.offset)
@@ -134,13 +134,8 @@ func (t *table) steps(name string) (e entry, followed, found bool) {
 		return entry{}, false, false
 	}
 	rest := ""
-	for end := len(name); end > 0 && !found; end-- {
-		if end == len(name) || strings.IndexByte(".[^", name[end]) >= 0 {
-			var i int
-			if i, found = t.byName[strings.ToLower(name[:end])]; found {
-				e, rest = t.entries[i], name[end:]
-			}
-		}
+	if i, end, ok := t.symbolIn(name, ".[^", true); ok {
+		e, rest, found = t.entries[i], name[end:], true
 	}
 	for found && rest != "" {
 		if rest[0] == '^' {

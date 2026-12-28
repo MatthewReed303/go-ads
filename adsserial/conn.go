@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/otfabric/go-ads/ams"
@@ -36,7 +37,10 @@ type Config struct {
 	//
 	// Beckhoff describes repeating, but not that a receiver throws away what it has
 	// already. One that does not would execute a request twice when only the confirmation
-	// was lost, such as a write or a method call. This package does throw it away.
+	// was lost, such as a write or a method call. This package does throw it away, as long
+	// as it knows the number: a listener and a client keep it for the next connection on the
+	// line, a program that starts again does not. A frame is not sent again once the other
+	// end has sent a reset, which says that it knows no number any more.
 	Repeats int
 	// Idle is after which time without a frame the next one can have any number; 10 s by
 	// default. Beckhoff has such a time and does not say how long it is. It has to be longer
@@ -67,6 +71,8 @@ type conn struct {
 	port     io.ReadWriteCloser
 	cfg      Config
 	peer     ams.NetID
+	came     *numbers
+	resets   atomic.Uint32 // reset frames of the other end
 	acks     chan byte
 	queue    chan []byte
 	done     chan struct{}
@@ -77,10 +83,27 @@ type conn struct {
 	wg    sync.WaitGroup
 }
 
-// open takes the port over, and closes it with the connection.
-func open(port io.ReadWriteCloser, cfg Config, peer ams.NetID) *conn {
+// numbers is what one end knows of the data frames that came. It belongs to the line and
+// not to a connection: a frame that the other end sends again can arrive after the
+// connection ended that took it.
+type numbers struct {
+	mu      sync.Mutex
+	expects bool      // the next frame has to have number
+	number  byte      //
+	taken   time.Time // when the last frame was taken
+}
+
+func (n *numbers) reset() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.expects = false
+}
+
+// open takes the port over, and closes it with the connection. came is what the connections
+// before it on the line know.
+func open(port io.ReadWriteCloser, cfg Config, peer ams.NetID, came *numbers) *conn {
 	outer, inner := net.Pipe()
-	c := &conn{Conn: outer, in: inner, port: port, cfg: cfg, peer: peer, acks: make(chan byte, 1), queue: make(chan []byte, queued), done: make(chan struct{})}
+	c := &conn{Conn: outer, in: inner, port: port, cfg: cfg, peer: peer, came: came, acks: make(chan byte, 1), queue: make(chan []byte, queued), done: make(chan struct{})}
 	c.wg.Add(3)
 	go func() { defer c.wg.Done(); c.end(c.send()) }()
 	go func() { defer c.wg.Done(); c.end(c.receive()) }()
@@ -196,9 +219,12 @@ func (c *conn) send() error {
 	}
 }
 
-// deliver sends a frame and waits until the other end has confirmed it.
+// deliver sends a frame and waits until the other end has confirmed it. It does not send it
+// again after a reset of the other end: that one does not know any more which frames it
+// has, and would take this one a second time.
 func (c *conn) deliver(f frame) error {
-	for range c.cfg.Repeats + 1 {
+	sent, resets := 0, c.resets.Load()
+	for ; sent <= c.cfg.Repeats && c.resets.Load() == resets; sent++ {
 		if err := c.put(f); err != nil {
 			return err
 		}
@@ -219,17 +245,14 @@ func (c *conn) deliver(f frame) error {
 		}
 	}
 	_ = c.put(frame{cookie: cookieReset, to: c.cfg.Peer})
-	return fmt.Errorf("%w within %v, sent %d times", ErrNoAcknowledge, c.cfg.AckTimeout, c.cfg.Repeats+1)
+	return fmt.Errorf("%w within %v, sent %d times", ErrNoAcknowledge, c.cfg.AckTimeout, sent)
 }
 
 func (c *conn) receive() error {
 	var (
-		buffer  []byte
-		part    = make([]byte, 512)
-		heard   time.Time // when the last bytes came
-		expects = false   // the next frame has to have number
-		number  byte
-		taken   time.Time // when the last frame was taken
+		buffer []byte
+		part   = make([]byte, 512)
+		heard  time.Time // when the last bytes came
 	)
 	for {
 		n, err := c.port.Read(part)
@@ -256,26 +279,20 @@ func (c *conn) receive() error {
 				default: // nobody waits for that many
 				}
 			case cookieReset:
-				expects = false
+				c.resets.Add(1)
+				c.came.reset()
 			case cookieData:
-				again := false
-				if expects && time.Since(taken) < c.cfg.Idle {
-					again = f.number == number-1
-					if !again && f.number != number {
-						continue // it is not confirmed, and the other end resets
-					}
-				}
-				if len(c.queue) == cap(c.queue) {
-					continue // not confirmed, so the other end does not count on it
+				again, ok := c.came.take(f.number, c.cfg.Idle, len(c.queue) < cap(c.queue))
+				if !ok {
+					continue // it is not confirmed: the other end resets, or does not count on it
 				}
 				if err := c.put(frame{cookie: cookieAck, to: f.from, number: f.number}); err != nil {
 					return err
 				}
-				expects, number, taken = true, f.number+1, time.Now()
 				if again {
 					continue
 				}
-				whole := binary.LittleEndian.AppendUint32(make([]byte, 2, tcpHead+len(f.data)), uint32(len(f.data)))
+				whole := binary.LittleEndian.AppendUint32(make([]byte, 2, tcpHead+len(f.data)), uint32(min(len(f.data), maxUser)))
 				c.queue <- append(whole, f.data...)
 			}
 		}
@@ -283,4 +300,22 @@ func (c *conn) receive() error {
 			return err
 		}
 	}
+}
+
+// take says whether a data frame with this number is confirmed, and whether it came before.
+// room is whether a new one can be kept.
+func (n *numbers) take(number byte, idle time.Duration, room bool) (again, ok bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.expects && time.Since(n.taken) < idle {
+		again = number == n.number-1
+		if !again && number != n.number {
+			return false, false
+		}
+	}
+	if !room && !again { // one that came before needs no room
+		return false, false
+	}
+	n.expects, n.number, n.taken = true, number+1, time.Now()
+	return again, true
 }

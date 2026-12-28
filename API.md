@@ -80,7 +80,7 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Session.Client`, `Session.WaitClient` | The client of now, or `ErrNotSent` at once; or wait for one |
 | `Session.Subscribe`, `SessionSubscription`, `Update`, `Gap` | A subscription to a symbol by name that comes back, and says when samples may be missing |
 | `Session.Shutdown`, `Close`, `Done`, `Wait`, `Stats`, `SessionStats` | Its lifecycle, and its counters over all connections |
-| `SessionSubscription.Stats`, `SessionSubscriptionStats` | What a subscription got and lost over all connections |
+| `SessionSubscription.Stats`, `SessionSubscriptionStats` | What a subscription got and lost over all connections, and how often it waits for the next connection because nobody knows what the device did (`Unknown`) |
 
 A client does not reconnect, and neither a client nor a session repeats a request. `Close` and `Unsubscribe` do not wait for a notification handler; `Done` and `Wait` do.
 
@@ -224,7 +224,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `WithInfo`, `WithLimits`, `WithHandlerTimeout`, `WithFrameTimeout`, `WithMinCycle` | Options (`Option`, `Limits`) |
 | `WithUTF8Strings`, `WithUTF8Names` | Say that every `STRING` is UTF-8; write names and comments in UTF-8 |
 | `WithCompatibility`, `Compatibility`, `DotNetAddNotification` | Accept a known deviation |
-| `Server.ServeFiles`, `OpenFiles`, `Files`, `FileOptions` | **Experimental.** Gives clients the files of a directory. Reading, `Write` and `Delete` are separate permissions, and there are limits. A new call of `ServeFiles` closes what clients have open. `Files.Close` ends it |
+| `Server.ServeFiles`, `OpenFiles`, `Files`, `FileOptions` | **Experimental.** Gives clients the files of a directory. Reading, `Write` and `Delete` are separate permissions, and there are limits. Those for open files and listings are for a connection, all its source addresses together. A new call of `ServeFiles` closes what clients have open. `Files.Close` ends it |
 | `ErrClosed`, `ErrDevice`, `ErrForwarding`, `ErrSymbol`, `ErrType`, `ErrRegistry`, `ErrPortRefused`, `ErrRouterStopped` | See [ERRORS.md](ERRORS.md) |
 
 ### Services of the system, in the server
@@ -269,7 +269,7 @@ The system service of a device on UDP port 48899.
 | `Identify`, `Device`, `Version` | Who a device says it is |
 | `Search`, `Broadcasts` | Every device that answers; the broadcast addresses of this machine's networks |
 | `AddRoute`, `Route`, `InsecureSendPasswordInClear` | Ask a device to add a route, with a user name and password in clear |
-| `WithTimeout`, `WithLocalAddress`, `WithMaxDevices` | Options (`Option`) |
+| `WithTimeout`, `WithLocalAddress`, `WithMaxDevices` | Options (`Option`). A search keeps at most 4 KiB of answers for each device of `WithMaxDevices`, and an answer with more than 64 tags is an invalid one |
 | `NewResponder`, `Responder`, `Info`, `RouteHandler`, `RouteRequest` | The other side: answers for one device, also with its full host name, description and fingerprint |
 | `Responder.ListenAndServe`, `Serve`, `Close`, `DefaultAddress`, `DefaultPort` | Its lifecycle; `DefaultAddress` is on loopback |
 | `ErrPasswordInClear`, `ErrNotSent`, `ErrOutcomeUnknown`, `ErrTimeout`, `ErrInvalidAnswer`, `ErrLimit`, `ErrClosed` | See [ERRORS.md](ERRORS.md) |
@@ -359,7 +359,7 @@ The data of the ADS commands. It does no I/O.
 | `NewTypes`, `Types`, `TypeLimits` | A table that converts values |
 | `Bind[T]`, `Binding[T]`, `ErrMapping` | Compares a Go type with a symbol, and converts between them: `Decode`, `DecodeInto`, `Encode`, `Writable`. The client uses it; it needs no connection |
 | `Types.Find` | The symbols, members and elements whose names match a pattern, one by one |
-| `Types.Decode`, `Types.DecodeSymbol`, `Types.DecodeParts`, `Types.Encode`, `Types.EncodeSymbol`, `Types.WithUTF8Strings`, `Types.WithUnknownStrings`, `Types.Declaration`, `Types.EnumName`, `Types.SizeOf`, `Types.TypeOf`, `Types.Lookup`, `Types.Composed`, `Types.AddressFlags`, `Types.CheckElementary`, `Types.List` | Its methods. Use `EncodeSymbol` for a value that is written to a symbol: the type alone does not tell that a member is an address. For a symbol of TwinCAT 2, set its type to the result of `TypeOf` first: `client` does that itself |
+| `Types.Child`, `Types.Decode`, `Types.DecodeSymbol`, `Types.DecodeSymbolWithin`, `Types.DecodeParts`, `Types.Encode`, `Types.EncodeSymbol`, `Types.WithUTF8Strings`, `Types.WithUnknownStrings`, `Types.Declaration`, `Types.EnumName`, `Types.SizeOf`, `Types.TypeOf`, `Types.Lookup`, `Types.Composed`, `Types.AddressFlags`, `Types.CheckElementary`, `Types.List` | Its methods. Use `EncodeSymbol` for a value that is written to a symbol: the type alone does not tell that a member is an address. For a symbol of TwinCAT 2, set its type to the result of `TypeOf` first: `client` does that itself |
 | `Types.SizeOfSymbol` | The size of the value of a symbol, also when the device gives 0 |
 | `Types.EncodePointer` | An address for a pointer or a reference, which `Encode` refuses |
 | `Types.Parts`, `Part` | Takes the value of a structure or a function block apart into members that can be written one by one |
@@ -424,7 +424,7 @@ Parsing accepts the canonical text only: no leading zeros, signs or spaces. `Par
 | `Snapshot.Restore`, `RestoreOptions`, `NoBackup` | Writes what differs, by handle. Every risk needs a consent of its own, a field of `RestoreOptions`: `OtherDevice` for another AMS address, `WhileRunning` for a PLC in Run, `UndetectedOnlineChange` for a device that does not tell about online changes, and `ByAddress` for writes to addresses when the device has no handles |
 | `Result`, `Write`, `Outcome`, `Verification`, `ProblemsError` | What happened to each variable. Only `Result.Complete` says that all of it is written and verified |
 | `ErrFile`, `ErrLimit`, `ErrNotFound`, `ErrNotRestorable`, `ErrOtherDevice`, `ErrState`, `ErrBackup`, `ErrOverlap` | See [ERRORS.md](ERRORS.md#snapshots) |
-| `MaxFile`, `MaxVariables`, `MaxTypes` | What a file can have |
+| `MaxFile`, `MaxVariables`, `MaxTypes` | What a file can have. A file also has at most 16 enumeration values, attributes and dimensions for each of `MaxTypes`, and its values at most 5,000,000 parts beyond eight for each of their bytes: more is `ErrLimit` |
 
 ```go
 s, err := snapshot.Take(ctx, plc, snapshot.Options{})
@@ -487,7 +487,7 @@ Two transports are Go modules of their own, each with its version, release notes
 | `Open`, `Read` | Reads a file of up to `MaxFile` bytes. `ErrFormat` is for one that is no recording |
 | `Recording` | The exchanges, the subscriptions, and where logins are |
 | `Quality` (`Complete`) | What is missing in the recording or was not read. Look at it first |
-| `Exchange` (`Answered`, `Failed`, `Operation`), `Item` | A request with its answer, frame numbers, time and error, and the name of the symbol behind a handle. `Item` is a part of a sum command, of which `MaxItems` are kept |
+| `Exchange` (`Answered`, `Failed`, `Operation`), `Item` | A request with its answer, frame numbers, time and error, and the name of the symbol behind a handle. `Item` is a part of a sum command; `MaxItems` parts and subscriptions are kept, both together |
 | `Subscription` | A notification and how many samples it had |
 | `Recording.Traffic`, `Traffic`, `Times` | Requests, errors, bytes and response times for each client, device and kind of request |
 | `Recorder`: `NewRecorder`, `Recording`, `WriteTo`, `Connection`; `Tap.Record` | The last traffic of running clients, in at most `MaxRecorder` bytes (`DefaultRecorder` when 0), as the same report without values, or with them as a pcapng file that says that it is reconstructed. [ADR 0020](docs/adr/0020-live-tracing.md) |

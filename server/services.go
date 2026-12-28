@@ -40,6 +40,12 @@ func (s *Server) serveWith(name string, set func(), services ...service) error {
 			return fmt.Errorf("ads: %s: index group %#x has a handler", name, v.id)
 		}
 	}
+	// A published address cannot be taken away: clients may be subscribed to its value.
+	for at := range s.published {
+		if slices.ContainsFunc(services, func(v service) bool { return v.id == at[0] }) {
+			return fmt.Errorf("ads: %s: index group %#x has published values", name, at[0])
+		}
+	}
 	maps.DeleteFunc(s.groups, func(_ uint32, g group) bool { return g.service == name })
 	for _, v := range services {
 		s.groups[v.id] = group{read: v.read, change: v.change, service: name, looks: v.looks}
@@ -112,7 +118,7 @@ func described(text func(context.Context) (string, error)) Handler {
 			return nil, err
 		}
 		if r.ReadLength == 4 {
-			return encodeUint32(uint32(len(s))), nil
+			return encodeUint32(count32(len(s))), nil
 		}
 		return fixed(r, []byte(s))
 	}
@@ -264,7 +270,7 @@ func (s *Server) ServeLicenses(l LicenseService) error {
 				return nil, err
 			}
 			if r.ReadLength == 4 {
-				return fixedUint32(r, uint32(len(all)))
+				return fixedUint32(r, count32(len(all)))
 			}
 			var b []byte
 			for _, one := range all {

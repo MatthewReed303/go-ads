@@ -832,10 +832,22 @@ func TestAddSymbolRefused(t *testing.T) {
 
 func TestNewRefused(t *testing.T) {
 	for _, o := range []server.Option{server.WithHandlerTimeout(0), server.WithFrameTimeout(0), server.WithMinCycle(0),
-		server.WithLimits(server.Limits{Memory: -1}), server.WithInfo(adscodec.DeviceInfo{Name: strings.Repeat("x", 17)})} {
+		server.WithLimits(server.Limits{Memory: -1}), server.WithInfo(adscodec.DeviceInfo{Name: strings.Repeat("x", 17)}),
+		server.WithLimits(server.Limits{FrameData: 1}), server.WithLimits(server.Limits{FrameData: adscodec.AddNotificationLen - 1})} {
 		if _, err := server.New(plc, o); err == nil {
 			t.Error("accepted an invalid option")
 		}
+		if _, err := server.NewRouter(o); err == nil {
+			t.Error("a router accepted an invalid option")
+		}
+	}
+	// The least frame has room for the longest fixed part of a command.
+	small, err := server.New(plc, server.WithLimits(server.Limits{FrameData: adscodec.AddNotificationLen}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := small.Close(); err != nil {
+		t.Error(err)
 	}
 	s, err := server.New(plc)
 	if err != nil {

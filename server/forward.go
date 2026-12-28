@@ -80,8 +80,8 @@ const (
 // request, and one source port on it for each client. It is one hop: chains of routers are
 // not supported.
 //
-// A client without a rule gets [adscodec.CodeTargetMachineNotFound], as for a device that
-// does not exist, [adscodec.CodeTargetPortNotFound] for a port that its rule does not have,
+// A client without a rule gets [adscodec.CodeTargetMachineNotFound] for every command, as
+// for a device that does not exist, [adscodec.CodeTargetPortNotFound] for a port that its rule does not have,
 // and [adscodec.CodeAccessDenied] for a request that it may not send.
 //
 // The handles of symbols, subscriptions and files that a client gets are numbers of the
@@ -194,11 +194,6 @@ type permission struct {
 	groups []uint32
 }
 
-type permitted struct {
-	client ams.NetID
-	port   uint16
-}
-
 // checkRules returns the permission of each client at each port.
 func checkRules(rules []ForwardRule) (map[ams.NetID]map[uint16]permission, error) {
 	all := map[ams.NetID]map[uint16]permission{}
@@ -289,12 +284,13 @@ func (c *link) forwardOut(f *forwarding, h ams.Header, from *program) error {
 		if reason != "" {
 			c.refused(h, code, reason)
 		}
-		if h.Command == adscodec.CmdNotification { // it has no answer
-			return nil
+		// A notification has no answer. Where a NetID that nobody has gets one, this one
+		// does too, or a client without a rule could tell the two apart: see link.route.
+		if nobody := code == adscodec.CodeTargetMachineNotFound; nobody || h.Command != adscodec.CmdNotification {
+			o := refusal(h, code)
+			o.of = who.of()
+			c.send(o)
 		}
-		o := refusal(h, code)
-		o.of = who.of()
-		c.send(o)
 		return nil
 	}
 	p, code, reason := f.permit(c, h)

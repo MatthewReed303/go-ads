@@ -82,6 +82,7 @@ func (s *Snapshot) Validate(ctx context.Context, d *client.Device, except []stri
 	}
 	p := &Plan{Device: device(d, info), Program: program(types.Revision()), Variables: make([]Difference, len(s.Variables)), symbols: make([]adscodec.Symbol, len(s.Variables)), types: types}
 	find := finder(types.Table(), symbols)
+	both := &tables{a: s.Types, b: types.Table()}
 	now := make([]Variable, len(s.Variables))
 	for i, v := range s.Variables {
 		x := &p.Variables[i]
@@ -100,7 +101,7 @@ func (s *Snapshot) Validate(ctx context.Context, d *client.Device, except []stri
 			continue
 		}
 		var unknown bool
-		if x.Detail, unknown = difference(s.Types, v.Symbol, types.Table(), y); x.Detail != "" {
+		if x.Detail, unknown = both.difference(v.Symbol, y); x.Detail != "" {
 			if x.Status = TypeChanged; unknown {
 				x.Status = TypeUnknown
 			}
@@ -186,10 +187,22 @@ func finder(types *adscodec.Types, symbols []adscodec.Symbol) func(name string) 
 				break
 			}
 		}
-		for _, whole := range slices.Backward(path) {
+		for i, whole := range slices.Backward(path) {
 			s, ok := known[whole]
 			if !ok {
 				continue // a name such as that of a program, which is no symbol
+			}
+			// Of an array only the element on the way: a device can have very many, and
+			// the snapshot names the ones that it wants.
+			if typ, _ := types.Composed(adscodec.DataType{Type: s.Type}); len(typ.Dimensions) > 0 {
+				next := name
+				if i > 0 {
+					next = path[i-1]
+				}
+				if part, ok := types.Child(s, next[len(whole):]); ok && known[next].Name == "" {
+					known[next] = part
+				}
+				continue
 			}
 			opened[whole] = true
 			for part := range types.Children(s) {

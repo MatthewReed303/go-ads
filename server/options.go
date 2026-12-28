@@ -18,12 +18,12 @@ import (
 // Limits bounds what a server accepts and keeps. A zero field means the
 // default.
 type Limits struct {
-	FrameData     int // bytes of data in a frame, sent or received; 16 MiB
+	FrameData     int // bytes of data in a frame, sent or received; 16 MiB, and 40 at least
 	Connections   int // 64, with those whose TLS handshake is not done
 	Handshakes    int // of TLS at the same time; 16
 	Clients       int // AMS addresses that use a device, on all connections together, and programs that are registered; 1024. A connection can have a quarter. Who holds nothing at a device makes room for others; at a program, an address stays with its connection
-	Subscriptions int // for each connection; 1024
-	Handles       int // symbol handles for each connection; 4096
+	Subscriptions int // for each connection, all its clients together, also at devices on other machines; 1024
+	Handles       int // symbol handles for each connection, in the same way; 4096
 	SumItems      int // items of a sum command; 500, the most Beckhoff specifies
 	Handlers      int // handlers running at once, abandoned ones and those whose answer waits for a slow client included; 32
 	Memory        int // bytes in requests, answers, subscriptions and the converted values of method calls, of every connection together; 64 MiB
@@ -45,8 +45,27 @@ func (l Limits) withDefaults() (Limits, error) {
 			return l, fmt.Errorf("ads: limit %s is %d", f.name, *f.v)
 		}
 	}
+	if l.FrameData < minFrameData {
+		return l, fmt.Errorf("ads: limit FrameData is %d, and a frame needs %d", l.FrameData, minFrameData)
+	}
 	return l, nil
 }
+
+// frame returns FrameData as a transport takes it, in the range that withDefaults keeps
+// it in.
+func (l Limits) frame() uint32 {
+	return uint32(min(max(l.FrameData, minFrameData), math.MaxUint32/2))
+}
+
+// count32 returns a length or a count for a field of 32 bits. What a server keeps and
+// sends is within its limits, of which none is above half of what the field holds; a
+// number that is not becomes the nearest end of that range, and never another number.
+func count32(n int) uint32 { return uint32(min(max(n, 0), math.MaxUint32/2)) }
+
+// minFrameData is the least that Limits.FrameData can be: the longest fixed part of a
+// command, which is the request of a subscription. What is computed from the limit
+// takes the 8 to 32 bytes around a value from it, and has to have something left.
+const minFrameData = adscodec.AddNotificationLen
 
 type route struct {
 	netID ams.NetID

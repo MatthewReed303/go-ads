@@ -203,26 +203,25 @@ func releaseMany[T any](ctx context.Context, vars []*Variable[T]) {
 
 func closeAll(ctx context.Context, list []*bound, failed func(i int, err error)) {
 	for first := 0; first < len(list); {
-		// The variables of one device, up to what a command holds.
-		var d *Device
+		if list[first] == nil { // nothing to release
+			first++
+			continue
+		}
+		// The variables of one device, up to what a command holds: an entry that is nil
+		// counts too, because SumClose counts it.
+		d := list[first].h.d
 		var handles []*Handle
 		last := first
-		for ; last < len(list); last++ {
+		for ; last < len(list) && last-first < d.c.cfg.limits.SumItems; last++ {
 			b := list[last]
 			if b == nil {
 				handles = append(handles, nil)
 				continue
 			}
-			if d == nil {
-				d = b.h.d
-			}
-			if *d != *b.h.d || last-first >= d.c.cfg.limits.SumItems {
+			if *d != *b.h.d {
 				break
 			}
 			handles = append(handles, b.h)
-		}
-		if d == nil {
-			return
 		}
 		results, err := d.SumClose(ctx, handles[:last-first])
 		some, _ := errors.AsType[*ItemsError](err)

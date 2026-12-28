@@ -67,7 +67,7 @@ func Bind[T any](t *Types, s Symbol) (*Binding[T], error) {
 	if err != nil {
 		return nil, err
 	}
-	if uint64(size) != uint64(s.Size) {
+	if int64(size) != int64(s.Size) {
 		return nil, unsupported("%s has %d bytes, its type %s has %d", s.Name, s.Size, s.Type, size)
 	}
 	if t == nil {
@@ -83,7 +83,7 @@ func Bind[T any](t *Types, s Symbol) (*Binding[T], error) {
 	}
 	if err := s.address(); err != nil {
 		c.refuse(err)
-	} else if _, err := t.signature(false).value(s.Type, 0, uint64(size), 0); err != nil {
+	} else if _, err := t.signature(false).value(s.Type, 0, int64(size), 0); err != nil {
 		c.refuse(err)
 	}
 	b.noWrite = c.noWrite
@@ -269,7 +269,7 @@ func (b *binder) value(typ string, id uint32, enc encoding, size int, g reflect.
 	if err := variantEntry(e); err != nil {
 		return nil, err
 	}
-	if uint64(e.Size) != uint64(size) {
+	if int64(e.Size) != int64(size) {
 		return nil, malformed("%s of %d bytes, want %d", typ, size, e.Size)
 	}
 	under, ok := b.under(r.entry)
@@ -592,11 +592,11 @@ func load(b []byte) uint64 {
 func store(b []byte, n uint64) {
 	switch len(b) {
 	case 1:
-		b[0] = byte(n)
+		b[0] = byte(n & math.MaxUint8)
 	case 2:
-		le.PutUint16(b, uint16(n))
+		le.PutUint16(b, uint16(n&math.MaxUint16))
 	case 4:
-		le.PutUint32(b, uint32(n))
+		le.PutUint32(b, uint32(n&math.MaxUint32))
 	default:
 		le.PutUint64(b, n)
 	}
@@ -736,8 +736,10 @@ func (n *node) encode(c *conversion, v reflect.Value, out []byte) error {
 		var i integer
 		if v.CanUint() {
 			i.abs = v.Uint()
-		} else if i.abs = uint64(v.Int()); v.Int() < 0 {
-			i = integer{true, -i.abs}
+		} else if n := v.Int(); n < 0 {
+			i = integer{true, uint64(-n)} // the least number is its own negation, and gives 1<<63
+		} else {
+			i.abs = uint64(n)
 		}
 		return n.number(i, v, out)
 	case nodeFloat:

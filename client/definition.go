@@ -86,7 +86,9 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 		return def, fmt.Errorf("type %s: %w", s.Type, err)
 	}
 	def.types = map[string]adscodec.DataType{}
-	lookup := d.Type
+	// The entries of one symbol have no more bytes together than the type table of the
+	// device may have.
+	lookup, room := d.typeEntry, int(d.c.cfg.limits.FrameData)
 	for todo := []adscodec.DataType{{Type: s.Type, DataType: s.DataType, Size: s.Size}}; len(todo) > 0 && def.gap == ""; {
 		use := todo[0]
 		todo = todo[1:]
@@ -102,7 +104,10 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 		if len(def.types) >= d.c.cfg.limits.Types {
 			return def, fmt.Errorf("type %s: %w: more than %d types", s.Type, ErrLimit, len(def.types))
 		}
-		e, err := lookup(ctx, use.Type)
+		e, size, err := lookup(ctx, use.Type)
+		if room -= size; room < 0 {
+			return def, fmt.Errorf("type %s: %w: its types have more than %d bytes", s.Type, ErrLimit, d.c.cfg.limits.FrameData)
+		}
 		if code, ok := errors.AsType[adscodec.ReturnCode](err); ok {
 			switch code {
 			case adscodec.CodeServiceNotSupported, adscodec.CodeInvalidIndexGroup: // no single types: read them all
@@ -110,11 +115,11 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 				if err != nil {
 					return def, err
 				}
-				lookup = func(_ context.Context, name string) (adscodec.DataType, error) {
+				lookup = func(_ context.Context, name string) (adscodec.DataType, int, error) {
 					if e, ok := table.Lookup(name); ok {
-						return e, nil
+						return e, 0, nil // the table had its limit
 					}
-					return adscodec.DataType{}, adscodec.CodeSymbolNotFound
+					return adscodec.DataType{}, 0, adscodec.CodeSymbolNotFound
 				}
 				todo = append(todo, use)
 				continue

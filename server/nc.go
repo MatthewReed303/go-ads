@@ -46,7 +46,10 @@ type axis map[[2]uint32][]byte
 //
 // An axis has index groups that a PLC has for its memory: the parameters of axis 32 are at
 // that of %M. So a server with an NC has no %M for clients, and it fails when an area of
-// [Server.AddArea] is in the way.
+// [Server.AddArea] is in the way, or a value of [Server.Publish].
+//
+// A subscription to a value of an axis that a later call takes away ends: the client gets
+// one sample without data, as for a handle that became invalid.
 func (s *Server) ServeNC(n NCService) error {
 	fail := func(format string, a ...any) error {
 		return fmt.Errorf("ads: NC: %w: %s", adscodec.ErrValue, fmt.Sprintf(format, a...))
@@ -91,7 +94,7 @@ func (s *Server) ServeNC(n NCService) error {
 		}
 		services = append(services,
 			service{id: adscodec.GroupNCParameter, read: offsets(map[uint32]Handler{adscodec.OffsetNCCycleSAF: constant(encodeUint32(saf)), adscodec.OffsetNCCycleSVB: constant(encodeUint32(svb))})},
-			service{id: adscodec.GroupNCState, read: offsets(map[uint32]Handler{adscodec.OffsetNCAxisCount: constant(encodeUint32(uint32(len(n.Axes)))), adscodec.OffsetNCAxisIDs: constant(ids)})})
+			service{id: adscodec.GroupNCState, read: offsets(map[uint32]Handler{adscodec.OffsetNCAxisCount: constant(encodeUint32(count32(len(n.Axes)))), adscodec.OffsetNCAxisIDs: constant(ids)})})
 	}
 	return s.serveWith("NC", func() {
 		s.axes = axes
@@ -130,7 +133,10 @@ func (s *Server) readAxis(_ context.Context, r Request) ([]byte, error) {
 
 // steps returns a time as a number of units, and whether it is one.
 func steps(d, unit time.Duration) (uint32, bool) {
-	return uint32(d / unit), d >= 0 && d%unit == 0 && d/unit <= math.MaxUint32
+	if n := d / unit; d >= 0 && d%unit == 0 && n >= 0 && n <= math.MaxUint32 {
+		return uint32(n), true
+	}
+	return 0, false
 }
 
 // filled returns a text with zeros up to a length.

@@ -146,7 +146,8 @@ func (t valueType) decode(typ string, b []byte) (any, error) {
 		shift := 64 - 8*t.size
 		return int64(u<<shift) >> shift, nil
 	case t.size == 4:
-		return float64(math.Float32frombits(uint32(u))), nil
+		low := uint32(u & math.MaxUint32)
+		return float64(math.Float32frombits(low)), nil
 	}
 	return math.Float64frombits(u), nil
 }
@@ -251,7 +252,7 @@ func encodeString(t valueType, v any, bad func() error) ([]byte, error) {
 func toInteger(v any) (neg bool, abs uint64, ok bool) {
 	signed := func(i int64) (bool, uint64, bool) {
 		if i < 0 {
-			return true, -uint64(i), true
+			return true, uint64(-i), true // the least number is its own negation, and gives 1<<63
 		}
 		return false, uint64(i), true
 	}
@@ -297,7 +298,7 @@ func toFloat(v any) (float64, bool) {
 func latin1(s string) ([]byte, error) {
 	out := make([]byte, 0, len(s))
 	for _, r := range s {
-		if r > 0xFF {
+		if r < 0 || r > 0xFF {
 			return nil, fmt.Errorf("%w: %q is not Latin-1", ErrValue, s)
 		}
 		out = append(out, byte(r))

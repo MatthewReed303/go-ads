@@ -79,7 +79,7 @@ func (d *Device) SumWriteParts(items []adscodec.WriteRequest) ([]int, error) {
 // gives the bytes of an item in the request and in the answer.
 func (d *Device) parts(op string, n int, size func(i int) (request, answer uint64)) ([]int, error) {
 	limit := d.c.cfg.limits
-	frame := uint64(limit.FrameData)
+	frame := uint64(limit.frame())
 	var parts []int
 	var request, answer uint64
 	for i := range n {
@@ -269,7 +269,7 @@ func (d *Device) sumRequest(ctx context.Context, op string, group uint32, n int,
 	if limit := d.c.cfg.limits.SumItems; n > limit {
 		return refuse("%d items, a sum command has %d", n, limit)
 	}
-	if limit := uint64(d.c.cfg.limits.FrameData); size+16 > limit || length+8 > limit {
+	if limit := uint64(d.c.cfg.limits.frame()); size+16 > limit || length+8 > limit {
 		return refuse("%d bytes to send and %d to receive, a frame has %d", size+16, length+8, limit)
 	}
 	header := adscodec.ReadRequest{Group: group, Offset: uint32(n), Length: uint32(length)}

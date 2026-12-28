@@ -192,7 +192,7 @@ func TestSignaturesOfTwinCAT(t *testing.T) {
 	refused := map[string]bool{"BIT": true, "PVOID": true, "POINTER TO ST_StandardTypes": true, "REFERENCE TO ST_StandardTypes": true,
 		"FB_EmptyBlock": true, "I_Interface": true}
 	for _, e := range types.List() {
-		_, err := types.signature(true).value(e.Name, e.DataType, uint64(e.Size), 0)
+		_, err := types.signature(true).value(e.Name, e.DataType, int64(e.Size), 0)
 		if (err != nil) != refused[e.Name] {
 			t.Errorf("%s: %v", e.Name, err)
 		}
@@ -322,7 +322,7 @@ func TestSignatureLimits(t *testing.T) {
 	if _, err := both.signature(true).value("T", 2, 4, 0); !errors.Is(err, ErrUnsupportedType) {
 		t.Errorf("array and structure: %v", err)
 	}
-	for size, want := range map[uint64]error{maxSize + 2: ErrTypeLimit, 5: ErrMalformed} {
+	for size, want := range map[int64]error{maxSize + 2: ErrTypeLimit, 5: ErrMalformed} {
 		if _, err := (*Types)(nil).signature(true).array(&DataType{Name: "a", Type: "INT", DataType: 2, Dimensions: two}, size, 0); !errors.Is(err, want) {
 			t.Errorf("%d bytes: %v", size, err)
 		}

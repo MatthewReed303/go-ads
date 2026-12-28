@@ -271,6 +271,22 @@ func Read(r io.ReaderAt, size int64) (*Archive, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Counted before anything is made of them: an entry is small in the file.
+	files, directories := 0, 0
+	if err := elements(index, func(keys []string) error {
+		if len(keys) == 1 && keys[0] == "files" {
+			files++
+		}
+		if len(keys) == 1 && keys[0] == "directories" {
+			directories++
+		}
+		if files > MaxFiles || directories > MaxFiles {
+			return fmt.Errorf("%w: more than %d files or directories", ErrLimit, MaxFiles)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
 	var m manifestJSON
 	d := json.NewDecoder(bytes.NewReader(index))
 	d.DisallowUnknownFields()
@@ -372,7 +388,7 @@ type Difference struct {
 
 // Version is a file on one side. It is zero when that side does not have it.
 type Version struct {
-	Size     int64
+	Size     uint64 // in bytes, as the device or the archive has it
 	Modified time.Time
 }
 
@@ -409,8 +425,44 @@ func Diff(old, now *Archive) []Difference {
 	return out
 }
 
-func (f File) version() Version { return Version{int64(len(f.Data)), f.Modified} }
+func (f File) version() Version { return Version{uint64(len(f.Data)), f.Modified} }
 
 func sortByPath(d []Difference) {
 	slices.SortFunc(d, func(a, b Difference) int { return cmp.Compare(a.Path, b.Path) })
+}
+
+// elements goes through the JSON in b before anything is made of it, and calls each for
+// every element of an array, with the names of the members that lead to the array. It
+// ends with the error of each. JSON that is not valid, or nested deeper than encoding/json
+// reads, ends it without an error: the decoder says what is wrong with it.
+func elements(b []byte, each func(keys []string) error) error {
+	d := json.NewDecoder(bytes.NewReader(b))
+	var arrays []bool // for what is open: whether it is an array
+	var keys []string
+	name := false // the next text is the name of a member
+	for t, err := d.Token(); err == nil; t, err = d.Token() {
+		n := len(arrays)
+		delim, opens := t.(json.Delim)
+		switch {
+		case delim == '}' || delim == ']':
+			arrays, n = arrays[:n-1], n-1
+		case n > 0 && !arrays[n-1] && name:
+			keys, name = append(keys, t.(string)), false
+			continue
+		default: // a value begins
+			if n > 0 && arrays[n-1] {
+				if err := each(keys); err != nil {
+					return err
+				}
+			}
+			if opens {
+				arrays, name = append(arrays, delim == '['), delim == '{'
+				continue
+			}
+		}
+		if n > 0 && !arrays[n-1] { // the value of a member has ended
+			keys, name = keys[:len(keys)-1], true
+		}
+	}
+	return nil
 }

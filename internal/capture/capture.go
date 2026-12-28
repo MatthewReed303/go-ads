@@ -33,6 +33,12 @@ const (
 // MaxFile is the largest file that is read, in bytes.
 const MaxFile = 64 << 20
 
+// maxMessages is how many messages of TCP connections are kept: as many as a file of
+// MaxFile can have with an AMS header each. A stream of frames that are shorter, which no
+// device sends, is so not kept as many more messages than that: what follows the last one
+// counts as the rest of an incomplete direction.
+var maxMessages = MaxFile / (6 + 32)
+
 // ErrFormat reports a file that is no capture, or is damaged.
 var ErrFormat = errors.New("capture: not a pcap, pcapng or Network Monitor file, or a damaged one")
 
@@ -308,7 +314,7 @@ func pcapng(b []byte) (all []Packet, application string, err error) {
 				return nil, "", ErrFormat
 			}
 			i, size := order.Uint32(body), order.Uint32(body[12:])
-			if uint64(i) >= uint64(len(units)) || uint64(size) > uint64(len(body)-20) {
+			if uint64(i) >= uint64(len(units)) || uint64(size)+20 > uint64(len(body)) {
 				return nil, "", ErrFormat
 			}
 			ticks := uint64(order.Uint32(body[4:]))<<32 | uint64(order.Uint32(body[8:]))
@@ -487,7 +493,7 @@ func (a *assembler) mailboxes(n int, at time.Time, d []byte, offset int) (found 
 // It returns false when d is not one.
 func (a *assembler) ams(n int, at time.Time, d []byte, offset int) bool {
 	const ams = HeaderLen - 6
-	if len(d) < ams || uint64(binary.LittleEndian.Uint32(d[20:])) != uint64(len(d)-ams) {
+	if len(d) < ams || uint64(binary.LittleEndian.Uint32(d[20:]))+ams != uint64(len(d)) {
 		return false
 	}
 	frame := binary.LittleEndian.AppendUint32(make([]byte, 2, 6+len(d)), uint32(len(d)))
@@ -624,11 +630,16 @@ func (a *assembler) messages(d *direction) {
 	defer func() { locate(a.f.Messages[first:], spans) }()
 	for done < len(stream) {
 		rest := stream[done:]
+		if len(a.f.Messages) >= maxMessages { // what follows is not read
+			a.f.Incomplete++
+			a.f.Rest += len(rest)
+			return
+		}
 		if len(rest) >= 2 && (rest[0] != 0 || rest[1] != 0) || len(rest) >= header && binary.LittleEndian.Uint32(rest[2:]) > max {
 			a.f.Conflicts++
 			return
 		}
-		if len(rest) < header || uint64(len(rest)-header) < uint64(binary.LittleEndian.Uint32(rest[2:])) {
+		if len(rest) < header || uint64(len(rest)) < header+uint64(binary.LittleEndian.Uint32(rest[2:])) {
 			a.f.Incomplete++
 			a.f.Rest += len(rest)
 			return
