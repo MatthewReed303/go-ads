@@ -120,6 +120,41 @@ func (t *Types) Children(s Symbol) iter.Seq[Symbol] {
 	}
 }
 
+// Child returns the one direct part of a symbol that [Types.Children] gives with the name of
+// the symbol and rest behind it: ".speed" for a member, where upper and lower case do not
+// matter, or "[2]" and "[1,0]" for an element. It does not look at the other elements of an
+// array, which can have very many.
+func (t *Types) Child(s Symbol, rest string) (Symbol, bool) {
+	typ, ok := t.Composed(DataType{Type: s.Type})
+	if !ok || len(rest) < 2 {
+		return Symbol{}, false
+	}
+	f := finder{Types: t}
+	if len(typ.Dimensions) == 0 {
+		s.Attributes = nil
+		for _, m := range typ.Members {
+			if m.inline() && rest[0] == '.' && strings.EqualFold(m.Name, rest[1:]) {
+				return f.child(s, &typ, m), true
+			}
+		}
+		return Symbol{}, false
+	}
+	_, each, err := elements(typ.Dimensions, int(typ.Size))
+	if err != nil || rest[0] != '[' || rest[len(rest)-1] != ']' || strings.Count(rest, ",")+1 != len(typ.Dimensions) {
+		return Symbol{}, false
+	}
+	at := 0
+	for d, text := range strings.Split(rest[1:len(rest)-1], ",") {
+		n, _ := strconv.ParseInt(text, 10, 64)
+		n -= int64(typ.Dimensions[d].Lower)
+		if strconv.FormatInt(n+int64(typ.Dimensions[d].Lower), 10) != text || n < 0 || n >= int64(typ.Dimensions[d].Length) {
+			return Symbol{}, false // also what is no number as Children writes it, such as 07
+		}
+		at = at*int(typ.Dimensions[d].Length) + int(n)
+	}
+	return f.in(s, DataType{Type: typ.Type, DataType: typ.DataType, Size: uint32(each), Offset: uint32(at * each)}, rest), true
+}
+
 func (f *finder) child(s Symbol, typ *DataType, m DataType) Symbol {
 	if m.Flags&TypeFlagBitValues == 0 {
 		if inside(typ, &m, int(typ.Size)) != nil {

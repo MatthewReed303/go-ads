@@ -747,3 +747,35 @@ func TestSettle(t *testing.T) {
 		}
 	}
 }
+
+// A name below an array of the device is found by its index: the other elements, which can
+// be very many, are not looked at.
+func TestFinderTakesOneElement(t *testing.T) {
+	const n = 10_000_000
+	types := table(t,
+		adscodec.DataType{Name: "T_Buf", Type: "BYTE", DataType: 17, Size: n, Dimensions: []adscodec.Dimension{{Length: n}}},
+		adscodec.DataType{Name: "ST_Motor", DataType: 65, Size: 8, Members: []adscodec.DataType{{Name: "speed", Type: "REAL", DataType: 4, Size: 4, Offset: 4}}},
+		adscodec.DataType{Name: "T_Motors", Type: "ST_Motor", DataType: 65, Size: 8 * n, Dimensions: []adscodec.Dimension{{Lower: 1, Length: n}}},
+	)
+	symbols := []adscodec.Symbol{
+		{Name: "Main.buf", Type: "T_Buf", Size: n, Group: 0x4040, Offset: 16},
+		{Name: "Main.motors", Type: "T_Motors", Size: 8 * n, Group: 0x4040, Offset: 1 << 28},
+	}
+	var find func(string) (adscodec.Symbol, bool)
+	check := func() {
+		find = finder(types, symbols)
+		for name, want := range map[string]uint32{"Main.buf[9999999]": 16 + 9999999, "MAIN.BUF[0]": 16, "Main.motors[10000000].speed": 1<<28 + 8*9999999 + 4, "Main.motors[1]": 1 << 28} {
+			if s, ok := find(name); !ok || s.Offset != want || !strings.EqualFold(s.Name, name) {
+				t.Errorf("%s: %+v, %t", name, s, ok)
+			}
+		}
+		for _, name := range []string{"Main.buf[10000000]", "Main.buf.x", "Main.motors[0]", "Main.motors[2].none", "Main.motors[2].speed.x", "Main.none[1]"} {
+			if s, ok := find(name); ok {
+				t.Errorf("%s: %+v", name, s)
+			}
+		}
+	}
+	if looked := testing.AllocsPerRun(1, check); looked > 1000 {
+		t.Errorf("%v allocations to find a few names", looked)
+	}
+}

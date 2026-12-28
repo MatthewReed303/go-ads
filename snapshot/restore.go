@@ -187,10 +187,22 @@ func finder(types *adscodec.Types, symbols []adscodec.Symbol) func(name string) 
 				break
 			}
 		}
-		for _, whole := range slices.Backward(path) {
+		for i, whole := range slices.Backward(path) {
 			s, ok := known[whole]
 			if !ok {
 				continue // a name such as that of a program, which is no symbol
+			}
+			// Of an array only the element on the way: a device can have very many, and
+			// the snapshot names the ones that it wants.
+			if typ, _ := types.Composed(adscodec.DataType{Type: s.Type}); len(typ.Dimensions) > 0 {
+				next := name
+				if i > 0 {
+					next = path[i-1]
+				}
+				if part, ok := types.Child(s, next[len(whole):]); ok && known[next].Name == "" {
+					known[next] = part
+				}
+				continue
 			}
 			opened[whole] = true
 			for part := range types.Children(s) {
