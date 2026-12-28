@@ -129,3 +129,37 @@ func TestVariant(t *testing.T) {
 		}
 	})
 }
+
+// A VARIANT in a structure has a value of its own, under the name of the member. The .NET
+// client reads it there.
+func TestVariantInStructure(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		err := b.AddTypes(adscodec.DataType{Name: adscodec.VariantType, DataType: 65, Size: 24},
+			adscodec.DataType{Name: "ST_Holds", DataType: 65, Size: 32, Members: []adscodec.DataType{
+				{Name: "n", Type: "INT", DataType: 2, Size: 2}, {Name: "v", Type: adscodec.VariantType, DataType: 65, Offset: 8, Size: 24}}})
+		text := adscodec.Variant{Type: "STRING(3)", Value: "abc"}
+		if err = errors.Join(err, b.AddSymbol(server.Symbol{Name: "M.holds", Type: "ST_Holds", Writable: true}), b.AddSymbol(server.Symbol{Name: "M.fixed", Type: "ST_Holds"}),
+			b.SetVariant("M.holds.v", text), b.SetVariant("M.fixed.v", text)); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"M.holds.n", "M.holds.none", "M.holds"} {
+			if err := b.SetVariant(name, text); !errors.Is(err, server.ErrSymbol) {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		ctx, d := t.Context(), dial(t, b)
+		if v, err := client.ReadVariant(ctx, d, "M.holds.v"); err != nil || !reflect.DeepEqual(v, text) {
+			t.Errorf("%+v, %v", v, err)
+		}
+		other := adscodec.Variant{Type: "STRING(5)", Value: "other"}
+		if err := client.WriteVariant(ctx, d, "M.holds.v", other); err != nil {
+			t.Error(err)
+		}
+		if v, err := b.Variant("M.holds.v"); err != nil || !reflect.DeepEqual(v, other) {
+			t.Errorf("%+v, %v", v, err)
+		}
+		if err := client.WriteVariant(ctx, d, "M.fixed.v", other); !errors.Is(err, adscodec.CodeInvalidAccess) {
+			t.Errorf("read-only: %v", err)
+		}
+	})
+}

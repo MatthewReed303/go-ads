@@ -920,14 +920,41 @@ func testDeclarations(t *testing.T, net lan) {
 				"alias": `"\u00e2\u201a\u00ac"`,
 				"all":   `{"a":1,"b":2}`, "own": `{"a":1,"b":2}`,
 				"samples": `[1,2,3,4]`,
+				"range":   `3`, "block": `{"a":1,"b":2}`,
+				"p^": `{"a":3,"b":4}`, "links.p^": `{"a":3,"b":4}`, "p^.b": `4`, "r": `{"a":3,"b":4}`, "links.r": `{"a":3,"b":4}`,
 			}
 			if adapter == "ads-client" {
 				want["list"] = `["\u00e2\u201a\u00ac","\u00e2\u201a\u00ac"]` // it does not give the encoding to the elements
 			} else {
 				want["samples[T4]"] = `9`
+				want["holds"], want["holds.v"] = `{"n":7,"v":"abc"}`, `"abc"`
 				want["own"] = `{"b":2}` // its members without those of the base, which the library has in another list
 			}
-			reads(t, peerOf(t, net, adapter, "baseline", 100+i, 102+i, "-declarations"), "Declared.", want)
+			client := peerOf(t, net, adapter, "baseline", 100+i, 102+i, "-declarations")
+			reads(t, client, "Declared.", want)
+			// What a client writes behind a pointer is in the target. A device does not check
+			// the bounds of a subrange, as the tests of ads-client expect.
+			for name, value := range map[string]string{"p^.b": "40", "r.a": "30", "range": "9"} {
+				a := client("write-value", "--symbol", "Declared."+name, "--value", value)
+				if name == "range" && adapter == "beckhoff-dotnet" { // the adapter converts no value to a subrange, and sends nothing
+					if a.OK || !strings.Contains(a.Error.Message, "has no class for a value") {
+						t.Errorf("write range: %s", a)
+					}
+					value = "3"
+				} else if !a.OK {
+					t.Errorf("write %s: %+v", name, a.Error)
+				}
+				if name == "range" {
+					reads(t, client, "Declared.", map[string]string{name: value})
+				}
+			}
+			reads(t, client, "Declared.", map[string]string{"moved": `{"a":30,"b":40}`})
+			if adapter == "beckhoff-dotnet" { // the other one has no VARIANT
+				if a := client("write-value", "--symbol", "Declared.holds.v", "--value", `{"type":"STRING(9)","value":"xy"}`); !a.OK {
+					t.Errorf("write a VARIANT in a structure: %s", a)
+				}
+				reads(t, client, "Declared.", map[string]string{"holds.v": `"xy"`})
+			}
 		})
 	}
 }

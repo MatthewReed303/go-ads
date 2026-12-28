@@ -199,7 +199,8 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `AddSymbols` | The symbols of a description, such as a `.tmc` file or the symbol table of another device: all, or none |
 | `AddArea`, `ValueAt`, `SetValueAt` | Memory and process image by address: `%M`, `%I`, `%Q` and the retain and data areas. Clients reach the bits too |
 | `HandleSymbol` | A symbol whose value the application gives, without bytes in the memory: a property, or the element of an oversampling array that stands for all samples |
-| `SetVariant`, `Variant` | The value of a symbol that is a `VARIANT` |
+| `SetVariant`, `Variant` | The value of a symbol that is a `VARIANT`, also of a member of a structure |
+| `SetPointer` | Makes a pointer or a reference point to a symbol or a part of one. A client reaches it as `Main.p^`, and what a reference stands for by the name of the reference |
 | `AddTypes` | Describe the types of symbols, before the symbols are added: a type that would change what an existing symbol says is refused. Clients can then convert structures, and reach a part such as `Main.motors[1].speed` by name |
 | `HandleRead`, `HandleChange`, `HandleControl`, `Handler`, `Request` | Application code for index groups and for WriteControl |
 | `Publish` | The value that clients subscribed to an address in such an index group get |

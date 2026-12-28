@@ -37,7 +37,7 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Subscriptions to an address in an index group of the application | independently verified, as any other | tested |
 | Search for symbols, members and elements by pattern | independently verified for a member | n/a |
 | Handle, size and type in one request (long answer of 0xF003) | tested | independently verified, with ads-client |
-| Reading unions, bit members, subranges and addresses | tested, with recorded types | unions and bits independently verified, with .NET and ads-client; subranges and addresses tested |
+| Reading unions, bit members, subranges and addresses | tested, with recorded types | unions, bits, subranges, pointers and references with their targets independently verified, with .NET and ads-client |
 | Writing a union, the members of a function block, and an address | tested | the first two independently verified as single writes by name; an address tested |
 | Single bits by name | tested | independently verified, with .NET and ads-client |
 | `VARIANT` | tested, with bytes that the .NET client sent | independently verified with the .NET client: it reads all, and writes a string and an empty one |

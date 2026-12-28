@@ -355,6 +355,12 @@ func addDeclarations(s *server.Server) error {
 		list,
 		adscodec.DataType{Name: "T_Text", Type: "STRING(7)", DataType: 30, Size: 8, Attributes: utf8},
 		structure("ST_Texts", "", 16, text, plain), structure("ST_Holder", "", 16, adscodec.DataType{Name: "list", Type: list.Name, DataType: 30, Size: 16, Attributes: utf8}), structure("ST_Base", "", 2, number("a", 0)),
+		adscodec.DataType{Name: "POINTER TO ST_All", DataType: 65, Size: 8, Flags: 1 << 23}, adscodec.DataType{Name: "REFERENCE TO ST_All", DataType: 65, Size: 8, Flags: 1 << 2},
+		adscodec.DataType{Name: "INT (1..5)", Type: "INT", DataType: 2, Size: 2},
+		structure("ST_Links", "", 16, adscodec.DataType{Name: "p", Type: "POINTER TO ST_All", DataType: 65, Size: 8}, adscodec.DataType{Name: "r", Type: "REFERENCE TO ST_All", DataType: 65, Offset: 8, Size: 8}),
+		adscodec.DataType{Name: "FB_Base", DataType: 65, Size: 16, Flags: adscodec.TypeFlagMethods, Methods: []adscodec.Method{}, Members: []adscodec.DataType{number("a", 8)}},
+		adscodec.DataType{Name: "FB_Drive", Type: "FB_Base", DataType: 65, Size: 16, Flags: adscodec.TypeFlagMethods, Methods: []adscodec.Method{}, Members: []adscodec.DataType{number("a", 8), number("b", 10)}},
+		adscodec.DataType{Name: adscodec.VariantType, DataType: 65, Size: 24}, structure("ST_Variant", "", 32, number("n", 0), adscodec.DataType{Name: "v", Type: adscodec.VariantType, DataType: 65, Offset: 8, Size: 24}),
 		structure("ST_Own", "ST_Base", 4, number("b", 2)), structure("ST_All", "ST_Base", 4, number("a", 0), number("b", 2))); err != nil {
 		return err
 	}
@@ -367,10 +373,23 @@ func addDeclarations(s *server.Server) error {
 		{Name: "Declared.holder", Type: "ST_Holder", Data: append(append([]byte{}, euro...), euro...)},
 		{Name: "Declared.own", Type: "ST_Own", Data: []byte{1, 0, 2, 0}}, {Name: "Declared.all", Type: "ST_All", Data: []byte{1, 0, 2, 0}},
 		{Name: "Declared.samples", Type: samples.Name, Data: []byte{1, 0, 2, 0, 3, 0, 4, 0}},
+		{Name: "Declared.moved", Type: "ST_All", Writable: true, Data: []byte{3, 0, 4, 0}},
+		{Name: "Declared.holds", Type: "ST_Variant", Writable: true, Data: append([]byte{7}, make([]byte, 31)...)},
+		{Name: "Declared.links", Type: "ST_Links"}, {Name: "Declared.p", Type: "POINTER TO ST_All"}, {Name: "Declared.r", Type: "REFERENCE TO ST_All"},
+		{Name: "Declared.range", Type: "INT (1..5)", Writable: true, Data: []byte{3, 0}},
+		{Name: "Declared.block", Type: "FB_Drive", Writable: true, Data: []byte{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0}},
 	} {
 		if err := s.AddSymbol(sym); err != nil {
 			return err
 		}
+	}
+	for name, target := range map[string]string{"links.p": "moved", "links.r": "moved", "p": "moved", "r": "moved"} {
+		if err := s.SetPointer("Declared."+name, "Declared."+target); err != nil {
+			return err
+		}
+	}
+	if err := s.SetVariant("Declared.holds.v", adscodec.Variant{Type: "STRING(7)", Value: "abc"}); err != nil {
+		return err
 	}
 	return s.HandleSymbol("Declared.samples[T4]", "INT", func(context.Context, server.Request) ([]byte, error) { return []byte{9, 0}, nil }, nil)
 }

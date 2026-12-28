@@ -73,6 +73,7 @@ type table struct {
 	types      *adscodec.Types
 	typeUpload []byte
 	methods    map[methodKey]method // with a handler
+	points     bool                 // SetPointer was called
 }
 
 // symbols is what grows with each symbol, at the end only.
@@ -342,7 +343,13 @@ func (t *table) find(name string) (entry, bool) {
 }
 
 func (t *table) findLocked(name string) (entry, bool) {
-	if i, ok := t.byName[strings.ToLower(name)]; ok {
+	i, ok := t.byName[strings.ToLower(name)]
+	if t.points && (!ok || t.isReference(t.entries[i].Type)) {
+		if e, followed, found := t.follow(name); followed {
+			return e, found
+		}
+	}
+	if ok {
 		return t.entries[i], true
 	}
 	return t.member(name)
@@ -364,7 +371,17 @@ func (t *table) write(r region, data []byte) adscodec.ReturnCode {
 		t.setLocked(r, data)
 		return adscodec.CodeOK
 	}
-	from, to := 8*uint64(r.offset), 8*(uint64(r.offset)+uint64(len(data)))
+	r.size = uint32(len(data))
+	if !t.mayWrite(r) {
+		return adscodec.CodeInvalidAccess
+	}
+	t.setLocked(r, data)
+	return adscodec.CodeOK
+}
+
+// mayWrite reports whether clients may write to a region of the symbols.
+func (t *table) mayWrite(r region) bool {
+	from, to := 8*uint64(r.offset), 8*(uint64(r.offset)+uint64(r.size))
 	if r.mask != 0 {
 		from += uint64(bits.TrailingZeros8(r.mask))
 		to = from + 1
@@ -376,11 +393,10 @@ func (t *table) write(r region, data []byte) adscodec.ReturnCode {
 			break
 		}
 		if !t.writable(i, max(a, from), min(b, to)) {
-			return adscodec.CodeInvalidAccess
+			return false
 		}
 	}
-	t.setLocked(r, data)
-	return adscodec.CodeOK
+	return true
 }
 
 func (t *table) uploadInfo() adscodec.UploadInfo {
