@@ -142,6 +142,22 @@ A program and a router are in containers that share a network, as on one compute
 - This is the router of a .NET package and not the one of TwinCAT.
 - Not tested with another implementation: a restart of TwinCAT, deleting notifications of an earlier connection, and package `connect`, whose parts are.
 
+## Through a router that forwards
+
+A router of `server` is between a client and a server that others wrote, or between a client that others wrote and `server`. The tests are those without a router.
+
+| Client | Server behind the router | Over |
+|---|---|---|
+| here | .NET: information, symbols, types, values, subscriptions, files, a session that reconnects | plain ADS, and Secure ADS on both sides |
+| here | ads (Rust), ads-async and pyads: sum commands. ads (Rust): files | plain ADS |
+| .NET, AdsLib | here: all values and operations of the adapter, files with AdsLib | plain ADS, and Secure ADS on both sides |
+| ads (Rust), ads-client, ads-async, PLC4X, pyads | here: all values and operations of the adapter, files with ads (Rust) | plain ADS |
+
+- The router is always ours. This shows that both sides accept what it makes, and **not that TwinCAT forwards in the same way**.
+- The router of Beckhoff's .NET packages does not forward: with a route to each side, it answers 0x6 and does not connect to the device.
+- The .NET client and ads (Rust) ask for several subscriptions with handles that do not exist, and expect one return code for each. ads-client asks for a handle with room for the type of the symbol, which is then behind the handle.
+- Search and route requests over UDP are not forwarded, so these tests leave them out.
+
 ## Discovery and routes over UDP
 
 These tests show that the messages agree, not that a TwinCAT device installs a route: the server of ads-rs builds its answers with the message type of that crate, checks the user and keeps no route.

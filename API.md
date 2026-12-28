@@ -213,13 +213,14 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `Clients`, `ReleaseClient`, `ClientInfo` | Who holds what: handles, subscriptions and files belong to an AMS address on a connection. Ends what one of them has |
 | `NewRouter`, `Router` | Several devices behind one address. It has the routes, limits and events, and the lifecycle of a `Server` |
 | `Router.Add`, `Remove`, `Devices` | Its devices, each a `Server` with an address of its own |
+| `Router.Forward`, `StopForwarding`, `Forwarding`, `ForwardRule`, `Access`, `Observe`, `Full` | **Experimental.** Lets named clients reach a device on another machine, over one connection. See [ARCHITECTURE.md](ARCHITECTURE.md#forwarding) and [SECURITY.md](SECURITY.md#forwarding) |
 | `WithTLS`, `DefaultSecureAddress` | **Experimental.** Secure ADS, on loopback without another address. See [Package `secure`](#package-secure) |
 | `Stats`, `WithEvents`, `Event`, `EventKind` | See [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `WithInfo`, `WithLimits`, `WithHandlerTimeout`, `WithFrameTimeout`, `WithMinCycle` | Options (`Option`, `Limits`) |
 | `WithUTF8Strings`, `WithUTF8Names` | Say that every `STRING` is UTF-8; write names and comments in UTF-8 |
 | `WithCompatibility`, `Compatibility`, `DotNetAddNotification` | Accept a known deviation |
 | `Server.ServeFiles`, `OpenFiles`, `Files`, `FileOptions` | **Experimental.** Gives clients the files of a directory. Reading, `Write` and `Delete` are separate permissions, and there are limits. A new call of `ServeFiles` closes what clients have open. `Files.Close` ends it |
-| `ErrClosed`, `ErrDevice`, `ErrSymbol`, `ErrType`, `ErrRegistry`, `ErrPortRefused`, `ErrRouterStopped` | See [ERRORS.md](ERRORS.md) |
+| `ErrClosed`, `ErrDevice`, `ErrForwarding`, `ErrSymbol`, `ErrType`, `ErrRegistry`, `ErrPortRefused`, `ErrRouterStopped` | See [ERRORS.md](ERRORS.md) |
 
 ### Services of the system, in the server
 

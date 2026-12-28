@@ -92,3 +92,9 @@ How a TwinCAT router passes a frame on to a third machine, and whose address the
 - **Rules with wildcards.** Short to write, and the way in which a gateway for one PLC becomes one for the plant.
 - **Repeating reads after a loss.** ADR 0002.
 - **0x745, timeout, for a lost request.** Clients read a return code as an answer of the device.
+
+## What the implementation showed
+
+- **The router of Beckhoff's .NET packages does not forward.** With a route to the client and one to the device, it answered 0x6 for the device, and opened no connection to it (2026-12-28, the server of ads-interop v0.11.0). So there is no frame to compare with point 1.
+- Point 11, inside a sum: refusing the whole sum was the first form. The clients of .NET and ads (Rust) expect a return code for each item, as a device gives it. Now the items with a handle that is not the client's are left out, and the answer has 0x723 or 0x710 for them. The others are carried out. A sum whose answer has no return codes is refused as a whole.
+- A handle in an answer can have more behind it. ads-client asks for it with room for the size and the type of the symbol.

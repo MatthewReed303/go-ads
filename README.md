@@ -15,7 +15,7 @@ A Go implementation of ADS (Automation Device Specification) and AMS, the protoc
 - `client`: a session that reconnects and can notice a restart of the device, a program on a local router (experimental), device information and state, reads and writes by address or symbol name, several of them in one command, symbol table, structures, unions and arrays, notifications, the route table, calls of PLC methods (experimental), files of the device (experimental), and the services of the system such as the registry, load, logger, licences and EtherCAT (experimental)
 - `discovery`: finds devices over UDP and adds routes to them
 - `connect`: reaches a device by its address alone, and adds a route when you permit it (experimental)
-- `server`: one or several devices, or a program on a local router, with symbols, handlers for index groups and methods, files of a directory, services of the system that the application enables, notifications, and an allow list of clients
+- `server`: one or several devices, a program on a local router, or a router that forwards to devices on other machines (experimental), with symbols, handlers for index groups and methods, files of a directory, services of the system that the application enables, notifications, and an allow list of clients
 - `secure`: who is trusted with Secure ADS (experimental), for the client and the server
 - `tmc`: reads the types and symbols of a TwinCAT project from its `.tmc` file
 - `snapshot`: keeps the persistent variables of a device in a file, compares them, and restores them (experimental)

@@ -56,6 +56,7 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Several devices behind one address | independently verified | independently verified |
 | A program on a local router, experimental: TCP and Unix socket | independently verified, on the .NET router | independently verified, on the .NET router and with four clients of others |
 | Router for local programs, experimental | n/a | independently verified, with programs of .NET, ads-rs and ads-client |
+| Forwarding to a device on another machine, experimental | n/a | independently verified, with the seven clients and the servers of .NET, ads-rs, ads-async and pyads; over plain ADS, and with Secure ADS on both sides |
 | A restart of the device while the connection stays; restart and wait | tested | with handlers of the application |
 | Delete notifications of an earlier connection | tested | n/a |
 | Connect with an address only, and add a route | tested; the steps independently verified | n/a |

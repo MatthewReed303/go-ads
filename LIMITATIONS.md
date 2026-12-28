@@ -14,7 +14,7 @@
 - `SumSubscribe` and `SumUnsubscribe` send one command and nothing else: a device without it answers with an error, as TwinCAT 2 is reported to do, and the subscriptions are not made one by one unless the client has `WithSingleRequests`. A sample that arrives before the answer is dropped. No TwinCAT was asked.
 - Notifications "in context" in the server: it refuses these modes. `Device.Subscribe` sends them, also with the number of a task (`adscodec.TransCyclicContext`), and no device was tested.
 - Removing a route over UDP, and route requests with an encrypted password ([docs/STANDARDS.md](docs/STANDARDS.md#discovery-and-routes)). Over ADS, `client.Device.RemoveRoute` removes a route.
-- In `server.Router`: forwarding to devices on other machines. The services on AMS port 1 are there when the application gives them, with `ServeRouterInfo`.
+- In `server.Router`: the services on AMS port 1 are there only when the application gives them, with `ServeRouterInfo`.
 - In `connect.Dial`: a login with Secure ADS. It adds a route over UDP only, with the password in clear. For Secure ADS, call `client.RegisterSecure` first.
 - Files: a position in a file, text mode, directories (making and removing them), copy, status and hash. The numbers of the requests are published, and not their data. One project has some of them, in a form that does not agree with AdsLib: see [STANDARDS.md](docs/STANDARDS.md#services-of-the-system).
 - The network adapters of a device (index group 701), and its event logger (port 110).
@@ -32,6 +32,13 @@
 - A message of the logger that is longer than 987 bytes is cut, and nothing says so: the client asks for 1024 bytes, as the tools of TwinCAT do.
 - `Server.Log` keeps 256 messages for clients that are slow or have a long cycle. Older ones are lost for them, and counted as `Stats.Delayed`. A client finds the messages at its cycle time, `WithMinCycle` or later.
 - An AMS router keeps one connection for each IP address. A client on a machine that already runs an AMS router, such as TwinCAT, can break that router's connection to the device.
+- **Forwarding to other machines is experimental** (`Router.Forward`). It is a design of our own: Beckhoff does not describe how a TwinCAT router passes frames on, and the router of its .NET packages does not. Not tested with a TwinCAT device.
+  - One hop, from a client through one router to the device. Chains and rings are not supported.
+  - UDP is not forwarded: no search, and no request for a route.
+  - After the connection to the device was lost, every client has to ask for its handles and subscriptions again. The router does not restore them.
+  - The router refuses requests that it cannot read, and sums inside sums, because a handle of another client could be in them.
+  - The form of a sum read without return codes (index offset 0) is refused as a whole when one handle in it is not that of the client.
+  - Handles inside the data of the application's own index groups, such as those of transactions, are not translated.
 - **A program on a local router is experimental** (`client.WithRegistration`, `Server.Register`, `Router.ServeLocal`). Beckhoff names the frames and does not describe them. What is in them was measured at the router of its .NET packages, and other implementations agree. No TwinCAT router was tried.
 - That router keeps a port for a while after its program ended without giving it back: longer than 25 s in our test. Prefer port 0 to a fixed one.
 - **Two clients with one AMS address cannot use a program at `Router.ServeLocal` at the same time.** The second gets 0x708, busy, until the router has noticed that the first is gone, which can take a quarter of an hour when its connection broke without a word: that is up to TCP and the operating system. The router keeps an address for its connection until that one ends, so a connection that uses more and more addresses is refused new ones (0x70A) when it has a quarter of `Limits.Clients` at one program. A router of another vendor has rules of its own: a server that is registered there cannot tell two connections with one address apart. `client.Dial` takes the IP address of the machine with `.1.1` and port 33000, so two processes on one machine need `WithLocalAddr`. A device that was added to the router tells them apart.

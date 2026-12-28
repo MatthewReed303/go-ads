@@ -27,7 +27,7 @@ Nothing is logged or reported unless the application asks for it.
 | `requests`, `notifications` | Traffic |
 | `malformed` | Frames that were refused, dropped or ended a connection |
 | `delayed` | Samples put off because the client was slow or the memory limit was reached |
-| `unrouted` | Frames of local programs that were dropped: with another source than theirs, or for somebody who is gone or does not read |
+| `unrouted` | Frames of local programs, and of devices that requests are forwarded to, that were dropped: with another source than theirs, or for somebody who is gone or does not read |
 | `compatibility` | Requests accepted because of `WithCompatibility` |
 | `handlersBusy` | Requests refused because every handler slot was taken |
 | `handlersLate` | Handlers that returned after their request had ended |
@@ -49,7 +49,7 @@ Nothing is logged or reported unless the application asks for it.
 
 With Secure ADS, a failed handshake is a `ConnectionRefused` event with the reason, and counts in `Refused`. The reason can hold the NetID and the names that an unknown client sent.
 
-`server.WithEvents` takes a function that gets the security-relevant facts, in order: `ConnectionAccepted`, `ConnectionRefused`, `ConnectionClosed`, `ChangeDone` and `ChangeRefused`, and for local programs `ProgramRegistered`, `ProgramRefused` and `ClientEnded`. `RouteAdded` is a peer that `secure.Server.Login` let in. No event, error, log record or counter has a user name or a password. A `server.Router` has the counters and events for all its devices. An event names the connection, the addresses of the client and the device, the command, the index group and offset, and the return code. It never has the data. A method call is a change, also one without inputs; it has the index group 0xF005 and the handle as offset. When its handler returned something that does not fit, the event has a reason. A sum command gives one event for each item that changes something, or one with the index group of the command when it is refused or fails as a whole. A change that a handler finishes after `Close` is reported too: wait for `Done` of the server or router to have every event.
+`server.WithEvents` takes a function that gets the security-relevant facts, in order: `ConnectionAccepted`, `ConnectionRefused`, `ConnectionClosed`, `ChangeDone` and `ChangeRefused`, and for local programs `ProgramRegistered`, `ProgramRefused` and `ClientEnded`. For devices on other machines there are `DeviceConnected`, `DeviceLost`, `ForwardRefused` with the reason, and `ChangeUnknown`: a request that may have changed the device, and was not answered. `RouteAdded` is a peer that `secure.Server.Login` let in. No event, error, log record or counter has a user name or a password. A `server.Router` has the counters and events for all its devices. An event names the connection, the addresses of the client and the device, the command, the index group and offset, and the return code. It never has the data. A method call is a change, also one without inputs; it has the index group 0xF005 and the handle as offset. When its handler returned something that does not fit, the event has a reason. A sum command gives one event for each item that changes something, or one with the index group of the command when it is refused or fails as a whole. A change that a handler finishes after `Close` is reported too: wait for `Done` of the server or router to have every event.
 
 `Clients` of a server or router lists who holds handles, subscriptions and files, and when each last sent a request.
 
