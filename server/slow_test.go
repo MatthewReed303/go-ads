@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +16,8 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/internal/testcert"
+	"github.com/otfabric/go-ads/secure"
 	"github.com/otfabric/go-ads/server"
 )
 
@@ -104,7 +107,7 @@ func TestSlowSubscriberBehindRouter(t *testing.T) {
 		defer shut(t, elsewhere)
 		slowSubscriber(t, slowCase{
 			client: slow, slow: slow.Device(plc), conn: conn, same: same.Device(plc), elsewhere: elsewhere.Device(another),
-			router: s.Router, limits: limits, events: gateway{routed: s.routed}.all,
+			stats: s.Stats, limits: limits, events: gateway{routed: s.routed}.all,
 			heldBySlow: func() (int, int) { return heldAt(s.Clients(), plc, other) },
 			heldBySame: func() (int, int) { return heldAt(s.Clients(), plc, source) },
 		})
@@ -136,7 +139,7 @@ func TestSlowSubscriberBehindForwardingRouter(t *testing.T) {
 		}
 		slowSubscriber(t, slowCase{
 			client: slow, slow: slow.Device(far), conn: conn, same: same.Device(far), elsewhere: elsewhere.Device(plc),
-			router: g.Router, limits: limits, events: g.all,
+			stats: g.Stats, limits: limits, events: g.all,
 			heldBySlow: func() (int, int) { return heldAt(g.Clients(), ams.Addr{NetID: far.NetID}, other) },
 			heldBySame: func() (int, int) { return heldAt(g.Clients(), ams.Addr{NetID: far.NetID}, source) },
 			atDevice:   subscriptions,
@@ -152,7 +155,7 @@ type slowCase struct {
 	client                 *client.Client // the slow one
 	slow, same, elsewhere  *client.Device
 	conn                   *deaf
-	router                 *server.Router
+	stats                  func() server.Stats
 	limits                 server.Limits
 	events                 func() []server.Event
 	heldBySlow, heldBySame func() (handles, subscriptions int)
@@ -168,10 +171,14 @@ func slowSubscriber(t *testing.T, c slowCase) {
 		t.Fatal(err)
 	}
 	cyclic(t, c.same, ofSame.add)
-	cyclic(t, c.elsewhere, ofElsewhere.add)
+	others := map[string]*client.Device{"the same device": c.same}
+	if c.elsewhere != nil {
+		cyclic(t, c.elsewhere, ofElsewhere.add)
+		others["another device"] = c.elsewhere
+	}
 	time.Sleep(time.Second)
 	synctest.Wait()
-	without := c.router.Stats().Memory // what the two others cost
+	without := c.stats().Memory // what the two others cost
 	if _, err := c.slow.Open(ctx, "Main.x"); err != nil {
 		t.Fatal(err)
 	}
@@ -184,25 +191,25 @@ func slowSubscriber(t *testing.T, c slowCase) {
 	if c.atDevice != nil && c.atDevice() != 2 {
 		t.Fatal(c.atDevice(), "subscriptions at the device")
 	}
-	before := c.router.Stats()
+	before := c.stats()
 	c.conn.stop.Store(true)
 	start := time.Now()
 	most := int64(0)
 	for time.Since(start) < 15*time.Second { // longer than a frame may take to leave
 		time.Sleep(time.Second / 2)
-		for name, d := range map[string]*client.Device{"the same device": c.same, "another device": c.elsewhere} {
+		for name, d := range others {
 			asked := time.Now()
 			if st, err := d.State(ctx); err != nil || st.ADS != adscodec.StateRun || time.Since(asked) != 0 {
 				t.Errorf("a client of %s waited %v: %v, %v", name, time.Since(asked), st, err)
 			}
 		}
-		most = max(most, c.router.Stats().Memory)
+		most = max(most, c.stats().Memory)
 	}
 	synctest.Wait()
 	if most <= before.Memory || most > int64(c.limits.Memory) {
 		t.Errorf("%d bytes were kept at most, %d before the client stopped reading, with a limit of %d", most, before.Memory, c.limits.Memory)
 	}
-	after := c.router.Stats()
+	after := c.stats()
 	if after.Connections != before.Connections-1 || after.Memory != without {
 		t.Errorf("the slow client is still connected, or something is kept for it: %+v", after)
 	}
@@ -228,7 +235,9 @@ func slowSubscriber(t *testing.T, c slowCase) {
 		t.Errorf("%d subscriptions at the device, want that of the other client only", c.atDevice())
 	}
 	ofSame.regular(t, "the same device", cycle, time.Since(start))
-	ofElsewhere.regular(t, "another device", cycle, time.Since(start))
+	if c.elsewhere != nil {
+		ofElsewhere.regular(t, "another device", cycle, time.Since(start))
+	}
 	if n := len(ofSlow.at); n == 0 || n > 15 {
 		t.Errorf("the slow client got %d samples, all from before it stopped reading", n)
 	}
@@ -241,4 +250,47 @@ func slowSubscriber(t *testing.T, c slowCase) {
 	if err := c.client.Err(); !errors.Is(err, client.ErrConnectionLost) {
 		t.Error("the slow client:", err)
 	}
+}
+
+// The same without a router and with TLS: records that the client does not take stay with
+// the device, which gives the connection up after the frame timeout.
+func TestSlowSubscriberWithTLS(t *testing.T) {
+	limits := server.Limits{Memory: 1 << 20}
+	c1, c2, own := testcert.New(t, nil, bubble), testcert.New(t, nil, bubble), testcert.New(t, nil, bubble)
+	trusted := secure.Server{Certificate: own.Certificate, NetID: routerID, Peers: []secure.Peer{
+		{NetID: clientID, Fingerprints: []secure.Fingerprint{c1.Fingerprint()}}, {NetID: otherID, Fingerprints: []secure.Fingerprint{c2.Fingerprint()}}}}
+	as := func(c *testcert.Cert) client.Option {
+		return client.WithTLS(secure.Client{Certificate: c.Certificate, Fingerprints: []secure.Fingerprint{own.Fingerprint()}})
+	}
+	opts := []server.Option{server.WithLimits(limits), server.WithTLS(trusted), server.WithRoute(otherID, otherIP)}
+	run(t, opts, func(t *testing.T, b *bench) {
+		if err := b.AddSymbol(server.Symbol{Name: "Main.x", Type: "INT", Writable: true}); err != nil {
+			t.Fatal(err)
+		}
+		option, conn := deafen(b.ln.Dialer("192.0.2.21:50000"))
+		slow, err := client.Dial(t.Context(), "plc", client.WithLocalAddr(other), as(c2), option)
+		if err != nil {
+			t.Fatal(err)
+		}
+		same, err := secured(t, b, as(c1), client.WithRequestTimeout(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		slowSubscriber(t, slowCase{
+			client: slow, slow: slow.Device(plc), conn: conn, same: same.Device(plc),
+			stats: b.Stats, limits: limits,
+			events: func() []server.Event {
+				synctest.Wait()
+				b.mu.Lock()
+				defer b.mu.Unlock()
+				return slices.Clone(b.events)
+			},
+			heldBySlow: func() (int, int) { return heldAt(b.Clients(), plc, other) },
+			heldBySame: func() (int, int) { return heldAt(b.Clients(), plc, source) },
+		})
+		if st := b.Stats(); st.Delayed == 0 {
+			t.Errorf("nothing was put off for the slow client: %+v", st)
+		}
+		shut(t, slow)
+	})
 }

@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/secure"
 	"github.com/otfabric/go-ads/server"
 )
 
@@ -32,6 +35,15 @@ var paths = map[string]func(t *testing.T, test func(t *testing.T, r reached)){
 	"client and server": func(t *testing.T, test func(t *testing.T, r reached)) {
 		run(t, nil, func(t *testing.T, b *bench) {
 			c, err := secured(t, b, client.WithRequestTimeout(time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			test(t, reached{c, b.Server, "Main.rw", b.Stats})
+		})
+	},
+	"client and server with TLS": func(t *testing.T, test func(t *testing.T, r reached)) {
+		withTLS(t, false, nil, func(t *testing.T, b *bench, s secure.Client) {
+			c, err := secured(t, b, client.WithTLS(s), client.WithRequestTimeout(time.Minute))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -91,7 +103,18 @@ func TestCancelledWhileTheDeviceWorks(t *testing.T) {
 					"Read":      func(ctx context.Context) error { _, err := d.Read(ctx, group, 1, 1); return err },
 					"Write":     func(ctx context.Context) error { return d.Write(ctx, group, 1, []byte{0x51, 0}) },
 					"ReadWrite": func(ctx context.Context) error { _, err := d.ReadWrite(ctx, group, 1, 1, []byte{0x52, 0}); return err },
+					// The same when the time of the caller runs out, a second later.
+					"Write with a time limit": func(ctx context.Context) error {
+						ctx, cancel := context.WithTimeout(ctx, time.Second)
+						defer cancel()
+						err := d.Write(ctx, group, 1, []byte{0x51, 0})
+						if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, client.ErrTimeout) || !errors.Is(err, client.ErrOutcomeUnknown) || errors.Is(err, client.ErrNotSent) {
+							t.Errorf("a write that takes too long: %v", err)
+						}
+						return fmt.Errorf("%w: %w", client.ErrOutcomeUnknown, context.Canceled) // checked here
+					},
 				} {
+					limited := strings.Contains(what, "limit")
 					ctx, cancel := context.WithCancel(t.Context())
 					result := make(chan error, 1)
 					go func() { result <- request(ctx) }()
@@ -101,8 +124,11 @@ func TestCancelledWhileTheDeviceWorks(t *testing.T) {
 					if n := r.stats().Handlers; n != 1 || before.Pending != 1 {
 						t.Errorf("%s: %d handlers run, %d requests wait", what, n, before.Pending)
 					}
-					cancel()
+					if !limited {
+						cancel()
+					}
 					err := <-result
+					cancel()
 					if !errors.Is(err, context.Canceled) || !errors.Is(err, client.ErrOutcomeUnknown) || errors.Is(err, client.ErrNotSent) || errors.Is(err, client.ErrTimeout) {
 						t.Errorf("%s: %v", what, err)
 					}

@@ -3,6 +3,7 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -16,6 +17,8 @@ import (
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/internal/pipe"
+	"github.com/otfabric/go-ads/internal/testcert"
+	"github.com/otfabric/go-ads/secure"
 	"github.com/otfabric/go-ads/server"
 )
 
@@ -236,6 +239,228 @@ func TestManyClientsManyDevices(t *testing.T) {
 		}
 		if got := fmt.Sprint(s.Devices()); got != fmt.Sprint([]ams.Addr{plc, second, another}) {
 			t.Error(got)
+		}
+	})
+}
+
+// A router with Secure ADS: two clients with certificates and a program of the machine,
+// which needs none, use two devices at the same time. Each write is at its device only,
+// the events name the client that the certificate proved, and a client without TLS or
+// with the certificate of another gets nowhere and changes nothing.
+func TestSecureRouterWithPrograms(t *testing.T) {
+	const rounds = 20
+	c1, c2, own := testcert.New(t, nil, bubble), testcert.New(t, nil, bubble), testcert.New(t, nil, bubble)
+	trusted := secure.Server{Certificate: own.Certificate, NetID: routerID, Peers: []secure.Peer{
+		{NetID: clientID, Fingerprints: []secure.Fingerprint{c1.Fingerprint()}}, {NetID: otherID, Fingerprints: []secure.Fingerprint{c2.Fingerprint()}}}}
+	as := func(c *testcert.Cert) client.Option {
+		return client.WithTLS(secure.Client{Certificate: c.Certificate, Fingerprints: []secure.Fingerprint{own.Fingerprint()}})
+	}
+	withSite(t, []server.Option{server.WithTLS(trusted)}, func(t *testing.T, s site) {
+		clients := []*client.Client{s.remote(t, source, as(c1)), s.remote(t, other, as(c2)), s.register(t, 0)}
+		for _, k := range clients {
+			defer shut(t, k)
+		}
+		for i, k := range clients {
+			if about, ok := k.Secure(); ok != (i < 2) || ok && (about.Router != routerID || about.Fingerprint != own.Fingerprint()) {
+				t.Errorf("%s: %+v, %t", k.LocalAddr(), about, ok)
+			}
+		}
+		ctx := t.Context()
+		var wg sync.WaitGroup
+		for w := range 12 {
+			k := clients[w%3]
+			wg.Go(func() {
+				for n := 1; n <= rounds; n++ {
+					for dev, addr := range []ams.Addr{plc, another} {
+						v := binary.LittleEndian.AppendUint32(nil, uint32(w+1)<<24|uint32(dev+1)<<16|uint32(n))
+						d := k.Device(addr)
+						if err := d.Write(ctx, server.SymbolGroup, slots+4*uint32(w), v); err != nil {
+							t.Error(err)
+							return
+						}
+						if got, err := d.Read(ctx, server.SymbolGroup, slots+4*uint32(w), 4); err != nil || !bytes.Equal(got, v) {
+							t.Errorf("worker %d at %s read %x after it wrote %x: %v", w, addr, got, v, err)
+							return
+						}
+					}
+				}
+			})
+		}
+		wg.Wait()
+		synctest.Wait()
+		for i, dev := range map[int]int{0: 0, 2: 1} {
+			for w := range 12 {
+				if got, want := slot(t, s.devices[i], w), uint32(w+1)<<24|uint32(dev+1)<<16|rounds; got != want {
+					t.Errorf("%s, place %d: %#x, want %#x", s.devices[i].Addr(), w, got, want)
+				}
+			}
+		}
+		if b, _ := s.devices[1].Value("slots"); !bytes.Equal(b, make([]byte, 64)) {
+			t.Errorf("the device that nobody wrote to has %x", b)
+		}
+		done := map[ams.Addr]int{}
+		for _, e := range (gateway{routed: s.routed}).all() {
+			if e.Kind == server.ChangeDone {
+				done[e.Source]++
+			}
+		}
+		for _, k := range clients {
+			if n := done[k.LocalAddr()]; n != 4*2*rounds || len(done) != 3 {
+				t.Errorf("%d changes of %s in the events, want %d; %d sources", n, k.LocalAddr(), 4*2*rounds, len(done))
+			}
+		}
+
+		// Nobody else gets in.
+		before := s.Stats()
+		for name, opts := range map[string][]client.Option{
+			"no TLS":                                {client.WithLocalAddr(source)},
+			"the certificate of another client":     {client.WithLocalAddr(source), as(c2)},
+			"a certificate that the router has not": {client.WithLocalAddr(source), as(testcert.New(t, nil, bubble))},
+		} {
+			k, err := client.Dial(ctx, "192.0.2.10", append(opts, client.WithDialer(s.ln.Dialer("192.0.2.20:50001")), client.WithRequestTimeout(time.Second))...)
+			if err == nil {
+				err = k.Device(plc).Write(ctx, server.SymbolGroup, slots, []byte{0xEE, 0xEE, 0xEE, 0xEE})
+				shut(t, k)
+			}
+			if err == nil {
+				t.Errorf("%s: a write was carried out", name)
+			}
+		}
+		synctest.Wait()
+		if got, want := slot(t, s.devices[0], 0), uint32(1)<<24|1<<16|rounds; got != want {
+			t.Errorf("a client that was refused changed the value to %#x", got)
+		}
+		if after := s.Stats(); after.Connections != 3 || after.Requests != before.Requests {
+			t.Errorf("requests of clients that were refused were answered: %+v after %+v", after, before)
+		}
+	})
+}
+
+// Two clients use a device behind a forwarding router and a device of the router itself
+// at the same time, eight goroutines each. The connection of one client is lost in the
+// middle. The devices have what was confirmed, or the one write that was on its way; the
+// other client goes on, and the device on the other machine keeps only its handles, over
+// the one connection that the router has to it.
+func TestConcurrentThroughForwardingRouter(t *testing.T) {
+	const workers, rounds = 16, 30
+	atDevice(t, server.Forwarding{Rules: []server.ForwardRule{rule(server.Full)}}, nil, func(t *testing.T, g gateway, d *server.Server) {
+		here := device(t, plc, 1)
+		for _, s := range []*server.Server{d, here} {
+			if err := s.AddSymbol(server.Symbol{Name: "slots", Type: "ARRAY [0..15] OF UDINT", Size: 64, Writable: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		join(t, g.routed, here)
+		at, err := d.Value("Main.y") // the device of atDevice has two symbols before the slots
+		if err != nil || len(at) != 2 {
+			t.Fatal(at, err)
+		}
+		first := map[ams.Addr]uint32{far: 4, plc: 2}
+		option, conn := deafen(g.ln.Dialer("192.0.2.21:50000")) // only to have its connection
+		stays, leaves := g.dial(t, source), g.dial(t, other, option)
+		defer shut(t, stays)
+		type place struct {
+			mu               sync.Mutex
+			confirmed, tried uint32
+			notSent          bool
+		}
+		var places [workers][2]place
+		ctx := t.Context()
+		var half, all sync.WaitGroup
+		for w := range workers {
+			k, lost := stays, w%2 == 1
+			if lost {
+				k = leaves
+			}
+			half.Add(1)
+			all.Go(func() {
+				reached := sync.OnceFunc(half.Done)
+				defer reached()
+				for _, addr := range []ams.Addr{far, plc} {
+					if _, err := k.Device(addr).Open(ctx, "Main.x"); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+				for n := 1; lost || n <= rounds; n++ {
+					if n == rounds/2 {
+						reached()
+					}
+					for dev, addr := range []ams.Addr{far, plc} {
+						p, v, offset := &places[w][dev], uint32(w+1)<<24|uint32(dev+1)<<16|uint32(n), first[addr]+4*uint32(w)
+						p.mu.Lock()
+						p.tried = v
+						p.mu.Unlock()
+						err := k.Device(addr).Write(ctx, server.SymbolGroup, offset, binary.LittleEndian.AppendUint32(nil, v))
+						if err != nil {
+							p.mu.Lock()
+							p.notSent = errors.Is(err, client.ErrNotSent)
+							p.mu.Unlock()
+							if !lost || !errors.Is(err, client.ErrConnectionLost) || errors.Is(err, client.ErrNotSent) == errors.Is(err, client.ErrOutcomeUnknown) {
+								t.Errorf("worker %d at %s: %v", w, addr, err)
+							}
+							return
+						}
+						p.mu.Lock()
+						p.confirmed = v
+						p.mu.Unlock()
+						got, err := k.Device(addr).Read(ctx, server.SymbolGroup, offset, 4)
+						if err != nil {
+							if !lost || !errors.Is(err, client.ErrConnectionLost) {
+								t.Errorf("worker %d at %s: %v", w, addr, err)
+							}
+							return
+						}
+						if binary.LittleEndian.Uint32(got) != v {
+							t.Errorf("worker %d at %s read %#x after it wrote %#x", w, addr, got, v)
+						}
+					}
+				}
+			})
+		}
+		half.Wait()
+		_ = conn.Conn.Close() // the network, not the client
+		all.Wait()
+		<-leaves.Done()
+		if err := leaves.Err(); !errors.Is(err, client.ErrConnectionLost) {
+			t.Error(err)
+		}
+		synctest.Wait()
+		for dev, s := range []*server.Server{d, here} {
+			for w := range workers {
+				p, got := &places[w][dev], slot(t, s, w)
+				switch {
+				case w%2 == 0:
+					if want := uint32(w+1)<<24 | uint32(dev+1)<<16 | rounds; got != want {
+						t.Errorf("%s, place %d: %#x, want %#x", s.Addr(), w, got, want)
+					}
+				case p.notSent && got != p.confirmed:
+					t.Errorf("%s, place %d: %#x, although the write after %#x was not sent", s.Addr(), w, got, p.confirmed)
+				case got != p.confirmed && got != p.tried:
+					t.Errorf("%s, place %d: %#x is neither the confirmed %#x nor the last %#x", s.Addr(), w, got, p.confirmed, p.tried)
+				}
+			}
+		}
+		handles := 0
+		for _, info := range d.Clients() {
+			handles += info.Handles
+			if info.Client.NetID != gatewayID || info.Subscriptions != 0 {
+				t.Errorf("the device has %+v", info)
+			}
+		}
+		atFar, _ := heldAt(g.Clients(), ams.Addr{NetID: far.NetID}, source)
+		atHere, _ := heldAt(g.Clients(), plc, source)
+		if handles != workers/2 || atFar != workers/2 || atHere != workers/2 || len(g.Clients()) != 2 {
+			t.Errorf("%d handles at the device, and the router has %+v", handles, g.Clients())
+		}
+		if st := d.Stats(); st.Accepted != 1 || st.Connections != 1 || st.Malformed != 0 || g.dials.Load() != 1 || g.count(server.DeviceLost) != 0 {
+			t.Errorf("%+v, %d connections made", st, g.dials.Load())
+		}
+		if st := stays.Stats(); st.Handles != workers || st.Unmatched != 0 || st.Malformed != 0 || stays.Err() != nil {
+			t.Errorf("%+v, %v", st, stays.Err())
+		}
+		if st := g.Stats(); st.Connections != 1 || st.Malformed != 0 {
+			t.Errorf("%+v", st)
 		}
 	})
 }
