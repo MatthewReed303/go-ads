@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -486,10 +487,26 @@ func TestFileList(t *testing.T) {
 		f.put("Report.csv", "123")
 		f.put("report2.csv", "1")
 		for pattern, want := range map[string]int{"*": 3, "*.*": 3, "*.csv": 2, "R*": 1, "?eport*.csv": 2, "*2*": 1, "*.txt": 0, "sub/*": 150, `sub\n?0*.txt`: 20,
-			"sub/n0*5*": 19, "sub": 1, "Report.csv": 1, "missing": 0, "missing/*": 0, "Report.csv/*": 0, "s*/n*": 0, "**": 3, "report?.csv": 1, "Report.csv?": 0} {
+			"sub/n0*5*": 19, "sub": 1, "Report.csv": 1, "missing": 0, "Report.csv/*": 0, "s*/n*": 0, "**": 3, "report?.csv": 1, "Report.csv?": 0} {
 			if got := f.names(pattern); len(got) != want {
 				t.Errorf("%s: %d entries, want %d", pattern, len(got), want)
 			}
+		}
+		// A list has the files and directories that are in a directory, and no "." or "..": the
+		// test of AdsLib expects none from a TwinCAT device (docs/adr/0009). Without a match, and
+		// without the directory, the first answer is 0x70C; the client tells the two apart.
+		if err := os.Mkdir(filepath.Join(f.dir, "empty"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.names("sub/*"); slices.Contains(got, ".") || slices.Contains(got, "..") || len(f.names("empty/*")) != 0 {
+			t.Error(got)
+		}
+		for _, pattern := range []string{"empty/*", "missing/*"} {
+			_, err := f.do(adscodec.GroupFileFind, 1, pattern, 324)
+			code(t, pattern, err, adscodec.CodeNotFound)
+		}
+		if got, err := f.client().List(t.Context(), "missing/*"); !errors.Is(err, adscodec.CodeNotFound) || got != nil {
+			t.Error(got, err)
 		}
 		e, err := f.client().Stat(t.Context(), "Report.csv")
 		info, _ := os.Stat(filepath.Join(f.dir, "Report.csv"))
@@ -549,8 +566,8 @@ func TestFileLinks(t *testing.T) {
 		if got := f.names("*"); len(got) != 2 { // a and sub
 			t.Error(got)
 		}
-		if got := f.names("up/*"); len(got) != 0 {
-			t.Error(got)
+		if got, err := f.client().List(t.Context(), "up/*"); !errors.Is(err, adscodec.CodeNotFound) || got != nil {
+			t.Error(got, err)
 		}
 		if b, _ := os.ReadFile(outside); string(b) != "secret" {
 			t.Error("changed")

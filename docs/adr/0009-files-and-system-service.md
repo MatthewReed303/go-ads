@@ -123,11 +123,11 @@ The test script that Beckhoff has for AdsLib runs against a target with TwinCAT.
 ### Reading and listing
 
 28. `ReadFile` writes to an `io.Writer`, and holds one block in memory. It ends at 0 bytes, and not at a short answer.
-29. It compares size and time of the last change before and after, and the number of bytes received. If they differ it returns `ErrFileChanged`: the caller has a mixture of two states. The option `AllowGrowing` leaves that out, for logs.
+29. It compares size and time of the last change before and after, and the number of bytes received. If they differ it returns `ErrFileChanged`: the caller has a mixture of two states. The option `AllowGrowing` leaves that out, for logs. Added in the hardening round of 2026-12-28: a server that answers 0x701 or 0x702 to the search is read without the comparison. Point 30 stays as it is for everything that changes a file.
 30. Uploads, appending and deleting need a listing for their checks. When the device refuses it, they fail before anything is changed. **No option turns a check off** except `VerifySizeOnly` and `AllowGrowing`.
 31. Limits (ADR 0004): block size, bytes of one file, entries of a listing. A device that never sends an end cannot keep the client busy for ever.
 32. A listing is read to its end, because we cannot abort a search. When a limit or the context ends it earlier, the error says that the device may keep the search open.
-33. `.` and `..` are left out. A name with a separator is an error, because a caller may use it for a local path. The library does not walk through directories.
+33. `.` and `..` are left out. A name with a separator is an error, because a caller may use it for a local path. The library does not walk through directories. Added in the hardening round of 2026-12-28, with the evidence in [STANDARDS.md](../STANDARDS.md): a list of a directory that is not there is an error and not an empty list. The device answers 0x70C to both, so `List` asks for the directory itself when nothing was listed, as AdsLib does. The server lists no `.` and `..`, as the TwinCAT target of AdsLib's test.
 
 ### Server
 

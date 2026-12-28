@@ -165,7 +165,9 @@ After an error, `FileReport.Target` says what is known about the file, and `File
 
 `AppendFile` changes the file itself. It reads the file afterwards, and checks its length and what was added, but not what was there before.
 
-`ReadFile` compares size and time before and after. That finds most changes, and does not make it a snapshot.
+`ReadFile` compares size and time before and after. That finds most changes, and does not make it a snapshot. A server that answers that it has no search (0x701 or 0x702 to index group 133) is read without the comparison, as with `ReadOptions.AllowGrowing`. Uploads, appends and deletes need the search.
+
+`List` leaves out `.` and `..`. A directory that is not there is an error that matches `adscodec.CodeNotFound`, and an empty one is an empty list: the device answers both in the same way, so `List` asks for the directory itself when nothing was listed.
 
 Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEntries`. [ADR 0009](docs/adr/0009-files-and-system-service.md) has the reasons.
 

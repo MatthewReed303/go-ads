@@ -87,6 +87,7 @@ So go by `Report.Target` here, and not by `client.ErrNotSent`: that is about the
 | `client.ErrFileChanged` | The size or the time of the file changed while it was read. What was written to the `io.Writer` can be a mixture of two states |
 | `client.ErrFileExists` | The new name exists, and `Overwrite` was not set |
 | `client.ErrDirectory` | The path is a directory |
+| an `adscodec.ReturnCode` that matches `adscodec.CodeNotFound`, from `List` | The directory of the pattern is not there. An empty directory, or a pattern without a match, is an empty list and no error |
 | `client.ErrSearchOpen` | A listing ended before its last entry. The device may keep it open: no request that ends it is known |
 | `client.ErrFileOpen` | Opening or closing a file was not confirmed, so the device may keep it open |
 
