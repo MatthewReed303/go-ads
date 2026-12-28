@@ -295,6 +295,13 @@ func (c ReturnCode) Error() string {
 	return fmt.Sprintf("ads: error 0x%X", uint32(c))
 }
 
+// Documented reports whether the code is one of the return codes that Beckhoff
+// has published, as this package knows them. A device can send others.
+func (c ReturnCode) Documented() bool {
+	_, ok := codeTexts[c]
+	return ok
+}
+
 // Err returns nil for [CodeOK], and the code as an error otherwise.
 func (c ReturnCode) Err() error {
 	if c == CodeOK {

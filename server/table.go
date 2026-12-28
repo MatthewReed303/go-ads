@@ -33,6 +33,11 @@ type Symbol struct {
 	Size int
 	// Writable lets clients write the symbol, by name and by address.
 	Writable bool
+	// Refusal is the return code for a write to a symbol that is not writable, such as
+	// [adscodec.CodeAccessDenied] for a variable that the program protects. It is
+	// [adscodec.CodeInvalidAccess] when 0. Only an error of a device (0x701 to 0x73F)
+	// that [adscodec.ReturnCode.Documented] knows is taken, and none with Writable.
+	Refusal adscodec.ReturnCode
 	// Persistent tells clients that the value outlives a restart. The server only says so.
 	Persistent bool
 	// Flags are what else clients are told: the task context of [adscodec.SymbolFlagsContext],
@@ -100,8 +105,9 @@ type symbols struct {
 type entry struct {
 	adscodec.Symbol
 	writable  bool
-	whole     int    // the entry that it is a part of, or less than 0
-	inherited uint32 // flags for being a part
+	refusal   adscodec.ReturnCode // for a write when it is not writable
+	whole     int                 // the entry that it is a part of, or less than 0
+	inherited uint32              // flags for being a part
 }
 
 // same reports whether two entries are the same variable.
@@ -197,6 +203,13 @@ func (t *table) entry(sym Symbol) (entry, error) {
 	if sym.Flags&^toldFlags != 0 {
 		return entry{}, fmt.Errorf("the flags %#x are not for the application", sym.Flags&^toldFlags)
 	}
+	refusal := adscodec.CodeInvalidAccess
+	if sym.Refusal != 0 {
+		if sym.Writable || sym.Refusal <= 0x700 || sym.Refusal >= 0x740 || !sym.Refusal.Documented() {
+			return entry{}, fmt.Errorf("the refusal %#x: want a documented error of a device, for a symbol that is not writable", uint32(sym.Refusal))
+		}
+		refusal = sym.Refusal
+	}
 	flags |= sym.Flags
 	if !sym.Writable {
 		flags |= adscodec.SymbolFlagReadOnly
@@ -204,7 +217,7 @@ func (t *table) entry(sym Symbol) (entry, error) {
 	if sym.Persistent {
 		flags |= adscodec.SymbolFlagPersistent
 	}
-	return entry{Symbol: adscodec.Symbol{Name: sym.Name, Type: sym.Type, Comment: sym.Comment, Group: SymbolGroup, Size: count32(size), DataType: id, Flags: flags, Attributes: slices.Clone(sym.Attributes)}, writable: sym.Writable, whole: -1}, nil
+	return entry{Symbol: adscodec.Symbol{Name: sym.Name, Type: sym.Type, Comment: sym.Comment, Group: SymbolGroup, Size: count32(size), DataType: id, Flags: flags, Attributes: slices.Clone(sym.Attributes)}, writable: sym.Writable, refusal: refusal, whole: -1}, nil
 }
 
 const (
@@ -498,15 +511,16 @@ func (t *table) write(r region, data []byte) adscodec.ReturnCode {
 		return adscodec.CodeOK
 	}
 	r.size = count32(len(data))
-	if !t.mayWrite(r) {
-		return adscodec.CodeInvalidAccess
+	if code := t.mayWrite(r); code != adscodec.CodeOK {
+		return code
 	}
 	t.setLocked(r, data)
 	return adscodec.CodeOK
 }
 
-// mayWrite reports whether clients may write to a region of the symbols.
-func (t *table) mayWrite(r region) bool {
+// mayWrite returns CodeOK when clients may write to a region of the symbols, and
+// otherwise the code of the first symbol there that refuses it.
+func (t *table) mayWrite(r region) adscodec.ReturnCode {
 	from, to := 8*uint64(r.offset), 8*(uint64(r.offset)+uint64(r.size))
 	if r.mask != 0 {
 		from += uint64(bits.TrailingZeros8(r.mask))
@@ -518,11 +532,11 @@ func (t *table) mayWrite(r region) bool {
 		if a >= to {
 			break
 		}
-		if !t.writable(i, max(a, from), min(b, to)) {
-			return false
+		if code := t.writable(i, max(a, from), min(b, to)); code != adscodec.CodeOK {
+			return code
 		}
 	}
-	return true
+	return adscodec.CodeOK
 }
 
 func (t *table) uploadInfo() adscodec.UploadInfo {

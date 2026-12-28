@@ -201,7 +201,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `New`, `Server` | One ADS device |
 | `WithRoute`, `InsecureAllowAnyClient` | Who may connect; without either, nobody |
 | `PeerConn` (`PeerNetID`), `WithPeer` | The same for a transport without IP addresses, whose listener says who is at the other end, such as [adsmqtt](adsmqtt/README.md) or [adsserial](adsserial/README.md) |
-| `AddSymbol`, `Symbol`, `SymbolGroup`, `Value`, `SetValue` | Symbols, all in one index group; a client can write those with `Writable` only. One that is a part of another symbol has its bytes there |
+| `AddSymbol`, `Symbol`, `SymbolGroup`, `Value`, `SetValue` | Symbols, all in one index group; a client can write those with `Writable` only. A write to another one is answered with `Symbol.Refusal`, such as `adscodec.CodeAccessDenied`, and with `adscodec.CodeInvalidAccess` without one. One that is a part of another symbol has its bytes there |
 | `AddSymbols` | The symbols of a description, such as a `.tmc` file or the symbol table of another device: all, or none |
 | `AddArea`, `ValueAt`, `SetValueAt` | Memory and process image by address: `%M`, `%I`, `%Q` and the retain and data areas. Clients reach the bits too |
 | `HandleSymbol` | A symbol whose value the application gives, without bytes in the memory: a property, or the element of an oversampling array that stands for all samples |
@@ -311,7 +311,7 @@ The data of the ADS commands. It does no I/O.
 | `ParseHandle`, `AppendHandle` | Handles of symbols and notifications |
 | `HandleInfo`, `CodePage.ParseHandleInfo`, `CodePage.AppendHandleInfo` | A handle with the size and the type of its symbol |
 | `ParseCounted`, `AppendCounted` | Data with its length in front, as in the answer to a Read |
-| `ReturnCode`, `SplitResult`, `AppendResult` | The return code at the start of every answer; a `ReturnCode` is an `error` |
+| `ReturnCode`, `SplitResult`, `AppendResult` | The return code at the start of every answer; a `ReturnCode` is an `error`. `ReturnCode.Documented` reports whether Beckhoff has published the code |
 | `DeviceInfo`, `ParseDeviceInfo`, `DeviceState`, `ParseDeviceState`, `State` | Answers |
 | `ParseNotification`, `Notification`, `Notification.Samples`, `AppendNotification`, `NotificationOverhead`, `Sample` | Notification streams, decoded one sample at a time |
 | `NotificationLength`, `NotificationLengthError`, `NotificationLengthError.Short` | A stream length that does not fit |

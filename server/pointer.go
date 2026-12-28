@@ -109,7 +109,7 @@ func (t *table) behind(e entry, name string) (entry, bool) {
 		return entry{}, false
 	}
 	to := entry{Symbol: adscodec.Symbol{Name: name, Type: typ, Group: SymbolGroup, Offset: uint32(address - pointerBase), Size: uint32(size), DataType: id, Flags: flags}, whole: -1}
-	if !t.mayWrite(to.region()) {
+	if t.mayWrite(to.region()) != adscodec.CodeOK {
 		to.Flags |= adscodec.SymbolFlagReadOnly
 	}
 	return to, true

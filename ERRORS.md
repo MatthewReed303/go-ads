@@ -153,7 +153,9 @@ Only `ErrRouteMissing` makes `Dial` add the route of its options. With Secure AD
 | `server.ErrSymbol` | A symbol cannot be added, does not exist, or has another size |
 | `server.ErrType` | A type cannot be added; none of the call was |
 
-A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to the client. Any other error becomes `adscodec.CodeDeviceError`: its text stays in the server. The same holds for a `MethodHandler`. When what that returned does not fit the declaration, the client also gets `adscodec.CodeDeviceError`, and the event has the reason.
+A write to a symbol that is not `Writable` is answered with its `Symbol.Refusal`, and with `adscodec.CodeInvalidAccess` (0x704) when it has none. A refusal is a documented error of a device (0x701 to 0x73F): `AddSymbol` takes no other code. For a write that touches several symbols, the innermost one that refuses gives the code, a member before its structure.
+
+A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to the client: that is how a handler of `HandleChange`, `HandleSymbol` or `HandleMethod` chooses the code of a refusal. Any other error becomes `adscodec.CodeDeviceError`: its text stays in the server. The same holds for a `MethodHandler`. When what that returned does not fit the declaration, the client also gets `adscodec.CodeDeviceError`, and the event has the reason.
 
 ## Codecs
 
