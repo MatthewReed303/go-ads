@@ -40,11 +40,11 @@ const (
 	line      = "Line1"
 )
 
-// The images of ads-interop, which has no release with these yet, and the broker that its
-// versions.yaml pins.
+// The images of ads-interop v0.12.0, from the manifest.json of its release, and the broker that
+// its versions.yaml pins.
 var images = map[string]string{
-	dotnet:    "ghcr.io/otfabric/ads-interop-beckhoff-dotnet-mqtt:dev",
-	aioads:    "ghcr.io/otfabric/ads-interop-aioads:dev",
+	dotnet:    "ghcr.io/otfabric/ads-interop-beckhoff-dotnet-mqtt@sha256:d4e5380f9186bf24034c6f3ebfd92cf765754d4a1470e7171ff5f5ca97def00e",
+	aioads:    "ghcr.io/otfabric/ads-interop-aioads@sha256:8764f079a37e889c1605ba9f035d52b4fe4ac69993e5da4a1c7c376f537433ed",
 	mosquitto: "eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4",
 }
 
