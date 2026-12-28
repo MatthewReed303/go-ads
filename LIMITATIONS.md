@@ -23,7 +23,7 @@
 
 ## Behaviour to know about
 
-- **The services of the system are experimental** (registry, licences, load, logger, router, I/O devices, EtherCAT, hardware diagnosis, starting a program, shutting down). Several requests have one source only: see [STANDARDS.md](docs/STANDARDS.md#services-of-the-system). No device was tested.
+- **The services of the system are experimental** (registry, licences, load, logger, router, I/O devices, EtherCAT, hardware diagnosis, starting a program, shutting down). Several requests have one source only, among them those for the clock of the device, which no independent program was tested with: see [STANDARDS.md](docs/STANDARDS.md#services-of-the-system). No device was tested.
 - **`EtherCATMaster.Slaves` is an observation and no snapshot.** It compares addresses and identities before and after it reads the states. A slave that was exchanged and put back in between, or two that look alike without a serial number, are not noticed.
 - **Nobody knows whether the logger took a line** of `Log.Write`: the protocol has no answer to it.
 - `ShutDown` and `StartProgram` return when the device took the request. The library does not wait for the computer to go down or to return, and does not learn what the program did.

@@ -53,13 +53,15 @@ func (s *SystemService) HostName(ctx context.Context) (string, error) {
 }
 
 // Time reads the clock of the device, in UTC. The answer was on its way, so it is a little
-// late.
+// late. This is experimental: tcads-rs is the only source of the request, and of those of
+// [SystemService.LocalTime] and [SystemService.SetTime]. No other program was tested with it.
 func (s *SystemService) Time(ctx context.Context) (time.Time, error) {
 	return readAs(ctx, s.d, "time", adscodec.GroupTime, adscodec.OffsetTimeUTC, adscodec.FileTimeLen, adscodec.ParseFileTime)
 }
 
 // LocalTime reads what the clock of the device shows, in the time zone of the device. That is
-// not known here: the result says UTC, as with the dates of a PLC.
+// not known here: the result says UTC, as with the dates of a PLC. This is experimental; see
+// [SystemService.Time].
 func (s *SystemService) LocalTime(ctx context.Context) (time.Time, error) {
 	return readAs(ctx, s.d, "local time", adscodec.GroupTime, adscodec.OffsetTimeLocal, adscodec.FileTimeLen, adscodec.ParseFileTime)
 }

@@ -14,6 +14,7 @@ Beckhoff's own command-line program for AdsLib, `adstool`, uses the registry, li
 ### Added, in the client
 
 - **System service**: name, platform, project and version (`HostName`, `Platform`, `Project`, `ProductVersion`), the clock (`Time`, `LocalTime`, `SetTime`), the registry (`Registry`), `StartProgram`, `ShutDown`, `SetSharedCores`, and the hardware diagnosis (`Diagnosis`).
+- The clock of the device is known from one source only, tcads-rs. No independent program was tested with it, in either direction: the evidence is this module against itself.
 - **`Client.Realtime`, `Client.Task`**: load, latency and settings of the real-time system, and the counters of a task.
 - **`Client.RouterService`, `Client.Licenses`**: memory and ports of the router, a search for PCI devices, licences.
 - **`Client.Log`**: the messages of the logger as they come, and lines of your own.

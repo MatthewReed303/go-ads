@@ -77,7 +77,7 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Objects (CoE) and drive parameters (SoE) of a slave, hardware diagnosis; experimental | tested | tested |
 | Starting a program, experimental | tested | independently verified with Beckhoff's adstool: path, directory, arguments and hidden |
 | Messages of the logger, experimental | tested | independently verified with ads-async: time, port, sender and text, not the kind of a message |
-| Lines of one's own for the logger, memory and ports of a router, version of TwinCAT, project, clock of the device, shutdown; experimental | tested | tested |
+| Lines of one's own for the logger, memory and ports of a router, version of TwinCAT, project, clock of the device (one source), shutdown; experimental | tested | tested |
 | Position in a file, directories | not implemented | not implemented |
 | Secure ADS, experimental: shared CA | independently verified, with Beckhoff's .NET router | independently verified, with Beckhoff's .NET router and AdsLib |
 | Secure ADS, experimental: fingerprint | independently verified as far as the test target of AdsLib goes: the handshake, the identification and the state | independently verified, with Beckhoff's .NET router and AdsLib |
