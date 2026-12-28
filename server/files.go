@@ -439,9 +439,12 @@ func (f *Files) name(root adscodec.FileRoot, p []byte) (string, error) {
 	default:
 		return "", adscodec.CodeInvalidIndexOffset
 	}
+	if len(p) > adscodec.MaxFilePath { // before anything is made of it
+		p = nil
+	}
 	s := strings.ReplaceAll(string(p), `\`, "/")
 	// A colon is for drives and data streams, which the directory does not have.
-	if s == "" || len(s) > adscodec.MaxFilePath || strings.ContainsAny(s, "\x00:") || slices.Contains(strings.Split(s, "/"), "..") {
+	if s == "" || strings.ContainsAny(s, "\x00:") || slices.Contains(strings.Split(s, "/"), "..") {
 		return "", adscodec.CodeNotFound
 	}
 	return path.Join(base, s), nil

@@ -97,11 +97,12 @@ func AppendFileRename(b []byte, from, to string) []byte {
 
 // ParseFileRename decodes the data of a rename.
 func ParseFileRename(b []byte) (from, to string, err error) {
-	parts := bytes.Split(b, []byte{0})
-	if len(parts) != 3 || len(parts[2]) > 0 {
+	first, rest, one := bytes.Cut(b, []byte{0})
+	second, rest, two := bytes.Cut(rest, []byte{0})
+	if !one || !two || len(rest) > 0 {
 		return "", "", malformed("rename without two paths that each end with a zero byte")
 	}
-	return string(parts[0]), string(parts[1]), nil
+	return string(first), string(second), nil
 }
 
 // FileEntryLen is the length of an encoded [FileEntry], with two bytes of

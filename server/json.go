@@ -44,10 +44,11 @@ func (s *Server) ServeJSON(j JSONService) error {
 			if r.Offset != 0 {
 				return nil, adscodec.CodeInvalidIndexOffset
 			}
-			text := bytes.Split(r.Data, []byte{0})
-			if r.Command != cmd || len(text) != texts+1 || len(text[texts]) != 0 {
+			// Counted before they are split: a zero byte costs more than itself then.
+			if r.Command != cmd || bytes.Count(r.Data, []byte{0}) != texts || r.Data[len(r.Data)-1] != 0 {
 				return nil, adscodec.CodeInvalidData
 			}
+			text := bytes.Split(r.Data, []byte{0})
 			list := make([]string, texts)
 			for i := range list {
 				list[i] = string(text[i])
