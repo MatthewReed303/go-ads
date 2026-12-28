@@ -22,6 +22,8 @@ func TestCheckBytes(t *testing.T) {
 		st("T_Good", 16, m("a", "INT", 2, 0, 2, 0), m("on", "BIT", 33, 16, 1, TypeFlagBitValues), m("b", "DINT", 3, 4, 4, 0), m("c", "T_Text", 30, 8, 6, 0)),
 		{Name: "T_Text", Type: "STRING(5)", DataType: 30, Size: 6},
 		{Name: "ARRAY [0..1] OF T_Good", Type: "T_Good", DataType: 65, Size: 32, Dimensions: []Dimension{{Length: 2}}},
+		st("T_Twice", 12, m("a", "T_Text", 30, 0, 6, 0), m("b", "T_Text", 30, 6, 6, 0)),
+		{Name: "T_Heir", Type: "T_Base", DataType: 65, Size: 4, Members: []DataType{m("a", "DINT", 3, 0, 4, 0)}},
 		st("T_Union", 4, m("a", "DINT", 3, 0, 4, 0), m("b", "WORD", 18, 0, 2, 0)),
 		{Name: "T_Number", DataType: 19, Size: 4},
 		st("T_Hidden", 12, m("a", "DINT", 3, 8, 4, 0)),
@@ -43,12 +45,12 @@ func TestCheckBytes(t *testing.T) {
 		}
 		return s
 	}
-	for _, name := range []string{"INT", "STRING(5)", "T_Good", "T_Text", "ARRAY [0..1] OF T_Good", "T_Union", "T_Number", "INT (0..5)"} {
+	for _, name := range []string{"INT", "STRING(5)", "T_Good", "T_Text", "T_Twice", "ARRAY [0..1] OF T_Good", "T_Union", "T_Number", "INT (0..5)"} {
 		if err := types.CheckBytes(symbol(name, SymbolFlagPersistent)); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	for _, name := range []string{"T_Hidden", "T_Pointer", "T_Flagged", "T_Reference", "ARRAY [0..1] OF T_Reference", "T_Opaque", "T_Blob", "T_Methods", "T_Nobody", "POINTER TO INT", "PVOID"} {
+	for _, name := range []string{"T_Hidden", "T_Pointer", "T_Flagged", "T_Reference", "ARRAY [0..1] OF T_Reference", "T_Opaque", "T_Blob", "T_Heir", "T_Methods", "T_Nobody", "POINTER TO INT", "PVOID"} {
 		if err := types.CheckBytes(symbol(name, 0)); !errors.Is(err, ErrUnsupportedType) {
 			t.Errorf("%s: %v", name, err)
 		}

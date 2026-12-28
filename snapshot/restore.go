@@ -147,8 +147,9 @@ func (s *Snapshot) leftOut(except []string) ([]bool, error) {
 		for i, v := range s.Variables {
 			// One symbol at a time, and only as a whole: its parts are never looked at.
 			whole := []adscodec.Symbol{{Name: v.Symbol.Name}}
-			for range (*adscodec.Types)(nil).Find(whole, pattern) {
-				found, out[i] = true, true
+			for _, err := range (*adscodec.Types)(nil).Find(whole, pattern) {
+				out[i] = err == nil
+				found = found || out[i]
 			}
 		}
 		if !found {

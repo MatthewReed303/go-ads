@@ -145,3 +145,42 @@ func FuzzFind(f *testing.F) {
 		}
 	})
 }
+
+func TestChildren(t *testing.T) {
+	types := table(t,
+		DataType{Name: "Motor", DataType: 65, Size: 8, Members: []DataType{
+			{Name: "speed", Type: "REAL", DataType: 4, Size: 4, Comment: "rpm"},
+			{Name: "on", Type: "BIT", DataType: 33, Size: 1, Offset: 41, Flags: TypeFlagBitValues},
+			{Name: "target", Type: "REFERENCE TO Motor", DataType: 65, Offset: OffsetNone},
+			{Name: "late", Type: "DINT", DataType: 3, Size: 4, Offset: 6},
+			{Name: "last", Type: "INT", DataType: 2, Size: 2, Offset: 6},
+		}},
+		DataType{Name: "Motors", Type: "Motor", DataType: 65, Size: 24, Dimensions: []Dimension{{1, 3}}},
+	)
+	motor := Symbol{Name: "M.motor", Type: "Motor", Size: 8, Group: GroupMemory, Offset: 100, Attributes: []Attribute{{Name: "x"}}}
+	for name, c := range map[string]struct {
+		symbol Symbol
+		stop   int
+		want   []string
+	}{
+		"structure":     {motor, 9, []string{"M.motor.speed 4 100", "M.motor.on 1 100", "M.motor.late 0 100", "M.motor.last 2 106"}},
+		"first member":  {motor, 1, []string{"M.motor.speed 4 100"}},
+		"array":         {Symbol{Name: "M.all", Type: "Motors", Size: 24, Offset: 8}, 9, []string{"M.all[1] 8 8", "M.all[2] 8 16", "M.all[3] 8 24"}},
+		"first element": {Symbol{Name: "M.all", Type: "Motors", Size: 24, Offset: 8}, 1, []string{"M.all[1] 8 8"}},
+		"number":        {Symbol{Name: "M.n", Type: "INT", Size: 2}, 9, nil},
+		"undescribed":   {Symbol{Name: "M.n", Type: "Nobody", Size: 2}, 9, nil},
+	} {
+		var got []string
+		for part := range types.Children(c.symbol) {
+			if part.Flags&SymbolFlagBitValue != 0 { // its address is that of the bit
+				part.Offset = c.symbol.Offset
+			}
+			if got = append(got, fmt.Sprintf("%s %d %d", part.Name, part.Size, part.Offset)); len(part.Attributes) > 0 || len(got) == c.stop {
+				break
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}

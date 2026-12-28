@@ -413,7 +413,7 @@ func TestRestoreStops(t *testing.T) {
 				t.Errorf("%s: %+v, want %s", name, w, want)
 			}
 			// The addresses can be those of something else when the program changed.
-			if verified := want == Written && tt.want == ErrState; (w.Verification == Verified) != verified {
+			if verified := want == Written && errors.Is(tt.want, ErrState); (w.Verification == Verified) != verified {
 				t.Errorf("%s: %+v", name, w)
 			}
 		}
