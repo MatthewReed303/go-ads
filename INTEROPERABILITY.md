@@ -2,7 +2,7 @@
 
 `make interop` tests this module against the reference implementations of [ads-interop](https://github.com/otfabric/ads-interop).
 
-**Evidence:** the Interop workflow runs on linux/amd64 and linux/arm64 for every pull request that changes code, and every night. It uses the images of ads-interop v0.12.0, pinned by digest in [interop/interop_test.go](interop/interop_test.go).
+**Evidence:** the Interop workflow runs on linux/amd64 and linux/arm64 for every pull request that changes code, and every night. It uses the images of ads-interop v0.13.0, pinned by digest in [interop/interop_test.go](interop/interop_test.go).
 
 | Implementation | Version |
 |---|---|
@@ -162,7 +162,7 @@ A router of `server` is between a client and a server that others wrote, or betw
 
 ## ADS over MQTT
 
-Experimental, in the module [adsmqtt](adsmqtt/README.md). `make mqtt-interop` runs the broker Mosquitto 2.1.4, Beckhoff's .NET packages 7.0.172, which are the last ones with AdsOverMqtt, and aioads 0.1.0. CI runs it on linux/amd64 and linux/arm64 for every pull request that changes code, with the images of ads-interop v0.12.0, pinned by digest.
+Experimental, in the module [adsmqtt](adsmqtt/README.md). `make mqtt-interop` runs the broker Mosquitto 2.1.4, Beckhoff's .NET packages 7.0.172, which are the last ones with AdsOverMqtt, and aioads 0.1.0. CI runs it on linux/amd64 and linux/arm64 for every pull request that changes code, with the images of ads-interop v0.13.0, pinned by digest.
 
 | | Result |
 |---|---|
