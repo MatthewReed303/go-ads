@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/internal/pipe"
@@ -463,4 +464,99 @@ func TestConcurrentThroughForwardingRouter(t *testing.T) {
 			t.Errorf("%+v", st)
 		}
 	})
+}
+
+// A router ends while two clients and a program write to its devices and get samples, with
+// and without Secure ADS. Each of them loses its connection once. A write that was confirmed
+// is at its device; the one that was on its way is there or not, and only when its caller was
+// told that nobody knows. Nothing was written after the last one, and the router keeps
+// nothing: withSite compares that.
+func TestRouterClosesWithTraffic(t *testing.T) {
+	c1, c2, own := testcert.New(t, nil, bubble), testcert.New(t, nil, bubble), testcert.New(t, nil, bubble)
+	trusted := secure.Server{Certificate: own.Certificate, NetID: routerID, Peers: []secure.Peer{
+		{NetID: clientID, Fingerprints: []secure.Fingerprint{c1.Fingerprint()}}, {NetID: otherID, Fingerprints: []secure.Fingerprint{c2.Fingerprint()}}}}
+	as := func(c *testcert.Cert) client.Option {
+		return client.WithTLS(secure.Client{Certificate: c.Certificate, Fingerprints: []secure.Fingerprint{own.Fingerprint()}})
+	}
+	for name, withTLS := range map[string]bool{"TCP": false, "TLS": true} {
+		t.Run(name, func(t *testing.T) {
+			var opts []server.Option
+			first, next := []client.Option(nil), []client.Option(nil)
+			if withTLS {
+				opts, first, next = []server.Option{server.WithTLS(trusted)}, []client.Option{as(c1)}, []client.Option{as(c2)}
+			}
+			withSite(t, opts, func(t *testing.T, s site) {
+				clients := []*client.Client{s.remote(t, source, first...), s.remote(t, other, next...), s.register(t, 0)}
+				ctx := t.Context()
+				var samples [3]int
+				for i, k := range clients {
+					if _, err := k.Device(second).Subscribe(ctx, client.SubscribeRequest{Group: server.SymbolGroup, Length: 2, Mode: adscodec.TransOnChange, Cycle: time.Second}, func(client.Sample) { samples[i]++ }); err != nil {
+						t.Fatal(err)
+					}
+				}
+				time.Sleep(2 * time.Second) // the first sample of each
+				synctest.Wait()
+				const workers, enough = 9, 30
+				type end struct {
+					confirmed uint32
+					err       error
+				}
+				var ends [workers]end
+				reached := make(chan struct{}, workers)
+				var wg sync.WaitGroup
+				for w := range workers {
+					d := clients[w%3].Device([]ams.Addr{plc, another}[w%2])
+					wg.Go(func() {
+						for n := uint32(1); ; n++ {
+							if err := d.Write(ctx, server.SymbolGroup, slots+4*uint32(w), binary.LittleEndian.AppendUint32(nil, n)); err != nil {
+								ends[w].err = err
+								return
+							}
+							if ends[w].confirmed = n; n == enough {
+								reached <- struct{}{}
+							}
+						}
+					})
+				}
+				for range workers {
+					<-reached
+				}
+				if list := s.Clients(); len(list) == 0 {
+					t.Error("the router knows no clients while they work")
+				}
+				_ = s.Close()
+				wg.Wait()
+				synctest.Wait()
+				for w, e := range ends {
+					sent, unknown := !errors.Is(e.err, client.ErrNotSent), errors.Is(e.err, client.ErrOutcomeUnknown)
+					if !errors.Is(e.err, client.ErrConnectionLost) || sent != unknown {
+						t.Errorf("worker %d: %v", w, e.err)
+					}
+					got := slot(t, s.devices[[]int{0, 2}[w%2]], w)
+					if got != e.confirmed && (got != e.confirmed+1 || !unknown) {
+						t.Errorf("worker %d: the device has %d, %d were confirmed, and then: %v", w, got, e.confirmed, e.err)
+					}
+				}
+				for i, k := range clients {
+					<-k.Done()
+					err := k.Err()
+					// The program is told that the router stops, unless a write of its own failed first.
+					if !errors.Is(err, client.ErrConnectionLost) || errors.Is(err, client.ErrRouterStopped) && i != 2 {
+						t.Errorf("%s: %v", k.LocalAddr(), err)
+					}
+					if st := k.Stats(); st.Pending != 0 || st.Subscriptions != 0 || samples[i] != 1 {
+						t.Errorf("%s: %+v, %d samples", k.LocalAddr(), st, samples[i])
+					}
+				}
+				for _, d := range s.devices {
+					if st := d.Stats(); st.Handlers != 0 || len(d.Clients()) != 0 {
+						t.Errorf("%s: %+v, %+v", d.Addr(), st, d.Clients())
+					}
+				}
+				if b, _ := s.devices[1].Value("slots"); !bytes.Equal(b, make([]byte, 64)) {
+					t.Errorf("the device that nobody wrote to has %x", b)
+				}
+			})
+		})
+	}
 }
