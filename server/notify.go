@@ -104,7 +104,7 @@ func (c *conn) subscribeSum(h ams.Header, r adscodec.ReadWriteRequest) {
 	}
 	size := 8 * len(results)
 	b := adscodec.AppendResult(answerHeader(h, 0, 8+size), adscodec.CodeOK)
-	b = binary.LittleEndian.AppendUint32(b, uint32(size))
+	b = binary.LittleEndian.AppendUint32(b, count32(size))
 	c.send(outFrame{b: adscodec.AppendSumHandles(b, results), starts: made})
 }
 
@@ -130,7 +130,7 @@ func (c *conn) unsubscribeSum(h ams.Header, r adscodec.ReadWriteRequest) {
 // answer of size bytes for each has room. If not, it refuses the command.
 func (c *conn) sumFits(h ams.Header, r adscodec.ReadWriteRequest, size uint64) bool {
 	length := uint64(r.Offset) * size
-	if uint64(r.Offset) > uint64(c.h.cfg.limits.SumItems) || length > uint64(r.ReadLength) || length+8 > uint64(c.frame) {
+	if int64(r.Offset) > int64(c.h.cfg.limits.SumItems) || length > uint64(r.ReadLength) || length+8 > uint64(max(c.frame, 0)) {
 		c.answer(h, adscodec.CodeInvalidSize, nil)
 		return false
 	}
@@ -212,7 +212,7 @@ func (c *conn) watched(r adscodec.AddNotificationRequest) (reg region, own func(
 	if code == adscodec.CodeOK && !c.s.table.samples(r.Mode, reg, own == nil && messages == nil) {
 		code = adscodec.CodeTransModeNotSupported
 	}
-	if code == adscodec.CodeOK && uint64(reg.size)+adscodec.NotificationOverhead > uint64(c.frame) {
+	if code == adscodec.CodeOK && int64(reg.size)+adscodec.NotificationOverhead > int64(c.frame) {
 		code = adscodec.CodeInvalidSize // no frame can hold a sample
 	}
 	return reg, own, messages, code
@@ -368,7 +368,7 @@ func (c *conn) farewell() {
 
 // notification writes the header in front of the samples in data.
 func (c *conn) notification(data []byte) []byte {
-	h := ams.Header{Target: c.client, Source: c.s.addr, Command: adscodec.CmdNotification, StateFlags: adscodec.FlagCommand, Length: uint32(len(data) - ams.HeaderLen)}
+	h := ams.Header{Target: c.client, Source: c.s.addr, Command: adscodec.CmdNotification, StateFlags: adscodec.FlagCommand, Length: count32(len(data) - ams.HeaderLen)}
 	h.Append(data[:0])
 	return data
 }

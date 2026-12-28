@@ -112,7 +112,7 @@ func described(text func(context.Context) (string, error)) Handler {
 			return nil, err
 		}
 		if r.ReadLength == 4 {
-			return encodeUint32(uint32(len(s))), nil
+			return encodeUint32(count32(len(s))), nil
 		}
 		return fixed(r, []byte(s))
 	}
@@ -264,7 +264,7 @@ func (s *Server) ServeLicenses(l LicenseService) error {
 				return nil, err
 			}
 			if r.ReadLength == 4 {
-				return fixedUint32(r, uint32(len(all)))
+				return fixedUint32(r, count32(len(all)))
 			}
 			var b []byte
 			for _, one := range all {

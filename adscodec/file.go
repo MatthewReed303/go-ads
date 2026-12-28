@@ -157,7 +157,7 @@ func (e FileEntry) Append(b []byte) ([]byte, error) {
 		b = le.AppendUint64(b, fileTime(t))
 	}
 	b = le.AppendUint32(b, uint32(e.Size>>32))
-	b = le.AppendUint32(b, uint32(e.Size))
+	b = le.AppendUint32(b, uint32(e.Size&math.MaxUint32))
 	b = le.AppendUint64(b, 0) // reserved
 	b = append(b, e.Name...)
 	return append(b, make([]byte, start+FileEntryLen-len(b))...), nil

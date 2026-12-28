@@ -512,7 +512,7 @@ func (g *Diagnosis) Modules(ctx context.Context) ([]Module, error) {
 		if err != nil {
 			return nil, g.d.invalid(op, err)
 		}
-		all[i] = Module{Type: uint16(v >> 16), ID: uint16(v)}
+		all[i] = Module{Type: uint16(v >> 16), ID: uint16(v & 0xFFFF)}
 	}
 	return all, nil
 }

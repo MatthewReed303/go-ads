@@ -107,11 +107,12 @@ func (m ServiceMessage) Append(b []byte) ([]byte, error) {
 	b = le.AppendUint16(b, m.Source.Port)
 	b = le.AppendUint32(b, uint32(len(m.Tags)))
 	for _, t := range m.Tags {
-		if len(t.Data) > math.MaxUint16 {
-			return nil, malformed("tag %d with %d bytes", t.ID, len(t.Data))
+		n := len(t.Data)
+		if n > math.MaxUint16 {
+			return nil, malformed("tag %d with %d bytes", t.ID, n)
 		}
 		b = le.AppendUint16(b, uint16(t.ID))
-		b = le.AppendUint16(b, uint16(len(t.Data)))
+		b = le.AppendUint16(b, uint16(n))
 		b = append(b, t.Data...)
 	}
 	return b, nil

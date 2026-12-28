@@ -58,6 +58,12 @@ func (l Limits) withDefaults() (Limits, error) {
 	return l, nil
 }
 
+// frame returns FrameData as a transport takes it, in the range that withDefaults keeps
+// it in.
+func (l Limits) frame() uint32 {
+	return uint32(min(max(l.FrameData, minFrameData), math.MaxUint32/2))
+}
+
 // minFrameData is the least that Limits.FrameData can be: the longest fixed part of a
 // command, which is the request of a subscription. What is computed from the limit
 // takes the 8 to 32 bytes around a value from it, and has to have something left.

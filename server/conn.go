@@ -279,7 +279,7 @@ func (c *link) refuseFrame(h ams.Header, code adscodec.ReturnCode) {
 // answerHeader returns the header of an answer with room for n bytes of data.
 func answerHeader(req ams.Header, code adscodec.ReturnCode, n int) []byte {
 	h := ams.Header{Target: req.Source, Source: req.Target, Command: req.Command, StateFlags: adscodec.FlagCommand | adscodec.FlagResponse,
-		Length: uint32(n), ErrorCode: uint32(code), InvokeID: req.InvokeID}
+		Length: count32(n), ErrorCode: uint32(code), InvokeID: req.InvokeID}
 	return h.Append(make([]byte, 0, ams.HeaderLen+n))
 }
 
@@ -291,14 +291,14 @@ func (c *conn) data(h ams.Header, size int, limit uint32, add func(b []byte) []b
 }
 
 func (c *conn) dataFrame(h ams.Header, size int, limit uint32, add func(b []byte) []byte) outFrame {
-	if uint64(size) > uint64(limit) || size+8 > c.frame {
+	if int64(size) > int64(limit) || size+8 > c.frame {
 		return answerFrame(h, adscodec.CodeInvalidSize, nil)
 	}
 	if !c.h.reserve(int64(size)) {
 		return answerFrame(h, adscodec.CodeNoMemory, nil)
 	}
 	b := adscodec.AppendResult(answerHeader(h, 0, size+8), adscodec.CodeOK)
-	b = binary.LittleEndian.AppendUint32(b, uint32(size))
+	b = binary.LittleEndian.AppendUint32(b, count32(size))
 	return outFrame{b: add(b), reserved: int64(size)}
 }
 
@@ -556,7 +556,7 @@ func (c *conn) readRequest(h ams.Header, r adscodec.ReadRequest) bool {
 }
 
 // readLength is what a handler may return for a request of n bytes.
-func (c *conn) readLength(n uint32) int { return int(min(n, uint32(c.frame))) }
+func (c *conn) readLength(n uint32) int { return int(min(int64(n), int64(c.frame))) }
 
 // readOwn reads from an index group of the server. It returns false for any
 // other.
@@ -672,7 +672,7 @@ func (c *conn) writeRequest(h ams.Header, r adscodec.WriteRequest) bool {
 // if it can change a symbol. It returns false for any other group.
 func (c *conn) writeOwn(h ams.Header, r adscodec.WriteRequest) (adscodec.ReturnCode, bool) {
 	code := adscodec.CodeSymbolNotFound
-	if reg, code, ok := c.s.table.at(r.Group, r.Offset, uint32(len(r.Data))); ok {
+	if reg, code, ok := c.s.table.at(r.Group, r.Offset, count32(len(r.Data))); ok {
 		if code == adscodec.CodeOK {
 			code = c.s.table.write(reg, r.Data)
 		}
@@ -775,7 +775,7 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 	}
 	if isValue && r.Group == adscodec.GroupHandleByName {
 		all := c.s.table.readStream(value, math.MaxUint32)
-		e.Type, e.Size, ok = adscodec.VariantType, uint32(all.size), true
+		e.Type, e.Size, ok = adscodec.VariantType, count32(all.size), true
 	}
 	external := c.s.table.application(name)
 	if external != nil {

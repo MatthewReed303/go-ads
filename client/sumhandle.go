@@ -123,7 +123,7 @@ func (d *Device) sumSymbols(ctx context.Context, list []namedSymbol) error {
 	for i := range all {
 		all[i] = i
 	}
-	got, err := ask(adscodec.GroupInfoByNameEx, uint32(d.room(maxSymbolEntry+8)-8), all)
+	got, err := ask(adscodec.GroupInfoByNameEx, min(maxSymbolEntry, d.c.cfg.limits.frame()-16), all)
 	if err != nil {
 		return err
 	}

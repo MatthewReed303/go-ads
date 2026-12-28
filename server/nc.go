@@ -91,7 +91,7 @@ func (s *Server) ServeNC(n NCService) error {
 		}
 		services = append(services,
 			service{id: adscodec.GroupNCParameter, read: offsets(map[uint32]Handler{adscodec.OffsetNCCycleSAF: constant(encodeUint32(saf)), adscodec.OffsetNCCycleSVB: constant(encodeUint32(svb))})},
-			service{id: adscodec.GroupNCState, read: offsets(map[uint32]Handler{adscodec.OffsetNCAxisCount: constant(encodeUint32(uint32(len(n.Axes)))), adscodec.OffsetNCAxisIDs: constant(ids)})})
+			service{id: adscodec.GroupNCState, read: offsets(map[uint32]Handler{adscodec.OffsetNCAxisCount: constant(encodeUint32(count32(len(n.Axes)))), adscodec.OffsetNCAxisIDs: constant(ids)})})
 	}
 	return s.serveWith("NC", func() {
 		s.axes = axes
@@ -130,7 +130,10 @@ func (s *Server) readAxis(_ context.Context, r Request) ([]byte, error) {
 
 // steps returns a time as a number of units, and whether it is one.
 func steps(d, unit time.Duration) (uint32, bool) {
-	return uint32(d / unit), d >= 0 && d%unit == 0 && d/unit <= math.MaxUint32
+	if n := d / unit; d >= 0 && d%unit == 0 && n >= 0 && n <= math.MaxUint32 {
+		return uint32(n), true
+	}
+	return 0, false
 }
 
 // filled returns a text with zeros up to a length.

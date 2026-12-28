@@ -128,7 +128,7 @@ func (c *conn) Write(p []byte) (int, error) {
 	c.out = append(c.out, p...)
 	for len(c.out) >= tcpHeaderLen {
 		n := binary.LittleEndian.Uint32(c.out[2:])
-		if c.out[0]|c.out[1] != 0 || n < ams.HeaderLen || uint64(n) > ams.HeaderLen+uint64(c.s.cfg.Limits.FrameData) {
+		if c.out[0]|c.out[1] != 0 || n < ams.HeaderLen || int64(n) > ams.HeaderLen+int64(c.s.cfg.Limits.FrameData) {
 			c.out = nil
 			return 0, errFrame
 		}

@@ -973,7 +973,7 @@ func (s *Server) registerAt(ctx context.Context, nc net.Conn) (*Registration, er
 		_ = nc.Close()
 		return nil, err
 	}
-	t, addr, err := transport.Register(ctx, nc, s.addr.Port, uint32(s.cfg.limits.FrameData), s.cfg.ioTimeout)
+	t, addr, err := transport.Register(ctx, nc, s.addr.Port, s.cfg.limits.frame(), s.cfg.ioTimeout)
 	if err != nil {
 		return nil, err
 	}

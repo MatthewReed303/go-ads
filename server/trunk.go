@@ -246,7 +246,7 @@ func (f *forwarding) mayUse(g *guest, u *loan, p part, port uint16) adscodec.Ret
 
 // frameOf makes a frame of a header, with its length or another one, and a body.
 func frameOf(h ams.Header, body []byte) []byte {
-	h.Length = uint32(len(body))
+	h.Length = count32(len(body))
 	return append(h.Append(nil), body...)
 }
 
@@ -257,7 +257,7 @@ const maxGuestFiles = 256
 // way. It is 2^32 in the life of the router.
 func (f *forwarding) numbersLeft(n int) bool {
 	pending := maxWaiting * f.h.cfg.limits.SumItems
-	return uint64(f.number)+uint64(pending)+uint64(n) < 1<<32-1
+	return int64(f.number)+int64(pending)+int64(n) < 1<<32-1
 }
 
 // newGuestLocked gives a client its source port, or returns nil when there is no room.
@@ -401,7 +401,7 @@ func (f *forwarding) releaseLocked(u *loan) {
 		h.Command = adscodec.CmdWrite
 		body, _ = adscodec.WriteRequest{Group: adscodec.GroupReleaseHandle, Data: handle}.Append(nil)
 	}
-	h.Length = uint32(len(body))
+	h.Length = count32(len(body))
 	reserved := forwardOverhead + ams.HeaderLen + int64(len(body))
 	if !f.h.reserve(reserved) {
 		g.unsure = true
@@ -552,13 +552,13 @@ func (t *trunk) connect() (conn transport.Conn, at netip.AddrPort, router ams.Ne
 	}
 	at = remoteAddr(nc)
 	if f.tls == nil {
-		return transport.NewTCP(nc, uint32(cfg.limits.FrameData), cfg.ioTimeout), at, router, nil
+		return transport.NewTCP(nc, cfg.limits.frame(), cfg.ioTimeout), at, router, nil
 	}
 	c, about, err := f.tls.Connect(ctx, nc, f.wait, f.source)
 	if err != nil {
 		return nil, at, router, err
 	}
-	return transport.NewBare(c, uint32(cfg.limits.FrameData), cfg.ioTimeout), at, about.Router, nil
+	return transport.NewBare(c, cfg.limits.frame(), cfg.ioTimeout), at, about.Router, nil
 }
 
 // write sends what is queued.
@@ -661,7 +661,7 @@ func (f *forwarding) tellEndLocked(g *guest, now time.Time) {
 // samples makes a notification frame for a client.
 func (f *forwarding) samples(g *guest, port uint16, s []adscodec.Sample) outFrame {
 	body, _ := adscodec.AppendNotification(nil, s) // it is not larger than what came in one frame
-	h := ams.Header{Target: g.client, Source: ams.Addr{NetID: f.target, Port: port}, Command: adscodec.CmdNotification, StateFlags: adscodec.FlagCommand, Length: uint32(len(body))}
+	h := ams.Header{Target: g.client, Source: ams.Addr{NetID: f.target, Port: port}, Command: adscodec.CmdNotification, StateFlags: adscodec.FlagCommand, Length: count32(len(body))}
 	return outFrame{b: append(h.Append(nil), body...), notification: true}
 }
 
@@ -819,7 +819,7 @@ func (t *trunk) answerLocked(g *guest, head ams.Header, b []byte, reserved int64
 		f.partLocked(g, a, i, p, all[i])
 	}
 	if more > 0 { // with the parts that the device did not get
-		head.Length, reserved = uint32(len(body)), reserved+more
+		head.Length, reserved = count32(len(body)), reserved+more
 		b = frameOf(head, body)
 	}
 	if g.adding == 0 {

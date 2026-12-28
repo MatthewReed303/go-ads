@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"reflect"
 	"runtime"
@@ -833,7 +834,16 @@ func TestFrameDataFloor(t *testing.T) {
 			t.Errorf("%d bytes: room for %d and %d, blocks of %d", n, d.room(maxSymbolEntry+8)-8, d.room(1<<30), (&Files{d: d}).block())
 		}
 	}
-	if l, err := (Limits{}).withDefaults(); err != nil || l.FrameData != 16<<20 {
+	if l, err := (Limits{}).withDefaults(); err != nil || l.FrameData != 16<<20 || l.frame() != 16<<20 {
 		t.Error(l, err)
+	}
+	// What a transport gets is in the range of the limit, whatever the number is.
+	for _, c := range []struct {
+		n    int
+		want uint32
+	}{{minFrameData, minFrameData}, {223, 223}, {math.MaxInt32, math.MaxInt32}, {math.MaxInt, math.MaxInt32}, {0, minFrameData}, {-1, minFrameData}} {
+		if got := (Limits{FrameData: c.n}).frame(); got != c.want {
+			t.Errorf("a frame of %d: %d", c.n, got)
+		}
 	}
 }

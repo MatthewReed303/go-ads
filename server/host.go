@@ -185,7 +185,7 @@ func (h *host) accept(nc net.Conn, local bool) {
 		refuse(id, "connection limit")
 		return
 	case local:
-		t := transport.NewTCP(nc, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout)
+		t := transport.NewTCP(nc, h.cfg.limits.frame(), h.cfg.ioTimeout)
 		h.linkLocked(id, remote, t, nil, false, newLocal(t))
 		h.mu.Unlock()
 		return
@@ -197,11 +197,11 @@ func (h *host) accept(nc net.Conn, local bool) {
 		case !h.cfg.anyClient && !h.cfg.peers[source.NetID]:
 			reason = "no permission for this peer"
 		default:
-			frame := h.cfg.limits.FrameData
+			frame := h.cfg.limits.frame()
 			if short, ok := nc.(interface{ MaxData() int }); ok {
-				frame = min(frame, max(short.MaxData(), 0))
+				frame = min(frame, count32(short.MaxData()))
 			}
-			t := transport.NewTCP(nc, uint32(frame), h.cfg.ioTimeout)
+			t := transport.NewTCP(nc, frame, h.cfg.ioTimeout)
 			h.linkLocked(id, remote, t, &source.NetID, true, nil)
 		}
 		h.mu.Unlock()
@@ -236,12 +236,12 @@ func (h *host) accept(nc net.Conn, local bool) {
 				h.event(Event{Kind: ConnectionRefused, ConnID: id, Remote: remote, Reason: err.Error()})
 				return
 			}
-			h.linkLocked(id, remote, transport.NewBare(c, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout), &about.Router, false, nil)
+			h.linkLocked(id, remote, transport.NewBare(c, h.cfg.limits.frame(), h.cfg.ioTimeout), &about.Router, false, nil)
 		})
 		h.mu.Unlock()
 		return
 	}
-	h.linkLocked(id, remote, transport.NewTCP(nc, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout), nil, false, nil)
+	h.linkLocked(id, remote, transport.NewTCP(nc, h.cfg.limits.frame(), h.cfg.ioTimeout), nil, false, nil)
 	h.mu.Unlock()
 }
 

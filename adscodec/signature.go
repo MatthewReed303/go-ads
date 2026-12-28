@@ -90,7 +90,7 @@ func (s *signature) flags(flags uint32) error {
 
 // value checks what refers to a type: a parameter, a member, an element, an
 // alias. id and size are what that says about it.
-func (s *signature) value(typ string, id uint32, size uint64, level int) (described, error) {
+func (s *signature) value(typ string, id uint32, size int64, level int) (described, error) {
 	d, err := s.named(typ, size, level)
 	if err == nil && s.strict {
 		err = d.refers(id, typ)
@@ -98,7 +98,7 @@ func (s *signature) value(typ string, id uint32, size uint64, level int) (descri
 	return d, err
 }
 
-func (s *signature) named(typ string, size uint64, level int) (described, error) {
+func (s *signature) named(typ string, size int64, level int) (described, error) {
 	r := s.resolve(typ)
 	if r.pointer {
 		return described{}, unsupported("%s is an address", typ)
@@ -117,13 +117,13 @@ func (s *signature) named(typ string, size uint64, level int) (described, error)
 		if err := s.flags(s.Types.flags(r.entry)); err != nil {
 			return described{}, fmt.Errorf("%s: %w", e.Name, err)
 		}
-		if s.strict && uint64(e.Size) != size {
+		if s.strict && int64(e.Size) != size {
 			return described{}, unsupported("%d bytes, but %s has %d", size, e.Name, e.Size)
 		}
 	}
 	switch {
 	case r.elementary:
-		if s.strict && uint64(r.value.size) != size {
+		if s.strict && int64(r.value.size) != size {
 			return described{}, unsupported("%s with %d bytes", typ, size)
 		}
 		if r.entry >= 0 {
@@ -158,7 +158,7 @@ func (s *signature) elementary(i int, v valueType, level int) error {
 		return err
 	}
 	if under, ok := s.under(i); ok {
-		if _, err := s.named(under, uint64(e.Size), level+1); err != nil {
+		if _, err := s.named(under, int64(e.Size), level+1); err != nil {
 			return fmt.Errorf("%s: %w", e.Name, err)
 		}
 	}
@@ -186,7 +186,7 @@ func (t *Types) CheckElementary() error {
 // plain checks the entry of an elementary type. The name says what the type is,
 // and the entry must not say something else.
 func plain(e *DataType, v valueType) error {
-	if uint64(e.Size) != uint64(v.size) {
+	if int64(e.Size) != int64(v.size) {
 		return unsupported("the table describes %s with %d bytes", e.Name, e.Size)
 	}
 	if len(e.Dimensions)+len(e.Members)+len(e.Enum) > 0 {
@@ -215,11 +215,11 @@ func (s *signature) entry(i, level int) (described, error) {
 	case s.strict && len(e.Dimensions) > 0 && len(e.Members) > 0:
 		return d, unsupported("it is an array and a structure")
 	case len(e.Dimensions) > 0:
-		return s.array(e, uint64(e.Size), level)
+		return s.array(e, int64(e.Size), level)
 	case len(e.Members) > 0:
 		d, err = s.members(i, level)
 	case alias:
-		d, err = s.value(under, e.DataType, uint64(e.Size), level+1)
+		d, err = s.value(under, e.DataType, int64(e.Size), level+1)
 	case e.Size == 0:
 		d = described{idOther, structureMemory(0)}
 	default:
@@ -244,7 +244,7 @@ func (s *signature) entry(i, level int) (described, error) {
 
 // array checks an entry or a member that has dimensions. The data type ID is
 // that of an element.
-func (s *signature) array(a *DataType, size uint64, level int) (described, error) {
+func (s *signature) array(a *DataType, size int64, level int) (described, error) {
 	if !s.strict {
 		return s.value(a.Type, a.DataType, 0, level+1)
 	}
@@ -258,7 +258,7 @@ func (s *signature) array(a *DataType, size uint64, level int) (described, error
 	if n == 0 {
 		return described{}, unsupported("an array without elements")
 	}
-	one, err := s.value(a.Type, a.DataType, uint64(each), level+1)
+	one, err := s.value(a.Type, a.DataType, int64(each), level+1)
 	if err != nil {
 		return described{}, err
 	}
@@ -300,9 +300,9 @@ func (s *signature) member(e, m *DataType, level int) (described, error) {
 	case m.Flags&TypeFlagBitValues != 0: // whatever its type is: a bit is a bit
 		return described{}, nil
 	case s.arrayMember(m):
-		return s.array(m, uint64(m.Size), level)
+		return s.array(m, int64(m.Size), level)
 	}
-	return s.value(m.Type, m.DataType, uint64(m.Size), level+1)
+	return s.value(m.Type, m.DataType, int64(m.Size), level+1)
 }
 
 // AddressFlags returns the flags of a symbol that is item, when the table says

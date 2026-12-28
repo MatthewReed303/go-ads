@@ -275,7 +275,7 @@ func (c *conn) receive() error {
 				if again {
 					continue
 				}
-				whole := binary.LittleEndian.AppendUint32(make([]byte, 2, tcpHead+len(f.data)), uint32(len(f.data)))
+				whole := binary.LittleEndian.AppendUint32(make([]byte, 2, tcpHead+len(f.data)), uint32(min(len(f.data), maxUser)))
 				c.queue <- append(whole, f.data...)
 			}
 		}

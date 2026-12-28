@@ -60,7 +60,7 @@ func join(ctx context.Context, cfg Config, will *message) (*station, error) {
 		SetOrderMatters(true). // one message after the other, and none before it was handled
 		SetKeepAlive(cfg.KeepAlive).SetPingTimeout(cfg.Timeout).
 		SetConnectTimeout(cfg.Timeout).SetWriteTimeout(cfg.Timeout).
-		SetMaxIncomingPacketSize(uint32(cfg.Limits.FrameData + ams.HeaderLen + maxNetwork + 64)).
+		SetMaxIncomingPacketSize(uint32(min(max(cfg.Limits.FrameData, 0), maxFrameData) + ams.HeaderLen + maxNetwork + 64)). // the range of the limit
 		SetConnectionLostHandler(func(_ mqtt.Client, err error) {
 			s.end(fmt.Errorf("ads over mqtt: the connection to the broker is lost: %w", err))
 		}).

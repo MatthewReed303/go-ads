@@ -234,3 +234,25 @@ func TestByConnection(t *testing.T) {
 		t.Error(list)
 	}
 }
+
+// A count for a field of 32 bits, and the frame of a transport, stay in the range of the
+// limits whatever the number is.
+func TestCount32(t *testing.T) {
+	type pair struct {
+		n    int
+		want uint32
+	}
+	for _, c := range []pair{{0, 0}, {1, 1}, {1 << 20, 1 << 20}, {math.MaxInt32, math.MaxInt32}, {math.MaxInt, math.MaxInt32}, {-1, 0}, {math.MinInt, 0}} {
+		if got := count32(c.n); got != c.want {
+			t.Errorf("%d: %d", c.n, got)
+		}
+	}
+	for _, c := range []pair{{minFrameData, minFrameData}, {223, 223}, {16 << 20, 16 << 20}, {math.MaxInt32, math.MaxInt32}, {math.MaxInt, math.MaxInt32}, {0, minFrameData}, {-1, minFrameData}} {
+		if got := (Limits{FrameData: c.n}).frame(); got != c.want {
+			t.Errorf("a frame of %d: %d", c.n, got)
+		}
+	}
+	if l, err := (Limits{}).withDefaults(); err != nil || l.frame() != 16<<20 {
+		t.Error(l, err)
+	}
+}

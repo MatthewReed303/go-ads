@@ -29,7 +29,7 @@ var errSumItems = errors.New("ads: too many items")
 // sumItems decodes a sum command. It returns the command each item stands for,
 // and the length of the longest answer.
 func (c *conn) sumItems(r adscodec.ReadWriteRequest) (cmd uint16, items []sumItem, length uint64, err error) {
-	if uint64(r.Offset) > uint64(c.h.cfg.limits.SumItems) {
+	if int64(r.Offset) > int64(c.h.cfg.limits.SumItems) {
 		return 0, nil, 0, errSumItems
 	}
 	add := func(i adscodec.ReadWriteRequest) {
@@ -94,7 +94,7 @@ func (c *conn) sumRequest(h ams.Header, r adscodec.ReadWriteRequest) bool {
 	// number of items, and the answer has no return codes. An item that fails has zeros.
 	bare := r.Group == adscodec.GroupSumRead && r.Offset == 0 && len(r.Data) > 0
 	if bare {
-		r.Offset = uint32(len(r.Data) / 12)
+		r.Offset = count32(len(r.Data) / 12)
 	}
 	cmd, items, length, err := c.sumItems(r)
 	if err != nil {
@@ -110,7 +110,7 @@ func (c *conn) sumRequest(h ams.Header, r adscodec.ReadWriteRequest) bool {
 	case r.Group == adscodec.GroupSumRead || r.Group == adscodec.GroupSumWrite:
 		head = 4
 	}
-	if length > uint64(r.ReadLength) || length+8 > uint64(c.frame) {
+	if length > uint64(r.ReadLength) || length+8 > uint64(max(c.frame, 0)) {
 		return refuse(adscodec.CodeInvalidSize)
 	}
 	reserved := int64(length)
@@ -153,7 +153,7 @@ func (c *conn) sum(ctx context.Context, group uint32, head int, h ams.Header, it
 			binary.LittleEndian.PutUint32(b[n*head:], uint32(code))
 		}
 		if head == 8 {
-			binary.LittleEndian.PutUint32(b[n*head+4:], uint32(len(b)-start))
+			binary.LittleEndian.PutUint32(b[n*head+4:], count32(len(b)-start))
 		}
 		if group == adscodec.GroupSumRead || group == adscodec.GroupSumReadEx {
 			// As many bytes as asked for, zeros if need be.
@@ -182,7 +182,7 @@ func (c *conn) sumItem(ctx context.Context, h ams.Header, i sumItem, b []byte) (
 		return code, append(b, data...)
 	case o.code != adscodec.CodeOK || o.add == nil:
 		return o.code, b
-	case uint64(o.size) > uint64(i.ReadLength):
+	case int64(o.size) > int64(i.ReadLength):
 		return adscodec.CodeInvalidSize, b
 	}
 	return adscodec.CodeOK, o.add(b)

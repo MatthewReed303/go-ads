@@ -86,7 +86,7 @@ func (s *Server) ServeJSON(j JSONService) error {
 			if err != nil {
 				return nil, err
 			}
-			return fixedUint32(r, uint32(len(b)))
+			return fixedUint32(r, count32(len(b)))
 		}
 		get = at0(adscodec.CmdReadWrite, 1, func(ctx context.Context, text []string) ([]byte, error) { return answer(j.Document(ctx, text[0])) })
 	}

@@ -308,7 +308,7 @@ func pcapng(b []byte) (all []Packet, application string, err error) {
 				return nil, "", ErrFormat
 			}
 			i, size := order.Uint32(body), order.Uint32(body[12:])
-			if uint64(i) >= uint64(len(units)) || uint64(size) > uint64(len(body)-20) {
+			if uint64(i) >= uint64(len(units)) || uint64(size)+20 > uint64(len(body)) {
 				return nil, "", ErrFormat
 			}
 			ticks := uint64(order.Uint32(body[4:]))<<32 | uint64(order.Uint32(body[8:]))
@@ -487,7 +487,7 @@ func (a *assembler) mailboxes(n int, at time.Time, d []byte, offset int) (found 
 // It returns false when d is not one.
 func (a *assembler) ams(n int, at time.Time, d []byte, offset int) bool {
 	const ams = HeaderLen - 6
-	if len(d) < ams || uint64(binary.LittleEndian.Uint32(d[20:])) != uint64(len(d)-ams) {
+	if len(d) < ams || uint64(binary.LittleEndian.Uint32(d[20:]))+ams != uint64(len(d)) {
 		return false
 	}
 	frame := binary.LittleEndian.AppendUint32(make([]byte, 2, 6+len(d)), uint32(len(d)))
@@ -628,7 +628,7 @@ func (a *assembler) messages(d *direction) {
 			a.f.Conflicts++
 			return
 		}
-		if len(rest) < header || uint64(len(rest)-header) < uint64(binary.LittleEndian.Uint32(rest[2:])) {
+		if len(rest) < header || uint64(len(rest)) < header+uint64(binary.LittleEndian.Uint32(rest[2:])) {
 			a.f.Incomplete++
 			a.f.Rest += len(rest)
 			return

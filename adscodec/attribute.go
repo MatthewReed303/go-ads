@@ -29,10 +29,11 @@ func (c *cursor) attributes() []Attribute {
 }
 
 func appendAttributes(b []byte, list []Attribute, page CodePage) ([]byte, error) {
-	if len(list) > math.MaxUint16 {
-		return nil, malformed("%d attributes, want 65535 or less", len(list))
+	count := len(list)
+	if count > math.MaxUint16 {
+		return nil, malformed("%d attributes, want 65535 or less", count)
 	}
-	b = le.AppendUint16(b, uint16(len(list)))
+	b = le.AppendUint16(b, uint16(count))
 	for _, a := range list {
 		name, err := page.encode(a.Name)
 		if err != nil {
@@ -42,10 +43,11 @@ func appendAttributes(b []byte, list []Attribute, page CodePage) ([]byte, error)
 		if err != nil {
 			return nil, err
 		}
-		if len(name) > math.MaxUint8 || len(value) > math.MaxUint8 {
-			return nil, malformed("attribute of %d and %d bytes, want 255 or less each", len(name), len(value))
+		n, v := len(name), len(value)
+		if n > math.MaxUint8 || v > math.MaxUint8 {
+			return nil, malformed("attribute of %d and %d bytes, want 255 or less each", n, v)
 		}
-		b = append(b, byte(len(name)), byte(len(value)))
+		b = append(b, byte(n), byte(v))
 		b = append(append(append(append(b, name...), 0), value...), 0)
 	}
 	return b, nil

@@ -27,7 +27,7 @@ func (d *Device) Symbols(ctx context.Context) ([]adscodec.Symbol, error) {
 	if err != nil {
 		return nil, err
 	}
-	if uint64(info.Symbols) > uint64(d.c.cfg.limits.Symbols) || uint64(info.SymbolBytes) > uint64(d.c.cfg.limits.FrameData) {
+	if int64(info.Symbols) > int64(d.c.cfg.limits.Symbols) || int64(info.SymbolBytes) > int64(d.c.cfg.limits.FrameData) {
 		return nil, fmt.Errorf("read symbols %s: %w: the device has %d symbols in %d bytes", d.addr, ErrLimit, info.Symbols, info.SymbolBytes)
 	}
 	if info.Symbols == 0 {

@@ -77,10 +77,11 @@ func appendTexts(b []byte, page CodePage, texts ...string) (lengths, out []byte,
 		if err != nil {
 			return nil, nil, err
 		}
-		if len(enc) > math.MaxUint16 {
-			return nil, nil, malformed("text of %d bytes, want 65535 or less", len(enc))
+		n := len(enc)
+		if n > math.MaxUint16 {
+			return nil, nil, malformed("text of %d bytes, want 65535 or less", n)
 		}
-		lengths, b = le.AppendUint16(lengths, uint16(len(enc))), append(append(b, enc...), 0)
+		lengths, b = le.AppendUint16(lengths, uint16(n)), append(append(b, enc...), 0)
 	}
 	return lengths, b, nil
 }
@@ -88,7 +89,6 @@ func appendTexts(b []byte, page CodePage, texts ...string) (lengths, out []byte,
 // appendMethods appends the methods of a type. GUIDs are zero, and only
 // parameters have attributes.
 func appendMethods(b []byte, methods []Method, page CodePage) ([]byte, error) {
-	b = le.AppendUint16(b, uint16(len(methods)))
 	var err error
 	for _, m := range methods {
 		if b, err = m.append(b, page); err != nil {
@@ -99,7 +99,8 @@ func appendMethods(b []byte, methods []Method, page CodePage) ([]byte, error) {
 }
 
 func (m Method) append(b []byte, page CodePage) ([]byte, error) {
-	if len(m.Parameters) > math.MaxUint16 {
+	parameters := len(m.Parameters)
+	if parameters > math.MaxUint16 {
 		return nil, malformed("method %q has more than 65535 parameters", m.Name)
 	}
 	lengths, texts, err := appendTexts(nil, page, m.Name, m.ReturnType, m.Comment)
@@ -110,7 +111,7 @@ func (m Method) append(b []byte, page CodePage) ([]byte, error) {
 	for _, v := range []uint32{0, 1, m.VTableIndex, m.ReturnSize, m.ReturnAlign, 0, 0, 0, 0, 0, m.ReturnDataType, m.Flags &^ MethodFlagAttributes} {
 		b = le.AppendUint32(b, v)
 	}
-	b = le.AppendUint16(append(b, lengths...), uint16(len(m.Parameters)))
+	b = le.AppendUint16(append(b, lengths...), uint16(parameters))
 	b = append(b, texts...)
 	for _, p := range m.Parameters {
 		lengths, texts, err := appendTexts(nil, page, p.Name, p.Type, p.Comment)
@@ -132,7 +133,7 @@ func (m Method) append(b []byte, page CodePage) ([]byte, error) {
 		}
 		b = append(append(le.AppendUint16(b, p.LengthIs), lengths...), texts...)
 	}
-	return withSize(b, start, uint64(len(b)-start))
+	return withSize(b, start, uint64(len(b[start:])))
 }
 
 // uint32 reads all 32 bits, which uint does not.
@@ -185,7 +186,7 @@ func parseMethod(c *cursor) (Method, bool) {
 		e := c.entry()
 		p := Parameter{Size: e.uint32(), Align: e.uint32(), DataType: e.uint32(), Flags: e.uint32()}
 		e.take(4 + 16)
-		p.LengthIs = uint16(e.uint(2))
+		p.LengthIs = uint16(e.uint(2) & math.MaxUint16)
 		name, typ, comment := e.uint(2), e.uint(2), e.uint(2)
 		p.Name, p.Type, p.Comment = e.text(name), e.text(typ), e.text(comment)
 		if e.bad {
@@ -307,14 +308,14 @@ func (t *Types) MethodCodec(m Method) (*MethodCodec, error) {
 		if err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
-		if uint64(n) != uint64(size) {
+		if int64(n) != int64(size) {
 			return fmt.Errorf("%s: %w", what, unsupported("%d bytes, but %s has %d", size, typ, n))
 		}
 		if n > c.limit-*total {
 			return fmt.Errorf("%s: %w: the values have more than %d bytes", what, ErrTypeLimit, c.limit)
 		}
 		*total += n
-		d, err := signature.value(typ, id, uint64(n), 0)
+		d, err := signature.value(typ, id, int64(n), 0)
 		if err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
