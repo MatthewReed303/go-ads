@@ -423,7 +423,7 @@ func (t *table) mayWrite(r region) bool {
 		to = from + 1
 	}
 	first := sort.Search(len(t.owners), func(i int) bool { return t.entries[t.owners[i]].Offset > r.offset }) - 1
-	for _, i := range t.owners[first:] {
+	for _, i := range t.owners[max(first, 0):] { // an owner is at offset 0 whenever there is one
 		a, b := t.entries[i].bits()
 		if a >= to {
 			break

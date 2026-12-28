@@ -108,6 +108,7 @@ func checkName(s string) error {
 // the user and the password, when it is not nil.
 func readInfo(r io.Reader, response bool, login *secure.Login) (info, error) {
 	var b [infoLimit]byte
+	defer clear(b[:]) // a user and a password can be in it, also when it is refused
 	if _, err := io.ReadFull(r, b[:infoSize]); err != nil {
 		return info{}, fmt.Errorf("identification: %w", err)
 	}
@@ -142,7 +143,6 @@ func readInfo(r io.Reader, response bool, login *secure.Login) (info, error) {
 	i.name = string(name[:end])
 	i.login = user+password > 0
 	secrets := b[infoSize+rest : size]
-	defer clear(secrets)
 	if login != nil && i.login {
 		var texts [2]string
 		for n, data := range [][]byte{secrets[:user], secrets[user:]} {

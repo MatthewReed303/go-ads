@@ -294,7 +294,7 @@ func (c *conn) data(h ams.Header, size int, limit uint32, add func(b []byte) []b
 }
 
 func (c *conn) dataFrame(h ams.Header, size int, limit uint32, add func(b []byte) []byte) outFrame {
-	if int64(size) > int64(limit) || size+8 > c.frame {
+	if int64(size) > int64(limit) || int64(size)+8 > int64(c.frame) {
 		return answerFrame(h, adscodec.CodeInvalidSize, nil)
 	}
 	if !c.h.reserve(int64(size)) {
