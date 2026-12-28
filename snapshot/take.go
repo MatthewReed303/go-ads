@@ -348,7 +348,7 @@ func (p *picker) add(s adscodec.Symbol) error {
 	v := Variable{Symbol: s}
 	switch {
 	case p.except[name] || within(p.except, name):
-		v.Missing = "left out"
+		v.Missing = string(LeftOut)
 	case s.Flags&(adscodec.SymbolFlagReference|adscodec.SymbolFlagInterfacePointer|adscodec.SymbolFlagMethodDeref) != 0 ||
 		address(p.types, adscodec.DataType{Type: s.Type}):
 		v.Missing = "an address, which means nothing after a restart"
