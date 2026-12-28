@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -127,6 +128,43 @@ func TestVariant(t *testing.T) {
 		}
 		if _, err := client.ReadVariant(ctx, types, "M.v"); !errors.Is(err, client.ErrStaleTypes) {
 			t.Error(err)
+		}
+	})
+}
+
+// The limits of a client are for a variable with everything in it. Each VARIANT alone fits.
+func TestReadMembersLimits(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		const n = 8
+		array := "ARRAY [1..8] OF " + adscodec.VariantType
+		err := b.AddTypes(adscodec.DataType{Name: "INT", DataType: 2, Size: 2, Flags: adscodec.TypeFlagGUID, GUID: adscodec.GUID{1}}, adscodec.DataType{Name: adscodec.VariantType, DataType: 65, Size: 24},
+			adscodec.DataType{Name: array, Type: adscodec.VariantType, DataType: 65, Size: n * 24, Dimensions: []adscodec.Dimension{{Lower: 1, Length: n}}},
+			adscodec.DataType{Name: "ST_List", DataType: 65, Size: n * 24, Members: []adscodec.DataType{{Name: "list", Type: array, DataType: 65, Size: n * 24}}})
+		if err = errors.Join(err, b.AddSymbol(server.Symbol{Name: "M.s", Type: "ST_List"})); err != nil {
+			t.Fatal(err)
+		}
+		words := make([]any, 50)
+		for i := range words {
+			words[i] = int64(i)
+		}
+		value := adscodec.Variant{Type: "INT", Array: true, Value: words}
+		list := make([]any, n)
+		for i := range list {
+			list[i] = value
+			if err := b.SetVariant(fmt.Sprintf("M.s.list[%d]", i+1), value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx, all := t.Context(), 1+1+n+n*50 // the structure, the array, the VARIANTs and what is in them
+		if v, err := client.ReadMembers(ctx, dial(t, b, client.WithLimits(client.Limits{TypeValues: all})), "M.s"); err != nil || !reflect.DeepEqual(v, map[string]any{"list": list}) {
+			t.Errorf("%+v, %v", v, err)
+		}
+		d := dial(t, b, client.WithLimits(client.Limits{TypeValues: all - 1}))
+		if v, err := client.ReadVariant(ctx, d, "M.s.list[8]"); err != nil || !reflect.DeepEqual(v, value) {
+			t.Errorf("one alone: %+v, %v", v, err)
+		}
+		if _, err := client.ReadMembers(ctx, d, "M.s"); !errors.Is(err, client.ErrLimit) {
+			t.Errorf("all of them: %v", err)
 		}
 	})
 }

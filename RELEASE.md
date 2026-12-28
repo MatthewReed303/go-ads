@@ -10,7 +10,7 @@ Each release gets a section here before it is made. The Release workflow publish
 ### Added
 
 - **`server.SetPointer`** makes a pointer or a reference point to a symbol. A client then reaches the target as `Main.p^`, and by the name of a reference, with the type and size of the target. Tested with the clients of .NET and ads-client.
-- **`client.ReadMembers`** reads a structure with a `VARIANT` in it, as the .NET client does: each has a name of its own. `adscodec.Types.DecodeParts` is the conversion below it.
+- **`client.ReadMembers`** reads a structure with a `VARIANT` in it, as the .NET client does: each has a name of its own. The limits of the client are for all of it together. `adscodec.Types.DecodeParts` is the conversion below it.
 - `server.SetVariant` also takes a member of a structure that is a `VARIANT`, as `Main.data.value`.
 - **`server.Router.Forward`** (experimental) lets several clients share one connection to a device on another machine, as [ADR 0015](docs/adr/0015-forwarding.md) describes it. A rule names the clients, the ports, and whether they may only observe or do everything. Handles belong to the client that got them, nothing is repeated, and a request whose outcome is not known gets no answer. Read [SECURITY.md](SECURITY.md#forwarding) first. Tested with the clients and servers of ads-interop, plain and with Secure ADS. **Not with a TwinCAT device.**
 - `adscodec.CodeHostUnreachable` (0x1B), and the events `DeviceConnected`, `DeviceLost`, `ForwardRefused` and `ChangeUnknown`.
