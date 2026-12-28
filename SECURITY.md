@@ -43,6 +43,19 @@ What the server does about it:
 - The router checks that a program sends only from its own ports. What a client holds ends with its port, and never belongs to the next owner of that port.
 - `Server.Register` trusts the router of the machine to decide who may send requests.
 
+### Forwarding
+
+`Router.Forward` lets clients use a device with the rights of the router. A device gives a route full access, so what a client may do is up to the rules here:
+
+- Nothing is forwarded without a rule that names the target, the clients and the ports. There are no wildcards. A client without a rule gets the same answer as for a device that does not exist.
+- `Observe` permits a list of operations and refuses all others, also index groups that the package does not know. **It is no guarantee that the device stays as it is**: handles and subscriptions take up room there, and what a read does is up to the device.
+- Port 10000 (`adscodec.PortSystemService`) has the files, the registry and the start of programs. Name it in a rule only for clients that may do all of that.
+- The rules hold as long as a client cannot reach the device by itself. That is for the firewall to prevent.
+- Whoever controls the router controls the devices behind it, and sees every value. Secure ADS on both sides is not end-to-end.
+- A client of plain ADS is known by its NetID and IP address, which can be forged. `ForwardRule.SecureOnly` asks for a certificate.
+- The log of the device names the router. Which client it was is in the events: `ForwardRefused`, and `ChangeDone`, `ChangeRefused` and `ChangeUnknown` for whatever may change the device.
+- One hop only. Two routers that name each other are noticed, and a ring of three is not: it goes on until the limits stop it.
+
 ### Others
 
 Discovery and routes over UDP (package `discovery`):

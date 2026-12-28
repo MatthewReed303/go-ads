@@ -42,8 +42,8 @@ func testFiles(t *testing.T, net lan, f Fixture, target ams.Addr, raw []byte) {
 			t.Run(adapter, func(t *testing.T) {
 				t.Parallel()
 				host, local := fmt.Sprintf("%s%d", net.subnet, 120+i), fmt.Sprintf("192.0.2.%d.1.1", 130+i)
-				server := append([]string{"--ip", host, "--tmpfs", "/data:mode=1777"}, args...)
-				id := container(t, append(server, "-files", "/data", "-route", fmt.Sprintf("%s=%s%d", local, net.subnet, 130+i))...)
+				id, _ := net.play(t, host, fmt.Sprint(net.subnet, 110+i), append([]string{"--tmpfs", "/data:mode=1777"}, args...),
+					"-files", "/data", "-route", fmt.Sprintf("%s=%s%d", local, net.subnet, 130+i))
 				service := f
 				service.Port = adscodec.PortSystemService
 				p := newPeer(t, net, adapter, 130+i, local, host, service)
@@ -136,6 +136,9 @@ func testFiles(t *testing.T, net lan, f Fixture, target ams.Addr, raw []byte) {
 	})
 	t.Run("system-state", func(t *testing.T) {
 		t.Parallel()
+		if net.forwarded {
+			t.Skip("this one has no router in between")
+		}
 		host, local := net.subnet+"123", "192.0.2.133.1.1"
 		container(t, append(append([]string{"--ip", host, "--tmpfs", "/data:mode=1777"}, serverArgs(t, net, raw)...), "-files", "/data", "-route", local+"="+net.subnet+"133")...)
 		service := f
@@ -154,7 +157,7 @@ func testFiles(t *testing.T, net lan, f Fixture, target ams.Addr, raw []byte) {
 	// closed, and that an upload that cannot be checked changes nothing.
 	t.Run("client", func(t *testing.T) {
 		t.Parallel()
-		id := net.serve(t, net.subnet+"18", "ads-rs")
+		id := net.serve(t, net.subnet+"18", "ads-rs", "--route", "192.0.2.33.1.1="+net.subnet+"1")
 		c := dial(t, net, id, ams.NetID{192, 0, 2, 33, 1, 1})
 		files, ctx := c.SystemService(target.NetID).Files(), context.Background()
 		var got bytes.Buffer
@@ -204,6 +207,8 @@ func testStore(t *testing.T, net lan, f Fixture, target ams.Addr) {
 	routes := 2
 	if net.tls != nil { // it lets clients in by their certificate, and has no routes
 		routes = 0
+	} else if net.forwarded {
+		routes = 1 // that of the router in between
 	}
 	if r, err := system.Device().Routes(ctx); err != nil || len(r) != routes {
 		t.Errorf("%+v %v", r, err)

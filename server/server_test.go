@@ -840,7 +840,7 @@ func TestNewRefused(t *testing.T) {
 	}
 	_ = s.Close()
 	<-s.Done()
-	if server.EventKind(10).String() != "EventKind(10)" {
+	if server.EventKind(14).String() != "EventKind(14)" || server.DeviceLost.String() != "DeviceLost" {
 		t.Error("event kind")
 	}
 }

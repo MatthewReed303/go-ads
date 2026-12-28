@@ -113,6 +113,7 @@ const (
 	CodeOK                     ReturnCode = 0
 	CodeTargetPortNotFound     ReturnCode = 0x006
 	CodeTargetMachineNotFound  ReturnCode = 0x007
+	CodeHostUnreachable        ReturnCode = 0x01B // there is no connection to the device: the request was not sent
 	CodeDeviceError            ReturnCode = 0x700
 	CodeServiceNotSupported    ReturnCode = 0x701
 	CodeInvalidIndexGroup      ReturnCode = 0x702

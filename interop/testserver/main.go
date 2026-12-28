@@ -12,7 +12,8 @@
 //
 // With -local it is also the router of its machine, with -login it adds a peer that
 // knows a password, and with -register it is a program at another router. With -probe it
-// serves nothing: it is a client at the router of its machine.
+// serves nothing: it is a client at the router of its machine. With -forward it has no
+// device, but forwards to the machine that has.
 package main
 
 import (
@@ -80,6 +81,9 @@ func run() error {
 	local := flag.String("local", "", "address for the programs of this machine: IP:PORT, or unix: and a path")
 	register := flag.String("register", "", "address of a router of this machine: serve there")
 	probe := flag.String("probe", "", "address of a router of this machine: be a client there")
+	forward := flag.String("forward", "", "address of the machine that has the device of the fixture: forward to it, and have no device. Every client with a route may do everything there")
+	source := flag.String("source", "", "with -forward the NetID to have there")
+	outgoing := flag.String("tls-client", "", "with -forward PEM file with a certificate and its key: use Secure ADS there, with the CA of -tls-ca")
 	port := flag.Uint("port", 0, "with -register the port of the device, and with -probe that of the target")
 	flag.Parse()
 	if *cert != "" {
@@ -114,6 +118,17 @@ func run() error {
 	router, err := server.NewRouter(append(opts, server.WithEvents(func(e server.Event) { fmt.Printf("%+v\n", e) }))...)
 	if err != nil {
 		return err
+	}
+	if *forward != "" {
+		if err := forwardTo(router, *forward, *source, *outgoing, *ca, addr, peers); err != nil {
+			return err
+		}
+		ln, err := net.Listen("tcp", *listen)
+		if err != nil {
+			return err
+		}
+		fmt.Println("listening")
+		return router.Serve(ln)
 	}
 	s, err := server.New(addr, append(device, server.WithInfo(adscodec.DeviceInfo{Name: f.DeviceName, Major: v.Major, Minor: v.Minor, Build: v.Build}))...)
 	if err != nil {
@@ -212,6 +227,32 @@ func run() error {
 		go func() { fmt.Fprintln(os.Stderr, "testserver:", router.ServeLocal(ln, addr.NetID)) }()
 	}
 	return router.ListenAndServe(*listen)
+}
+
+// forwardTo lets the peers reach the device on another machine, with its second device and
+// its files.
+func forwardTo(router *server.Router, address, source, cert, ca string, target ams.Addr, peers []ams.NetID) error {
+	id, err := ams.ParseNetID(source)
+	if err != nil {
+		return err
+	}
+	f := server.Forwarding{Target: target.NetID, Address: address, Source: id,
+		Rules: []server.ForwardRule{{Clients: peers, Ports: []uint16{target.Port, target.Port + 1, adscodec.PortSystemService}, Access: server.Full}}}
+	if cert != "" {
+		c, err := tls.LoadX509KeyPair(cert, cert)
+		if err != nil {
+			return err
+		}
+		pem, err := os.ReadFile(ca)
+		if err != nil {
+			return err
+		}
+		f.TLS = &secure.Client{Certificate: c, Roots: x509.NewCertPool()}
+		if !f.TLS.Roots.AppendCertsFromPEM(pem) {
+			return errors.New("no certificate in " + ca)
+		}
+	}
+	return router.Forward(f)
 }
 
 // ask is a client at the router of its machine. It reads, writes and subscribes, and

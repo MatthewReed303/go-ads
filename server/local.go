@@ -195,14 +195,14 @@ func (r *Router) ServeLocal(ln net.Listener, id ams.NetID) error {
 		return err
 	}
 	r.mu.Lock()
-	if r.ports == nil && id != (ams.NetID{}) {
+	if r.ports == nil && id != (ams.NetID{}) && r.forwards[id] == nil {
 		r.ports = &portMap{id: id, programs: map[uint16]*program{}, last: math.MaxUint16}
 	}
-	ok := r.ports != nil && r.ports.id == id
+	ok := r.ports != nil && r.ports.id == id && r.forwards[id] == nil
 	r.mu.Unlock()
 	if !ok {
 		_ = ln.Close()
-		return fmt.Errorf("ads: router: NetID %s for the programs of this machine: it is zero, or another one than before", id)
+		return fmt.Errorf("ads: router: NetID %s for the programs of this machine: it is zero, another one than before, or that of a device on another machine", id)
 	}
 	return r.serve(ln, true)
 }
@@ -345,7 +345,8 @@ func (h *host) endProgramLocked(p *program) []*conn {
 	}
 	p.waiting, p.load, p.clients = nil, nil, nil
 	h.forgetPartiesLocked()
-	return h.endClientLocked(p.link, p.addr)
+	left, _ := h.endClientLocked(p.link, p.addr)
+	return left
 }
 
 // forgetPartiesLocked drops what programs remember about others that have ended.
@@ -381,21 +382,22 @@ func (h *host) endLinkLocked(c *link) []*conn {
 	}
 	c.conns = nil
 	h.forgetPartiesLocked()
+	h.endGuestsLocked(func(g *guest) bool { return g.link == c })
 	return left
 }
 
 // endClientLocked ends all that a client has on a connection, requests included.
-func (h *host) endClientLocked(c *link, client ams.Addr) []*conn {
-	var left []*conn
+func (h *host) endClientLocked(c *link, client ams.Addr) (left []*conn, some bool) {
+	some = h.endGuestsLocked(func(g *guest) bool { return g.link == c && g.client == client })
 	for key, d := range c.conns {
 		if key.client == client {
 			d.ended.Store(true)
 			d.cancel()
 			h.forgetLocked(d)
-			left = append(left, d)
+			left, some = append(left, d), true
 		}
 	}
-	return left
+	return left, some
 }
 
 func (h *host) forgetLocked(c *conn) {
@@ -478,7 +480,7 @@ func (c *link) forward(h ams.Header, from *program, to *program) error {
 		c.send(f)
 		return nil
 	}
-	b, reserved, err := c.wholeFrame(h)
+	b, reserved, err := c.h.wholeFrame(c.t, h)
 	if err != nil {
 		return err
 	}
@@ -630,7 +632,7 @@ func (p *program) admit(who party, h ams.Header, body []byte) adscodec.ReturnCod
 
 // forwardAnswer gives the answer of a program to who asked, if that one is still there.
 func (c *link) forwardAnswer(p *program, h ams.Header) error {
-	b, reserved, err := c.wholeFrame(h)
+	b, reserved, err := c.h.wholeFrame(c.t, h)
 	if err != nil {
 		return err
 	}
@@ -678,7 +680,7 @@ func (w waiting) answered(h ams.Header, body []byte) {
 // forwardNotification does the same for samples. When the client is not there, the
 // frame goes back with an error, as the router of the .NET packages does.
 func (c *link) forwardNotification(p *program, h ams.Header) error {
-	b, reserved, err := c.wholeFrame(h)
+	b, reserved, err := c.h.wholeFrame(c.t, h)
 	if err != nil {
 		return err
 	}
@@ -728,15 +730,15 @@ func (c *link) pass(b []byte, reserved int64, to party) {
 
 // wholeFrame reads a frame to pass on, with its header. It returns nil when the memory
 // limit has no room for it.
-func (c *link) wholeFrame(h ams.Header) ([]byte, int64, error) {
-	reserved := forwardOverhead + ams.HeaderLen + int64(h.Length)
-	if !c.h.reserve(reserved) {
+func (h *host) wholeFrame(from transport.Conn, head ams.Header) ([]byte, int64, error) {
+	reserved := forwardOverhead + ams.HeaderLen + int64(head.Length)
+	if !h.reserve(reserved) {
 		return nil, 0, nil
 	}
-	b := h.Append(make([]byte, 0, ams.HeaderLen+int(h.Length)))
-	body, err := c.t.Body()
+	b := head.Append(make([]byte, 0, ams.HeaderLen+int(head.Length)))
+	body, err := from.Body()
 	if err != nil {
-		c.h.memory.Add(-reserved)
+		h.memory.Add(-reserved)
 		return nil, 0, err
 	}
 	return append(b, body...), reserved, nil
@@ -801,7 +803,7 @@ type ClientInfo struct {
 	ConnID uint64
 	Remote netip.AddrPort // zero for a program on this machine that uses a Unix socket
 	Client ams.Addr
-	Device ams.Addr
+	Device ams.Addr // with port 0 for all of a device on another machine, see [Router.Forward]
 
 	Handles, Subscriptions int
 	Files                  int       // open ones, and searches
@@ -841,6 +843,12 @@ func (h *host) Clients() []ClientInfo {
 			list = append(list, d.info())
 		}
 	}
+	for _, f := range h.forwards {
+		for _, g := range f.guests {
+			list = append(list, ClientInfo{ConnID: g.link.id, Remote: g.link.remote, Client: g.client, Device: ams.Addr{NetID: f.target},
+				Handles: g.count[aSymbol], Subscriptions: g.count[aSubscription], Files: g.count[aFile], Requests: g.waiting, LastRequest: g.last})
+		}
+	}
 	slices.SortFunc(list, func(a, b ClientInfo) int {
 		if a.ConnID != b.ConnID {
 			return int(int64(a.ConnID) - int64(b.ConnID))
@@ -872,15 +880,15 @@ func (h *host) ReleaseClient(connID uint64, client ams.Addr) bool {
 
 func (h *host) release(c *link, client ams.Addr, reason string) bool {
 	h.mu.Lock()
-	left := h.endClientLocked(c, client)
+	left, some := h.endClientLocked(c, client)
 	h.mu.Unlock()
 	for _, d := range left {
 		d.releaseFiles()
 	}
-	if len(left) > 0 {
+	if some {
 		h.event(Event{Kind: ClientEnded, ConnID: c.id, Remote: c.remote, Source: client, Reason: reason})
 	}
-	return len(left) > 0
+	return some
 }
 
 // Registration is a [Server] that has a port of the AMS router of this machine.

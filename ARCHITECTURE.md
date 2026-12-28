@@ -53,6 +53,18 @@ All writes of clients to symbols go through one function, which checks every sym
 
 The type table is built and checked when `AddTypes` is called. It refuses a type that would change the size, the data type or the flags of a symbol that exists: a client may have read that symbol, and one that does not read the table goes by it alone. A name that is no symbol is looked up as a part of one, so `Main.motor.speed` gets a handle to its bytes inside `Main.motor`, with the access rights of that symbol.
 
+## Forwarding
+
+`Router.Forward` lets clients reach a device on another machine ([ADR 0015](docs/adr/0015-forwarding.md)). There is one connection to each such device, made when the first request comes. Every client has a source port of its own there, so the device keeps their notifications apart.
+
+The router reads each request and each answer. It replaces the handles of symbols, subscriptions and files by numbers of its own, which it never gives twice, and remembers whose they are. An item of a sum with a handle of somebody else is left out of the request, and has its return code in the answer. So a client sees what a device alone would answer.
+
+A device can send the first sample of a subscription before the answer with its handle, and Beckhoff's .NET client drops a sample whose handle it does not know. So the router keeps such samples until that answer went to the client, 1 MiB for each client, and then sends them in their order. Above that it keeps the first ones. A number that a client had before is an exception: a sample for it can be a late one of the old subscription, and is dropped until the answer is there.
+
+It repeats nothing. A request that did not leave gets 0x1B. One that left and has no answer gets none. When the connection ends, all handles of all clients end with it, whatever the device keeps, and each subscription gets a sample without data.
+
+All of this is under the mutex of the router, and nothing waits for the network while it is held: a goroutine connects and reads, another one writes. A client that does not read loses its connection when its queue is full.
+
 ## Secure ADS
 
 `internal/handshake` turns a TCP connection into one that both sides have verified. It does the TLS handshake, checks the certificate, and exchanges the identification that follows. Then `internal/transport` reads and writes frames on it, without the AMS/TCP header. Everything above does not know the difference, except that a server compares the NetID of each request with that of the connection.

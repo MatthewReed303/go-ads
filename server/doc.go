@@ -24,6 +24,14 @@
 //	}
 //	err = errors.Join(r.Add(plc), r.Add(motion))
 //
+// It can also let clients reach a device on another machine, over one connection for all of
+// them. The rules say who may do what there:
+//
+//	err = r.Forward(server.Forwarding{
+//		Target: plcNetID, Address: "198.51.100.5", Source: routerNetID,
+//		Rules: []server.ForwardRule{{Clients: []ams.NetID{clientNetID}, Ports: []uint16{851}, Access: server.Observe}},
+//	})
+//
 // # Security
 //
 // ADS has no encryption and no authentication. The server is closed by

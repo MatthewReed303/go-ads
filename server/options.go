@@ -198,11 +198,22 @@ const (
 	// RouteAdded: a peer logged in, and has a route with the NetID of Source and the
 	// address of Remote now; see [secure.Server].Login.
 	RouteAdded
+	// ForwardRefused: a request for a device on another machine was answered with Code and
+	// not sent, for Reason; see [Router.Forward].
+	ForwardRefused
+	// ChangeUnknown: a request that can change such a device was sent and has no answer. It
+	// may have been carried out. ChangeDone and ChangeRefused are for one that has.
+	ChangeUnknown
+	// DeviceConnected and DeviceLost: the connection to such a device, Target. With Secure ADS
+	// Source has the NetID that the router there proved. An attempt that failed
+	// is a DeviceLost, too, with a Reason.
+	DeviceConnected
+	DeviceLost
 )
 
 // String returns the name of the kind.
 func (k EventKind) String() string {
-	names := [...]string{"?", "ConnectionAccepted", "ConnectionRefused", "ConnectionClosed", "ChangeDone", "ChangeRefused", "ProgramRegistered", "ProgramRefused", "ClientEnded", "RouteAdded"}
+	names := [...]string{"?", "ConnectionAccepted", "ConnectionRefused", "ConnectionClosed", "ChangeDone", "ChangeRefused", "ProgramRegistered", "ProgramRefused", "ClientEnded", "RouteAdded", "ForwardRefused", "ChangeUnknown", "DeviceConnected", "DeviceLost"}
 	if k < 1 || int(k) >= len(names) {
 		return fmt.Sprintf("EventKind(%d)", int(k))
 	}

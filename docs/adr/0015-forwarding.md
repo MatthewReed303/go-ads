@@ -54,6 +54,7 @@ How a TwinCAT router passes a frame on to a third machine, and whose address the
 15. A request that was not sent gets 0x1B: the device is not connected, or the request waited for longer than its caller is likely to. A command must not leave the gateway after its caller has given up. That, and the refusals of points 9 and 11, are the only times the gateway says that nothing happened.
 16. A request of which a part may have been sent, and that has no answer, gets none from the gateway either. Every return code would say more than it knows. A client notices after its timeout, and one built on go-ads then reports "outcome unknown".
 17. **When the connection to a device is lost, the gateway does not know what the device keeps.** Whether it releases handles and notifications is not specified, and they can outlive the connection. So the gateway does not claim that they are gone. It ends its own mapping, at one moment for all clients of that device: from then on no handle of before leads anywhere, also if the device would still take it. The clients get other source ports on the next connection, and a sample for an old one is dropped and counted. The numbers of handles that clients see are made by the gateway and never given twice, so that an old number cannot mean a new variable. Subscribers get a notification without data, which is how a device says that a subscription ended. An old handle gets 0x710, "symbol not found", until the client asks for the name again. The gateway does not restore them: only the client knows what it wants from a program that may have changed.
+17a. **A client gets no sample before the answer to its subscription.** Beckhoff specifies no order, and a client may drop a sample with a handle that it does not know: its own .NET client does. A subscription on change would then have no value until the next change. The gateway keeps such samples, within a limit, and sends them after the answer.
 18. A device that restarts while its connection stays is not hidden. Its codes pass through unchanged.
 
 ### Loops
@@ -92,3 +93,9 @@ How a TwinCAT router passes a frame on to a third machine, and whose address the
 - **Rules with wildcards.** Short to write, and the way in which a gateway for one PLC becomes one for the plant.
 - **Repeating reads after a loss.** ADR 0002.
 - **0x745, timeout, for a lost request.** Clients read a return code as an answer of the device.
+
+## What the implementation showed
+
+- **The router of Beckhoff's .NET packages does not forward.** With a route to the client and one to the device, it answered 0x6 for the device, and opened no connection to it (2026-12-28, the server of ads-interop v0.11.0). So there is no frame to compare with point 1.
+- Point 11, inside a sum: refusing the whole sum was the first form. The clients of .NET and ads (Rust) expect a return code for each item, as a device gives it. Now the items with a handle that is not the client's are left out, and the answer has 0x723 or 0x710 for them. The others are carried out. A sum whose answer has no return codes is refused as a whole.
+- A handle in an answer can have more behind it. ads-client asks for it with room for the size and the type of the symbol.

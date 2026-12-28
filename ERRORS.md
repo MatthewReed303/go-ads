@@ -145,6 +145,7 @@ Only `ErrRouteMissing` makes `Dial` add the route of its options. With Secure AD
 |---|---|
 | `server.ErrClosed` | `Serve` or `ListenAndServe` ended because of `Close`, or was called after it |
 | `server.ErrDevice` | `Router.Add` cannot take the device, or `Router.Remove` does not have it |
+| `server.ErrForwarding` | `Router.Forward` cannot take the target or a rule, or `Router.StopForwarding` does not have it |
 | `adscodec.CodeBusy` from a program at `Router.ServeLocal` | Another connection uses the same AMS address there: choose another one with `client.WithLocalAddr`. Or the program has too many requests of this connection |
 | `server.ErrPortRefused` | `Server.Register`: the router did not give the port. `Router.ServeLocal` or `Router.Add`: a program or device has it |
 | `server.ErrRouterStopped` | `Registration.Err`: the router said that it stops |

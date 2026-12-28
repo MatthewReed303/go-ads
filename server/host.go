@@ -57,6 +57,7 @@ type host struct {
 	devices   map[ams.Addr]*Server
 	clients   int      // the conns of all links
 	ports     *portMap // of the programs on this machine; nil without
+	forwards  map[ams.NetID]*forwarding
 }
 
 func newHost(opts []Option) (*host, error) {
@@ -384,7 +385,7 @@ type Stats struct {
 	Malformed     uint64 `json:"malformed"`     // frames that were refused, dropped or ended a connection
 	Notifications uint64 `json:"notifications"` // frames that were sent, each with one sample or more
 	Delayed       uint64 `json:"delayed"`       // samples put off because the client was slow or memory was short
-	Unrouted      uint64 `json:"unrouted"`      // frames of local programs that were dropped: with another source than theirs, or for somebody who is gone or does not read
+	Unrouted      uint64 `json:"unrouted"`      // frames of local programs, and of devices on other machines, that were dropped: with another source than theirs, or for somebody who is gone or does not read
 	Compatibility uint64 `json:"compatibility"` // requests accepted because of [WithCompatibility]
 	HandlersBusy  uint64 `json:"handlersBusy"`  // requests refused because every handler slot was taken
 	HandlersLate  uint64 `json:"handlersLate"`  // handlers that returned after their request had ended

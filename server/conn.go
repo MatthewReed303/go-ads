@@ -341,6 +341,9 @@ func (c *link) route(h ams.Header, from *program) error {
 	if p := c.h.program(h.Target); p != nil {
 		return c.forward(h, from, p)
 	}
+	if f := c.h.forwardingTo(h.Target.NetID); f != nil {
+		return c.forwardOut(f, h, from)
+	}
 	d, code := c.device(h.Target, h.Source)
 	if d == nil {
 		c.refuseFrame(h, code)
