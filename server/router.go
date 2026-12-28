@@ -92,7 +92,7 @@ func (s *Server) join(frame int) error {
 	t := &s.table
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	largest := max(len(t.upload), len(t.typeUpload))
+	largest := max(len(t.upload), len(t.typeServed))
 	for _, e := range t.entries {
 		largest = max(largest, int(e.Size))
 	}

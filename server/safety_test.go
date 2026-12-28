@@ -492,8 +492,15 @@ func TestLaterTypesKeepSymbols(t *testing.T) {
 				if err != nil || !reflect.DeepEqual(after, before) {
 					t.Errorf("%s: %+v, was %+v, %v", name, after, before, err)
 				}
-				if all, err := d.Types(t.Context()); err != nil || len(all.List()) != 0 {
-					t.Errorf("%s: a refused type was added: %v", name, err)
+				// Only what the server lists itself: the elementary type of the symbol, if it has one.
+				all, err := d.Types(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, e := range all.List() {
+					if _, err := adscodec.DataTypeID(e.Name); err != nil || e.Flags != adscodec.TypeFlagDataType || e.Type != "" {
+						t.Errorf("%s: a refused type was added: %+v", name, e)
+					}
 				}
 			})
 		})

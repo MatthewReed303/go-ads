@@ -175,7 +175,7 @@
 - Search was tested on loopback, not with a broadcast on a network.
 - Files were tested with AdsLib and ads-rs as clients of the server here, and with a server of ads-interop that keeps files. That one was written by the same author from the same sources, so it says little about TwinCAT. No test shows what a TwinCAT device does when a disk is full, when a file is in use, or when a connection ends in the middle.
 - WriteControl was tested with servers that only store the state, and that ignore the data.
-- PLC4X looks up elementary types in the type table too. Without entries for them it reads and writes such symbols only as bytes.
+- The server lists the elementary types that its symbols and types name, as TwinCAT 3 does, but without the GUID and the display attributes that a TwinCAT 3 device has for them: see [docs/STANDARDS.md](docs/STANDARDS.md). PLC4X and the .NET client look elementary types up in the type table; a device without such entries, as TwinCAT 2, is read by them as bytes.
 - The unit of the times of a notification is 100 ns, as in AdsLib and the .NET packages. Another page of Beckhoff says 1 ms, no TwinCAT device was asked, and no recording answers it: see [docs/STANDARDS.md](docs/STANDARDS.md#observed).
 - No independent server gives an error for a single item of a sum read. The client is tested with answers of TwinCAT 2.11 and 3.1.4026 that another project recorded.
 - `SumOpen` as a whole was tested only against the server of this module. No reference server has both sum commands and entries of symbols: against ads-rs, handles, the write by handle and its errors were tested one by one.

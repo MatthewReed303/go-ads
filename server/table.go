@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/bits"
 	"slices"
@@ -80,7 +81,11 @@ type table struct {
 	version  uint8
 
 	types      *adscodec.Types
-	typeUpload []byte
+	typeUpload []byte // the entries of the application
+	// implied are entries for the elementary types that symbols and types name and the
+	// application has not described, and typeServed is typeUpload with these behind it.
+	implied    []adscodec.DataType
+	typeServed []byte
 	methods    map[methodKey]method // with a handler
 	points     bool                 // SetPointer was called
 }
@@ -259,6 +264,60 @@ func typeID(types *adscodec.Types, typ string) uint32 {
 // no type that contains itself, and none as deep as this.
 const maxArrayDepth = 64
 
+// impliedTypes returns an entry for each elementary type that a symbol, or an entry
+// of the type table, names and that the table does not describe, in the order of
+// their names, and the type table with them. A TwinCAT device lists these types, and
+// so does Beckhoff's .NET server: see docs/STANDARDS.md. upload has the entries of
+// types, and more are types of symbols that are not in entries.
+func (t *table) impliedTypes(types *adscodec.Types, upload []byte, entries []entry, more ...string) ([]adscodec.DataType, []byte, error) {
+	found := map[string]adscodec.DataType{}
+	add := func(typ string) {
+		name := strings.ToUpper(strings.TrimSpace(typ))
+		if _, ok := found[name]; ok || name == "" {
+			return
+		}
+		id, err := adscodec.DataTypeID(name)
+		if _, described := types.Lookup(name); err != nil || described {
+			return
+		}
+		size, _ := adscodec.SizeOf(name) // it has an ID, so it has a size
+		found[name] = adscodec.DataType{Name: name, DataType: id, Size: count32(size), Flags: adscodec.TypeFlagDataType}
+	}
+	for _, e := range entries {
+		add(e.Type)
+	}
+	for _, v := range t.supplied {
+		add(v.entry.Type)
+	}
+	for _, typ := range more {
+		add(typ)
+	}
+	for _, e := range types.List() {
+		add(e.Type)
+		for _, m := range e.Members {
+			add(m.Type)
+		}
+		for _, m := range e.Methods {
+			add(m.ReturnType)
+			for _, p := range m.Parameters {
+				add(p.Type)
+			}
+		}
+	}
+	list := make([]adscodec.DataType, 0, len(found))
+	for _, name := range slices.Sorted(maps.Keys(found)) {
+		list = append(list, found[name])
+	}
+	served := slices.Clip(upload)
+	for _, e := range list {
+		served, _ = t.page.AppendDataType(served, e) // a name of capitals and digits, and no more
+	}
+	if len(served) > t.frame/2 {
+		return nil, nil, errors.New("the type table is too large for a frame")
+	}
+	return list, served, nil
+}
+
 // symbolsHoldLocked reports a symbol that says something else about its type than
 // the type table does.
 func (t *table) symbolsHoldLocked() error {
@@ -283,6 +342,11 @@ func (t *table) symbolsHoldLocked() error {
 // that members are in their type, that no type contains itself, that an elementary
 // type is not described as another one, and that no two methods of a type have the
 // same name. It may be called while the server runs; a type cannot be changed.
+//
+// Clients see an entry for each elementary type and string that a symbol or a type
+// names too, as a TwinCAT 3 device lists them: the server makes these, with the
+// name, the data type ID and the size. An entry here with such a name takes the
+// place of that one.
 //
 // Add the types before their symbols. A type is refused when a symbol that exists
 // already would get another size, data type or flag with it: clients may have read
@@ -353,6 +417,10 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 	if t.utf8 {
 		all = all.WithUTF8Strings()
 	}
+	implied, served, err := t.impliedTypes(all, upload, t.entries)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrType, err)
+	}
 	before := t.types
 	t.types = all
 	err = t.symbolsHoldLocked()
@@ -363,7 +431,7 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 		t.types = before
 		return fmt.Errorf("%w: %w", ErrType, err)
 	}
-	t.typeUpload = upload
+	t.typeUpload, t.implied, t.typeServed = upload, implied, served
 	t.version++
 	return nil
 }
@@ -465,7 +533,7 @@ func (t *table) uploadInfo() adscodec.UploadInfo {
 		flags = adscodec.UploadFlagUTF8Strings
 	}
 	return adscodec.UploadInfo{CodePage: t.page, Flags: flags, Symbols: count32(len(t.entries)), SymbolBytes: count32(len(t.upload)),
-		Types: count32(len(t.types.List())), TypeBytes: count32(len(t.typeUpload))}
+		Types: count32(len(t.types.List()) + len(t.implied)), TypeBytes: count32(len(t.typeServed))}
 }
 
 // uploadBytes returns the encoded symbols. They are only ever appended to, so
@@ -480,13 +548,23 @@ func (t *table) uploadBytes() []byte {
 func (t *table) typeBytes() []byte {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.typeUpload
+	return t.typeServed
 }
 
+// typeByName returns the entry of a type: one of the application, or one of the
+// elementary types that the table lists.
 func (t *table) typeByName(name string) (adscodec.DataType, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.types.Lookup(name)
+	if e, ok := t.types.Lookup(name); ok {
+		return e, true
+	}
+	name = strings.ToUpper(strings.TrimSpace(name))
+	i, ok := slices.BinarySearchFunc(t.implied, name, func(e adscodec.DataType, name string) int { return strings.Compare(e.Name, name) })
+	if !ok {
+		return adscodec.DataType{}, false
+	}
+	return t.implied[i], true
 }
 
 func (t *table) currentVersion() uint8 {

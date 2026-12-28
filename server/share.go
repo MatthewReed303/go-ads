@@ -159,6 +159,10 @@ func (t *table) addLocked(list []Symbol) error {
 		upload, _ = t.page.AppendSymbol(upload, e.Symbol)
 	}
 
+	implied, served, err := t.impliedTypes(t.types, t.typeUpload, entries)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSymbol, err)
+	}
 	before := t.symbols
 	t.symbols = symbols{entries, owners, upload}
 	if t.byName == nil {
@@ -175,6 +179,7 @@ func (t *table) addLocked(list []Symbol) error {
 		t.symbols = before
 		return fmt.Errorf("%w: %w", ErrSymbol, err)
 	}
+	t.implied, t.typeServed = implied, served
 	for i, whole := range moved {
 		e := &entries[i]
 		t.parts[e.whole] = slices.DeleteFunc(t.parts[e.whole], func(k int) bool { return k == i })
