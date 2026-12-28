@@ -41,7 +41,7 @@ func (r *reader) read() *Recording {
 	*q = Quality{Packets: r.f.Packets, Other: r.f.Other, Repeated: r.f.Repeated, Gaps: r.f.Gaps, Conflicts: r.f.Conflicts, Incomplete: r.f.Incomplete}
 	r.r.Reconstructed = r.f.Reconstructed
 	exchanges, short := r.f.Exchanges()
-	q.Malformed = short
+	q.Malformed = short + r.f.Short // those without room for an AMS header are no messages
 	// What a message says holds from its place in the file on, so answers and samples are
 	// looked at in that order, and requests when they come.
 	requests, answers := map[*capture.Message]int{}, map[*capture.Message]int{}

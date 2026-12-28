@@ -295,10 +295,12 @@ func TestDamaged(t *testing.T) {
 	p.request(77, nil)                                                                                            // no command of ADS
 	p.add(ams.Header{Target: pc, Source: plc, Command: 77, StateFlags: 1, InvokeID: p.invoke, ErrorCode: 6}, nil) // refused by a router
 	p.f.Messages = append(p.f.Messages, capture.Message{Frame: 99, Time: p.now, Data: make([]byte, 7)})
+	p.f.Short = 3 // frames of a connection without room for an AMS header, which are no messages
 	r := p.read(10)
 	// Five requests, the answers of ReadWrite and AddNotification, and the last ones: the
 	// answer without a result, the handle, the parts, the samples and the short message.
-	if r.Quality.Malformed != 12 {
+	// And the three frames.
+	if r.Quality.Malformed != 12+3 {
 		t.Errorf("%+v", r.Quality)
 	}
 	last := r.Exchanges[len(r.Exchanges)-1]
