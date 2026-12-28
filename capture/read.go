@@ -39,6 +39,7 @@ const (
 func (r *reader) read() *Recording {
 	q := &r.r.Quality
 	*q = Quality{Packets: r.f.Packets, Other: r.f.Other, Repeated: r.f.Repeated, Gaps: r.f.Gaps, Conflicts: r.f.Conflicts, Incomplete: r.f.Incomplete}
+	r.r.Reconstructed = r.f.Reconstructed
 	exchanges, short := r.f.Exchanges()
 	q.Malformed = short
 	// What a message says holds from its place in the file on, so answers and samples are

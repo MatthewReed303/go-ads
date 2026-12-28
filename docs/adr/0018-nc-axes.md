@@ -1,6 +1,6 @@
 # ADR 0018: Axes of the NC, to look at and to stop, not to move
 
-- Status: Proposed. It is built without a separate round of approval, as the maintainer asked for this roadmap, and reviewed with the code
+- Status: Accepted on 2026-12-28 by the maintainer, with the three kinds of functions below kept apart
 - Date: 2026-12-28
 
 ## Context
@@ -23,10 +23,12 @@ What people ask an NC from another computer is where the axes are, whether they 
 
 ## Decision
 
+**Three things are kept apart.** Looking at an axis is diagnostics, and changes nothing. A reset and a stop are ordinary control: somebody asks for each one, and it can fail or come late. The safety of a machine is neither, and nothing here is part of it.
+
 1. `client.NC` and `client.Axis` read: the axes, their description, their state, and their flags. `Axis.WatchState` subscribes to the state.
 2. **The flags are read one by one, at their offsets**, with one sum command, and not taken from the state double word: the documentation read for this has no numbers of the bits. `AxisState` has both double words as numbers. The flags of one answer need not be of the same cycle.
-3. **Two functions are there: `Axis.Reset` and `Axis.Stop`.** Both are state-changing operations as in ADR 0013: sent once, never repeated, and without an answer the outcome is unknown. A reset can end a fault that kept a machine still. A stop from another computer is no safety function: it comes late or not at all.
-4. **No function here moves an axis or changes a parameter.** A movement goes on when the connection has gone, and it needs interlocks that only the PLC program has: its place is a function block there, which a client can ask for with a variable or a method. Whoever wants to send the documented request has `Device.Write`.
+3. **Two functions are there: `Axis.Reset` and `Axis.Stop`.** Both are state-changing operations as in ADR 0013: sent once, never repeated, and without an answer the outcome is unknown. A reset can end a fault that kept a machine still. **A stop from another computer is no emergency stop and no safety function**, and no text, name or output may present it as one: it comes late or not at all.
+4. **No function here moves an axis or changes a parameter**, and there will be none under this decision. A movement goes on when the connection has gone, and it needs interlocks that only the PLC program has: its place is a function block there, which a client can ask for with a variable or a method. Whoever wants to send the documented request has `Device.Write`.
 5. The ID of an axis is from 1 to 255: more would be another index group. Everything else is refused before it is sent.
 6. An answer shorter than what the documentation lists is an error. What follows after the known members is ignored.
 7. `Server.ServeNC` is the other side, for tests and simulators. The application sets the state of each axis with `Server.SetAxis`, and the server holds it, so that clients can subscribe to it. It gives the structure, the flags, and the values that the documentation also has at offsets of their own. It moves nothing. Such a server has no `%M` for clients: the parameters of the axes 32, 33 and 37 have the index groups of the memory of a PLC.

@@ -2,6 +2,19 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.27.0
+
+**Date:** 2026-12-28
+**Previous release:** v0.26.0
+
+### Added
+
+- **`capture.Recorder`** (experimental) with `client.WithRecorder` keeps the last traffic of running clients in memory, and gives the report of package `capture` for it at any time. It needs no rights, works with TLS, MQTT and a serial line, and never makes the connection wait for a report. It counts the frames that it had to drop, and the names of variables stay when older frames are gone.
+- `Recorder.WriteTo` writes a pcapng file for Wireshark. Only this file has the values that were read and written, also with TLS: treat it as you treat them. It says that it is reconstructed from the frames of a client, and is no recording of a network.
+- `Quality.Complete` tells whether anything is known to be missing in a recording, and `Recording.Reconstructed` whether its times are those in a program and not on a network.
+
+---
+
 ## v0.26.0
 
 **Date:** 2026-12-28
