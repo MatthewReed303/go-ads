@@ -26,7 +26,7 @@ Support means that a library has it. **What a TwinCAT device does was not tested
 
 ## What is left at v0.22.0
 
-Of the 161 features that the seven references have together in a client, go-ads has 148 whole, 6 in part, and lacks 7. Of the 98 in a server it has 90 whole and 8 in part. **These 21 stay here until each is closed.** "Evidence" means that nobody shows the bytes, so that they would have to be guessed.
+Of the 161 features that the seven references have together in a client, go-ads has 148 whole, 6 in part, and lacks 7. Of the 98 in a server it has 90 whole and 8 in part. **These 21 stay here until each is closed.** Six of them are closed by the pull request for v0.23.0, go-ads#53, and the table says how; the matrix of ads-interop follows with that release. "Evidence" means that nobody shows the bytes, so that they would have to be guessed.
 
 | Feature | Role | Now | What is lacking | Waits for |
 |---|---|---|---|---|
@@ -41,14 +41,15 @@ Of the 161 features that the seven references have together in a client, go-ads 
 | `sum.plc-specific` | client | missing | What a PLC answers to 0x4090 and 0x4091 | Evidence |
 | `service.file-manage` | client | missing | Where the root of a path is | Evidence |
 | `service.file-stat` | client | missing | Which layout is right. `Files.Stat` has the same facts by another request | Evidence |
-| `service.license` | client | part | Handling licence files | Work |
+| `service.license` | client | part | Handling licence files | Evidence: no reference and no page has a request for it |
 | `type.bit-member` | client | part | Fields of more than one bit | Evidence |
-| `type.interface` | client | part | What an interface points to | Work |
-| `type.variant` | client | part | A `VARIANT` inside a structure | Work |
-| `type-table.inheritance` | server | part | The members of the base are not added by the server itself | Work |
-| `type.subrange` | server | part | The bounds are not checked at a write | Work |
-| `type.pointer`, `type.reference`, `type.interface` | server | part | Bytes only: they point to no symbol of the server | Work |
-| `type.function-block` | server | part | An instance with values, besides its description and methods | Work |
+| `type.interface` | client | part | What an interface points to | Evidence: no recording and no reference shows how a device names it |
+| `type.variant` | client | part | A `VARIANT` inside a structure | go-ads#53: read by the names that the .NET client uses |
+| `type-table.inheritance` | server | part | The members of the base are not added by the server itself | go-ads#53: both forms are read by .NET and ads-client. The application chooses one |
+| `type.subrange` | server | part | The bounds are not checked at a write | go-ads#53: a PLC does not check them either, as the tests of ads-client show |
+| `type.pointer`, `type.reference` | server | part | Bytes only: they point to no symbol of the server | go-ads#53: a function to set the target |
+| `type.interface` | server | part | Bytes only | Evidence: how a device describes an interface was not seen |
+| `type.function-block` | server | part | An instance with values, besides its description and methods | go-ads#53: read by .NET and ads-client |
 
 ADS over MQTT is not among them, because no version of the seven that ads-interop pins has it. It is item G14 all the same.
 
