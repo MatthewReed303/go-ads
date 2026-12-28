@@ -199,6 +199,7 @@ func TestFileHandleNumbers(t *testing.T) {
 func FuzzMatches(f *testing.F) {
 	f.Add("a*b?", "axxbc")
 	f.Add("**", "")
+	f.Add("*******************b", "aaaaaaaaaaaaaaaaaaaa")
 	f.Fuzz(func(t *testing.T, pattern, name string) {
 		if len(pattern) > 20 || len(name) > 20 {
 			return
@@ -209,13 +210,22 @@ func FuzzMatches(f *testing.F) {
 	})
 }
 
-// slowMatches is the definition.
-func slowMatches(p, n string) bool {
-	switch {
-	case p == "":
-		return n == ""
-	case p[0] == '*':
-		return slowMatches(p[1:], n) || n != "" && slowMatches(p, n[1:])
+// slowMatches is the definition, with a table of the answers for each rest of
+// the pattern and of the name: without it, twenty stars take hours.
+func slowMatches(pattern, name string) bool {
+	fits := make([][]bool, len(pattern)+1)
+	for p := len(pattern); p >= 0; p-- {
+		fits[p] = make([]bool, len(name)+1)
+		for n := len(name); n >= 0; n-- {
+			switch more := n < len(name); {
+			case p == len(pattern):
+				fits[p][n] = !more
+			case pattern[p] == '*':
+				fits[p][n] = fits[p+1][n] || more && fits[p][n+1]
+			default:
+				fits[p][n] = more && (pattern[p] == '?' || pattern[p] == name[n]) && fits[p+1][n+1]
+			}
+		}
 	}
-	return n != "" && (p[0] == '?' || p[0] == n[0]) && slowMatches(p[1:], n[1:])
+	return fits[0][0]
 }
