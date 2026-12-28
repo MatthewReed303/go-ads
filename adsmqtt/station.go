@@ -22,6 +22,8 @@ import (
 
 const (
 	tcpHeaderLen = 6
+	// How long the others may take to publish their document after that of a new station.
+	newcomer = 5 * time.Second
 	// The greatest length of an MQTT packet, without that of its topic.
 	maxFrameData = 268_435_455 - 2 - maxNetwork - 64 - ams.HeaderLen
 )
@@ -163,7 +165,14 @@ func (s *station) leave(last *message) {
 
 // watch calls fn for the documents of all stations. A broker may forbid to read them: then
 // nobody is told that a station has gone.
-func (s *station) watch(ctx context.Context, fn func(about Station, retained bool)) error {
+//
+// restarted says that the station started, maybe after it was here before. A station says that
+// it is online when it starts. Without retained messages it also does so when another one
+// starts, so what comes soon after another station proves nothing. Beckhoff's .NET package has
+// no last will: its document is all that tells that it started again.
+func (s *station) watch(ctx context.Context, fn func(about Station, retained, restarted bool)) error {
+	var last ams.NetID // who came online
+	var at time.Time
 	return s.subscribe(ctx, s.cfg.Network+"/+/"+topicInfo, func(m mqtt.Message) {
 		id, ok := s.netIDOf(m.Topic(), topicInfo)
 		if !ok || len(m.Payload()) == 0 { // empty: somebody removed a retained one
@@ -174,7 +183,12 @@ func (s *station) watch(ctx context.Context, fn func(about Station, retained boo
 			s.drop(ams.Addr{NetID: id}, err.Error())
 			return
 		}
-		fn(about, m.Retained())
+		restarted := false
+		if about.Online && !m.Retained() {
+			restarted = last == id || time.Since(at) > newcomer
+			last, at = id, time.Now()
+		}
+		fn(about, m.Retained(), restarted)
 	})
 }
 

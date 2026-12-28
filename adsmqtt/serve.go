@@ -154,7 +154,7 @@ func (l *listener) forget(id ams.NetID, c *conn) {
 }
 
 // document handles what a station says about itself.
-func (l *listener) document(about Station, retained bool) {
+func (l *listener) document(about Station, retained, restarted bool) {
 	if about.NetID == l.s.cfg.NetID {
 		if !about.Online && !retained { // a late will of the program before this one
 			l.say()
@@ -174,10 +174,18 @@ func (l *listener) document(about Station, retained bool) {
 	if answer {
 		l.say()
 	}
-	if c != nil && !about.Online && !retained {
-		l.s.cfg.Events(Event{Kind: PeerGone, Source: ams.Addr{NetID: about.NetID}})
+	if c != nil && !retained && (!about.Online || restarted) {
+		l.s.cfg.Events(peerGone(about))
 		c.gone()
 	}
+}
+
+func peerGone(about Station) Event {
+	e := Event{Kind: PeerGone, Source: ams.Addr{NetID: about.NetID}}
+	if about.Online {
+		e.Reason = "it has started again"
+	}
+	return e
 }
 
 // say publishes the document without waiting: the library waits for its caller.

@@ -91,7 +91,7 @@ type EventKind int
 // The kinds of events.
 const (
 	Dropped   EventKind = iota + 1 // a message, for the Reason
-	PeerGone                       // a station said that it is gone, or the broker lost it
+	PeerGone                       // a station said that it is gone or has started again, or the broker lost it
 	Limited                        // the broker allows less than wanted, for the Reason
 	Connected                      // to the broker
 	Lost                           // the connection to the broker, for the Reason

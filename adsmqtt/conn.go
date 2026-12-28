@@ -33,7 +33,7 @@ type conn struct {
 
 	writeMu    sync.Mutex
 	out        []byte             // of a frame that is not whole
-	spoken     map[ams.NetID]bool // to whom frames went; mu guards it
+	spoken     map[ams.NetID]bool // to whom frames went, and true when one came back; mu guards it
 	writeUntil time.Time
 }
 
@@ -155,7 +155,9 @@ func (c *conn) send(frame []byte, n int) (int, error) {
 	}
 	c.mu.Lock()
 	err, until := c.err, c.writeUntil
-	c.spoken[to] = true
+	if _, spoke := c.spoken[to]; !spoke {
+		c.spoken[to] = false
+	}
 	c.mu.Unlock()
 	if err != nil {
 		return 0, err

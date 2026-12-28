@@ -17,7 +17,8 @@ const clientPort = 33000
 // Dial connects to the broker and returns a client for all devices on the network.
 //
 // The connection ends when that to the broker does, and also when a device that it was used
-// for says that it is gone, or the broker lost it: its subscriptions and handles are gone then.
+// for says that it is gone or has started again, or the broker lost it: its subscriptions and
+// handles are gone then.
 func Dial(ctx context.Context, cfg Config, opts ...client.Option) (*client.Client, error) {
 	address, opts, err := cfg.client(opts)
 	if err != nil {
@@ -58,6 +59,7 @@ func (c Config) dial(ctx context.Context) (net.Conn, error) {
 	defer cancel()
 	conn := newConn(s, ams.NetID{}, func() { s.leave(&farewell) })
 	if err := s.receive(ctx, func(h ams.Header, frame []byte) {
+		conn.heard(h.Source.NetID)
 		if !conn.put(frame) {
 			s.drop(h.Source, "the queue is full")
 		}
@@ -65,16 +67,22 @@ func (c Config) dial(ctx context.Context) (net.Conn, error) {
 		_ = conn.Close()
 		return nil, err
 	}
-	if err := s.watch(ctx, func(about Station, retained bool) {
-		if about.Online || retained {
+	if err := s.watch(ctx, func(about Station, retained, restarted bool) {
+		if retained || about.Online && !restarted {
 			return
 		}
-		own := about.NetID == c.NetID
-		if !own && !conn.spokeTo(about.NetID) {
+		own := about.NetID == c.NetID && !about.Online
+		// Who has not answered yet has given us nothing. It can be a device that has just
+		// started, and got a request before its document arrived here.
+		spoke, answered := conn.spokeTo(about.NetID)
+		if !own && (!spoke || about.Online && !answered) {
 			return
 		}
-		c.Events(Event{Kind: PeerGone, Source: ams.Addr{NetID: about.NetID}})
+		c.Events(peerGone(about))
 		reason := fmt.Errorf("ads over mqtt: the station %s is gone", about.NetID)
+		if about.Online {
+			reason = fmt.Errorf("ads over mqtt: the station %s has started again", about.NetID)
+		}
 		if own { // a late will of the program before, or another one: the devices forget us
 			reason = fmt.Errorf("ads over mqtt: somebody with the own AMS NetID %s is gone", about.NetID)
 		}
@@ -89,8 +97,17 @@ func (c Config) dial(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
-func (c *conn) spokeTo(id ams.NetID) bool {
+func (c *conn) spokeTo(id ams.NetID) (spoke, answered bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.spoken[id]
+	answered, spoke = c.spoken[id]
+	return spoke, answered
+}
+
+func (c *conn) heard(id ams.NetID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, spoke := c.spoken[id]; spoke {
+		c.spoken[id] = true
+	}
 }

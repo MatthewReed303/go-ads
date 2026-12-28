@@ -31,7 +31,7 @@ func Discover(ctx context.Context, cfg Config, listen time.Duration) ([]Station,
 	found := map[ams.NetID]Station{}
 	first, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
-	if err := s.watch(first, func(about Station, _ bool) {
+	if err := s.watch(first, func(about Station, _, _ bool) {
 		mu.Lock()
 		defer mu.Unlock()
 		if _, ok := found[about.NetID]; ok || len(found) < maxStations {

@@ -32,7 +32,7 @@ n, err := client.Read[int32](ctx, c.Device(ams.Addr{NetID: plcNetID, Port: 851})
 - Everybody who may publish to `<network>/<NetID>/info` can claim that a station is gone, which ends connections.
 - The broker, and whoever controls it, reads and can change everything. TLS protects the way to the broker only.
 
-So the boundary is the broker with its rules. Give each program a login of its own, and rights to no more than it needs. For Mosquitto, with a device `192.0.2.1.1.1` and one client `192.0.2.20.1.1`:
+So the boundary is the broker with its rules. Give each program a login of its own, and rights to no more than it needs. For Mosquitto, and tested with it, with a device `192.0.2.1.1.1` and one client `192.0.2.20.1.1`:
 
 ```text
 user plc
@@ -61,6 +61,7 @@ Messages have quality of service 0 and are not retained, and the session at the 
 - When the connection to the broker is lost, that of the client ends. `DialSession` makes another one, and only its subscriptions come back.
 - The same happens when a device that the client used says that it is gone. All devices of one `Client` share its connection: use a client for each device to keep them apart.
 - A device that comes back starts anew, with no handles or subscriptions.
+- **Not every device leaves a last will.** Beckhoff's .NET package does not, and nobody hears that such a server has gone: requests end with the timeout, and subscriptions are silent. When it starts again it says that it is online, and then the connections of its clients end. In the 5 seconds after another station came online this is not taken for a start, because stations without retained messages publish their document again then. To notice a loss sooner, read the state of the device now and then, or subscribe with `adscodec.TransCyclic`.
 
 ## Limits
 

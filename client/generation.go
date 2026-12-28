@@ -81,6 +81,7 @@ func (c *Client) restarted(id ams.NetID) {
 		}
 	}
 	c.forgetPrunedLocked(id)
+	dropped := c.dropEarlyLocked(func(a ams.Addr) bool { return a.NetID == id })
 	c.programs.Range(func(addr, p any) bool {
 		if addr.(ams.Addr).NetID == id {
 			p := p.(*programState)
@@ -89,6 +90,7 @@ func (c *Client) restarted(id ams.NetID) {
 		return true
 	})
 	c.mu.Unlock()
+	c.unmatchedSamples(dropped)
 	for _, r := range calls {
 		r.result <- result{err: r.failed(ErrRestarted)}
 	}

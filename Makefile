@@ -3,7 +3,7 @@
 # A go build that writes a binary uses -o bin/<name>, also from a nested module (GO-013).
 
 .DEFAULT_GOAL := help
-.PHONY: help check fmt fmt-check vet lint lint-ci vuln test coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt
+.PHONY: help check fmt fmt-check vet lint lint-ci vuln test coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt mqtt-interop
 
 help: ## This help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -114,8 +114,11 @@ core-deps-check: ## Fail if the core module depends on anything (ADR 0001, ADR 0
 # The nested module adsmqtt, which go commands in the root leave out.
 mqtt: ## Vet, lint, vulnerabilities, tests and coverage of adsmqtt
 	@cd adsmqtt && go vet ./... && golangci-lint run ./... && govulncheck ./...
-	@cd adsmqtt && go test -count=1 -race -covermode=atomic -coverprofile=coverage.out ./...
+	@cd adsmqtt && go test -count=1 -race -covermode=atomic -coverprofile=coverage.out .
 	@cd adsmqtt && go tool cover -func=coverage.out | awk -v m="$(COVER_MIN)" '/^total:/ {sub("%","",$$3); printf "adsmqtt: coverage %.1f%%\n", $$3; exit ($$3+0 < m+0)}'
+
+mqtt-interop: ## Interoperability tests of adsmqtt, with a broker (Docker)
+	@cd adsmqtt && go vet -tags interop ./... && INTEROP_REQUIRED=1 go test -v -tags interop -count=1 -timeout 10m ./interop
 
 cross: ## Cross-compile without cgo for supported platforms
 	@for p in linux/amd64 linux/arm64 linux/arm darwin/arm64 windows/amd64; do \

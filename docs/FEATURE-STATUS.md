@@ -88,7 +88,8 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Secure ADS, experimental: fingerprint | independently verified as far as the test target of AdsLib goes: the handshake, the identification and the state | independently verified, with Beckhoff's .NET router and AdsLib |
 | Secure ADS, experimental: a login that adds a route | tested; no independent server that accepts one is known | independently verified, with AdsLib and Beckhoff's .NET router |
 | Secure ADS: pre-shared key | not implemented: `crypto/tls` of Go has no external keys | not implemented |
-| ADS over MQTT | not implemented | not implemented |
+| ADS over MQTT, experimental, in the module [adsmqtt](../adsmqtt/README.md) | independently verified, with Beckhoff's .NET server | independently verified, with Beckhoff's .NET client and aioads |
+| ADS over MQTT: TLS, login and rights at the broker | tested, with Mosquitto | tested, with Mosquitto |
 
 ## Recorded devices
 

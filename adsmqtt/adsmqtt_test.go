@@ -269,6 +269,49 @@ func TestClientGone(t *testing.T) {
 	}
 }
 
+// A station without a last will says only that it is there, when it has started again. What the
+// other side kept for it is of no use then. It says the same when another station starts.
+func TestStartedAgain(t *testing.T) {
+	b := startBroker(t)
+	seen, ours := new(events), new(events)
+	cfg, mine := b.config(plcID), b.config(clientID)
+	cfg.Events, mine.Events = seen.add, ours.add
+	serve(t, cfg)
+	b.online(t)
+	online := func(id ams.NetID) {
+		b.publish(publishPacket("Line1/"+id.String()+"/info", []byte(`<info><online>true</online></info>`), false))
+	}
+	connect := func() *client.Client {
+		c := dial(t, mine)
+		if _, err := c.Device(plc).State(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	c := connect()
+	online(otherID)
+	online(plcID)
+	online(otherID)
+	online(clientID)
+	if _, err := c.Device(plc).State(t.Context()); err != nil {
+		t.Error("after another station started:", err)
+	}
+	online(plcID)
+	online(plcID)
+	select {
+	case <-c.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the client goes on")
+	}
+	if !ours.has(adsmqtt.PeerGone, "started again") || seen.has(adsmqtt.PeerGone, "started again") {
+		t.Error("the events are others")
+	}
+	connect()
+	online(clientID)
+	online(clientID)
+	eventually(t, "the device drops the client", func() bool { return seen.has(adsmqtt.PeerGone, "started again") })
+}
+
 // frame is a request to read the state.
 func frame(from, to ams.Addr) []byte {
 	b := make([]byte, ams.HeaderLen)
