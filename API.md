@@ -276,7 +276,8 @@ The system service of a device on UDP port 48899.
 | `AddRoute`, `Route`, `InsecureSendPasswordInClear` | Ask a device to add a route, with a user name and password in clear |
 | `WithTimeout`, `WithLocalAddress`, `WithMaxDevices` | Options (`Option`). A search keeps at most 4 KiB of answers for each device of `WithMaxDevices`, and an answer with more than 64 tags is an invalid one |
 | `NewResponder`, `Responder`, `Info`, `RouteHandler`, `RouteRequest` | The other side: answers for one device, also with its full host name, description and fingerprint |
-| `Responder.ListenAndServe`, `Serve`, `Close`, `DefaultAddress`, `DefaultPort` | Its lifecycle; `DefaultAddress` is on loopback |
+| `Responder.ListenAndServe`, `Serve`, `Close`, `Shutdown`, `DefaultAddress`, `DefaultPort` | Its lifecycle; `DefaultAddress` is on loopback. `Shutdown` reads nothing new and lets the request that is being answered have its answer |
+| `ResponderOption`, `WithLogger`, `WithHandlerTimeout`, `Responder.Stats`, `ResponderStats` | A logger, the time that a `RouteHandler` has (5 seconds), and counters. The handler runs on a goroutine of its own: one that panics or is late refuses, and while one that was given up still runs, route requests are refused with `adscodec.CodeBusy` |
 | `ErrPasswordInClear`, `ErrNotSent`, `ErrOutcomeUnknown`, `ErrTimeout`, `ErrInvalidAnswer`, `ErrLimit`, `ErrClosed` | See [ERRORS.md](ERRORS.md) |
 
 Every call sends each datagram once and repeats nothing. `Close` does not wait for a route handler.

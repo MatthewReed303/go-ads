@@ -46,6 +46,8 @@ Nothing is logged or reported unless the application asks for it.
 
 No counter has a label, and no name in it comes from a peer: the set is fixed. A router counts for all its devices.
 
+`discovery.Responder.Stats` has `requests`, `ignored` (datagrams that were no valid request), `answers`, `routeRequests`, `routesRefused`, `handlerBusy`, `handlerLate`, `panics` and `logDropped`.
+
 ## Traffic of the client
 
 `client.WithRecorder` keeps the last frames in memory, for the moment when something goes wrong (experimental):
@@ -93,6 +95,18 @@ It needs no rights. It is tested with TCP and with TLS. With MQTT and a serial l
 `conn` is the number that events have as `ConnID`. `cause` is the text of a `server.Cause`. A Warn record comes at most once a second for each message and cause, and `suppressed` says how many were left out since the one before. A request that the authorizer refuses is an event and a counter, and no record: it can come as often as a client likes.
 
 No record has a value, the name of a symbol or a file, a user, a password, a key, a certificate, a frame, the text of an error or the value of a panic. `fingerprint` is the SHA-256 of a certificate, which is not a secret.
+
+`discovery.WithLogger` does the same for a `Responder`:
+
+| Level | Message | Attributes |
+|---|---|---|
+| Info | `ads discovery: listening` | `address` |
+| Info, Warn | `ads discovery: route request` | `remote`, `netid`, `result` (`added` at Info, `refused` at Warn), `suppressed` |
+| Warn | `ads discovery: route handler failed` | `remote`, `netid`, `cause` (`late`, `busy`), `suppressed` |
+| Error | `ads discovery: callback panicked` | `callback`: `route handler` |
+| Info | `ads discovery: closed` | |
+
+Each of the records with `suppressed` comes at most once a second. None has the name, the address, the user or the password of a route request.
 
 ## Events of the server
 
