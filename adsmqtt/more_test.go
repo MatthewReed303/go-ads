@@ -19,6 +19,7 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/adsmqtt"
+	"github.com/otfabric/go-ads/adsmqtt/internal/testbroker"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/internal/testcert"
@@ -90,7 +91,7 @@ func TestTLSAndLogin(t *testing.T) {
 	broker := testcert.New(t, ca, testcert.IP("127.0.0.1"))
 	mine := testcert.New(t, ca)
 	b := startBrokerTLS(t, &tls.Config{Certificates: []tls.Certificate{broker.Certificate}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: ca.Pool()})
-	b.login = func(p *packets.ConnectPacket) byte {
+	b.Login = func(p *packets.ConnectPacket) byte {
 		if p.Username == "user" && string(p.Password) == "hunter2" {
 			return packets.Accepted
 		}
@@ -122,7 +123,7 @@ func TestTLSAndLogin(t *testing.T) {
 // What the broker refuses to let us read: our own frames are needed, the documents are not.
 func TestRefusedTopics(t *testing.T) {
 	b := startBroker(t)
-	b.refuse = func(topic string) bool { return strings.Contains(topic, "/info") }
+	b.Refuse = func(topic string) bool { return strings.Contains(topic, "/info") }
 	seen := new(events)
 	cfg := b.config(plcID)
 	cfg.Events = seen.add
@@ -138,7 +139,7 @@ func TestRefusedTopics(t *testing.T) {
 		t.Error("a search without the documents")
 	}
 	b = startBroker(t)
-	b.refuse = func(topic string) bool { return strings.Contains(topic, "/ams") }
+	b.Refuse = func(topic string) bool { return strings.Contains(topic, "/ams") }
 	at = b.config(clientID)
 	if _, err := adsmqtt.Dial(t.Context(), at); err == nil {
 		t.Error("a client without answers")
@@ -156,7 +157,7 @@ func TestDiscoverEnds(t *testing.T) {
 	if _, err := adsmqtt.Discover(ctx, b.config(clientID), time.Minute); !errors.Is(err, context.DeadlineExceeded) {
 		t.Error(err)
 	}
-	time.AfterFunc(100*time.Millisecond, b.cut)
+	time.AfterFunc(100*time.Millisecond, b.Cut)
 	if _, err := adsmqtt.Discover(t.Context(), b.config(clientID), time.Minute); err == nil || !strings.Contains(err.Error(), "lost") {
 		t.Error(err)
 	}
@@ -178,8 +179,8 @@ func TestServeEnds(t *testing.T) {
 		go func() { served <- adsmqtt.Serve(ctx, cfg, s) }()
 		b.online(t)
 		if away {
-			_ = b.ln.Close()
-			b.cut()
+			_ = b.Ln.Close()
+			b.Cut()
 			eventually(t, "a try in vain", func() bool { return seen.has(adsmqtt.Lost, "connect to the broker") })
 		}
 		cancel()
@@ -204,7 +205,7 @@ func TestQueueLimit(t *testing.T) {
 		t.Error(ln.Addr())
 	}
 	send := func(id ams.NetID) {
-		b.publish(publishPacket("Line1/"+plcID.String()+"/ams", frame(ams.Addr{NetID: id, Port: 1}, plc), false))
+		b.Publish(testbroker.Packet("Line1/"+plcID.String()+"/ams", frame(ams.Addr{NetID: id, Port: 1}, plc), false))
 	}
 	for range 3 {
 		send(clientID)
@@ -262,7 +263,7 @@ func TestSilentBroker(t *testing.T) {
 		"/ams":  func(cfg adsmqtt.Config) error { _, err := adsmqtt.Dial(t.Context(), cfg); return err },
 	} {
 		b := startBroker(t)
-		b.mute = func(topic string) bool { return strings.Contains(topic, silent) }
+		b.Mute = func(topic string) bool { return strings.Contains(topic, silent) }
 		cfg := b.config(plcID)
 		cfg.Timeout = 100 * time.Millisecond
 		if err := try(cfg); !errors.Is(err, context.DeadlineExceeded) {
@@ -282,7 +283,7 @@ func TestDocumentNotSent(t *testing.T) {
 		return stuck{c, &on, make(chan struct{}), new(sync.Once)}, err
 	}
 	// The broker has the last thing before the document: from then on nothing leaves.
-	b.refuse = func(topic string) bool {
+	b.Refuse = func(topic string) bool {
 		on.Store(strings.HasSuffix(topic, "/info"))
 		return false
 	}
@@ -359,8 +360,8 @@ func TestForeignAnswers(t *testing.T) {
 	c := dial(t, b.config(clientID))
 	d := c.Device(plc)
 	at := "Line1/" + clientID.String() + "/ams/res"
-	b.mu.Lock()
-	b.change = func(p *packets.PublishPacket) int {
+	b.Mu.Lock()
+	b.Change = func(p *packets.PublishPacket) int {
 		if !strings.HasSuffix(p.TopicName, plcID.String()+"/ams") {
 			return 1
 		}
@@ -368,12 +369,12 @@ func TestForeignAnswers(t *testing.T) {
 		stranger := ams.Addr{NetID: otherID, Port: plc.Port}
 		go func() {
 			for _, a := range [][]byte{answer(stranger, c.LocalAddr(), id, 1), answer(plc, c.LocalAddr(), id+100, 2), answer(plc, c.LocalAddr(), id, 7), answer(plc, c.LocalAddr(), id, 3)} {
-				b.publish(publishPacket(at, a, false))
+				b.Publish(testbroker.Packet(at, a, false))
 			}
 		}()
 		return 1
 	}
-	b.mu.Unlock()
+	b.Mu.Unlock()
 	for range 20 {
 		got, err := d.Read(t.Context(), 0x4020, 0, 2)
 		if err != nil || len(got) != 2 || got[0] != 7 {
@@ -386,7 +387,7 @@ func TestForeignAnswers(t *testing.T) {
 // what the documentation says about it. From us, a request is sent once.
 func TestDeliveredTwice(t *testing.T) {
 	b := startBroker(t)
-	b.change = func(*packets.PublishPacket) int { return 2 }
+	b.Change = func(*packets.PublishPacket) int { return 2 }
 	var writes atomic.Int32
 	serve(t, b.config(plcID), server.WithEvents(func(e server.Event) {
 		if e.Kind == server.ChangeDone {
@@ -395,11 +396,11 @@ func TestDeliveredTwice(t *testing.T) {
 	}))
 	b.online(t)
 	c := dial(t, b.config(clientID))
-	before := len(b.all(plcID.String() + "/ams"))
+	before := len(b.All(plcID.String() + "/ams"))
 	if err := c.Device(plc).Write(t.Context(), 0x4020, 0, nil); err == nil {
 		t.Error("no such memory, and no error")
 	}
-	if n := len(b.all(plcID.String()+"/ams")) - before; n != 1 {
+	if n := len(b.All(plcID.String()+"/ams")) - before; n != 1 {
 		t.Errorf("%d requests", n)
 	}
 	if err := client.Write(t.Context(), c.Device(plc), "Main.x", int16(5)); err != nil {
