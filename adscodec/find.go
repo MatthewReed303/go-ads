@@ -28,6 +28,9 @@ import (
 // many. In one symbol it looks at no more than [TypeLimits].Values parts. When there are
 // more, the last result is an [ErrTypeLimit].
 func (t *Types) Find(symbols []Symbol, pattern string) iter.Seq2[Symbol, error] {
+	if t == nil {
+		t, _ = NewTypes(nil, TypeLimits{})
+	}
 	p := strings.Split(fold(pattern), ".")
 	return func(yield func(Symbol, error) bool) {
 		for _, s := range symbols {

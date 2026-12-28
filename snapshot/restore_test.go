@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: MIT
+
+package snapshot
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/internal/leakcheck"
+	"github.com/otfabric/go-ads/server"
+)
+
+// machine is a PLC in Stop with an online-change counter and count persistent variables of the type DINT.
+func machine(t *testing.T, s *server.Server, count int) {
+	t.Helper()
+	s.SetState(adscodec.DeviceState{ADS: adscodec.StateStop})
+	if err := s.AddSymbol(server.Symbol{Name: "TwinCAT_SystemInfoVarList._AppInfo.OnlineChangeCnt", Type: "UDINT"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range count {
+		if err := s.AddSymbol(server.Symbol{Name: fmt.Sprintf("M.v%d", i), Type: "DINT", Persistent: true, Writable: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func dint(v int) []byte { return binary.LittleEndian.AppendUint32(nil, uint32(v)) }
+
+func set(t *testing.T, s *server.Server, name string, b []byte) {
+	t.Helper()
+	if err := s.SetValue(name, b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func holds(t *testing.T, s *server.Server, name string, want []byte) {
+	t.Helper()
+	if b, err := s.Value(name); err != nil || !bytes.Equal(b, want) {
+		t.Errorf("%s holds % x, %v; want % x", name, b, err, want)
+	}
+}
+
+func statuses(p *Plan) map[string]Status {
+	out := map[string]Status{}
+	for _, v := range p.Variables {
+		out[v.Name] = v.Status
+	}
+	return out
+}
+
+func TestRestore(t *testing.T) {
+	leakcheck.Check(t)
+	s, d := connect(t)
+	machine(t, s, 3)
+	saved := take(t, d, Options{})
+	set(t, s, "M.v0", dint(7))
+	set(t, s, "M.v2", dint(9))
+	var kept *Snapshot
+	r, err := saved.Restore(t.Context(), d, RestoreOptions{Backup: func(_ context.Context, b *Snapshot) error {
+		kept = b
+		holds(t, s, "M.v0", dint(7)) // nothing is written yet
+		return nil
+	}})
+	if err != nil || !r.Complete() {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	if want := []Write{{"M.v0", Written, Verified, nil}, {"M.v2", Written, Verified, nil}}; !reflect.DeepEqual(r.Writes, want) || r.Covered != nil {
+		t.Errorf("%+v", r)
+	}
+	holds(t, s, "M.v0", dint(0))
+	holds(t, s, "M.v2", dint(0))
+
+	// The backup is a snapshot like any other, and brings the values back.
+	kept, err = Read(bytes.NewReader(written(t, kept)))
+	if err != nil || len(kept.Variables) != 2 {
+		t.Fatal(kept, err)
+	}
+	if r, err := kept.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup}); err != nil || !r.Complete() {
+		t.Error(r, err)
+	}
+	holds(t, s, "M.v2", dint(9))
+
+	// With nothing to write, there is nothing to keep.
+	if r, err := kept.Restore(t.Context(), d, RestoreOptions{Backup: func(context.Context, *Snapshot) error { return io.ErrShortWrite }}); err != nil || !r.Complete() || len(r.Writes) != 0 {
+		t.Error(r, err)
+	}
+}
+
+// Everything that the caller has to agree to: without it, nothing is written.
+func TestRestoreRefused(t *testing.T) {
+	leakcheck.Check(t)
+	s, d := connect(t)
+	machine(t, s, 2)
+	saved := take(t, d, Options{})
+	set(t, s, "M.v0", dint(7))
+	try := func(name string, snap *Snapshot, o RestoreOptions, want error) {
+		t.Helper()
+		if r, err := snap.Restore(t.Context(), d, o); r != nil || !errors.Is(err, want) {
+			t.Errorf("%s: %+v, %v", name, r, err)
+		}
+		holds(t, s, "M.v0", dint(7))
+	}
+	yes := RestoreOptions{Backup: NoBackup}
+	try("no backup", saved, RestoreOptions{}, ErrBackup)
+	try("a backup that fails", saved, RestoreOptions{Backup: func(context.Context, *Snapshot) error { return io.ErrShortWrite }}, io.ErrShortWrite)
+	for name, edit := range map[string]func(d *Device){"NetID": func(d *Device) { d.Address.NetID[3]++ }, "port": func(d *Device) { d.Address.Port++ }} {
+		other := *saved
+		edit(&other.Device)
+		try(name, &other, yes, ErrOtherDevice)
+	}
+	missing := *saved
+	missing.Variables = slices.Clone(saved.Variables)
+	missing.Variables[1] = Variable{Symbol: saved.Variables[1].Symbol, Missing: "refused"}
+	try("incomplete", &missing, yes, ErrNotRestorable)
+	try("a pattern without a variable", saved, RestoreOptions{Backup: NoBackup, Except: []string{"M.x"}}, ErrNotFound)
+	s.SetState(adscodec.DeviceState{ADS: adscodec.StateRun})
+	try("Run", saved, yes, ErrState)
+	s.SetState(adscodec.DeviceState{ADS: adscodec.StateConfig})
+	try("Config", saved, RestoreOptions{Backup: NoBackup, WhileRunning: true}, ErrState)
+
+	// With the consent, it is written.
+	s.SetState(adscodec.DeviceState{ADS: adscodec.StateRun})
+	missing.Device.Address.Port++
+	r, err := missing.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup, WhileRunning: true, OtherDevice: true, Except: []string{"m.V1"}})
+	if err != nil || !r.Complete() || r.Plan.Variables[1].Status != LeftOut {
+		t.Errorf("%+v, %v", r, err)
+	}
+	holds(t, s, "M.v0", dint(0))
+}
+
+// A device that says nothing about online changes needs a consent.
+func TestRestoreWithoutDetection(t *testing.T) {
+	leakcheck.Check(t)
+	s, d := connect(t)
+	s.SetState(adscodec.DeviceState{ADS: adscodec.StateStop})
+	if err := s.AddSymbol(server.Symbol{Name: "M.v0", Type: "DINT", Persistent: true, Writable: true}); err != nil {
+		t.Fatal(err)
+	}
+	saved := take(t, d, Options{})
+	set(t, s, "M.v0", dint(7))
+	if r, err := saved.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup}); r != nil || !errors.Is(err, client.ErrNoOnlineChangeDetection) {
+		t.Error(r, err)
+	}
+	holds(t, s, "M.v0", dint(7))
+	if r, err := saved.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup, UndetectedOnlineChange: true}); err != nil || !r.Complete() {
+		t.Error(r, err)
+	}
+}
+
+func TestValidate(t *testing.T) {
+	leakcheck.Check(t)
+	var saved *Snapshot
+	t.Run("take", func(t *testing.T) {
+		s, d := connect(t)
+		plant(t, s)
+		saved = take(t, d, Options{Except: []string{"Main.any", "Main.mixed"}})
+	})
+	saved.Variables = append(saved.Variables, Variable{Symbol: adscodec.Symbol{Name: "Main.gone.x", Type: "INT", Size: 2, DataType: 2}, Data: []byte{1, 0}},
+		Variable{Symbol: adscodec.Symbol{Name: "Main.axis.nothing", Type: "INT", Size: 2, DataType: 2}, Data: []byte{1, 0}})
+
+	s, d := connect(t)
+	list := axisTypes()
+	list[1].Dimensions[0].Lower = 0
+	list = append(list, adscodec.DataType{Name: "FB_Kept", DataType: 65, Size: 8, Members: []adscodec.DataType{{Name: "hours", Type: "DINT", DataType: 3, Offset: 4, Size: 4, Flags: typePersistent}}},
+		adscodec.DataType{Name: "ARRAY [1..2] OF FB_Kept", Type: "FB_Kept", DataType: 65, Size: 16, Dimensions: []adscodec.Dimension{{Lower: 1, Length: 2}}})
+	if err := s.AddTypes(list...); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []server.Symbol{{Name: "Main.axis", Type: "ST_Axis", Writable: true}, {Name: "Main.count", Type: "DINT", Writable: true}, {Name: "Main.fixed", Type: "INT", Data: []byte{3, 0}}, {Name: "Main.kept", Type: "ARRAY [1..2] OF FB_Kept", Writable: true}} {
+		if err := s.AddSymbol(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := saved.Validate(t.Context(), d, []string{"Main.axis.w*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]Status{"Main.axis.mode": Same, "Main.axis.limits": TypeChanged, "Main.axis.name": Same, "Main.axis.wait": LeftOut, "Main.axis.raw": TypeUnknown,
+		"Main.count": Differs, "Main.fixed": ReadOnly, "Main.any": NoValue, "Main.mixed": NoValue, "Main.kept[1].hours": Same, "Main.kept[2].hours": Same, "Main.gone.x": Missing, "Main.axis.nothing": Missing}
+	if got := statuses(p); !reflect.DeepEqual(got, want) || len(p.Problems()) != 7 {
+		t.Errorf("%v\nwant %v", got, want)
+	}
+	if p.State.ADS != adscodec.StateRun {
+		t.Error(p.State)
+	}
+}
+
+// Variables that are the same bytes are written once, whatever their order is.
+func TestRestoreOverlap(t *testing.T) {
+	leakcheck.Check(t)
+	member := func(name, typ string, id, offset, size, flags uint32) adscodec.DataType {
+		return adscodec.DataType{Name: name, Type: typ, DataType: id, Offset: offset, Size: size, Flags: flags}
+	}
+	for _, backwards := range []bool{false, true} {
+		s, d := connect(t)
+		machine(t, s, 0)
+		if err := s.AddTypes(adscodec.DataType{Name: "ST", DataType: 65, Size: 4, Members: []adscodec.DataType{member("a", "INT", 2, 0, 2, 0), member("on", "BIT", 33, 17, 1, adscodec.TypeFlagBitValues), member("b", "BYTE", 17, 3, 1, 0)}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AddSymbol(server.Symbol{Name: "M.s", Type: "ST", Writable: true}); err != nil {
+			t.Fatal(err)
+		}
+		set(t, s, "M.s", []byte{1, 0, 2, 5})
+		saved := take(t, d, Options{Patterns: []string{"M.s"}})
+		whole := saved.Variables[0]
+		for part := range saved.Types.Children(whole.Symbol) {
+			b, err := d.Read(t.Context(), part.Group, part.Offset, int(part.Size))
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved.Variables = append(saved.Variables, Variable{Symbol: part, Data: b})
+		}
+		if backwards {
+			slices.Reverse(saved.Variables)
+		}
+		set(t, s, "M.s", make([]byte, 4))
+		r, err := saved.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup})
+		if err != nil || !r.Complete() || len(r.Writes) != 1 || r.Writes[0].Name != "M.s" || !reflect.DeepEqual(r.Covered, []string{"M.s.a", "M.s.on", "M.s.b"}) {
+			t.Fatalf("%+v, %v", r, err)
+		}
+		holds(t, s, "M.s", []byte{1, 0, 2, 5})
+
+		// One that says something else stops all.
+		for i, v := range saved.Variables {
+			if v.Symbol.Name == "M.s" {
+				continue
+			}
+			set(t, s, "M.s", make([]byte, 4))
+			other := *saved
+			other.Variables = slices.Clone(saved.Variables)
+			other.Variables[i].Data = slices.Clone(v.Data)
+			other.Variables[i].Data[0] ^= 1
+			if r, err := other.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup}); r != nil || !errors.Is(err, ErrOverlap) {
+				t.Errorf("%s: %+v, %v", v.Symbol.Name, r, err)
+			}
+			holds(t, s, "M.s", make([]byte, 4))
+		}
+	}
+}
+
+// Two variables at one address, and two that share only some bytes.
+func TestOrder(t *testing.T) {
+	at := func(group, offset, size uint32) adscodec.Symbol {
+		return adscodec.Symbol{Group: group, Offset: offset, Size: size}
+	}
+	plan := func(symbols []adscodec.Symbol, old [][]byte, status ...Status) *Plan {
+		p := &Plan{symbols: symbols}
+		for i := range symbols {
+			p.Variables = append(p.Variables, Difference{Name: string(rune('a' + i)), Old: old[i], Status: status[i]})
+		}
+		return p
+	}
+	const m, bit, data = adscodec.GroupMemory, adscodec.GroupMemoryBit, adscodec.GroupData
+	for name, tt := range map[string]struct {
+		plan  *Plan
+		order []int
+		err   error
+	}{
+		"apart":             {plan([]adscodec.Symbol{at(m, 4, 2), at(m, 0, 4), at(data, 0, 4)}, [][]byte{{1, 2}, {1, 2, 3, 4}, {5, 6, 7, 8}}, Differs, Differs, Differs), []int{1, 0, 2}, nil},
+		"one address":       {plan([]adscodec.Symbol{at(m, 4, 2), at(m, 4, 2)}, [][]byte{{1, 2}, {1, 2}}, Differs, Differs), []int{0}, nil},
+		"one address, two":  {plan([]adscodec.Symbol{at(m, 4, 2), at(m, 4, 2)}, [][]byte{{1, 2}, {1, 3}}, Differs, Differs), nil, ErrOverlap},
+		"union":             {plan([]adscodec.Symbol{at(m, 4, 1), at(m, 4, 2)}, [][]byte{{1}, {1, 3}}, Differs, Differs), []int{1}, nil},
+		"half":              {plan([]adscodec.Symbol{at(m, 4, 4), at(m, 6, 4)}, [][]byte{{1, 2, 3, 4}, {3, 4, 5, 6}}, Differs, Differs), nil, ErrOverlap},
+		"one bit twice":     {plan([]adscodec.Symbol{at(bit, 35, 1), at(bit, 35, 1)}, [][]byte{{1}, {1}}, Differs, Differs), []int{0}, nil},
+		"one bit, two":      {plan([]adscodec.Symbol{at(bit, 35, 1), at(bit, 35, 1)}, [][]byte{{1}, {0}}, Differs, Differs), nil, ErrOverlap},
+		"two bits":          {plan([]adscodec.Symbol{at(bit, 36, 1), at(bit, 35, 1)}, [][]byte{{1}, {0}}, Differs, Differs), []int{1, 0}, nil},
+		"a bit of data":     {plan([]adscodec.Symbol{at(adscodec.GroupDataBit0+3, 4, 1), at(data, 4, 1)}, [][]byte{{1}, {8}}, Differs, Differs), []int{1}, nil},
+		"changed meanwhile": {plan([]adscodec.Symbol{at(m, 4, 2), at(m, 4, 1), at(m, 5, 1)}, [][]byte{{1, 2}, {1}, {2}}, Same, Differs, Differs), []int{0}, nil},
+		"nothing":           {plan([]adscodec.Symbol{at(m, 4, 2), at(m, 4, 1)}, [][]byte{{1, 2}, {1}}, Same, Same), nil, nil},
+		"left out":          {plan([]adscodec.Symbol{at(m, 4, 2), at(m, 4, 1)}, [][]byte{{1, 2}, {5}}, Differs, LeftOut), []int{0}, nil},
+	} {
+		if got, err := (&Snapshot{}).order(tt.plan, &Result{}); !reflect.DeepEqual(got, tt.order) || !errors.Is(err, tt.err) {
+			t.Errorf("%s: %v, %v", name, got, err)
+		}
+	}
+}
+
+const batch = 10 // items of a sum command in the tests below
+
+// steps restores 25 variables in three commands. before is called ahead of each write
+// command, with its number.
+func steps(t *testing.T, o RestoreOptions, before func(s *server.Server, n int) error) (*server.Server, *Result, error) {
+	t.Helper()
+	var s *server.Server
+	n := 0
+	s, d := connect(t, client.WithLimits(client.Limits{SumItems: batch}), client.WithDialer(dialer(func(b []byte) error {
+		if asks(b, adscodec.GroupSumWrite) {
+			n++
+			return before(s, n)
+		}
+		return nil
+	})))
+	machine(t, s, 25)
+	saved := take(t, d, Options{})
+	for i := range saved.Variables {
+		saved.Variables[i].Data = dint(i + 1)
+	}
+	o.Backup = NoBackup
+	r, err := saved.Restore(t.Context(), d, o)
+	return s, r, err
+}
+
+// The program changes, or the PLC goes to another state, between two commands: the ones
+// before are written, and nothing more is sent.
+func TestRestoreStops(t *testing.T) {
+	leakcheck.Check(t)
+	for name, tt := range map[string]struct {
+		o    RestoreOptions
+		do   func(s *server.Server) error
+		want error
+	}{
+		"program": {RestoreOptions{}, func(s *server.Server) error { return s.AddSymbol(server.Symbol{Name: "M.new", Type: "INT"}) }, client.ErrStaleTypes},
+		"online change": {RestoreOptions{}, func(s *server.Server) error {
+			return s.SetValue("TwinCAT_SystemInfoVarList._AppInfo.OnlineChangeCnt", dint(1))
+		}, client.ErrStaleTypes},
+		"Run": {RestoreOptions{}, func(s *server.Server) error { s.SetState(adscodec.DeviceState{ADS: adscodec.StateRun}); return nil }, ErrState},
+	} {
+		s, r, err := steps(t, tt.o, func(s *server.Server, n int) error {
+			if n == 2 {
+				return tt.do(s)
+			}
+			return nil
+		})
+		if !errors.Is(err, tt.want) || r == nil || r.Complete() {
+			t.Fatalf("%s: %+v, %v", name, r, err)
+		}
+		for i, w := range r.Writes {
+			want := Written
+			if i >= 2*batch {
+				want = NotSent
+				holds(t, s, w.Name, dint(0))
+			} else {
+				holds(t, s, w.Name, dint(i+1))
+			}
+			if w.Outcome != want || want == NotSent && !errors.Is(w.Err, tt.want) {
+				t.Errorf("%s: %+v, want %s", name, w, want)
+			}
+			// The addresses can be those of something else when the program changed.
+			if verified := want == Written && tt.want == ErrState; (w.Verification == Verified) != verified {
+				t.Errorf("%s: %+v", name, w)
+			}
+		}
+	}
+}
+
+// The connection ends at every request of a restore in turn. What the result says is what
+// the device has.
+func TestRestoreCut(t *testing.T) {
+	leakcheck.Check(t)
+	seen := map[Outcome]bool{}
+	for at, cut := 1, true; cut; at++ {
+		n, begun := 0, false
+		cut = false
+		s, d := connect(t, client.WithLimits(client.Limits{SumItems: batch}), client.WithDialer(dialer(func([]byte) error {
+			if begun {
+				if n++; n == at {
+					cut = true
+					return io.ErrClosedPipe
+				}
+			}
+			return nil
+		})))
+		machine(t, s, 25)
+		saved := take(t, d, Options{})
+		for i := range saved.Variables {
+			saved.Variables[i].Data = dint(i + 1)
+		}
+		begun = true
+		r, err := saved.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup})
+		if (err != nil) != cut {
+			t.Fatalf("request %d: %v", at, err)
+		}
+		if r == nil {
+			for i := range 25 {
+				holds(t, s, fmt.Sprintf("M.v%d", i), dint(0))
+			}
+			continue
+		}
+		if r.Complete() == cut {
+			t.Errorf("request %d: complete: %t", at, r.Complete())
+		}
+		for i, w := range r.Writes {
+			seen[w.Outcome] = true
+			switch b, _ := s.Value(w.Name); {
+			case w.Outcome == Written && !bytes.Equal(b, dint(i+1)), w.Outcome == NotSent && !bytes.Equal(b, dint(0)), w.Outcome == Refused:
+				t.Errorf("request %d: %+v, and the device has % x", at, w, b)
+			case w.Outcome != Written && w.Err == nil, w.Verification == Verified && !bytes.Equal(b, dint(i+1)):
+				t.Errorf("request %d: %+v", at, w)
+			}
+		}
+	}
+	if !seen[Written] || !seen[NotSent] || !seen[OutcomeUnknown] {
+		t.Error("some outcomes never came:", seen)
+	}
+}
+
+// A write that the device acknowledges and that is not there afterwards is no success.
+func TestRestoreNotKept(t *testing.T) {
+	leakcheck.Check(t)
+	s, d := connect(t)
+	machine(t, s, 1)
+	saved := take(t, d, Options{})
+	p, err := saved.Validate(t.Context(), d, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := []adscodec.WriteRequest{{Data: dint(5)}}
+	r := &Result{Plan: p, Writes: []Write{{Name: "M.v0", Outcome: Written, Verification: NotVerified}}}
+	if err := r.verify(t.Context(), d, p, []int{0}, items); err != nil || r.Writes[0].Verification != DiffersNow || r.Complete() {
+		t.Errorf("%+v, %v", r.Writes, err)
+	}
+	p.symbols[0].Group = 0x7777
+	r.Writes[0].Verification = NotVerified
+	if err := r.verify(t.Context(), d, p, []int{0}, items); err != nil || r.Writes[0].Verification != NotVerified || r.Writes[0].Err == nil || r.Complete() {
+		t.Errorf("%+v, %v", r.Writes, err)
+	}
+	// The device refuses one, and takes the others.
+	r.Writes = append(r.Writes, Write{Outcome: NotSent})
+	set(t, s, "M.v0", dint(0))
+	y := take(t, d, Options{}).Variables[0].Symbol
+	if err := r.send(t.Context(), d, p, RestoreOptions{}, []adscodec.WriteRequest{{Group: 0x7777, Data: dint(5)}, {Group: y.Group, Offset: y.Offset, Data: dint(5)}}); err != nil || r.Writes[0].Outcome != Refused || r.Writes[1].Outcome != Written {
+		t.Errorf("%+v, %v", r.Writes, err)
+	}
+	holds(t, s, "M.v0", dint(5))
+}

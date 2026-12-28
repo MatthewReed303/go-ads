@@ -28,7 +28,6 @@ var (
 // connect gives a test a device and a client of it.
 func connect(t *testing.T, opts ...client.Option) (*server.Server, *client.Device) {
 	t.Helper()
-	leakcheck.Check(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -104,10 +103,12 @@ const (
 )
 
 func TestTake(t *testing.T) {
+	leakcheck.Check(t)
 	s, d := connect(t)
 	plant(t, s)
 	got := take(t, d, Options{By: "test"})
-	want := map[string]string{"Main.axis": "", "Main.count": "", "Main.fixed": "", "Main.any": isAddress,
+	want := map[string]string{"Main.axis.mode": "", "Main.axis.limits": "", "Main.axis.name": "", "Main.axis.wait": "", "Main.axis.raw": "", // raw has a type that nobody describes
+		"Main.count": "", "Main.fixed": "", "Main.any": isAddress,
 		"Main.mixed[0].count": "", "Main.mixed[0].next": isAddress, "Main.mixed[0].on": noBytes, "Main.mixed[0].wide": noBytes,
 		"Main.mixed[1].count": "", "Main.mixed[1].next": isAddress, "Main.mixed[1].on": noBytes, "Main.mixed[1].wide": noBytes,
 		"Main.kept[1].hours": "", "Main.kept[2].hours": ""}
@@ -131,7 +132,7 @@ func TestTake(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, d := range Diff(read, got) {
-		if d.Status != Same && d.Status != NoValue && (d.Status != TypeUnknown || d.Name != "Main.axis") {
+		if d.Status != Same && d.Status != NoValue && (d.Status != TypeUnknown || d.Name != "Main.axis.raw") {
 			t.Errorf("%+v", d)
 		}
 	}
@@ -162,6 +163,7 @@ func TestTake(t *testing.T) {
 
 // What the device refuses is in the snapshot, with the reason.
 func TestTakeRefused(t *testing.T) {
+	leakcheck.Check(t)
 	s, d := connect(t)
 	plant(t, s)
 	got := take(t, d, Options{Patterns: []string{"Main.count", "Main.fixed"}})
@@ -211,6 +213,7 @@ func asks(b []byte, group uint32) bool {
 
 // The program must not change while it is read.
 func TestTakeChanged(t *testing.T) {
+	leakcheck.Check(t)
 	var s *server.Server
 	s, d := connect(t, client.WithDialer(dialer(func(b []byte) error {
 		if asks(b, adscodec.GroupSumRead) {
@@ -227,6 +230,7 @@ func TestTakeChanged(t *testing.T) {
 // The connection ends before each request in turn: there is an error and never half a
 // snapshot.
 func TestTakeCut(t *testing.T) {
+	leakcheck.Check(t)
 	for at := 1; ; at++ {
 		n := 0
 		s, d := connect(t, client.WithDialer(dialer(func([]byte) error {

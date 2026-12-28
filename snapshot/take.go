@@ -55,16 +55,16 @@ func Take(ctx context.Context, d *client.Device, o Options) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := picker{ctx: ctx, types: types.Table(), except: map[string]bool{}, inside: map[string]bool{}, persists: map[string]bool{}, addresses: map[string]bool{}}
+	p := picker{ctx: ctx, types: types.Table(), except: map[string]bool{}, inside: map[string]bool{}, persists: map[string]bool{}, parts: map[string]bool{}}
 	variables, err := p.pick(list, o)
 	if err != nil {
 		return nil, err
 	}
 	s := &Snapshot{
-		Device: Device{Address: d.Addr(), Name: info.Name, Version: fmt.Sprintf("%d.%d.%d", info.Major, info.Minor, info.Build)}, Program: program(types.Revision()),
+		Device: device(d, info), Program: program(types.Revision()),
 		Variables: variables, Taken: Taken{By: o.By, Begin: time.Now().UTC()},
 	}
-	if s.Types, err = p.used(variables); err != nil {
+	if s.Types, err = used(p.types, variables); err != nil {
 		return nil, err
 	}
 	if s.Taken.Commands, err = read(ctx, d, s.Variables); err != nil {
@@ -151,11 +151,11 @@ type picker struct {
 	types  *adscodec.Types
 	except map[string]bool // names in lower case
 	inside map[string]bool // of except, all that has one of them inside
-	// persists and addresses remember, for the name of a type, whether there is a persistent
-	// member or an address anywhere in it.
-	persists, addresses map[string]bool
-	out                 []Variable
-	looked              int
+	// persists remembers, for the name of a type, whether there is a persistent member
+	// anywhere in it, and parts what apart says.
+	persists, parts map[string]bool
+	out             []Variable
+	looked          int
 }
 
 func (p *picker) pick(symbols []adscodec.Symbol, o Options) ([]Variable, error) {
@@ -261,7 +261,7 @@ func (p *picker) persistent(chosen []adscodec.Symbol, s adscodec.Symbol) ([]adsc
 		return append(chosen, s), nil
 	}
 	typ, ok := p.types.Composed(adscodec.DataType{Type: s.Type})
-	if !ok || !p.has(p.persists, s.Type, persists) {
+	if !ok || !p.persistsIn(s.Type) {
 		return chosen, nil
 	}
 	flags := map[string]uint32{}
@@ -283,8 +283,6 @@ func (p *picker) persistent(chosen []adscodec.Symbol, s adscodec.Symbol) ([]adsc
 	return chosen, err
 }
 
-func persists(_ *adscodec.Types, m adscodec.DataType) bool { return m.Flags&typePersistent != 0 }
-
 // address reports whether a value is an address.
 func address(types *adscodec.Types, m adscodec.DataType) bool {
 	if types.AddressFlags(m) != 0 {
@@ -305,28 +303,41 @@ func address(types *adscodec.Types, m adscodec.DataType) bool {
 	return false
 }
 
-// has reports whether is holds for a member anywhere in a type. No table has a type that
-// contains itself, so it ends.
-func (p *picker) has(known map[string]bool, name string, is func(*adscodec.Types, adscodec.DataType) bool) bool {
+// persistsIn reports whether there is a persistent member anywhere in a type. No table has
+// a type that contains itself, so it ends.
+func (p *picker) persistsIn(name string) bool {
 	key := strings.ToLower(name)
-	found, ok := known[key]
+	found, ok := p.persists[key]
 	if ok {
 		return found
 	}
 	if typ, ok := p.types.Composed(adscodec.DataType{Type: name}); ok {
-		if len(typ.Dimensions) > 0 {
-			element := adscodec.DataType{Type: typ.Type, Flags: typ.Flags}
-			found = is(p.types, element) || p.has(known, typ.Type, is)
-		}
+		found = len(typ.Dimensions) > 0 && p.persistsIn(typ.Type)
 		for _, m := range typ.Members {
-			found = found || is(p.types, m) || p.has(known, m.Type, is)
+			found = found || m.Flags&typePersistent != 0 || p.persistsIn(m.Type)
 		}
 	}
-	known[key] = found
+	p.persists[key] = found
 	return found
 }
 
-// add adds a symbol as one variable, or its parts when some of them cannot be taken.
+// apart reports whether the parts of a symbol have to be taken one by one: its bytes could
+// not be written again as a whole. That holds for a function block, which starts with a
+// hidden address, and for a structure with an address in it.
+func (p *picker) apart(s adscodec.Symbol) bool {
+	if _, ok := p.types.Composed(adscodec.DataType{Type: s.Type}); !ok {
+		return false
+	}
+	key := strings.ToLower(s.Type)
+	out, ok := p.parts[key]
+	if !ok {
+		out = p.types.CheckBytes(s) != nil
+		p.parts[key] = out
+	}
+	return out
+}
+
+// add adds a symbol as one variable, or its parts when it cannot be restored as a whole.
 func (p *picker) add(s adscodec.Symbol) error {
 	if err := p.look(); err != nil {
 		return err
@@ -341,7 +352,7 @@ func (p *picker) add(s adscodec.Symbol) error {
 		v.Missing = "an address, which means nothing after a restart"
 	case s.Size == 0:
 		v.Missing = "it has no bytes that can be read on their own"
-	case p.inside[name] || p.has(p.addresses, s.Type, address):
+	case p.inside[name] || p.apart(s):
 		parts := 0
 		for part := range p.types.Children(s) {
 			if err := p.add(part); err != nil {
@@ -362,14 +373,14 @@ func (p *picker) add(s adscodec.Symbol) error {
 }
 
 // used returns a table with the types of the variables, and with all that these are made of.
-func (p *picker) used(list []Variable) (*adscodec.Types, error) {
+func used(types *adscodec.Types, list []Variable) (*adscodec.Types, error) {
 	var out []adscodec.DataType
 	seen := map[string]bool{}
 	var use func(name string)
 	use = func(name string) {
 		if key := strings.ToLower(name); name != "" && !seen[key] {
 			seen[key] = true
-			t, ok := p.types.Lookup(name)
+			t, ok := types.Lookup(name)
 			if !ok {
 				return
 			}
@@ -384,15 +395,15 @@ func (p *picker) used(list []Variable) (*adscodec.Types, error) {
 	for _, v := range list {
 		use(v.Symbol.Type)
 	}
-	types, err := adscodec.NewTypes(out, adscodec.TypeLimits{Depth: maxDepth, Bytes: maxBytes})
+	table, err := adscodec.NewTypes(out, adscodec.TypeLimits{Depth: maxDepth, Bytes: maxBytes})
 	if err != nil {
 		return nil, fmt.Errorf("snapshot: the types of the device: %w", err)
 	}
-	switch p.types.StringEncoding() {
+	switch types.StringEncoding() {
 	case "UTF-8":
-		return types.WithUTF8Strings(), nil
+		return table.WithUTF8Strings(), nil
 	case "":
-		return types.WithUnknownStrings(), nil
+		return table.WithUnknownStrings(), nil
 	}
-	return types, nil
+	return table, nil
 }

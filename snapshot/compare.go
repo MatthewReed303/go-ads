@@ -126,6 +126,9 @@ func (c *comparison) named(at, name string) string {
 
 // elementary reports whether a type needs no description. Some devices have an entry for it.
 func elementary(name string) bool {
+	if base, limits, ok := strings.Cut(name, " ("); ok && strings.Contains(limits, "..") {
+		name = base // the name has the bounds, and the names were compared
+	}
 	_, err := adscodec.SizeOf(name)
 	return err == nil || strings.EqualFold(name, "BIT")
 }
