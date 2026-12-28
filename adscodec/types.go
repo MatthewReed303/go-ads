@@ -399,6 +399,19 @@ func (t *Types) DecodeSymbol(s Symbol, b []byte) (any, error) {
 	return t.decode(s.Type, s.encoding(), b)
 }
 
+// DecodeSymbolWithin is [Types.DecodeSymbol] for one of several values that share a number of
+// parts, such as the variables of a file from a stranger: the [TypeLimits] are for each
+// value, and parts is for all of them. It takes what the call counted from parts, also when
+// it fails, and fails with [ErrTypeLimit] when parts does not have that many.
+func (t *Types) DecodeSymbolWithin(s Symbol, b []byte, parts *int) (any, error) {
+	c := t.conversion()
+	c.left = min(c.left, max(*parts, 0))
+	before := c.left
+	v, err := t.decodeWith(c, s.Type, s.encoding(), b)
+	*parts -= before - max(c.left, 0)
+	return v, err
+}
+
 // DecodeParts is [Types.DecodeSymbol] for a value with a VARIANT in it, which has no value in
 // the bytes b. It calls variant for the bytes of each one, with the name that the device knows
 // it by, such as "Main.data.list[2]", and puts the [Variant] of [Types.DecodeVariant] in its

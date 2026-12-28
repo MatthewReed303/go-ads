@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"reflect"
@@ -309,5 +310,37 @@ func TestFileCountedFirst(t *testing.T) {
 		if most := uint64(64 * len(text)); tt.want == ErrLimit && n > most {
 			t.Errorf("%s: %d bytes allocated for a file of %d", name, n, len(text))
 		}
+	}
+}
+
+// The values of a file share what they may have in parts that are no bytes of them: a file
+// cannot ask for the work of a large value with each of its variables.
+func TestValuesShareParts(t *testing.T) {
+	file := func(members, variables int) []byte {
+		return change(t, func(c map[string]any) {
+			inner := map[string]any{"name": "U0", "size": 1, "dataType": 65}
+			outer := map[string]any{"name": "U1", "size": 1, "dataType": 65}
+			var bytes, unions []any
+			for i := range members {
+				bytes = append(bytes, map[string]any{"name": fmt.Sprintf("m%d", i), "type": "BYTE", "size": 1, "dataType": 17})
+				unions = append(unions, map[string]any{"name": fmt.Sprintf("m%d", i), "type": "U0", "size": 1, "dataType": 65})
+			}
+			inner["members"], outer["members"] = bytes, unions
+			var list []any
+			for i := range variables {
+				list = append(list, map[string]any{"name": fmt.Sprintf("v%d", i), "type": "U1", "indexGroup": 0x4040, "indexOffset": i, "size": 1,
+					"dataType": 65, "flags": 0, "hex": "00"})
+			}
+			c["types"], c["variables"], c["complete"] = []any{inner, outer}, list, true
+		})
+	}
+	// Each value would have a million parts, and none is in the file.
+	start := time.Now()
+	if _, err := Read(bytes.NewReader(file(1000, 100))); !errors.Is(err, ErrLimit) {
+		t.Errorf("%v after %v", err, time.Since(start))
+	}
+	// What is no more than its bytes and a little is free.
+	if _, err := Read(bytes.NewReader(file(5, 2000))); !errors.Is(err, ErrFile) || !strings.Contains(err.Error(), "the value of v0") {
+		t.Error(err)
 	}
 }

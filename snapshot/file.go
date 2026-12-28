@@ -251,6 +251,20 @@ func valueJSON(types *adscodec.Types, s adscodec.Symbol, b []byte) json.RawMessa
 	return out
 }
 
+// valueWithin is valueJSON for a file from a stranger. A value has about as many parts as
+// bytes; what it has more is taken from extra, which is for all values of the file.
+func valueWithin(types *adscodec.Types, s adscodec.Symbol, b []byte, extra *int) json.RawMessage {
+	free := 8*len(b) + 64 // a byte can be eight values of one bit
+	parts := free + max(*extra, 0)
+	v, err := types.DecodeSymbolWithin(s, b, &parts)
+	*extra = min(*extra, parts)
+	if err != nil {
+		return nil
+	}
+	out, _ := json.Marshal(plain(v)) // nil for a value that JSON has no form for
+	return out
+}
+
 // compact returns JSON without white space, and nil for what is none.
 func compact(b json.RawMessage) []byte {
 	var out bytes.Buffer
@@ -443,10 +457,14 @@ func (c contentJSON) snapshot(l limits) (*Snapshot, error) {
 	default:
 		return nil, fmt.Errorf("%w: strings %q", ErrFile, c.Strings)
 	}
+	extra := maxLooked
 	for _, v := range c.Variables {
-		out, err := v.variable(s.Types)
+		out, err := v.variable(s.Types, &extra)
 		if err != nil {
 			return nil, err
+		}
+		if extra <= 0 {
+			return nil, fmt.Errorf("%w: the values have more than %d parts that are no bytes of them", ErrLimit, maxLooked)
 		}
 		s.Variables = append(s.Variables, out)
 	}
@@ -532,7 +550,7 @@ func fromAttributes(list []attributeJSON) []adscodec.Attribute {
 	return out
 }
 
-func (v variableJSON) variable(types *adscodec.Types) (Variable, error) {
+func (v variableJSON) variable(types *adscodec.Types, extra *int) (Variable, error) {
 	out := Variable{Missing: v.Missing, Symbol: adscodec.Symbol{Name: v.Name, Type: v.Type, Group: v.Group, Offset: v.Offset, Size: v.Size,
 		DataType: v.DataType, Flags: v.Flags, Attributes: fromAttributes(v.Attributes)}}
 	b, err := hex.DecodeString(v.Hex)
@@ -541,7 +559,7 @@ func (v variableJSON) variable(types *adscodec.Types) (Variable, error) {
 	}
 	var value json.RawMessage // of a missing one, none
 	if len(b) > 0 {
-		out.Data, value = b, valueJSON(types, out.Symbol, b)
+		out.Data, value = b, valueWithin(types, out.Symbol, b, extra)
 	}
 	if !bytes.Equal(compact(v.Value), value) {
 		return out, fmt.Errorf("%w: the value of %s is not that of its bytes", ErrFile, v.Name)
