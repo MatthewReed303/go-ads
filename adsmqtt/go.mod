@@ -12,5 +12,3 @@ require (
 	golang.org/x/net v0.55.0 // indirect
 	golang.org/x/sync v0.19.0 // indirect
 )
-
-replace github.com/otfabric/go-ads => ../
