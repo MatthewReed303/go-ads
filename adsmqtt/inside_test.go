@@ -77,3 +77,32 @@ func TestMessageFor(t *testing.T) {
 		t.Error("a frame without a header")
 	}
 }
+
+// A device hears its own last word. It does not say after it that it is there.
+func TestNothingAfterTheLastWord(t *testing.T) {
+	s := &station{saying: make(chan struct{}, 1)}
+	s.leaving.Store(true)
+	if err := s.say(t.Context(), message{}); !errors.Is(err, errStopped) {
+		t.Error(err)
+	}
+	s.saying <- struct{}{} // another document is on its way, and does not get there
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.say(ctx, message{acked: true}); !errors.Is(err, context.Canceled) {
+		t.Error(err)
+	}
+}
+
+func TestWhy(t *testing.T) {
+	c, lost := newConn(testStation(), ams.NetID{2}, func() {}), errors.New("not connected")
+	if err := c.why(lost); !errors.Is(err, lost) {
+		t.Error(err)
+	}
+	c.gone()
+	if err := c.why(lost); !errors.Is(err, io.EOF) {
+		t.Error(err)
+	}
+	if err := c.why(nil); err != nil {
+		t.Error(err)
+	}
+}

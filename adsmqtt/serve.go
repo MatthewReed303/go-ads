@@ -94,7 +94,8 @@ const maxKnown = 1024
 func (c Config) listen(ctx context.Context) (net.Listener, error) {
 	topic := c.Network + "/" + c.NetID.String() + "/" + topicInfo
 	l := &listener{accept: make(chan *conn, c.Limits.Peers), conns: map[ams.NetID]*conn{}, known: map[ams.NetID]bool{},
-		online: message{topic, document(c.Name, true), !c.NoRetain}, farewell: message{topic, document(c.Name, false), !c.NoRetain}}
+		online:   message{topic: topic, data: document(c.Name, true), retain: !c.NoRetain},
+		farewell: message{topic: topic, data: document(c.Name, false), retain: !c.NoRetain}}
 	s, err := join(ctx, c, &l.farewell)
 	if err != nil {
 		return nil, err
@@ -197,7 +198,7 @@ func (l *listener) say() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), l.s.cfg.Timeout)
 		defer cancel()
-		_ = l.s.publish(ctx, l.online) // when it fails, the connection has ended or will
+		_ = l.s.say(ctx, l.online) // when it fails, the connection has ended or will
 	}()
 }
 

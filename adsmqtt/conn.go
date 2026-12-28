@@ -29,6 +29,7 @@ type conn struct {
 	wake   chan struct{} // capacity 1: something changed for Read
 
 	done      chan struct{}
+	closed    chan struct{} // after done, when close has returned
 	readUntil time.Time
 
 	writeMu    sync.Mutex
@@ -38,7 +39,7 @@ type conn struct {
 }
 
 func newConn(s *station, peer ams.NetID, end func()) *conn {
-	return &conn{s: s, peer: peer, close: end, spoken: map[ams.NetID]bool{}, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	return &conn{s: s, peer: peer, close: end, spoken: map[ams.NetID]bool{}, wake: make(chan struct{}, 1), done: make(chan struct{}), closed: make(chan struct{})}
 }
 
 func tcpFrame(b []byte) []byte {
@@ -168,7 +169,18 @@ func (c *conn) send(frame []byte, n int) (int, error) {
 		ctx, cancel = context.WithDeadline(ctx, until)
 		defer cancel()
 	}
-	return n, c.s.publish(ctx, m)
+	return n, c.why(c.s.publish(ctx, m))
+}
+
+// why returns the reason of an error: when the connection has ended, the library only says that
+// there is none.
+func (c *conn) why(err error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err != nil && c.err != nil {
+		return c.err
+	}
+	return err
 }
 
 // end closes the connection for a reason.
@@ -185,13 +197,16 @@ func (c *conn) end(err error) {
 	}
 	c.mu.Unlock()
 	if first {
+		defer close(c.closed)
 		c.close()
 	}
 }
 
-// Close implements [net.Conn].
+// Close implements [net.Conn]. It returns when the broker has the last word of a client, or
+// after a short time, also when the connection had ended before.
 func (c *conn) Close() error {
 	c.end(net.ErrClosed)
+	<-c.closed
 	return nil
 }
 

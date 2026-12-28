@@ -4,7 +4,7 @@ The tags of this module are `adsmqtt/vX.Y.Z`. It needs the version of go-ads in 
 
 ## v0.1.0
 
-**Status:** draft
+**Date:** 2026-12-28
 **Previous release:** none
 
 ADS over MQTT for go-ads, client and server, as [ADR 0016](../docs/adr/0016-ads-over-mqtt.md) describes it. Experimental.
@@ -14,6 +14,7 @@ ADS over MQTT for go-ads, client and server, as [ADR 0016](../docs/adr/0016-ads-
 - Clients and devices publish a document that says that they are there, and leave a last will.
 - When a device says that it goes, or its last will does, the connections of its clients end, and no handle from before is used again. A `client.Session` subscribes again.
 - **For a device without a last will this is a best effort.** Beckhoff's .NET server is one: it only says that it is online, when it has started again. That is not taken for a start in the 5 seconds after a station came, the client itself included. [The README](README.md#what-arrives) says what to do.
+- `Close` returns when the broker has confirmed the last word of the station, or after 250 ms. A client with the same AMS NetID can then connect at once.
 - The event `Connected` says that a station has completed its setup and that the broker has acknowledged its subscriptions. It promises neither the delivery of a message nor that the other side is there.
 - Who published a message is not known. Read [who can be trusted](README.md#who-can-be-trusted) before you use it.
 
