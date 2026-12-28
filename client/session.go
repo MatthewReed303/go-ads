@@ -378,6 +378,7 @@ type SessionSubscription struct {
 	now     *incarnation // nil while there is none
 	closed  bool         // Unsubscribe was called
 	err     error
+	phase   SubscriptionState        // zero while the device has it
 	stats   SessionSubscriptionStats // Lost is of the subscriptions before counted
 	counted *Subscription            // the last one that was made
 }
@@ -392,10 +393,68 @@ type SessionSubscriptionStats struct {
 	// did not answer, on a connection that stayed. It then waits for the next connection.
 	Unknown uint64 `json:"unknown"`
 
+	// Unanswered counts the times that a request to make it again had no answer within
+	// the request timeout, on a connection that stayed. It goes on waiting for that
+	// answer: see [SubscriptionUnanswered].
+	Unanswered uint64 `json:"unanswered"`
+
 	// Lost counts the samples that were dropped by the full queue or the memory limit,
 	// also those that no [Sample] has reported. What is missing in a gap is not known,
 	// and not in it.
 	Lost uint64 `json:"lost"`
+}
+
+// SubscriptionState is where a [SessionSubscription] is.
+type SubscriptionState int
+
+// The states of a subscription of a session.
+const (
+	// SubscriptionActive: the device has it, and samples come.
+	SubscriptionActive SubscriptionState = iota + 1
+	// SubscriptionInterrupted: the connection is lost or the device ended it, and it
+	// is being made again, or waits for a connection or for the next attempt.
+	SubscriptionInterrupted
+	// SubscriptionUnanswered: a request to make it again has had no answer for longer
+	// than the request timeout, and the connection is still there. Nothing is sent
+	// again, as nobody knows what the device did with that request: it stays like this
+	// until the answer comes or the connection ends. An application that does not want
+	// to wait closes the [Client] of the session, which then connects again.
+	SubscriptionUnanswered
+	// SubscriptionUnknown: a router said that the device did not answer such a
+	// request. It waits for the next connection of the session, see
+	// [SubscriptionUnanswered].
+	SubscriptionUnknown
+	// SubscriptionEnded: it does not come back. See [SessionSubscription.Err].
+	SubscriptionEnded
+)
+
+// String returns the name of the state.
+func (s SubscriptionState) String() string {
+	names := [...]string{"?", "active", "interrupted", "unanswered", "unknown", "ended"}
+	if s < 1 || int(s) >= len(names) {
+		return fmt.Sprintf("SubscriptionState(%d)", int(s))
+	}
+	return names[s]
+}
+
+// State returns where the subscription is now. Without a call of it nothing is
+// reported about a subscription that waits: the handler got one [Gap], and gets the
+// next sample when there is one.
+func (u *SessionSubscription) State() SubscriptionState {
+	select {
+	case <-u.done:
+		return SubscriptionEnded
+	default:
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	switch {
+	case u.closed:
+		return SubscriptionEnded
+	case u.phase == 0:
+		return SubscriptionActive
+	}
+	return u.phase
 }
 
 // incarnation is a SessionSubscription on one connection.
@@ -579,6 +638,7 @@ func (u *SessionSubscription) keep(in *incarnation) error {
 			<-in.sub.Done()
 			in.handle.forget()
 		}
+		u.count(func(*SessionSubscriptionStats) { u.phase = SubscriptionInterrupted })
 		switch {
 		case u.stopped():
 			return ErrClosed
@@ -639,13 +699,19 @@ func (u *SessionSubscription) again() (*incarnation, error) {
 			return nil, ErrClosed
 		}
 		// It waits for each answer as long as the connection lasts: an answer that is late
-		// says what the device did, and a request that was given up does not.
+		// says what the device did, and a request that was given up does not. Who asks
+		// for the state learns that it waits.
+		u.count(func(*SessionSubscriptionStats) { u.phase = SubscriptionInterrupted })
+		late := time.AfterFunc(c.cfg.timeout, func() {
+			u.count(func(s *SessionSubscriptionStats) { s.Unanswered++; u.phase = SubscriptionUnanswered })
+		})
 		in, err := u.subscribe(context.WithValue(u.ctx, patient{}, true), c)
+		late.Stop()
 		if err == nil {
 			u.mu.Lock()
 			closed := u.closed
 			if !closed {
-				u.now = in
+				u.now, u.phase = in, 0
 			}
 			u.mu.Unlock()
 			if closed {
@@ -663,7 +729,7 @@ func (u *SessionSubscription) again() (*incarnation, error) {
 		// more: nothing is repeated (ADR 0002). On the next connection nothing of this one
 		// counts, and after a restart the device has nothing.
 		if errors.Is(err, ErrOutcomeUnknown) && !errors.Is(err, ErrRestarted) && c.Err() == nil {
-			u.count(func(s *SessionSubscriptionStats) { s.Unknown++ })
+			u.count(func(s *SessionSubscriptionStats) { s.Unknown++; u.phase = SubscriptionUnknown })
 			select {
 			case <-c.Disconnected():
 			case <-u.ctx.Done():

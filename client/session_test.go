@@ -1094,8 +1094,14 @@ func TestSessionSubscribesOnceOnAConnection(t *testing.T) {
 				t.Fatal(err)
 			}
 			time.Sleep(40 * time.Second)
+			if st := u.Stats(); u.State() != client.SubscriptionUnanswered || st.Unanswered == 0 {
+				t.Errorf("while the answers are late: %v, %+v", u.State(), st)
+			}
 			p.delay.Store(0)
 			time.Sleep(time.Minute)
+			if u.State() != client.SubscriptionActive {
+				t.Error(u.State())
+			}
 			if st := u.Stats(); u.Err() != nil || st.Unknown != 0 || st.Subscribed != 2 || s.Stats().Connections != 1 || got.text() != "1 gap 1" {
 				t.Errorf("%v, %+v, %d connections, %q", u.Err(), st, s.Stats().Connections, got.text())
 			}
@@ -1118,6 +1124,9 @@ func TestSessionSubscribesOnceOnAConnection(t *testing.T) {
 			p.mu.Unlock()
 			p.cut(nil)
 			time.Sleep(5 * time.Minute)
+			if u.State() != client.SubscriptionUnknown {
+				t.Error(u.State())
+			}
 			if st := u.Stats(); u.Err() != nil || st.Unknown != 1 || st.Subscribed != 1 || asked.Load() != 1 || s.Stats().Connections != 2 {
 				t.Errorf("%v, %+v, %d requests on %d connections", u.Err(), st, asked.Load(), s.Stats().Connections)
 			}
@@ -1129,6 +1138,47 @@ func TestSessionSubscribesOnceOnAConnection(t *testing.T) {
 			time.Sleep(time.Minute)
 			if st := u.Stats(); u.Err() != nil || st.Unknown != 1 || st.Subscribed != 2 || got.text() != "1 gap 1" || held(p) != 2 {
 				t.Errorf("%v, %+v, %q, %d", u.Err(), st, got.text(), held(p))
+			}
+		})
+	})
+	t.Run("an answer that does not come", func(t *testing.T) {
+		session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+			var got record
+			u := subscribe(t, s, got.add)
+			if u.State() != client.SubscriptionActive {
+				t.Error(u.State())
+			}
+			// A download, and then a device that takes a day for an answer.
+			p.delay.Store(int64(2 * time.Second))
+			if err := errors.Join(p.Remove(plcAddr), p.Add(p.plc)); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(5 * time.Second)
+			if u.State() != client.SubscriptionInterrupted {
+				t.Error("before the time of a request is over:", u.State())
+			}
+			p.delay.Store(int64(24 * time.Hour))
+			time.Sleep(time.Hour)
+			sent := s.Stats().Total.Requests
+			time.Sleep(12 * time.Hour)
+			// One request waits for its answer, and none was sent after it.
+			if st := u.Stats(); u.State() != client.SubscriptionUnanswered || st.Unanswered != 1 || st.Unknown != 0 || st.Subscribed != 1 ||
+				s.Stats().Connections != 1 || s.Stats().Total.Requests != sent || u.Err() != nil || got.text() != "1 gap" {
+				t.Errorf("%v, %+v, %+v, %q", u.State(), st, s.Stats(), got.text())
+			}
+			// The answer comes after all, and says what the device did.
+			p.delay.Store(0)
+			time.Sleep(12 * time.Hour)
+			if st := u.Stats(); u.State() != client.SubscriptionActive || st.Subscribed != 2 || st.Unanswered != 1 || s.Stats().Connections != 1 {
+				t.Errorf("%v, %+v, %+v", u.State(), st, s.Stats())
+			}
+			_ = u.Unsubscribe(t.Context())
+			if u.State() != client.SubscriptionEnded {
+				t.Error(u.State())
+			}
+			<-u.Done()
+			if u.State() != client.SubscriptionEnded || client.SubscriptionState(9).String() != "SubscriptionState(9)" || client.SubscriptionUnknown.String() != "unknown" {
+				t.Error(u.State())
 			}
 		})
 	})

@@ -80,7 +80,8 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Session.Client`, `Session.WaitClient` | The client of now, or `ErrNotSent` at once; or wait for one |
 | `Session.Subscribe`, `SessionSubscription`, `Update`, `Gap` | A subscription to a symbol by name that comes back, and says when samples may be missing |
 | `Session.Shutdown`, `Close`, `Done`, `Wait`, `Stats`, `SessionStats` | Its lifecycle, and its counters over all connections |
-| `SessionSubscription.Stats`, `SessionSubscriptionStats` | What a subscription got and lost over all connections, and how often it waits for the next connection because nobody knows what the device did (`Unknown`) |
+| `SessionSubscription.Stats`, `SessionSubscriptionStats` | What a subscription got and lost over all connections, how often it waits for the next connection because nobody knows what the device did (`Unknown`), and how often a request to make it again had no answer in time (`Unanswered`) |
+| `SessionSubscription.State`, `SubscriptionState` | Where it is now: `SubscriptionActive`, `SubscriptionInterrupted`, `SubscriptionUnanswered` (a request to make it again has no answer yet, and nothing is sent again), `SubscriptionUnknown` (it waits for the next connection), `SubscriptionEnded` |
 
 A client does not reconnect, and neither a client nor a session repeats a request. `Close` and `Unsubscribe` do not wait for a notification handler; `Done` and `Wait` do.
 

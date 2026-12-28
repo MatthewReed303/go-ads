@@ -19,7 +19,7 @@ Nothing is logged or reported unless the application asks for it.
 
 `client.Session.Stats` has `connections` (made, the first included), `failedAttempts`, `subscriptions`, and `total`: the counters above, added up over every connection, however short. The last four and `pending` are what is in use now. The counters of a `Client` begin again with each connection.
 
-`client.SessionSubscription.Stats` has, over all connections, `subscribed` (times it was made at the device), `samples` and `gaps` (given to the handler), and `lost` (samples that were dropped by the queue or the memory limit). How many samples are missing in a gap is not known, and `lost` does not have them. `samplesLost` in `total` can be higher than the sum of all `lost`: it also has subscriptions that ended.
+`client.SessionSubscription.Stats` has, over all connections, `subscribed` (times it was made at the device), `samples` and `gaps` (given to the handler), `unknown` and `unanswered` (see `SessionSubscription.State` below), and `lost` (samples that were dropped by the queue or the memory limit). `SessionSubscription.State` says where a subscription is now. A subscription that waits for an answer that does not come is `SubscriptionUnanswered` after the request timeout: nothing else reports it, as the handler got its `Gap` when the interruption began. How many samples are missing in a gap is not known, and `lost` does not have them. `samplesLost` in `total` can be higher than the sum of all `lost`: it also has subscriptions that ended.
 
 | Server | Meaning |
 |---|---|
