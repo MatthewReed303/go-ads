@@ -36,6 +36,9 @@ type station struct {
 
 	dropped, retained atomic.Uint64
 
+	leaving atomic.Bool   // set before the last word
+	saying  chan struct{} // capacity 1: held while a document leaves, so that none follows the last word
+
 	once sync.Once
 	done chan struct{} // the connection has ended
 	err  error         // why; for those who have seen done
@@ -46,7 +49,7 @@ var errStopped = errors.New("ads over mqtt: closed")
 
 // join connects to the broker. will is published for this station when it is cut off.
 func join(ctx context.Context, cfg Config, will *message) (*station, error) {
-	s := &station{cfg: cfg, done: make(chan struct{})}
+	s := &station{cfg: cfg, done: make(chan struct{}), saying: make(chan struct{}, 1)}
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	o := mqtt.NewClientOptions().
@@ -96,6 +99,9 @@ type message struct {
 	topic  string
 	data   []byte
 	retain bool
+	// acked is for one that the broker has to confirm: QoS 1. Without it, publish returns when
+	// the message has left.
+	acked bool
 }
 
 // wait for a token. Without an answer in time, the connection is of no use: what is under way
@@ -111,12 +117,31 @@ func (s *station) wait(ctx context.Context, t mqtt.Token) error {
 	}
 }
 
-// publish sends a message, and returns when it has left or the connection has ended.
+// publish sends a message, and returns when it has left, or is confirmed, or the connection has ended.
 func (s *station) publish(ctx context.Context, m message) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.wait(ctx, s.mqtt.Publish(m.topic, 0, m.retain, m.data))
+	var qos byte
+	if m.acked {
+		qos = 1
+	}
+	return s.wait(ctx, s.mqtt.Publish(m.topic, qos, m.retain, m.data))
+}
+
+// say publishes a document of this station, one after the other. After the last word there is
+// no other one: the station hears that itself, and it is no reason to say that it is there.
+func (s *station) say(ctx context.Context, m message) error {
+	select {
+	case s.saying <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-s.saying }()
+	if s.leaving.Load() && !m.acked {
+		return errStopped
+	}
+	return s.publish(ctx, m)
 }
 
 // subscribe asks for the messages of a topic, for which fn is called one after the other.
@@ -139,8 +164,8 @@ func (s *station) end(err error) {
 	})
 }
 
-// leave ends the connection, after a last message if there is one. It waits a short time
-// only: a broker that does not hear the end publishes the will, which says the same.
+// leave ends the connection, after a last message if there is one. The broker confirms that,
+// so that a connection made afterwards does not hear it as news. It waits a short time only: a broker that does not hear the end publishes the will, which says the same.
 func (s *station) leave(last *message) {
 	const patience = 250 * time.Millisecond
 	gone := make(chan struct{})
@@ -149,7 +174,10 @@ func (s *station) leave(last *message) {
 		if last != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), patience)
 			defer cancel()
-			_ = s.publish(ctx, *last)
+			m := *last
+			m.acked = true
+			s.leaving.Store(true)
+			_ = s.say(ctx, m)
 		}
 		s.end(errStopped)
 		s.mqtt.Disconnect(uint(patience / time.Millisecond))

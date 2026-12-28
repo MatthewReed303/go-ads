@@ -55,7 +55,8 @@ func (c Config) client(opts []client.Option) (string, []client.Option, error) {
 
 func (c Config) dial(ctx context.Context) (net.Conn, error) {
 	topic := c.Network + "/" + c.NetID.String() + "/" + topicInfo
-	online, farewell := message{topic, document(c.Name, true), !c.NoRetain}, message{topic, document(c.Name, false), !c.NoRetain}
+	online := message{topic: topic, data: document(c.Name, true), retain: !c.NoRetain}
+	farewell := message{topic: topic, data: document(c.Name, false), retain: !c.NoRetain}
 	s, err := join(ctx, c, &farewell)
 	if err != nil {
 		return nil, err
@@ -77,6 +78,9 @@ func (c Config) dial(ctx context.Context) (net.Conn, error) {
 			return
 		}
 		own := about.NetID == c.NetID && !about.Online
+		if own && s.leaving.Load() {
+			return // the own last word
+		}
 		// Who has not answered yet has given us nothing. It can be a device that has just
 		// started, and got a request before its document arrived here.
 		spoke, answered := conn.spokeTo(about.NetID)

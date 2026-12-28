@@ -396,6 +396,7 @@ func TestStartedAgain(t *testing.T) {
 	if !ours.has(adsmqtt.PeerGone, "seems to have started again") || seen.has(adsmqtt.PeerGone, "seems to have started again") {
 		t.Error("the events are others")
 	}
+	_ = c.Close() // until the broker has its last word: the next one would hear it
 	connect()
 	online(clientID)
 	online(clientID)
@@ -503,5 +504,56 @@ func TestDiscover(t *testing.T) {
 	b.publish(publishPacket("Line1/"+otherID.String()+"/info", []byte(`<info><online>true</online></info>`), true))
 	if all := find(); len(all) != 2 || all[0].Online || !all[1].Online {
 		t.Errorf("%+v", all)
+	}
+}
+
+// After Close the broker has the last word of a client, so that the next one with the same AMS
+// NetID does not take it for news. That holds also when the connection ended by itself.
+func TestCloseWaits(t *testing.T) {
+	b := startBroker(t)
+	b.change = func(p *packets.PublishPacket) int {
+		if strings.Contains(string(p.Payload), "false") {
+			time.Sleep(20 * time.Millisecond) // a slow broker
+		}
+		return 1
+	}
+	_, stop := serve(t, b.config(plcID))
+	b.online(t)
+	for i, end := range []func(){func() {}, stop} {
+		c := dial(t, b.config(clientID))
+		if _, err := c.Device(plc).State(t.Context()); err != nil {
+			t.Fatal(i, err)
+		}
+		end()
+		_ = c.Close()
+		if n := len(b.all(clientID.String() + "/info")); n != 2*(i+1) {
+			t.Errorf("%d: %d documents", i, n)
+		}
+	}
+}
+
+// A station hears its own last word before the broker has confirmed it. A device does not say
+// that it is there again, and a client does not take itself for another station.
+func TestOwnLastWord(t *testing.T) {
+	b := startBroker(t)
+	b.ackAfter = 50 * time.Millisecond
+	ours := new(events)
+	_, stop := serve(t, b.config(plcID))
+	b.online(t)
+	cfg := b.config(clientID)
+	cfg.Events = ours.add
+	c := dial(t, cfg)
+	if _, err := c.Device(plc).State(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	if ours.has(adsmqtt.PeerGone, "") {
+		t.Error("the client is told that it is gone itself")
+	}
+	stop()
+	eventually(t, "the last word of the device", func() bool { return len(b.all(plcID.String()+"/info")) > 1 })
+	time.Sleep(100 * time.Millisecond)
+	if all := b.all(plcID.String() + "/info"); len(all) != 2 || !strings.Contains(string(all[1].Payload), "false") {
+		t.Errorf("%d documents of the device, the last one is %s", len(all), all[len(all)-1].Payload)
 	}
 }

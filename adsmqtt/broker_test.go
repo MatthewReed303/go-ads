@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/eclipse/paho.mqtt.golang/packets"
 )
@@ -15,12 +16,13 @@ import (
 // broker is as much of an MQTT broker as the tests need. The interoperability tests use a
 // real one.
 type broker struct {
-	t      *testing.T
-	ln     net.Listener
-	refuse func(topic string) bool                    // to subscribe
-	mute   func(topic string) bool                    // no answer to that
-	login  func(p *packets.ConnectPacket) byte        // the return code
-	change func(p *packets.PublishPacket) (times int) // nil: every message once
+	t        *testing.T
+	ln       net.Listener
+	ackAfter time.Duration                              // how long it takes to confirm a message with QoS 1
+	refuse   func(topic string) bool                    // to subscribe
+	mute     func(topic string) bool                    // no answer to that
+	login    func(p *packets.ConnectPacket) byte        // the return code
+	change   func(p *packets.PublishPacket) (times int) // nil: every message once
 
 	wg       sync.WaitGroup
 	mu       sync.Mutex
@@ -129,6 +131,12 @@ func (b *broker) serve(c net.Conn) {
 			b.subscribe(m, p)
 		case *packets.PublishPacket:
 			b.publish(p)
+			if p.Qos == 1 {
+				time.Sleep(b.ackAfter)
+				ack := packets.NewControlPacket(packets.Puback).(*packets.PubackPacket)
+				ack.MessageID = p.MessageID
+				m.send(ack)
+			}
 		case *packets.PingreqPacket:
 			m.send(packets.NewControlPacket(packets.Pingresp))
 		case *packets.DisconnectPacket:
