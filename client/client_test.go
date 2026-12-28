@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -697,7 +698,7 @@ func TestLoggerRate(t *testing.T) {
 		d.notify(4)
 		synctest.Wait() // run closes the client next
 	})
-	if n := strings.Count(log.String(), "dropped: unmatched"); n != 2 || !strings.Contains(log.String(), "suppressed=2") {
+	if n := strings.Count(log.String(), `msg="ads client: dropped" router=192.0.2.10:48898 local=192.0.2.20.1.1:33000 kind=unmatched`); n != 2 || !strings.Contains(log.String(), "suppressed=2") {
 		t.Errorf("%d records:\n%s", n, &log)
 	}
 }
@@ -846,4 +847,48 @@ func TestFrameDataFloor(t *testing.T) {
 			t.Errorf("a frame of %d: %d", c.n, got)
 		}
 	}
+}
+
+// slowWriter is a connection whose Write returns late, after the bytes have left.
+type slowWriter struct {
+	net.Conn
+	slow atomic.Bool
+	gate chan struct{}
+}
+
+func (s *slowWriter) Write(p []byte) (int, error) {
+	n, err := s.Conn.Write(p)
+	if s.slow.Load() && len(p) > 6 { // the last part of a frame, after its length
+		<-s.gate
+	}
+	return n, err
+}
+
+// A request that has its answer is counted, also when the connection has not yet said that
+// it took the request.
+func TestRequestIsCountedBeforeItsAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b := pipe.Conns("192.0.2.20:1", "192.0.2.10:48898")
+		w := &slowWriter{Conn: a, gate: make(chan struct{})}
+		c, err := Dial(t.Context(), "192.0.2.10", WithDialer(func(context.Context, string, string) (net.Conn, error) { return w, nil }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &device{t, transport.NewTCP(b, 1<<20, time.Hour), b, nil}
+		w.slow.Store(true)
+		go func() {
+			h, _ := d.next()
+			d.send(answerTo(h), ok(5, 0, 1, 0))
+		}()
+		if _, err := c.Device(plcAddr).State(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if s := c.Stats(); s.Requests != 1 || s.Answers != 1 {
+			t.Errorf("%d requests and %d answers after one request with its answer", s.Requests, s.Answers)
+		}
+		close(w.gate)
+		_ = c.Close()
+		_ = d.Close()
+		<-c.Done()
+	})
 }

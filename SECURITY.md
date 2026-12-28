@@ -21,6 +21,32 @@ What the server does about it:
 - It listens on loopback unless it gets another address.
 - A symbol is read-only unless it was added as `Writable`, by whichever command a client tries to write it, sum commands included. Index groups and WriteControl need a handler.
 - `WithEvents` reports connections and changes, without their data.
+- `WithAuthorizer` lets the application refuse single requests: see [Access decisions](#access-decisions).
+
+Every limit and timeout, with its default and what happens at it, is in one place: [LIMITATIONS.md](LIMITATIONS.md#limits-and-timeouts).
+
+### Access decisions
+
+ADS has no users and no rights. `server.WithAuthorizer` adds a place where the application decides about each request, before the server or a handler acts on it: `func(ctx context.Context, req server.AccessRequest) error`, where nil allows and any error refuses. Without it, everything is as before: who has a route may do what the symbols and handlers permit.
+
+**It cannot be stronger than what the transport knows about the sender.** `AccessRequest.Identity` says what that is:
+
+| `Identity` | What is known | What it is worth |
+|---|---|---|
+| `IdentityClaimed` | Plain ADS over TCP: the source NetID that the peer wrote into the frame, and the remote IP address | Nothing is proved. Both can be forged by someone on the network path or at the address of a route. A decision by NetID separates clients that cooperate, and is no defence against one that does not |
+| `IdentityVerified` | Secure ADS: `Secure` has the NetID of the peer's router and the fingerprint of its certificate, both verified in the handshake | The peer holds the key of a certificate that `secure.Server` trusts for that NetID. The AMS port, and a NetID behind that router, are still claimed. A user from `Login` is not kept: a login adds a route for a certificate, and later connections are known by the certificate |
+| `IdentityTransport` | `PeerConn`: the listener of another transport named the NetID | What that transport proves. A broker or a serial line proves nothing about an AMS address |
+| `IdentityLocal` | A program on the same machine, or the router of the machine | The operating system decided who could connect |
+
+The classes are read, write, control, subscribe, file, method and route change. What they mean exactly:
+
+- A class is what the request asks of the server, not what a handler of the application does with it. A read of an index group with a handler is a read.
+- A sum command is one request, with the class of its kind. A sum of requests by name is a read, as it only gets handles.
+- A request that a router forwards to a device on another machine, or to a program on its own, is classed by what the router can read of it, and has `Forwarded` set. A method call is a write there, as its handle means nothing to the router, and a request that the router cannot read is a write. The rules of `Router.Forward` are checked first.
+- Notifications that a device sends, and answers, are not requests and are not asked about.
+- A request for a port or a device that is not there, and one that is malformed, gets its own answer without a call.
+
+The function only restricts: read-only symbols, the permissions of files and the rules of forwarding hold whatever it returns. It fails closed: a panic, an answer after `WithAuthorizerTimeout` (5 seconds), the end of the connection or no free place among `Limits.Handlers` refuse the request with `CodeAccessDenied`. It runs on its own goroutine without a lock of the server. While it runs, the requests behind it on the same connection wait, so a slow decision delays that client and no other. A refusal is a `RequestRefused` event.
 
 ### Secure ADS
 
@@ -33,7 +59,9 @@ What the server does about it:
 - The server ties each NetID to a certificate (`Peers`), and ends a connection with a request from another NetID. Who has a certificate still needs a route, and each write the permission it needed before.
 - `client.RegisterSecure` sends a user and a password once, and only after the certificate matched a fingerprint that the caller gave. `Dial` never sends one. A server takes a login only with `secure.Server.Login`, which decides; after 5 failures within a minute, an address is refused without asking, and a good login does not clear that count. Who it lets in is trusted until the server is closed. A server keeps 1024 routes from logins and forgets none before that: with that many, a login that needs another route is refused, so let `Login` count what it lets in when a user may choose many NetIDs.
 - `secure.Login` prints as "redacted". No log record, event, error or counter has a user or a password.
-- Beside the certificate there is no authorization: every peer can do what a client with a route can do.
+- Beside the certificate there is no authorization unless the application adds it with `WithAuthorizer`: every peer can do what a client with a route can do.
+- `secure.Server.Login` runs on its own goroutine for at most 5 seconds. A call that panics or is late refuses the login, and at most 8 run at a time: further logins are refused meanwhile, and peers with a known certificate are not affected.
+- A login adds a route and a certificate. A server keeps 1024 such routes and 8 certificates for a NetID. When the routes are full, a new login replaces the one that was used longest ago and has no connection; a route never goes while its peer is connected. Routes of `WithRoute` and `Peers` are not counted and never replaced.
 - `Limits.Handshakes` and `WithFrameTimeout` bound what an unknown client can hold.
 - AdsLib does not compare the name in a certificate when it trusts a CA. For such a client, everyone with a certificate of that CA can be the device. Use a CA for this purpose only, or fingerprints.
 
@@ -74,7 +102,7 @@ Files (`client.Files`, `server.Files`):
 
 - A file in the boot directory of a TwinCAT device can become the program that runs after the next start. Only the routes of the device protect it.
 - The client does not confine a path: the device resolves `..` and variables such as `%TC_INSTALLPATH%`. Check a path that comes from outside before you use it. A name in a listing that has a separator is an error, as it could lead somewhere else on the machine of the client.
-- A server has no files until the application calls `ServeFiles`. The directory is opened with `os.Root`: neither `..` nor a symbolic link leads out of it, and only regular files are used. Writing and deleting have to be permitted one by one.
+- A server has no files until the application calls `ServeFiles`. The directory is opened with `os.Root`: neither `..` nor a symbolic link leads out of it, and only regular files are used. Writing and deleting have to be permitted one by one. A name with a control character is refused, as one with a colon or `..` is.
 - Another program that may write to the same directory of the device can change a temporary file between its check and its rename.
 
 Bytes from the network are untrusted input. Lengths are checked against limits before memory is allocated, wrong framing ends the connection, and every decoder, the request path of the server and the responder have a fuzz target. The limits of connections, handlers and memory are for the whole client or server; a client with a route can still use them up.

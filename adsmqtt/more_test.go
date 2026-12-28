@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"runtime"
 	"strings"
@@ -131,11 +132,14 @@ func TestRefusedTopics(t *testing.T) {
 	serve(t, cfg)
 	b.online(t)
 	at := b.config(clientID)
-	at.Events = seen.add
+	log := new(logBuffer)
+	at.Events, at.Logger = seen.add, slog.New(slog.NewJSONHandler(log, nil))
 	c := dial(t, at)
-	if _, err := c.Device(plc).State(t.Context()); err != nil || !seen.has(adsmqtt.Limited, "+/info") {
+	if _, err := c.Device(plc).State(t.Context()); err != nil {
 		t.Error(err)
 	}
+	eventually(t, "the event", func() bool { return seen.has(adsmqtt.Limited, "+/info") })
+	eventually(t, "the record", func() bool { return len(log.records(t, "ads over mqtt: limited by the broker")) == 1 })
 	if _, err := adsmqtt.Discover(t.Context(), at, 0); err == nil {
 		t.Error("a search without the documents")
 	}
@@ -340,9 +344,10 @@ func TestClientQueueLimit(t *testing.T) {
 	cfg := b.config(clientID)
 	cfg.Events, cfg.Limits.Queue = seen.add, 10
 	c := dial(t, cfg, client.WithRequestTimeout(200*time.Millisecond))
-	if _, err := c.Device(plc).State(t.Context()); !errors.Is(err, client.ErrTimeout) || !seen.has(adsmqtt.Dropped, "queue") {
+	if _, err := c.Device(plc).State(t.Context()); !errors.Is(err, client.ErrTimeout) {
 		t.Error(err)
 	}
+	eventually(t, "the event", func() bool { return seen.has(adsmqtt.Dropped, "queue") })
 }
 
 // answer is a response to a read of two bytes, as anybody on the network can publish it.

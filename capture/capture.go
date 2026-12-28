@@ -76,7 +76,7 @@ type Quality struct {
 
 	Unanswered  int // requests without an answer here; it can have come after the recording
 	Unrequested int // answers without a request here
-	Malformed   int // messages that are not as their command says
+	Malformed   int // messages that are not as their command says, and frames too short for an AMS header
 	Unknown     int // samples for a subscription from before the recording
 	LeftOut     int // parts of sum commands, subscriptions and their samples over [MaxItems]
 	Dropped     int // frames that a [Recorder] had no more room for

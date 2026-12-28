@@ -40,7 +40,7 @@ func Discover(ctx context.Context, cfg Config, listen time.Duration) ([]Station,
 	}); err != nil {
 		return nil, err
 	}
-	cfg.Events(Event{Kind: Connected})
+	s.notes.put(note{Event: Event{Kind: Connected}})
 	t := time.NewTimer(listen)
 	defer t.Stop()
 	select {

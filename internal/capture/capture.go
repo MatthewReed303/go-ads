@@ -92,6 +92,9 @@ type File struct {
 	// Conflicts are directions in which bytes were sent again with other
 	// content, or do not start with a header. Nothing is read after that.
 	Conflicts int
+	// Short are frames of TCP connections that are too short for an AMS header. They
+	// are not among the messages.
+	Short int
 	// Other counts the packets that have no ADS, by the reason.
 	Other map[string]int
 }
@@ -646,6 +649,10 @@ func (a *assembler) messages(d *direction) {
 		}
 		n := header + int(binary.LittleEndian.Uint32(rest[2:]))
 		done += n
+		if n < HeaderLen { // no AMS header: nothing can be made of it, and it takes no room
+			a.f.Short++
+			continue
+		}
 		for arrived[0].end < int64(done) {
 			arrived = arrived[1:]
 		}

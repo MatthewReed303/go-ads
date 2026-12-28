@@ -26,6 +26,16 @@ type TypeLimits struct {
 	// decoded from. Bytes that several members of a union share count for each
 	// of them; 16 MiB.
 	Bytes int
+	// Memory bounds what a table takes in [NewTypes], as an estimate in bytes: the
+	// entries as they are given, and what NewTypes adds to them, which is the members
+	// that an entry has from the types that it extends, and the indexes of the names.
+	// The default grows with the table: 4 MiB and four times what the given entries
+	// take. The tables of TwinCAT projects that this module has recorded need less
+	// than twice; one in which many types extend a type with many members reaches it,
+	// and is then [ErrTypeLimit]. [ParseDataTypes] has a bound of its own, which no
+	// limit changes: the entries that it returns take at most 1 MiB and eight times
+	// the bytes of the table, where a recorded table takes 3.4 times.
+	Memory int
 }
 
 // Types is a type table, ready to convert values. It does not change, and any
@@ -60,7 +70,7 @@ type Types struct {
 // fine. A type that no entry describes is no error: it matters only for the
 // values that have it.
 func NewTypes(types []DataType, limits TypeLimits) (*Types, error) {
-	if limits.Depth < 0 || limits.Values < 0 || limits.Bytes < 0 {
+	if limits.Depth < 0 || limits.Values < 0 || limits.Bytes < 0 || limits.Memory < 0 {
 		return nil, fmt.Errorf("%w: %+v", ErrTypeLimit, limits)
 	}
 	if limits.Depth == 0 {
@@ -72,15 +82,28 @@ func NewTypes(types []DataType, limits TypeLimits) (*Types, error) {
 	if limits.Bytes == 0 {
 		limits.Bytes = defaultBytes
 	}
+	given := 0
+	for i := range types {
+		given += types[i].memory()
+	}
+	if limits.Memory == 0 {
+		limits.Memory = typesMemoryBase + typesMemoryFactor*given
+	}
+	room := &budget{limits.Memory, limits.Memory}
+	if !room.take(given + len(types)*(entryMemory+nameMemory)) { // and the copy of the list, with its index
+		return nil, room.over("the type table")
+	}
 	t := &Types{limits: limits, list: append([]DataType(nil), types...), exact: map[string]int{}, folded: map[string]int{}, align: make([]int, len(types)), missing: map[int]string{}, bases: map[int]int{}, inherited: make([]uint32, len(types))}
 	for i := len(types) - 1; i >= 0; i-- {
 		t.exact[types[i].Name] = i
 		t.folded[strings.ToUpper(types[i].Name)] = i
 	}
-	if err := t.inherit(); err != nil {
+	if err := t.inherit(room); err != nil {
 		return nil, err
 	}
-	t.index()
+	if !t.index(room) {
+		return nil, room.over("the index of the type table")
+	}
 	w := walk{t, make([]int, len(types))}
 	for i := range t.list {
 		if _, err := w.entry(i, 1); err != nil {
@@ -949,10 +972,14 @@ func (c *conversion) covered(index, size int) error {
 }
 
 // EnumName returns the name of a value of an enumeration, or of an alias of
-// one. v is any integer. Of several names for a value, it returns the first in
-// the table.
+// one. v is any integer, also of a Go type that is defined as one, such as the
+// field of a structure that was read with a Go type. Of several names for a
+// value, it returns the first in the table.
 func (t *Types) EnumName(typ string, v any) (string, bool) {
 	neg, abs, ok := toInteger(v)
+	if !ok {
+		neg, abs, ok = toInteger(plainInteger(v))
+	}
 	for range 1 + t.depthLimit() {
 		i, found := t.composed(typ)
 		if !ok || !found {
@@ -967,6 +994,19 @@ func (t *Types) EnumName(typ string, v any) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// plainInteger returns the value of a Go type that is defined as an integer, as that
+// integer, and nil for anything else.
+func plainInteger(v any) any {
+	r := reflect.ValueOf(v)
+	switch {
+	case r.CanInt():
+		return r.Int()
+	case r.CanUint():
+		return r.Uint()
+	}
+	return nil
 }
 
 func (t *Types) depthLimit() int {

@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT
+
+package adsserial
+
+import (
+	"bytes"
+	"log/slog"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+// The counters and the two records of a connection say what the line did.
+func TestLogAndMetrics(t *testing.T) {
+	var log bytes.Buffer // written in the bubble, one record after the other
+	m := new(Metrics)
+	cfg := Config{Repeats: 1, Metrics: m, Logger: slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return a
+	}}))}
+	short := []byte{0, 0, 1, 0, 0, 0, 'x'}
+	play(t, cfg, func(p raw) {
+		p.sends(data(200, "a secret value")...)
+		p.wants(ack(200))
+		p.arrives("a secret value")
+		p.sends(data(200, "a secret value")...) // again
+		p.wants(ack(200))
+		p.sends(data(202, "one is missing")...)
+		p.sends(frame{cookie: cookieData, to: 5, number: 201}.append(nil)...) // for somebody else
+		p.wants()
+		p.sends(frame{cookie: cookieReset}.append(nil)...)
+
+		_, err := p.c.Write(short)
+		works(t, "write", err)
+		p.wants(frame{cookie: cookieData, number: 0, data: []byte("x")})
+		p.sends(ack(0).append(nil)...)
+		_, err = p.c.Write(short)
+		works(t, "write", err)
+		p.wants(frame{cookie: cookieData, number: 1, data: []byte("x")})
+		time.Sleep(time.Second)
+		p.wants(frame{cookie: cookieData, number: 1, data: []byte("x")})
+		time.Sleep(time.Second)
+		p.wants(frame{cookie: cookieReset})
+		synctest.Wait()
+		want := Stats{Connections: 1, Lost: 1, Sent: 1, Repeats: 1, Unconfirmed: 1, Received: 1, Duplicates: 1, Discarded: 2, Resets: 1}
+		if got := m.Stats(); got != want {
+			t.Errorf("%+v, want %+v", got, want)
+		}
+	})
+	play(t, cfg, func(raw) {})
+	synctest.Test(t, func(t *testing.T) { // a port that fails
+		here, _ := newLine().side(0)(t.Context())
+		cfg, _ := cfg.prepare()
+		c := open(&broken{here, 0}, cfg, clientID, &numbers{})
+		synctest.Wait()
+		_ = c.Close()
+	})
+	want := `level=INFO msg="ads over a serial line: opened"
+level=WARN msg="ads over a serial line: closed" cause="no acknowledgement"
+level=INFO msg="ads over a serial line: opened"
+level=INFO msg="ads over a serial line: closed" cause=closed
+level=INFO msg="ads over a serial line: opened"
+level=WARN msg="ads over a serial line: closed" cause=line
+`
+	if log.String() != want {
+		t.Errorf("the log is\n%s", log.String())
+	}
+	if strings.Contains(log.String(), "secret") {
+		t.Error("the log has data")
+	}
+	if got := m.Stats(); got.Connections != 3 || got.Lost != 2 {
+		t.Errorf("%+v", got)
+	}
+	if (*Metrics)(nil).Stats() != (Stats{}) {
+		t.Error("no Metrics has counted")
+	}
+}
+
+// A frame that the client or the server gives that is too long ends the connection, and the
+// log says which kind of end it was.
+func TestLogOfAFrameTooLong(t *testing.T) {
+	var log bytes.Buffer
+	play(t, Config{Logger: slog.New(slog.NewTextHandler(&log, nil))}, func(p raw) {
+		_, _ = p.c.Write(append([]byte{0, 0, 0, 1, 0, 0}, make([]byte, 256)...))
+		synctest.Wait()
+	})
+	if !strings.Contains(log.String(), `cause="frame too long"`) {
+		t.Error(log.String())
+	}
+}

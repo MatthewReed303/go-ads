@@ -59,7 +59,7 @@ func Serve(ctx context.Context, cfg Config, s Server) error {
 			if ln, err = cfg.listen(ctx); err == nil {
 				break
 			}
-			cfg.Events(Event{Kind: Lost, Reason: err.Error()})
+			cfg.tell(note{Event: Event{Kind: Lost, Reason: err.Error()}})
 		}
 	}
 }
@@ -116,7 +116,7 @@ func (c Config) listen(ctx context.Context) (net.Listener, error) {
 		_ = l.Close()
 		return nil, fmt.Errorf("ads over mqtt: publish the document: %w", err)
 	}
-	c.Events(Event{Kind: Connected})
+	s.notes.put(note{Event: Event{Kind: Connected}})
 	go func() {
 		<-s.done
 		l.endAll()
@@ -132,7 +132,7 @@ func (l *listener) frame(h ams.Header, frame []byte) {
 	if c == nil {
 		if len(l.conns) >= l.s.cfg.Limits.Peers {
 			l.mu.Unlock()
-			l.s.drop(h.Source, "too many clients")
+			l.s.drop(h.Source, becausePeers, "too many clients")
 			return
 		}
 		c = newConn(l.s, id, nil)
@@ -142,13 +142,13 @@ func (l *listener) frame(h ams.Header, frame []byte) {
 			l.conns[id] = c
 		default: // connections that have ended wait to be accepted
 			l.mu.Unlock()
-			l.s.drop(h.Source, "too many new clients")
+			l.s.drop(h.Source, becausePeers, "too many new clients")
 			return
 		}
 	}
 	l.mu.Unlock()
 	if !c.put(frame) {
-		l.s.drop(h.Source, "the queue is full")
+		l.s.drop(h.Source, becauseQueue, "the queue is full")
 	}
 }
 
@@ -182,7 +182,7 @@ func (l *listener) document(about Station, retained, restarted bool) {
 		l.say()
 	}
 	if c != nil && !retained && (!about.Online || restarted) {
-		l.s.cfg.Events(peerGone(about))
+		l.s.notes.put(note{Event: peerGone(about)})
 		c.gone()
 	}
 }
@@ -239,10 +239,12 @@ func (l *listener) Accept() (net.Conn, error) {
 	}
 }
 
-// Close implements [net.Listener].
+// Close implements [net.Listener]. It returns after the function of Events has returned
+// for the last event of the listener.
 func (l *listener) Close() error {
 	select {
 	case <-l.s.done:
+		<-l.s.notes.done
 	default:
 		l.s.leave(&l.farewell)
 	}

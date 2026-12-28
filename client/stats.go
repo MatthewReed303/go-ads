@@ -71,14 +71,17 @@ func (c *Client) Stats() Stats {
 
 // record is a log record made of values the client owns.
 type record struct {
-	level         slog.Level
-	msg, reason   string
-	router, local string
-	suppressed    uint64
+	level             slog.Level
+	msg, kind, reason string
+	router, local     string
+	suppressed        uint64
 }
 
 func (r record) write(l *slog.Logger) {
 	attrs := []slog.Attr{slog.String("router", r.router), slog.String("local", r.local)}
+	if r.kind != "" {
+		attrs = append(attrs, slog.String("kind", r.kind))
+	}
 	if r.reason != "" {
 		attrs = append(attrs, slog.String("reason", r.reason))
 	}
@@ -104,7 +107,7 @@ func (c *Client) count(n *atomic.Uint64, kind string, err error) {
 	ok, suppressed := c.limit.Allow(kind, time.Now())
 	c.logMu.Unlock()
 	if ok {
-		c.log.Put(record{slog.LevelWarn, "dropped: " + kind, err.Error(), c.remote, c.local.String(), suppressed})
+		c.log.Put(record{slog.LevelWarn, "dropped", kind, err.Error(), c.remote, c.local.String(), suppressed})
 	}
 }
 

@@ -79,7 +79,7 @@ func meet(t *testing.T, w sides, newest uint16) (client, server end) {
 	a, b := tcp(t)
 	done := make(chan end)
 	go func() {
-		conn, about, err := s.Accept(t.Context(), b, 5*time.Second, func(id ams.NetID, _ bool) bool { return w.route && id == plc })
+		conn, about, err := s.Accept(t.Context(), b, 5*time.Second, may(func(id ams.NetID, _ bool) bool { return w.route && id == plc }))
 		done <- end{conn, about, err}
 	}()
 	conn, about, err := c.Connect(t.Context(), a, 5*time.Second, plc)
@@ -362,7 +362,7 @@ func TestRequests(t *testing.T) {
 				i, err := readInfo(client, true, nil)
 				got <- reply{i, err}
 			}()
-			conn, _, err := server.Accept(t.Context(), b, 5*time.Second, func(ams.NetID, bool) bool { return true })
+			conn, _, err := server.Accept(t.Context(), b, 5*time.Second, may(func(ams.NetID, bool) bool { return true }))
 			if !errors.Is(err, c.want) || (err == nil) != (c.want == nil) || (conn == nil) != (err != nil) {
 				t.Errorf("%v", err)
 			}
@@ -480,7 +480,7 @@ func TestWriteOutcome(t *testing.T) {
 	for _, left := range []int{0, 1, 5, 40} {
 		a, b := tcp(t)
 		go func() {
-			if c, _, err := server.Accept(t.Context(), b, 5*time.Second, func(ams.NetID, bool) bool { return true }); err == nil {
+			if c, _, err := server.Accept(t.Context(), b, 5*time.Second, may(func(ams.NetID, bool) bool { return true })); err == nil {
 				_, _ = io.Copy(io.Discard, c)
 			}
 		}()
@@ -502,7 +502,7 @@ func TestWriteOutcome(t *testing.T) {
 		ends[side] = &afterTLS{Conn: ends[side], skip: map[string]int{"client": 2, "server": 1}[side]}
 		failed := make(chan error, 1)
 		go func() {
-			_, _, err := server.Accept(t.Context(), ends["server"], 5*time.Second, func(ams.NetID, bool) bool { return true })
+			_, _, err := server.Accept(t.Context(), ends["server"], 5*time.Second, may(func(ams.NetID, bool) bool { return true }))
 			failed <- err
 		}()
 		_, _, err := client.Connect(t.Context(), ends["client"], 5*time.Second, plc)

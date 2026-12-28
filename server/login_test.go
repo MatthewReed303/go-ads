@@ -10,9 +10,12 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
@@ -138,4 +141,148 @@ func TestRegisterSecureNotSent(t *testing.T) {
 			t.Error(err)
 		}
 	})
+}
+
+// The routes of logins have a limit. When it is reached, a new login takes the place of the
+// route that was used longest ago and has no connection: who the application lets in gets in.
+func TestLearnedRoutes(t *testing.T) {
+	c, s := trust(t, false)
+	s.Peers = nil
+	s.Login = func(_ context.Context, r secure.LoginRequest) bool { return r.Login.Is(admin.User(), admin.Password()) }
+	run(t, []server.Option{server.WithTLS(s)}, func(t *testing.T, b *bench) {
+		ctx := t.Context()
+		ip := netip.MustParseAddr("192.0.2.40")
+		id := func(i int) ams.NetID { return ams.NetID{10, 0, byte(i >> 8), byte(i), 1, 1} }
+		opts := []client.Option{client.WithTLS(c), client.WithDialer(b.ln.Dialer("192.0.2.22:5000"))}
+		// A peer that logged in first, and is connected.
+		if _, err := client.RegisterSecure(ctx, "plc", routerID, admin, opts...); err != nil {
+			t.Fatal(err)
+		}
+		live, err := client.Dial(ctx, "plc", opts...)
+		must(t, err)
+		defer shut(t, live)
+		for i := 1; i < server.MaxLearned; i++ {
+			if !b.Learn(id(i), ip, true) {
+				t.Fatal(i)
+			}
+		}
+		if !b.Allowed(id(1), ip) || !b.Allowed(id(2), ip) { // used now: the third is the oldest
+			t.Fatal("no route")
+		}
+		// A NetID with routes from two addresses keeps its certificates when one of them goes.
+		if !b.Learn(id(4), netip.MustParseAddr("192.0.2.41"), true) || b.Allowed(id(3), ip) {
+			t.Error("the oldest one stays")
+		}
+		// One more: the oldest without a connection goes, and that is not the first one.
+		other, _ := trust(t, false)
+		other.Fingerprints = c.Fingerprints
+		late := []client.Option{client.WithTLS(other), client.WithDialer(b.ln.Dialer("192.0.2.23:5000")), client.WithLocalAddr(ams.Addr{NetID: ams.NetID{192, 0, 2, 23, 1, 1}, Port: 30000})}
+		if _, err := client.RegisterSecure(ctx, "plc", routerID, admin, late...); err != nil {
+			t.Fatalf("a login that the application accepts: %v", err)
+		}
+		k, err := client.Dial(ctx, "plc", late...)
+		must(t, err)
+		defer shut(t, k)
+		if _, err := k.Device(plc).State(ctx); err != nil {
+			t.Error(err)
+		}
+		if _, err := live.Device(plc).State(ctx); err != nil {
+			t.Errorf("the peer that is connected lost its route: %v", err)
+		}
+		if b.Allowed(id(4), ip) || !b.Allowed(id(4), netip.MustParseAddr("192.0.2.41")) || !b.Allowed(id(1), ip) || !b.Allowed(id(5), ip) || b.Stats().RoutesForgotten != 2 {
+			t.Errorf("%+v", b.Stats())
+		}
+		// Routes whose handshakes still run are not taken, so there can be none to take.
+		for i := 0; i < server.MaxLearned; i++ {
+			b.Learn(ams.NetID{11, 0, byte(i >> 8), byte(i), 1, 1}, ip, false)
+		}
+		if b.Learn(ams.NetID{12}, ip, true) || b.Learn(ams.NetID{12}, ip, false) {
+			t.Error("no limit")
+		}
+		if e := b.of(server.LimitReached); len(e) != 1 || e[0].Cause != server.CauseRouteLimit {
+			t.Errorf("%+v", e)
+		}
+		// A login that the application accepts and that has no place is refused, and says why.
+		third, _ := trust(t, false)
+		third.Fingerprints = c.Fingerprints
+		_, err = client.RegisterSecure(ctx, "plc", routerID, admin, client.WithTLS(third), client.WithDialer(b.ln.Dialer("192.0.2.24:5000")), client.WithLocalAddr(ams.Addr{NetID: ams.NetID{192, 0, 2, 24, 1, 1}, Port: 30000}))
+		refused := b.of(server.ConnectionRefused)
+		if !errors.Is(err, secure.ErrRefused) || len(refused) == 0 || refused[len(refused)-1].Cause != server.CauseRouteLimit {
+			t.Errorf("%v, %+v", err, refused)
+		}
+		if !b.Learn(ams.NetID{11, 0, 0, 0, 1, 1}, ip, false) {
+			t.Error("a route that is there")
+		}
+	})
+}
+
+// A login function that panics, ends its goroutine or does not return refuses the login. It
+// cannot end the server, and it keeps one of eight places, not a handshake of a known peer.
+func TestLoginFunctionFails(t *testing.T) {
+	c, s := trust(t, false)
+	var decision atomic.Pointer[func(ctx context.Context) bool]
+	var asked atomic.Int32
+	set := func(fn func(ctx context.Context) bool) { decision.Store(&fn) }
+	s.Login = func(ctx context.Context, _ secure.LoginRequest) bool { return (*decision.Load())(ctx) }
+	var log logged
+	run(t, []server.Option{server.WithTLS(s), server.WithLogger(log.logger())}, func(t *testing.T, b *bench) {
+		ctx := t.Context()
+		attempt := 0
+		login := func() error {
+			attempt++
+			from := fmt.Sprintf("192.0.2.%d:5000", 100+attempt) // an address has five attempts
+			other, _ := trust(t, false)
+			other.Fingerprints = c.Fingerprints
+			_, err := client.RegisterSecure(ctx, "plc", routerID, admin, client.WithTLS(other), client.WithDialer(b.ln.Dialer(from)),
+				client.WithLocalAddr(ams.Addr{NetID: ams.NetID{192, 0, 2, byte(100 + attempt), 1, 1}, Port: 30000}), client.WithFrameTimeout(time.Minute))
+			return err
+		}
+		set(func(context.Context) bool { panic("the password is " + admin.Password()) })
+		if err := login(); !errors.Is(err, secure.RefusedLogin) {
+			t.Errorf("a panic: %v", err)
+		}
+		set(func(context.Context) bool { runtime.Goexit(); return true })
+		if err := login(); !errors.Is(err, secure.RefusedLogin) {
+			t.Errorf("the end of the goroutine: %v", err)
+		}
+		release := make(chan struct{})
+		set(func(context.Context) bool { <-release; return true }) // ignores its context, and allows too late
+		for i := range 8 {
+			start := time.Now()
+			if err := login(); !errors.Is(err, secure.RefusedLogin) || time.Since(start) < 5*time.Second || time.Since(start) > 6*time.Second {
+				t.Errorf("a login that waits, %d: %v after %v", i, err, time.Since(start))
+			}
+		}
+		set(func(context.Context) bool { asked.Add(1); return true })
+		if err := login(); !errors.Is(err, secure.RefusedLogin) || asked.Load() != 0 {
+			t.Errorf("no place: %v, asked %d times", err, asked.Load())
+		}
+		// A peer that is known needs no login, and gets in all the while.
+		known, err := secured(t, b, client.WithTLS(c))
+		must(t, err)
+		if _, err := known.Device(plc).State(ctx); err != nil {
+			t.Error(err)
+		}
+		refused := b.of(server.ConnectionRefused)
+		if len(refused) != 11 || b.Stats().Panics != 1 || len(b.of(server.RouteAdded)) != 0 {
+			t.Errorf("%d refused, %+v", len(refused), b.Stats())
+		}
+		for _, e := range refused {
+			if e.Cause != server.CauseLogin || e.Secure.Fingerprint == (secure.Fingerprint{}) || e.Secure.Fingerprint == c.Fingerprints[0] || e.Identity != 0 {
+				t.Errorf("%+v", e)
+			}
+		}
+		close(release)
+		synctest.Wait()
+		if err := login(); err != nil || asked.Load() != 1 { // the places are free again
+			t.Errorf("after the release: %v, asked %d times", err, asked.Load())
+		}
+		if n := len(b.of(server.RouteAdded)); n != 1 {
+			t.Errorf("%d routes: those that came too late are not added", n)
+		}
+	})
+	records, text := log.records(t)
+	if with(records, "ads server: callback panicked", map[string]any{"callback": "login"}) == nil || with(records, "ads server: route added", nil) == nil || strings.Contains(text, admin.Password()) || strings.Contains(text, admin.User()) {
+		t.Error(text)
+	}
 }

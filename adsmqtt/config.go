@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"strings"
 	"time"
@@ -59,9 +60,23 @@ type Config struct {
 	Timeout time.Duration
 	// Dial opens the connection to the broker, below TLS; that of [net.Dialer] by default.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
-	// Events, when set, is told what happened. It has to be quick, since no message is received
-	// meanwhile, and safe for calls from several goroutines at the same time.
+	// Events, when set, is told what happened. Each connection to the broker calls it on a
+	// goroutine of its own, one event after the other, so it has to be safe for calls from
+	// several goroutines only when the configuration is used for several connections. A
+	// function that is slow delays the next event and nothing else: 64 events wait for it,
+	// and those beyond are counted in [Stats].EventsDropped and not delivered. The end of a
+	// connection always has room. A panic in it is counted and loses that event.
+	//
+	// Close of a connection or a listener returns after the function has returned for its
+	// last event, which is [Lost]. So the function must not close them itself: it would
+	// wait for itself.
 	Events func(Event)
+	// Logger, when set, gets a record for what Events is told, with fixed messages that
+	// OBSERVABILITY.md of the core module lists. None has a value, a login or a text that
+	// a peer chose. It is called on the goroutine of Events.
+	Logger *slog.Logger
+	// Metrics, when set, counts: see [Metrics].
+	Metrics *Metrics
 }
 
 // TLS says whom to trust as the broker. The name in its certificate is always checked.
@@ -168,6 +183,9 @@ func (c Config) prepare() (Config, error) {
 	}
 	if c.Events == nil {
 		c.Events = func(Event) {}
+	}
+	if c.Metrics == nil {
+		c.Metrics = new(Metrics) // which nobody reads
 	}
 	return c.withClientID(), nil
 }

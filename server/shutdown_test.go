@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: MIT
+
+package server_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/server"
+)
+
+// L15: Shutdown takes no new connection and no new request, lets the request that runs have
+// its answer, and then closes.
+func TestShutdown(t *testing.T) {
+	var log logged
+	run(t, []server.Option{server.WithLogger(log.logger())}, func(t *testing.T, b *bench) {
+		ctx := t.Context()
+		gate := make(chan struct{})
+		must(t, b.HandleRead(0x4040, func(context.Context, server.Request) ([]byte, error) { <-gate; return []byte{7}, nil }))
+		busy, idle := dial(t, b, client.WithRequestTimeout(time.Minute)), dial(t, b)
+		if _, err := idle.State(ctx); err != nil {
+			t.Fatal(err)
+		}
+		type result struct {
+			data []byte
+			err  error
+		}
+		answer, shut := make(chan result, 1), make(chan error, 2)
+		go func() { data, err := busy.Read(ctx, 0x4040, 0, 1); answer <- result{data, err} }()
+		synctest.Wait()
+		for range 2 { // it may be called more than once
+			go func() { shut <- b.Shutdown(context.Background()) }()
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		select {
+		case err := <-shut:
+			t.Fatal("it did not wait for the request:", err)
+		default:
+		}
+		// The connection without a request is closed, the other one stays.
+		if _, err := idle.State(ctx); !errors.Is(err, client.ErrNotSent) {
+			t.Errorf("on the idle connection: %v", err)
+		}
+		if s := b.Stats(); s.Connections != 1 || s.Handlers != 1 {
+			t.Errorf("%+v", s)
+		}
+		// A new connection is closed at once, and a new request is refused as one for nobody.
+		if _, err := client.Dial(ctx, "plc", client.WithDialer(b.ln.Dialer("192.0.2.20:5009"))); err == nil {
+			// The listener is closed: the pipe of the test still takes the connection, or not.
+			t.Log("the listener took a connection")
+		}
+		_, err := busy.State(ctx)
+		code(t, "a request during the shutdown", err, adscodec.CodeTargetPortNotFound)
+		if errors.Is(err, client.ErrOutcomeUnknown) {
+			t.Error("the client cannot tell that it was not carried out")
+		}
+		close(gate)
+		if r := <-answer; r.err != nil || len(r.data) != 1 || r.data[0] != 7 {
+			t.Errorf("the request that ran: %v, %v", r.data, r.err)
+		}
+		for range 2 {
+			if err := <-shut; err != nil {
+				t.Error(err)
+			}
+		}
+		if s := b.Stats(); s.Connections != 0 {
+			t.Errorf("%+v", s)
+		}
+		if err := b.Shutdown(ctx); err != nil { // and after it has ended
+			t.Error(err)
+		}
+		if err := b.Serve(b.ln); !errors.Is(err, server.ErrClosed) {
+			t.Error(err)
+		}
+	})
+	records, text := log.records(t)
+	if with(records, "ads server: shutting down", nil) == nil || with(records, "ads server: closed", nil) == nil {
+		t.Error(text)
+	}
+}
+
+// When its context ends first, Shutdown closes what is left and says so.
+func TestShutdownCutShort(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		gate := make(chan struct{})
+		defer close(gate)
+		must(t, b.HandleRead(0x4040, func(context.Context, server.Request) ([]byte, error) { <-gate; return nil, nil }))
+		d := dial(t, b, client.WithRequestTimeout(time.Minute))
+		failed := make(chan error, 1)
+		go func() { _, err := d.Read(t.Context(), 0x4040, 0, 1); failed <- err }()
+		synctest.Wait()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		start := time.Now()
+		if err := b.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != time.Second {
+			t.Errorf("%v after %v", err, time.Since(start))
+		}
+		if err := <-failed; !errors.Is(err, client.ErrOutcomeUnknown) {
+			t.Error(err)
+		}
+		if s := b.Stats(); s.Connections != 0 {
+			t.Errorf("%+v", s)
+		}
+	})
+}
+
+// Close ends a Shutdown that waits.
+func TestShutdownAndClose(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		gate := make(chan struct{})
+		defer close(gate)
+		must(t, b.HandleRead(0x4040, func(context.Context, server.Request) ([]byte, error) { <-gate; return nil, nil }))
+		d := dial(t, b, client.WithRequestTimeout(time.Minute))
+		go func() { _, _ = d.Read(t.Context(), 0x4040, 0, 1) }()
+		synctest.Wait()
+		shut := make(chan error, 1)
+		go func() { shut <- b.Shutdown(context.Background()) }()
+		synctest.Wait()
+		must(t, b.Close())
+		if err := <-shut; err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// A server that never served, and one without connections, are shut down at once.
+func TestShutdownIdle(t *testing.T) {
+	s, err := server.New(plc)
+	must(t, err)
+	must(t, s.Shutdown(t.Context()))
+	<-s.Done()
+	run(t, nil, func(t *testing.T, b *bench) {
+		must(t, b.Shutdown(t.Context()))
+	})
+}
+
+// A router waits for the answer of a device on another machine, and of a program.
+func TestShutdownRouter(t *testing.T) {
+	atDevice(t, server.Forwarding{Rules: []server.ForwardRule{rule(server.Full)}}, nil, func(t *testing.T, g gateway, d *server.Server) {
+		gate := make(chan struct{})
+		must(t, d.HandleRead(0x4040, func(context.Context, server.Request) ([]byte, error) { <-gate; return []byte{7}, nil }))
+		c := g.dial(t, source, client.WithRequestTimeout(time.Minute))
+		defer shut(t, c)
+		answer, down := make(chan error, 1), make(chan error, 1)
+		go func() { _, err := c.Device(far).Read(t.Context(), 0x4040, 0, 1); answer <- err }()
+		synctest.Wait()
+		go func() { down <- g.Shutdown(context.Background()) }()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		select {
+		case err := <-down:
+			t.Fatal("it did not wait:", err)
+		default:
+		}
+		close(gate)
+		if err := <-answer; err != nil {
+			t.Error(err)
+		}
+		if err := <-down; err != nil {
+			t.Error(err)
+		}
+	})
+	withLocal(t, nil, func(t *testing.T, r localRouter) {
+		gate := make(chan struct{})
+		program := device(t, helper, 7)
+		must(t, program.HandleRead(0x4040, func(context.Context, server.Request) ([]byte, error) { <-gate; return []byte{7}, nil }))
+		reg := r.serve(t, program)
+		defer func() { _ = reg.Close() }()
+		c := r.client(t)
+		defer shut(t, c)
+		answer, down := make(chan error, 1), make(chan error, 1)
+		go func() { _, err := c.Device(helper).Read(t.Context(), 0x4040, 0, 1); answer <- err }()
+		synctest.Wait()
+		go func() { down <- r.Shutdown(context.Background()) }()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		select {
+		case err := <-down:
+			t.Fatal("it did not wait:", err)
+		default:
+		}
+		close(gate)
+		if err := <-answer; err != nil {
+			t.Error(err)
+		}
+		if err := <-down; err != nil {
+			t.Error(err)
+		}
+	})
+}

@@ -435,7 +435,8 @@ func TestStartedAgain(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the client goes on")
 	}
-	if !ours.has(adsmqtt.PeerGone, "seems to have started again") || seen.has(adsmqtt.PeerGone, "seems to have started again") {
+	eventually(t, "the event", func() bool { return ours.has(adsmqtt.PeerGone, "seems to have started again") })
+	if seen.has(adsmqtt.PeerGone, "seems to have started again") {
 		t.Error("the events are others")
 	}
 	_ = c.Close() // until the broker has its last word: the next one would hear it

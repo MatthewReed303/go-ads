@@ -25,9 +25,10 @@ connection 1, request 11 of 192.0.2.20.1.1:33000: changed a symbol
 connection 1, request 13 of 192.0.2.20.1.1:33000: changed the recipe
 connection 1, request 14 of 192.0.2.20.1.1:33000: refused to change the recipe: ads: parameter size not correct (0x705)
 connection 2 from 192.0.2.30: accepted
-connection 2, request 12 of 192.0.2.30.1.1:33000: changed a symbol
-connection 2, request 14 of 192.0.2.30.1.1:33000: refused to change the recipe: ads: access denied (0x723)
-connection 2, request 25 of 192.0.2.30.1.1:33000: refused to change a symbol: ads: reading or writing not permitted (0x704)
+connection 2, request 12 of 192.0.2.30.1.1:33000: may not write: only the operator changes the device
+connection 2, request 14 of 192.0.2.30.1.1:33000: may not write: only the operator changes the device
+connection 2, request 15 of 192.0.2.30.1.1:33000: may not control: only the operator changes the device
+connection 1, request 25 of 192.0.2.20.1.1:33000: refused to change a symbol: ads: reading or writing not permitted (0x704)
 connection 3 from 192.0.2.30: accepted
 connection 3 from 192.0.2.30: closed: no route for AMS NetID 192.0.2.20.1.1
 connection from 192.0.2.99: refused: no route for this address
@@ -37,7 +38,6 @@ connection 2, 192.0.2.30.1.1:33000: released: ReleaseClient
 connection 1 from 192.0.2.20, 192.0.2.20.1.1:33000: 0 handles, 0 subscriptions
 release: connection 2 has nothing of 192.0.2.30.1.1:33000
 commands: clients, release <connection> <client NetID:port>
-connection 2, request 49 of 192.0.2.30.1.1:33000: changed a symbol
 connection 2 from 192.0.2.30: closed: EOF
 connection 1 from 192.0.2.20: closed: EOF
 audit: 15 entries, 0 lost by the server, 0 lost by this program
@@ -98,17 +98,17 @@ func TestRun(t *testing.T) {
 		refused(operator.Write(t.Context(), groupRecipe, 0, []byte{1}), adscodec.CodeInvalidSize)
 		synctest.Wait()
 
-		// The viewer has a route too: it reads everything and writes every writable
-		// symbol. The recipe is the one thing that the application keeps from it.
+		// The viewer has a route too: it reads everything. The application keeps it
+		// from changing anything, writable or not.
 		vc, viewer := dial("192.0.2.30", cfg.Viewer.NetID)
 		if b, err := viewer.Read(t.Context(), groupRecipe, 0, 4); err != nil || binary.LittleEndian.Uint32(b) != 8 {
 			t.Errorf("%v, %v", b, err)
 		}
-		if err := client.Write[int16](t.Context(), viewer, "Main.limit", 150); err != nil {
-			t.Error(err)
-		}
+		refused(client.Write[int16](t.Context(), viewer, "Main.limit", 150), adscodec.CodeAccessDenied)
 		refused(viewer.Write(t.Context(), groupRecipe, 0, binary.LittleEndian.AppendUint32(nil, 9)), adscodec.CodeAccessDenied)
-		refused(client.Write[int16](t.Context(), viewer, "Main.pressure", 0), adscodec.CodeInvalidAccess)
+		refused(viewer.WriteControl(t.Context(), adscodec.StateStop, 0, nil), adscodec.CodeAccessDenied)
+		// Not writable is not writable for the operator either.
+		refused(client.Write[int16](t.Context(), operator, "Main.pressure", 0), adscodec.CodeInvalidAccess)
 		synctest.Wait()
 
 		// What the rule does not stop: a program at the address of the viewer that
@@ -147,8 +147,8 @@ func TestRun(t *testing.T) {
 		if _, err := level.Read(t.Context()); err == nil {
 			t.Error("the handle is still there")
 		}
-		if err := client.Write[int16](t.Context(), viewer, "Main.limit", 160); err != nil {
-			t.Error(err)
+		if v, err := client.Read[int16](t.Context(), viewer, "Main.limit"); err != nil || v != 210 {
+			t.Error(v, err)
 		}
 		synctest.Wait()
 		closed(vc)

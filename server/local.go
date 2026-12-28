@@ -551,6 +551,13 @@ func (c *link) forward(h ams.Header, from *program, to *program) error {
 	if b == nil {
 		return refuse(adscodec.CodeNoMemory)
 	}
+	if c.h.cfg.authorizer != nil {
+		q, _ := takeApart(h, b[ams.HeaderLen:], c.h.cfg.limits.SumItems) // nil for what the router cannot read
+		if code, ok := c.allows(classifyApart(h, q, len(b)-ams.HeaderLen)); !ok {
+			c.h.memory.Add(-reserved)
+			return refuse(code)
+		}
+	}
 	// All with the mutex: nothing of a client may come to the program after the frame that
 	// tells its end, because the address can have a new owner then.
 	c.h.mu.Lock()
@@ -839,6 +846,8 @@ func (h *host) wholeFrame(from transport.Conn, head ams.Header) ([]byte, int64, 
 // put adds a frame to the queue, and takes over its memory. It returns false, and drops
 // the frame, when the queue has a quarter of all memory.
 func (c *link) put(f outFrame) bool {
+	f.counted = true
+	c.unsent.Add(1)
 	q := &c.queue
 	q.mu.Lock()
 	ok := len(q.frames) == 0 || q.size+f.reserved <= int64(c.h.cfg.limits.Memory/4)
@@ -1058,7 +1067,7 @@ func (s *Server) registerAt(ctx context.Context, nc net.Conn) (*Registration, er
 		return nil, err
 	}
 	s.nextConn++
-	return &Registration{s.linkLocked(s.nextConn, remoteAddr(nc), t, nil, false, l)}, nil
+	return &Registration{s.linkLocked(&link{id: s.nextConn, remote: remoteAddr(nc), t: t, identity: IdentityLocal, local: l})}, nil
 }
 
 func (s *Server) canRegisterLocked() error {

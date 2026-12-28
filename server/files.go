@@ -447,6 +447,12 @@ func (f *Files) name(root adscodec.FileRoot, p []byte) (string, error) {
 	if s == "" || strings.ContainsAny(s, "\x00:") || slices.Contains(strings.Split(s, "/"), "..") {
 		return "", adscodec.CodeNotFound
 	}
+	// A control character is in no name of a program, and would write to the terminal
+	// or the log of who lists the directory. A byte from 0x80 that is no UTF-8 is a
+	// letter of a code page, and stays.
+	if strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r >= 0x7F && r <= 0x9F }) {
+		return "", adscodec.CodeNotFound
+	}
 	return path.Join(base, s), nil
 }
 

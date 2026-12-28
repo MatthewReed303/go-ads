@@ -8,7 +8,7 @@ Nothing is logged or reported unless the application asks for it.
 
 | Client | Meaning |
 |---|---|
-| `requests`, `answers`, `notifications` | Traffic |
+| `requests`, `answers`, `notifications` | Traffic. A request counts when it is given to the connection, so it is counted when its call returns |
 | `samplesLost` | Samples dropped by full notification queues or the memory limit |
 | `malformed` | Frames that were dropped or ended the connection |
 | `unmatched` | Late answers, and samples nobody waits for |
@@ -19,7 +19,7 @@ Nothing is logged or reported unless the application asks for it.
 
 `client.Session.Stats` has `connections` (made, the first included), `failedAttempts`, `subscriptions`, and `total`: the counters above, added up over every connection, however short. The last four and `pending` are what is in use now. The counters of a `Client` begin again with each connection.
 
-`client.SessionSubscription.Stats` has, over all connections, `subscribed` (times it was made at the device), `samples` and `gaps` (given to the handler), and `lost` (samples that were dropped by the queue or the memory limit). How many samples are missing in a gap is not known, and `lost` does not have them. `samplesLost` in `total` can be higher than the sum of all `lost`: it also has subscriptions that ended.
+`client.SessionSubscription.Stats` has, over all connections, `subscribed` (times it was made at the device), `samples` and `gaps` (given to the handler), `unknown` and `unanswered` (see `SessionSubscription.State` below), and `lost` (samples that were dropped by the queue or the memory limit). `SessionSubscription.State` says where a subscription is now. A subscription that waits for an answer that does not come is `SubscriptionUnanswered` after the request timeout: nothing else reports it, as the handler got its `Gap` when the interruption began. How many samples are missing in a gap is not known, and `lost` does not have them. `samplesLost` in `total` can be higher than the sum of all `lost`: it also has subscriptions that ended.
 
 | Server | Meaning |
 |---|---|
@@ -31,8 +31,22 @@ Nothing is logged or reported unless the application asks for it.
 | `compatibility` | Requests accepted because of `WithCompatibility` |
 | `handlersBusy` | Requests refused because every handler slot was taken |
 | `handlersLate` | Handlers that returned after their request had ended |
-| `eventsDropped` | Events lost because their function was slow or panicked, or that came after the last goroutine of the server had ended |
-| `connections`, `handlers`, `memory` | Now |
+| `unauthorized` | Requests refused at `WithAuthorizer`, by its answer or because it failed |
+| `authorizerFailed` | Those of them where it panicked, was late, had no free place or lost its connection |
+| `panics` | Functions of the application that panicked or ended their goroutine: a handler, the authorizer, `secure.Server.Login`, the function of `WithEvents`. Also a fault on a goroutine of a connection, which ends that connection |
+| `limitsReached` | Refusals because of a limit of connections, handshakes, memory, clients, handles, subscriptions, handlers or learned routes |
+| `firstFrameLate` | Connections closed by `WithFirstFrameTimeout` |
+| `routesForgotten` | Routes from logins that made room for a newer one |
+| `refusedUnlisted` | Refused connections without an event of their own, because more than 32 were refused in that second. The next event has their number |
+| `eventsDropped` | Events of changes (`ChangeDone`, `ChangeRefused`, `ChangeUnknown`) lost because the function of `WithEvents` was slow, or that came after the last goroutine of the server had ended |
+| `refusedEventsDropped` | The same for `ConnectionRefused` |
+| `securityEventsDropped` | The same for every other event |
+| `logDropped` | Log records lost because the logger was slow |
+| `connections`, `handlers`, `authorizers`, `memory` | Now |
+
+No counter has a label, and no name in it comes from a peer: the set is fixed. A router counts for all its devices.
+
+`discovery.Responder.Stats` has `requests`, `ignored` (datagrams that were no valid request), `answers`, `routeRequests`, `routesRefused`, `handlerBusy`, `handlerLate`, `panics` and `logDropped`.
 
 ## Traffic of the client
 
@@ -58,10 +72,60 @@ It needs no rights. It is tested with TCP and with TLS. With MQTT and a serial l
 |---|---|---|
 | Info | `ads client: connected` | |
 | Info | `ads client: disconnected` | `reason` |
-| Warn | `ads client: dropped: <kind>` | `reason`, `suppressed`: how many of this kind were not logged. At most one of a kind each second |
+| Warn | `ads client: dropped` | `kind` (`malformed`, `unmatched`), `reason`, `suppressed`: how many of this kind were not logged. At most one of a kind each second |
 | Warn | `ads client: not released on the device` | `reason`: a handle or subscription that may still exist on the device |
 
+## Log records of the server
+
+`server.WithLogger` takes a `*slog.Logger`, for a server or a router. The default logs nothing. The messages and the names of the attributes are fixed, and part of the API:
+
+| Level | Message | Attributes |
+|---|---|---|
+| Info | `ads server: listening` | `address` |
+| Info | `ads server: connection accepted` | `conn`, `remote`, `identity` (`claimed`, `verified`, `transport`, `local`); with Secure ADS `netid` and `fingerprint` |
+| Warn | `ads server: connection refused` | `cause`, `conn`, `remote`, `suppressed` |
+| Info | `ads server: connection closed` | `conn`, `remote`, `cause` |
+| Info | `ads server: route added` | `conn`, `remote`, `netid`, `fingerprint`: a login that `secure.Server.Login` accepted |
+| Warn | `ads server: authorizer failed` | `cause`, `conn`, `remote`, `suppressed` |
+| Warn | `ads server: limit reached` | `cause`, and `conn` and `remote` when it was that of a connection; `suppressed` |
+| Warn | `ads server: accept failed` | `suppressed` |
+| Error | `ads server: callback panicked` | `callback`: `handler`, `authorizer`, `login`, `events`, `connection` or `notifications` |
+| Info | `ads server: shutting down`, `ads server: closed` | |
+
+`conn` is the number that events have as `ConnID`. `cause` is the text of a `server.Cause`. A Warn record comes at most once a second for each message and cause, and `suppressed` says how many were left out since the one before. A request that the authorizer refuses is an event and a counter, and no record: it can come as often as a client likes.
+
+No record has a value, the name of a symbol or a file, a user, a password, a key, a certificate, a frame, the text of an error or the value of a panic. `fingerprint` is the SHA-256 of a certificate, which is not a secret.
+
+`discovery.WithLogger` does the same for a `Responder`:
+
+| Level | Message | Attributes |
+|---|---|---|
+| Info | `ads discovery: listening` | `address` |
+| Info, Warn | `ads discovery: route request` | `remote`, `netid`, `result` (`added` at Info, `refused` at Warn), `suppressed` |
+| Warn | `ads discovery: route handler failed` | `remote`, `netid`, `cause` (`late`, `busy`), `suppressed` |
+| Error | `ads discovery: callback panicked` | `callback`: `route handler` |
+| Info | `ads discovery: closed` | |
+
+Each of the records with `suppressed` comes at most once a second. None has the name, the address, the user or the password of a route request.
+
 ## Events of the server
+
+An event has `Cause`, a value that says why: `server.CauseNoRoute`, `CauseLogin`, `CauseCertificate`, `CauseHandshake`, `CauseConnectionLimit`, `CauseHandshakeLimit`, `CauseRouteLimit`, `CauseFirstFrame`, `CauseMalformed`, `CauseForeignSource`, `CauseTransport`, `CauseClosed`, `CauseAuthorizer`, `CauseAuthorizerFailed` and the limits. `Reason` stays a text for people.
+
+| Event | Says |
+|---|---|
+| `ConnectionAccepted` | `Identity`: how the peer is known. With Secure ADS `Secure` has what was verified: the NetID of its router (also in `Source`), the SHA-256 fingerprint of its certificate, the verified name when a CA was used, and the common name, serial number and end of validity of the certificate. The common name is what the certificate says, and proves nothing by itself |
+| `ConnectionRefused` | `Cause`. After a handshake that got as far as a certificate, `Secure` has what the peer showed, which was not accepted: `Identity` stays empty |
+| `ConnectionClosed` | `Cause` |
+| `RouteAdded` | `Secure`, as above |
+| `RequestRefused` | A request that `WithAuthorizer` refused: `Operation`, `Identity`, the addresses, the command, the index group and offset, the `Code` that the client got, and as `Cause` `CauseAuthorizer` or `CauseAuthorizerFailed` |
+| `LimitReached` | `Cause` names the limit. At most one in a second for each limit, with `Suppressed` |
+
+`adscodec.CommandName` gives the name of the `Command` of an event. Neither an event nor a log record has the certificate itself, a key, a user or a password.
+
+The events have three classes, each with its own room in the queue and its own counter of losses: changes (512), refused connections (128), and everything else (384). Refused connections are also limited to 32 events in a second; `Suppressed` of the next one and the counter `refusedUnlisted` have the rest. So somebody without a route cannot push out the events of admitted clients, nor those of refusals and limits.
+
+A function of `WithEvents` that panics loses that event and gets the next one; the counter `panics` has it.
 
 With Secure ADS, a failed handshake is a `ConnectionRefused` event with the reason, and counts in `Refused`. The reason can hold the NetID and the names that an unknown client sent.
 
@@ -70,3 +134,49 @@ With Secure ADS, a failed handshake is a `ConnectionRefused` event with the reas
 `Clients` of a server or router lists who holds handles, subscriptions and files, and when each last sent a request.
 
 The logger and the event function run on goroutines of their own behind a bounded queue. A slow one loses records and delays nothing else.
+
+## The transports in modules of their own
+
+`adsmqtt.Config` and `adsserial.Config` have `Logger` and `Metrics`. Both are silent without them. A `Metrics` can be shared by several configurations, its `Stats` has no label, and counting never waits.
+
+| `adsmqtt.Stats` | Meaning |
+|---|---|
+| `connections` | Connections to the broker that were set up; for a session or `Serve`, those after the first are made again |
+| `lost` | Of them, ended by the broker or the network and not by a `Close` |
+| `sent`, `received` | Frames given to the broker, and frames given to the client or the server |
+| `dropped` | Messages that were not given on: retained, no frame, for another NetID, over a limit, or a document that cannot be read |
+| `queueFull` | Of them, because of the limits `Queue` or `Peers` |
+| `peersGone` | Stations that left or started again while they were in use |
+| `limited` | Times that the broker allowed less than wanted |
+| `eventsDropped` | Events, with their log records, that had no room because the function of `Events` or the logger was slow |
+| `panics` | Of the function of `Events` |
+
+| Level | Message of `adsmqtt` | Attributes |
+|---|---|---|
+| Info | `ads over mqtt: connected` | `network`, `local` |
+| Info, Warn | `ads over mqtt: disconnected` | `cause` (`closed` at Info, `lost` at Warn), `network`, `local` |
+| Warn | `ads over mqtt: message dropped` | `cause` (`retained`, `no frame`, `another target`, `frame limit`, `queue limit`, `peer limit`, `document`), `netid` as the frame claims it, `suppressed`, `network`, `local` |
+| Info | `ads over mqtt: peer gone` | `netid`, `suppressed`, `network`, `local` |
+| Warn | `ads over mqtt: limited by the broker` | `network`, `local` |
+| Error | `ads over mqtt: callback panicked` | `callback`: `events` |
+
+The records of dropped messages and of peers come at most once a second for each cause. None has the login at the broker, a topic, the name of a station or the reason of an event, which can have text of a peer. The function of `Events` and the logger are called on one goroutine for each connection to the broker, apart from the one that receives: 64 events wait for them, the end of the connection has room of its own, and `Close` returns after the function has returned for it.
+
+| `adsserial.Stats` | Meaning |
+|---|---|
+| `connections` | Times that the port was taken over |
+| `lost` | Of them, ended by the line or the other end and not by a `Close` |
+| `sent` | Data frames that the other end confirmed |
+| `repeats` | Times that a data frame was sent again, which only `Repeats` of the configuration allows |
+| `unconfirmed` | Data frames that were given up; each ended its connection |
+| `received` | Data frames given to the client or the server |
+| `duplicates` | Data frames that came again: confirmed, and not given on |
+| `discarded` | Frames of other addresses, and data frames with a number that was not expected or without room |
+| `resets` | Reset frames of the other end |
+
+| Level | Message of `adsserial` | Attributes |
+|---|---|---|
+| Info | `ads over a serial line: opened` | |
+| Info, Warn | `ads over a serial line: closed` | `cause`: `closed` at Info; `no acknowledgement`, `frame too long`, `line` at Warn |
+
+They are written on a goroutine of their own, so a logger that is slow delays nothing else.

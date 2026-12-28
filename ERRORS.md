@@ -153,6 +153,12 @@ Only `ErrRouteMissing` makes `Dial` add the route of its options. With Secure AD
 | `server.ErrRegistry` | A key or value cannot be in a `Registry`, is not there, or a limit is reached |
 | `server.ErrSymbol` | A symbol cannot be added, does not exist, or has another size |
 | `server.ErrType` | A type cannot be added; none of the call was |
+| `server.ErrDecisionFailed` | Never returned. The reason of a `RequestRefused` event when the `Authorizer` panicked or ended its goroutine |
+| `server.ErrDecisionTimedOut` | The same, when it did not allow the request within `WithAuthorizerTimeout` |
+| `server.ErrDecisionEnded` | The same, when the connection or the server ended before it answered |
+| `server.ErrDecisionBusy` | The same, when as many authorizers ran as `Limits.Handlers` |
+
+A request that an `Authorizer` refuses is answered with `adscodec.CodeAccessDenied`, or with the `adscodec.ReturnCode` that its error wraps. A decision that fails in one of the four ways above is always answered with `adscodec.CodeAccessDenied`. A request that was malformed, for an unknown port or for a server that shuts down has its own answer, and the authorizer is not asked. During `Shutdown` a new request gets `adscodec.CodeTargetPortNotFound`, the answer for a request that was not carried out.
 
 A write to a symbol that is not `Writable` is answered with its `Symbol.Refusal`, and with `adscodec.CodeInvalidAccess` (0x704) when it has none. A refusal is a documented error of a device (0x701 to 0x73F): `AddSymbol` takes no other code. For a write that touches several symbols, the innermost one that refuses gives the code, a member before its structure.
 
@@ -166,7 +172,7 @@ A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to t
 | `adscodec.ErrUnsupportedType` | The type cannot be converted: it is not described, extends a type that is not, or `Types.Encode` cannot write it safely. Also a `STRING` that is not ASCII when its encoding is not clear |
 | `adscodec.ErrValue` | The value does not fit the type or is outside its subrange, or a member or an element is missing |
 | `adscodec.ErrMapping` | The Go type cannot hold the values of the type of the symbol, or a field or a member has no counterpart. The text names each. The client returns it with `client.ErrNotSent`, before anything is read or written. Also for a write of a struct with `ads:",partial"` |
-| `adscodec.ErrTypeLimit` | Types nest too deeply, or a value has too many parts or bytes; `Device.Types` returns it with `client.ErrLimit` |
+| `adscodec.ErrTypeLimit` | Types nest too deeply, a value has too many parts or bytes, or a type table would take more memory than its size allows (`ParseDataTypes`, and `NewTypes` with `TypeLimits.Memory`); `Device.Types` returns it with `client.ErrLimit` |
 | `adscodec.ErrNoMethod` | The type does not list the method |
 | `ams.ErrInvalidAddress` | The text is not a canonical AMS NetID or `<NetID>:<port>` address |
 | `ams.ErrShortHeader` | Fewer than `ams.HeaderLen` bytes were given |

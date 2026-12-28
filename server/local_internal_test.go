@@ -8,7 +8,6 @@ import (
 	"errors"
 	"math"
 	"net"
-	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -261,19 +260,6 @@ func TestGiveBackFails(t *testing.T) {
 	l.giveBack()
 	if err := l.local.t.WriteControl(1, nil); err == nil {
 		t.Error("open")
-	}
-}
-
-// The routes that logins add are limited.
-func TestLearnedRoutes(t *testing.T) {
-	r, _, _ := testRouter(t)
-	for i := range maxLearned {
-		if !r.learn(ams.NetID{1, 1, 1, 1, byte(i >> 8), byte(i)}, netip.MustParseAddr("192.0.2.20")) {
-			t.Fatal(i)
-		}
-	}
-	if r.learn(ams.NetID{2}, netip.MustParseAddr("192.0.2.20")) {
-		t.Error("no limit")
 	}
 }
 

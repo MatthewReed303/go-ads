@@ -393,7 +393,7 @@ func TestHandlers(t *testing.T) {
 		if got, err := d.Read(ctx, group, 9, 4); err != nil || !bytes.Equal(got, []byte{9}) {
 			t.Error(got, err)
 		}
-		if want := (server.Request{ConnID: 1, Remote: netip.MustParseAddrPort("192.0.2.20:5000"), Source: source, Command: 2, Group: group, Offset: 9, ReadLength: 4}); !reflect.DeepEqual(seen, want) {
+		if want := (server.Request{ConnID: 1, Remote: netip.MustParseAddrPort("192.0.2.20:5000"), Source: source, Identity: server.IdentityClaimed, Command: 2, Group: group, Offset: 9, ReadLength: 4}); !reflect.DeepEqual(seen, want) {
 			t.Errorf("%+v", seen)
 		}
 		read := func(offset uint32) error { _, err := d.Read(ctx, group, offset, 4); return err }
@@ -856,7 +856,7 @@ func TestNewRefused(t *testing.T) {
 	}
 	_ = s.Close()
 	<-s.Done()
-	if server.EventKind(14).String() != "EventKind(14)" || server.DeviceLost.String() != "DeviceLost" {
+	if server.EventKind(16).String() != "EventKind(16)" || server.LimitReached.String() != "LimitReached" {
 		t.Error("event kind")
 	}
 }
@@ -912,14 +912,15 @@ func TestBlockedEvents(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if n := s.Stats().EventsDropped; n < 76 {
-			t.Errorf("%d events dropped", n)
+		// The changes have 512 places, and one event is with the function.
+		if st := s.Stats(); st.EventsDropped != 1100-512 || st.SecurityEventsDropped != 0 || st.RefusedEventsDropped != 0 {
+			t.Errorf("%+v", st)
 		}
 		_ = s.Close()
 		close(gate)
 		<-s.Done()
 	})
-	if calls != 1025 {
+	if calls != 1+512+1 { // the connection, the changes that had room, and its end
 		t.Errorf("%d calls", calls)
 	}
 }

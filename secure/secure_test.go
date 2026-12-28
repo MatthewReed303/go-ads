@@ -42,3 +42,22 @@ func TestRefusal(t *testing.T) {
 		}
 	}
 }
+
+// Is compares in a time that does not depend on where the texts differ, nor on their lengths.
+func TestLoginIs(t *testing.T) {
+	l := secure.NewLogin("Administrator", "s3cret")
+	for _, x := range []struct {
+		user, password string
+		want           bool
+	}{
+		{"Administrator", "s3cret", true}, {"Administrator", "s3cre", false}, {"Administrator", "s3cret ", false}, {"administrator", "s3cret", false},
+		{"", "", false}, {"Administrator", "", false}, {"Administrators3cret", "", false}, {"Administrator\x00", "s3cret", false},
+	} {
+		if got := l.Is(x.user, x.password); got != x.want {
+			t.Errorf("%q, %q: %t", x.user, x.password, got)
+		}
+	}
+	if !secure.NewLogin("", "").Is("", "") {
+		t.Error("an empty login")
+	}
+}

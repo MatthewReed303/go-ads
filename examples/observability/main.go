@@ -68,9 +68,8 @@ func run(ctx context.Context, w, logs io.Writer, t simplc.Target, every, d time.
 			return fmt.Errorf("connection lost: %w", c.Err())
 		}
 
-		// A snapshot of the counters, as a scrape of metrics would take it. It is
-		// not exact to the request: a counter can be a moment behind a request
-		// that has just returned.
+		// A snapshot of the counters, as a scrape of metrics would take it. A
+		// request that has returned is in it.
 		if err := counters(out, c.Stats()); err != nil {
 			return err
 		}

@@ -80,7 +80,10 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Session.Client`, `Session.WaitClient` | The client of now, or `ErrNotSent` at once; or wait for one |
 | `Session.Subscribe`, `SessionSubscription`, `Update`, `Gap` | A subscription to a symbol by name that comes back, and says when samples may be missing |
 | `Session.Shutdown`, `Close`, `Done`, `Wait`, `Stats`, `SessionStats` | Its lifecycle, and its counters over all connections |
-| `SessionSubscription.Stats`, `SessionSubscriptionStats` | What a subscription got and lost over all connections, and how often it waits for the next connection because nobody knows what the device did (`Unknown`) |
+| `Session.Status`, `SessionStatus`, `SessionState`, `SessionConnected`, `SessionReconnecting`, `SessionClosed` | Whether there is a connection, why not, how many were made, and a channel that is closed at the next change: also after a connection that was lost and made again in between |
+| `MaxUnfinished` | How many lost connections can wait for handlers that do not return. With that many the session does not connect again until one has ended, and `SessionStats.Unfinished` counts them |
+| `SessionSubscription.Stats`, `SessionSubscriptionStats` | What a subscription got and lost over all connections, how often it waits for the next connection because nobody knows what the device did (`Unknown`), and how often a request to make it again had no answer in time (`Unanswered`) |
+| `SessionSubscription.State`, `SubscriptionState` | Where it is now: `SubscriptionActive`, `SubscriptionInterrupted`, `SubscriptionUnanswered` (a request to make it again has no answer yet, and nothing is sent again), `SubscriptionUnknown` (it waits for the next connection), `SubscriptionEnded` |
 
 A client does not reconnect, and neither a client nor a session repeats a request. `Close` and `Unsubscribe` do not wait for a notification handler; `Done` and `Wait` do.
 
@@ -215,6 +218,10 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `HandleMethod`, `MethodHandler`, `Call`, `Result` | Application code for a method of a symbol whose type lists it |
 | `SetState`, `State` | The ADS state |
 | `ListenAndServe`, `Serve`, `Close`, `Done`, `Wait` | Lifecycle; `DefaultAddress` is on loopback |
+| `Shutdown` | Takes no new connection and no new request, lets the requests that run have their answers until its context ends, and then closes. `Close` stays immediate. Both can be called more than once, and together |
+| `WithAuthorizer`, `Authorizer`, `AccessRequest`, `Operation`, `Identity`, `WithAuthorizerTimeout` | A function of the application that can refuse a request before the server acts on it, by its class (`OperationRead`, `OperationWrite`, `OperationControl`, `OperationSubscribe`, `OperationFile`, `OperationMethod`, `OperationRoute`) and by who sent it. `Identity` says what the source is worth: `IdentityClaimed` on plain ADS, `IdentityVerified` with Secure ADS, `IdentityTransport`, `IdentityLocal`. It only restricts, and a call that fails refuses. See [SECURITY.md](SECURITY.md#access-decisions) |
+| `WithLogger` | A `*slog.Logger` for a server or a router. See [OBSERVABILITY.md](OBSERVABILITY.md#log-records-of-the-server) |
+| `WithFirstFrameTimeout` | Closes a connection that sends nothing in this time. The default is no limit |
 | `Server.Register`, `Registration` | **Experimental.** Serves at the AMS router of this machine, under a port of it |
 | `Router.ServeLocal` | **Experimental.** Is such a router for the programs of this machine, on a Unix socket or a loopback address |
 | `Clients`, `ReleaseClient`, `ClientInfo` | Who holds what: handles, subscriptions and files belong to an AMS address on a connection. Ends what one of them has |
@@ -222,12 +229,12 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `Router.Add`, `Remove`, `Devices` | Its devices, each a `Server` with an address of its own |
 | `Router.Forward`, `StopForwarding`, `Forwarding`, `ForwardRule`, `Access`, `Observe`, `Full` | **Experimental.** Lets named clients reach a device on another machine, over one connection. See [ARCHITECTURE.md](ARCHITECTURE.md#forwarding) and [SECURITY.md](SECURITY.md#forwarding) |
 | `WithTLS`, `DefaultSecureAddress` | **Experimental.** Secure ADS, on loopback without another address. See [Package `secure`](#package-secure) |
-| `Stats`, `WithEvents`, `Event`, `EventKind` | See [OBSERVABILITY.md](OBSERVABILITY.md) |
+| `Stats`, `WithEvents`, `Event`, `EventKind`, `Cause` | See [OBSERVABILITY.md](OBSERVABILITY.md). `Cause` says why a connection ended or something was refused, as a value to compare: `CauseNoRoute`, `CauseLogin`, `CauseCertificate`, `CauseAuthorizer`, `CauseConnectionLimit` and the others |
 | `WithInfo`, `WithLimits`, `WithHandlerTimeout`, `WithFrameTimeout`, `WithMinCycle` | Options (`Option`, `Limits`) |
 | `WithUTF8Strings`, `WithUTF8Names` | Say that every `STRING` is UTF-8; write names and comments in UTF-8 |
 | `WithCompatibility`, `Compatibility`, `DotNetAddNotification` | Accept a known deviation |
 | `Server.ServeFiles`, `OpenFiles`, `Files`, `FileOptions` | **Experimental.** Gives clients the files of a directory. Reading, `Write` and `Delete` are separate permissions, and there are limits. Those for open files and listings are for a connection, all its source addresses together. A new call of `ServeFiles` closes what clients have open. `Files.Close` ends it |
-| `ErrClosed`, `ErrDevice`, `ErrForwarding`, `ErrSymbol`, `ErrType`, `ErrRegistry`, `ErrPortRefused`, `ErrRouterStopped` | See [ERRORS.md](ERRORS.md) |
+| `ErrClosed`, `ErrDevice`, `ErrForwarding`, `ErrSymbol`, `ErrType`, `ErrRegistry`, `ErrPortRefused`, `ErrRouterStopped`, `ErrDecisionFailed`, `ErrDecisionTimedOut`, `ErrDecisionEnded`, `ErrDecisionBusy` | See [ERRORS.md](ERRORS.md) |
 
 ### Services of the system, in the server
 
@@ -259,7 +266,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `Server`, `Peer` | For `server.WithTLS`: the own certificate and NetID, and in `Peers` the routers that may connect, each a NetID with fingerprints or a name. `TLS13Only` and `AllowLegacyCommonName` are those of `Client` |
 | `NewLogin`, `Login`, `LoginRequest`, `Server.Login` | A user and a password for `client.RegisterSecure`, and the function that decides about them, with `Login.Is`, `Login.User` and `Login.Password`. A `Login` never shows what it has |
 | `Fingerprint`, `FingerprintOf`, `ParseFingerprint` | The SHA-256 of a certificate |
-| `Connection` | What `Client.Secure` returns: the NetID and name that the router gave, the fingerprint of its certificate, and the version and cipher suite of TLS |
+| `Connection` | What `Client.Secure` returns, and what an event and an `AccessRequest` of a server have: the NetID and name that the peer gave, the fingerprint of its certificate, the version and cipher suite of TLS, and from the certificate `Name` (the verified name, with a CA), `CommonName`, `SerialNumber` and `NotAfter`. It never has the certificate, a key or a login |
 | `Refusal`, `ErrConfig`, `ErrUntrusted`, `ErrNoCommonTLS`, `ErrMalformed`, `ErrRefused` | See [ERRORS.md](ERRORS.md#secure-ads) |
 
 ## Package `discovery`
@@ -273,7 +280,8 @@ The system service of a device on UDP port 48899.
 | `AddRoute`, `Route`, `InsecureSendPasswordInClear` | Ask a device to add a route, with a user name and password in clear |
 | `WithTimeout`, `WithLocalAddress`, `WithMaxDevices` | Options (`Option`). A search keeps at most 4 KiB of answers for each device of `WithMaxDevices`, and an answer with more than 64 tags is an invalid one |
 | `NewResponder`, `Responder`, `Info`, `RouteHandler`, `RouteRequest` | The other side: answers for one device, also with its full host name, description and fingerprint |
-| `Responder.ListenAndServe`, `Serve`, `Close`, `DefaultAddress`, `DefaultPort` | Its lifecycle; `DefaultAddress` is on loopback |
+| `Responder.ListenAndServe`, `Serve`, `Close`, `Shutdown`, `DefaultAddress`, `DefaultPort` | Its lifecycle; `DefaultAddress` is on loopback. `Shutdown` reads nothing new and lets the request that is being answered have its answer |
+| `ResponderOption`, `WithLogger`, `WithHandlerTimeout`, `Responder.Stats`, `ResponderStats` | A logger, the time that a `RouteHandler` has (5 seconds), and counters. The handler runs on a goroutine of its own: one that panics or is late refuses, and while one that was given up still runs, route requests are refused with `adscodec.CodeBusy` |
 | `ErrPasswordInClear`, `ErrNotSent`, `ErrOutcomeUnknown`, `ErrTimeout`, `ErrInvalidAnswer`, `ErrLimit`, `ErrClosed` | See [ERRORS.md](ERRORS.md) |
 
 Every call sends each datagram once and repeats nothing. `Close` does not wait for a route handler.
@@ -296,6 +304,7 @@ The data of the ADS commands. It does no I/O.
 
 | Identifier | Purpose |
 |---|---|
+| `CommandName` | The name of an ADS command, such as "ReadWrite", for a log line or a label |
 | `CmdReadDeviceInfo`, `CmdRead`, `CmdWrite`, `CmdReadState`, `CmdWriteControl`, `CmdAddNotification`, `CmdDeleteNotification`, `CmdNotification`, `CmdReadWrite` | Command IDs |
 | `FlagResponse`, `FlagCommand` | State flags of the AMS header |
 | `GroupHandleByName`, `GroupValueByName`, `GroupValueByHandle`, `GroupReleaseHandle`, `GroupInfoByName`, `GroupSymbolVersion`, `GroupDeviceState`, `GroupInfoByNameEx`, `GroupSymbolUpload`, `GroupUploadInfo`, `GroupTypeUpload`, `GroupTypeByName`, `GroupUploadInfo2` | Index groups of the symbol services |
@@ -358,7 +367,7 @@ The data of the ADS commands. It does no I/O.
 | `DataType`, `DataType.Append`, `Attribute`, `Dimension`, `EnumValue`, `OffsetNone`, `ParseDataType`, `ParseDataTypes` | Type tables |
 | `TypeFlagDataType`, `TypeFlagDataItem`, `TypeFlagOversampling`, `TypeFlagBitValues`, `TypeFlagProperty`, `TypeFlagGUID`, `TypeFlagCopyMask`, `TypeFlagMethods`, `TypeFlagAttributes`, `TypeFlagEnum`, `TypeFlagStatic`, `TypeFlagAnySize`, `TypeFlagRefactor`, `TypeFlagTargets`, `TypeFlagEnumInfo`, `TypeFlagExtended` | Flags of a type or a member |
 | `AttributeArrayLength` | The attribute `TcArrayLengthIs` of a pointer to an array |
-| `NewTypes`, `Types`, `TypeLimits` | A table that converts values |
+| `NewTypes`, `Types`, `TypeLimits` | A table that converts values. `TypeLimits.Memory` bounds the estimated memory of a table, by default 4 MiB and four times what its entries take; `client.Limits.TypeMemory` sets it for a client |
 | `Bind[T]`, `Binding[T]`, `ErrMapping` | Compares a Go type with a symbol, and converts between them: `Decode`, `DecodeInto`, `Encode`, `Writable`. The client uses it; it needs no connection |
 | `Types.Find` | The symbols, members and elements whose names match a pattern, one by one |
 | `Types.Child`, `Types.Decode`, `Types.DecodeSymbol`, `Types.DecodeSymbolWithin`, `Types.DecodeParts`, `Types.Encode`, `Types.EncodeSymbol`, `Types.WithUTF8Strings`, `Types.WithUnknownStrings`, `Types.Declaration`, `Types.EnumName`, `Types.SizeOf`, `Types.TypeOf`, `Types.Lookup`, `Types.Composed`, `Types.AddressFlags`, `Types.CheckElementary`, `Types.List` | Its methods. Use `EncodeSymbol` for a value that is written to a symbol: the type alone does not tell that a member is an address. For a symbol of TwinCAT 2, set its type to the result of `TypeOf` first: `client` does that itself |
@@ -477,8 +486,8 @@ if err != nil && r != nil {
 
 Two transports are Go modules of their own, each with its version, release notes and dependencies. Their identifiers are in their READMEs, and not here.
 
-- [adsmqtt](adsmqtt/README.md): ADS over an MQTT broker. Its events are in that README.
-- [adsserial](adsserial/README.md): ADS over a serial line. Its errors are in [ERRORS.md](ERRORS.md#serial-lines).
+- [adsmqtt](adsmqtt/README.md): ADS over an MQTT broker. Its events are in that README, and its `Logger`, `Metrics` and `Stats` in [OBSERVABILITY.md](OBSERVABILITY.md#the-transports-in-modules-of-their-own).
+- [adsserial](adsserial/README.md): ADS over a serial line. Its errors are in [ERRORS.md](ERRORS.md#serial-lines), and its `Logger`, `Metrics` and `Stats` in [OBSERVABILITY.md](OBSERVABILITY.md#the-transports-in-modules-of-their-own).
 
 ## Package `capture`
 

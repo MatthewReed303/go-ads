@@ -1094,8 +1094,14 @@ func TestSessionSubscribesOnceOnAConnection(t *testing.T) {
 				t.Fatal(err)
 			}
 			time.Sleep(40 * time.Second)
+			if st := u.Stats(); u.State() != client.SubscriptionUnanswered || st.Unanswered == 0 {
+				t.Errorf("while the answers are late: %v, %+v", u.State(), st)
+			}
 			p.delay.Store(0)
 			time.Sleep(time.Minute)
+			if u.State() != client.SubscriptionActive {
+				t.Error(u.State())
+			}
 			if st := u.Stats(); u.Err() != nil || st.Unknown != 0 || st.Subscribed != 2 || s.Stats().Connections != 1 || got.text() != "1 gap 1" {
 				t.Errorf("%v, %+v, %d connections, %q", u.Err(), st, s.Stats().Connections, got.text())
 			}
@@ -1118,6 +1124,9 @@ func TestSessionSubscribesOnceOnAConnection(t *testing.T) {
 			p.mu.Unlock()
 			p.cut(nil)
 			time.Sleep(5 * time.Minute)
+			if u.State() != client.SubscriptionUnknown {
+				t.Error(u.State())
+			}
 			if st := u.Stats(); u.Err() != nil || st.Unknown != 1 || st.Subscribed != 1 || asked.Load() != 1 || s.Stats().Connections != 2 {
 				t.Errorf("%v, %+v, %d requests on %d connections", u.Err(), st, asked.Load(), s.Stats().Connections)
 			}
@@ -1129,6 +1138,47 @@ func TestSessionSubscribesOnceOnAConnection(t *testing.T) {
 			time.Sleep(time.Minute)
 			if st := u.Stats(); u.Err() != nil || st.Unknown != 1 || st.Subscribed != 2 || got.text() != "1 gap 1" || held(p) != 2 {
 				t.Errorf("%v, %+v, %q, %d", u.Err(), st, got.text(), held(p))
+			}
+		})
+	})
+	t.Run("an answer that does not come", func(t *testing.T) {
+		session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+			var got record
+			u := subscribe(t, s, got.add)
+			if u.State() != client.SubscriptionActive {
+				t.Error(u.State())
+			}
+			// A download, and then a device that takes a day for an answer.
+			p.delay.Store(int64(2 * time.Second))
+			if err := errors.Join(p.Remove(plcAddr), p.Add(p.plc)); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(5 * time.Second)
+			if u.State() != client.SubscriptionInterrupted {
+				t.Error("before the time of a request is over:", u.State())
+			}
+			p.delay.Store(int64(24 * time.Hour))
+			time.Sleep(time.Hour)
+			sent := s.Stats().Total.Requests
+			time.Sleep(12 * time.Hour)
+			// One request waits for its answer, and none was sent after it.
+			if st := u.Stats(); u.State() != client.SubscriptionUnanswered || st.Unanswered != 1 || st.Unknown != 0 || st.Subscribed != 1 ||
+				s.Stats().Connections != 1 || s.Stats().Total.Requests != sent || u.Err() != nil || got.text() != "1 gap" {
+				t.Errorf("%v, %+v, %+v, %q", u.State(), st, s.Stats(), got.text())
+			}
+			// The answer comes after all, and says what the device did.
+			p.delay.Store(0)
+			time.Sleep(12 * time.Hour)
+			if st := u.Stats(); u.State() != client.SubscriptionActive || st.Subscribed != 2 || st.Unanswered != 1 || s.Stats().Connections != 1 {
+				t.Errorf("%v, %+v, %+v", u.State(), st, s.Stats())
+			}
+			_ = u.Unsubscribe(t.Context())
+			if u.State() != client.SubscriptionEnded {
+				t.Error(u.State())
+			}
+			<-u.Done()
+			if u.State() != client.SubscriptionEnded || client.SubscriptionState(9).String() != "SubscriptionState(9)" || client.SubscriptionUnknown.String() != "unknown" {
+				t.Error(u.State())
 			}
 		})
 	})
@@ -1152,5 +1202,117 @@ func TestSessionSubscribesOnceOnAConnection(t *testing.T) {
 				t.Errorf("%+v", st)
 			}
 		})
+	})
+}
+
+// A handler that does not return keeps its connection. The session does not make one
+// after the other beside them without end.
+func TestSessionUnfinishedConnections(t *testing.T) {
+	session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+		release := make(chan struct{})
+		var running atomic.Int32
+		for range client.MaxUnfinished {
+			c, err := s.WaitClient(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := running.Load()
+			if _, err := c.Device(plcAddr).Subscribe(t.Context(), client.SubscribeRequest{Group: server.SymbolGroup, Length: 2}, func(client.Sample) {
+				running.Add(1)
+				<-release
+			}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Second)
+			if running.Load() != before+1 {
+				t.Fatal("the handler does not run")
+			}
+			p.cut(nil)
+			time.Sleep(time.Second)
+		}
+		time.Sleep(10 * time.Minute)
+		made := len(p.attempts())
+		if made != client.MaxUnfinished {
+			t.Errorf("%d connections, while %d of them wait for a handler", made, client.MaxUnfinished)
+		}
+		if st := s.Stats(); st.Unfinished != client.MaxUnfinished || st.Connections != client.MaxUnfinished {
+			t.Errorf("%+v", st)
+		}
+		if _, err := s.Client(); !errors.Is(err, client.ErrConnectionLost) || !errors.Is(err, client.ErrNotSent) || !strings.Contains(err.Error(), "have not ended") {
+			t.Error(err)
+		}
+		close(release)
+		c, err := s.WaitClient(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Device(plcAddr).State(t.Context()); err != nil {
+			t.Error(err)
+		}
+		if st := s.Stats(); st.Unfinished != 0 || st.Connections != client.MaxUnfinished+1 {
+			t.Errorf("%+v", st)
+		}
+	})
+}
+
+// The state of a session can be read and waited for.
+func TestSessionStatus(t *testing.T) {
+	session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+		first := s.Status()
+		if first.State != client.SessionConnected || first.Err != nil || first.Connections != 1 || first.State.String() != "connected" {
+			t.Errorf("%+v", first)
+		}
+		p.cut(errRefused)
+		select {
+		case <-first.Changed:
+		case <-time.After(time.Minute):
+			t.Fatal("nothing changed when the connection was lost")
+		}
+		time.Sleep(5 * time.Second)
+		lost := s.Status()
+		if lost.State != client.SessionReconnecting || !errors.Is(lost.Err, client.ErrConnectionLost) || !errors.Is(lost.Err, errRefused) || lost.Connections != 1 || lost.State.String() != "reconnecting" {
+			t.Errorf("%+v", lost)
+		}
+		p.set(nil, false)
+		for st := lost; st.State != client.SessionConnected; st = s.Status() {
+			select {
+			case <-st.Changed:
+			case <-time.After(10 * time.Minute):
+				t.Fatal("nothing changed when the connection was made again")
+			}
+		}
+		if again := s.Status(); again.Err != nil || again.Connections != 2 {
+			t.Errorf("%+v", again)
+		}
+		again := s.Status()
+		_ = s.Close()
+		<-again.Changed
+		if closed := s.Status(); closed.State != client.SessionClosed || !errors.Is(closed.Err, client.ErrClosed) || closed.State.String() != "closed" {
+			t.Errorf("%+v", closed)
+		}
+		if client.SessionState(9).String() != "SessionState(9)" {
+			t.Error(client.SessionState(9))
+		}
+	})
+}
+
+// A subscription that was ended says so at once, also in its handler, which still runs.
+func TestSessionSubscriptionStateInHandler(t *testing.T) {
+	session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+		ready := make(chan *client.SessionSubscription, 1)
+		var inHandler atomic.Int32
+		u := subscribe(t, s, func(got client.Update) {
+			if got.Gap == nil && got.Sample.Data[0] == 2 {
+				u := <-ready
+				_ = u.Unsubscribe(context.Background())
+				inHandler.Store(int32(u.State()))
+			}
+		})
+		ready <- u
+		set(t, p.plc, 2)
+		<-u.Done()
+		if got := client.SubscriptionState(inHandler.Load()); got != client.SubscriptionEnded || u.State() != client.SubscriptionEnded {
+			t.Error(got, u.State())
+		}
 	})
 }
