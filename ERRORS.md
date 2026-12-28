@@ -167,4 +167,19 @@ A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to t
 | `ams.ErrInvalidAddress` | The text is not a canonical AMS NetID or `<NetID>:<port>` address |
 | `ams.ErrShortHeader` | Fewer than `ams.HeaderLen` bytes were given |
 
+## Snapshots
+
+| Error | Returned when |
+|---|---|
+| `snapshot.ErrFile` | The file is no snapshot, was damaged or changed, or contradicts itself. Also for a `Snapshot` in memory that no file could have, such as one with a value of the wrong length |
+| `snapshot.ErrLimit` | The file or the snapshot is larger than the package takes |
+| `snapshot.ErrNotFound` | A pattern matches no variable |
+| `snapshot.ErrNotRestorable` | Some variables cannot be restored, and were not left out. `*snapshot.ProblemsError` has each with its reason. `NoHandle` is for one that the device does not open by its name |
+| `snapshot.ErrOtherDevice` | The snapshot is of another AMS address, NetID or port |
+| `snapshot.ErrState` | The PLC is in a state that the caller did not agree to. In the middle of a restore it comes with a result |
+| `snapshot.ErrBackup` | There is no function for the values that are replaced, or it failed |
+| `snapshot.ErrOverlap` | Two variables of the snapshot share bytes, and contradict each other or share only some |
+
+`Snapshot.Restore` returns no result as long as nothing was written. With a result, it says what happened to each variable, also when there is an error.
+
 `*adscodec.NotificationLengthError` reports a stream length that does not fit the frame. When it is 4 too small, the error of the client names the option that accepts it.

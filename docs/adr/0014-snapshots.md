@@ -2,6 +2,7 @@
 
 - Status: Accepted (maintainer, 2026-12-28, with eight amendments: the identity of a device, compatible types, variables that overlap, incomplete snapshots, consistency, the state before each command, verification, and the recovery file)
 - Date: 2026-12-28
+- Amended: 2026-12-28, after the review of the implementation (points 11, 13, 16a, 20, 22 and 25)
 
 ## Context
 
@@ -26,27 +27,28 @@ It needs no new bytes on the wire. A symbol says whether it is persistent (the f
 8. A snapshot says whether it is complete. A variable that could not be read, or that the caller left out, is in it with its reason and without a value.
 9. SHA-256 of the content finds a damaged file. It proves nothing about who made it.
 10. A snapshot can have what is secret in a plant. It is written readable for its owner only, and its values are never in a log.
-11. A file is input from a stranger: size, number of variables, depth of types and length of names have limits, and unknown fields are an error.
+11. A file is input from a stranger: size, number of variables, depth of types and length of names have limits, and unknown fields are an error. The limit of the bytes of all values holds when a snapshot is taken too, before the first one is read. A value with fewer bytes than its variable is no value. A snapshot that was made in memory gets the same checks before it is compared or restored.
 
 ### A restore
 
-12. `validate` compares each variable with the device and writes nothing. It says `same`, `differs`, `missing`, `type changed`, `read-only`, `not in the snapshot` or `left out`.
-13. A restore does the same first, for **all** variables, and stops before the first byte when one of them cannot be restored. The caller can leave such variables out, each by its name or pattern. There is no flag for all of them at once.
+12. `validate` compares each variable with the device and writes nothing. It says `same`, `differs`, `missing`, `type changed`, `type unknown`, `read-only`, `not in the snapshot` or `left out`.
+13. A restore does the same first, for **all** variables, and stops before the first byte when one of them cannot be restored. The caller can leave such variables out, each by its name or pattern. There is no flag for all of them at once. A variable that cannot be opened by its name is one of these.
 14. **An incomplete snapshot is not restored**, unless the caller leaves out what is missing in the same way.
 15. **A type is the same when its whole layout and meaning are**: the kind, size and data type; each member with its name, order, offset, size, type and flags; the bounds of each dimension; the names and values of an enumeration; the encoding of a text; the bounds of a subrange; and all of this for each type inside. A name alone, or a size, is not enough. A comment is no difference. A variable of another type is never converted.
 16. **Variables that overlap are written once.** Two names can be the same bytes: a structure and its member, the members of a union, or two variables at one address. Names and types show the first two, and the addresses that the device gives now show the third. When both are in the file, the larger one is written; when their bytes in the file contradict each other, nothing is written at all.
+16a. **A variable is written by a handle, which the device gave for its name**, and not by its index group and offset. An address does not say whose it is, and after an online change it can be that of another variable; a handle is refused. A device that gives no handles needs a consent of its own for addresses (`--allow-unverified-addresses`). Nothing falls back to them.
 17. It writes only what differs. The list is shown, and `--yes` is needed.
 18. **It is for the device that the snapshot is from: the whole AMS address, NetID and port.** Another NetID or another port needs a consent of its own (`--other-device`): that is how a new controller gets its values, and how a wrong one, or the second PLC of the same one, is hit by mistake.
 19. The state of the PLC is shown. In Run, the program can change a value right after the write, or work with half of them. A restore in Run needs a consent of its own (`--while-running`). go-ads never stops or starts the PLC for it.
-20. **Before each sum command, the state of the PLC and the revision of the program are read again.** When the revision changed, or the PLC is in a state that was not agreed to, nothing more is sent. The device can still change between that check and the write, which no check can prevent. A device that does not tell about changes needs the consent that a method call needs.
+20. **Before each request that writes, the state of the PLC and the revision of the program are read again.** That is a sum command, or a single request for each variable with a device that has no sum commands. When the revision changed, or the PLC is in a state that was not agreed to, nothing more is sent. The device can still change between that check and the write, which no check can prevent. A device that does not tell about changes needs the consent that a method call needs.
 21. Nothing is sent twice. After a write without a valid answer, nothing more is sent. The result has one of `written`, `refused`, `not sent` or `unknown` for each variable.
-22. **`written` says that the device acknowledged the write, and not that the value is there.** Each written variable is read again, and has one of `verified`, `differs now` or `not verified` next to its outcome. The program may have changed a value since, so `differs now` does not say that the write failed.
+22. **`written` says that the device acknowledged the write, and not that the value is there.** After each request, each variable in it is read again by the same handle, and has one of `verified`, `differs now` or `not verified` next to its outcome. The program may have changed a value since, so `differs now` does not say that the write failed.
 23. **A restore is a success only when every variable that it had to write is `written` and `verified`.** With anything else, the result says that it is not, and `adsctl` ends with an exit code other than 0, also when each write was acknowledged.
 
 ### Recovery
 
 24. There is no undo. Before the first write, `adsctl` saves the values that it is about to replace in a second file, on disk and read back, and refuses to go on without it. No flag turns that off. It is a snapshot like any other.
-25. **In the API, the caller has this duty.** A restore takes a function that gets the snapshot of the values that are about to be replaced, after all checks and before the first write. An error from it ends the restore with nothing sent. It has to be given: a caller that wants no recovery file says so by a value with a name of its own, and not by leaving out an argument. What the function does with the snapshot, and whether that lasts, is up to the caller, and the documentation says so.
+25. **In the API, the caller has this duty.** A restore takes a function that gets the snapshot of the values that are about to be replaced, after all checks and before the first write. They are read by handle for this, after the comparison. An error from it ends the restore with nothing sent. It has to be given: a caller that wants no recovery file says so by a value with a name of its own, and not by leaving out an argument. What the function does with the snapshot, and whether that lasts, is up to the caller, and the documentation says so.
 
 ### What stays out
 
@@ -68,6 +70,8 @@ It needs no new bytes on the wire. A symbol says whether it is persistent (the f
 - Each difference of a type that point 15 names, one at a time.
 - A structure with its member, a union and two variables at one address, in both orders, with bytes that agree and that do not.
 - A device that acknowledges a write and keeps the old value.
+- Each request that writes is looked at on the wire: by handle, and one check of the state and the revision for each, with and without sum commands.
+- A device that gives fewer bytes than a variable has, and one that gives no handles.
 - A recovery file that cannot be written: nothing is sent.
 - Files that are cut, changed, too large, or made by hand, and a fuzz test of the reader.
 - **Not tested: a TwinCAT device**, so also not that a value outlives a restart there. That holds up no release.

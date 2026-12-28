@@ -22,22 +22,22 @@ From 1 to 5, where 5 is best: for effort and upkeep it means little of it. Judge
 |---|---|:-:|:-:|:-:|:-:|:-:|:-:|---|
 | O1 | **Go types**: `client.Read[Motor](ctx, plc, "MAIN.motor")`, structs with tags, checked against the device | 5 | 5 | 5 | 2 | 4 | **21** | v0.17.0 |
 | O3 | **Connect with an address**, and `adsctl doctor`, which tries each step and says what is wrong and who can repair it | 5 | 4 | 5 | 3 | 4 | **21** | v0.18.0 |
-| O2 | **Go code from a `.tmc` file**: structs, enumerations and names, checked by the compiler. No generator for Go, Rust or TypeScript was found | 5 | 5 | 4 | 3 | 4 | **21** | v0.22.0 |
-| O8 | **Guides** for those who come from pyads, AdsLib and .NET, and a cookbook, all as code that CI runs | 4 | 3 | 5 | 4 | 4 | **20** | v0.22.0, a page with each release |
-| O4 | **A simulator from a `.tmc` file**, as a container for the CI of others | 4 | 5 | 4 | 3 | 3 | **19** | v0.22.0 |
+| O2 | **Go code from a `.tmc` file**: structs, enumerations and names, checked by the compiler. No generator for Go, Rust or TypeScript was found | 5 | 5 | 4 | 3 | 4 | **21** | v0.23.0 |
+| O8 | **Guides** for those who come from pyads, AdsLib and .NET, and a cookbook, all as code that CI runs | 4 | 3 | 5 | 4 | 4 | **20** | v0.23.0, a page with each release |
+| O4 | **A simulator from a `.tmc` file**, as a container for the CI of others | 4 | 5 | 4 | 3 | 3 | **19** | v0.23.0 |
 | O15 | **Snapshots of persistent variables** (W1): save, compare, check and restore, for commissioning, a new controller, recipes and audits | 5 | 4 | 5 | 3 | 4 | **21** | v0.22.0 |
-| O16 | **Backup of the boot project** (W2), with checksums, a comparison and a restore that says what it did | 5 | 4 | 4 | 3 | 3 | **19** | v0.22.0 |
-| O17 | **A recording explained** (W4): `adsctl capture`, on the code of O7 | 4 | 4 | 4 | 3 | 4 | **19** | v0.22.0 |
-| O18 | **Trace of one's own traffic** (W5) | 4 | 3 | 3 | 3 | 3 | **16** | v0.22.0 |
-| O5 | **Groups of values**: a list of names with a rate each, from which sums and subscriptions are planned, within the limits of the device | 5 | 4 | 4 | 2 | 3 | **18** | v0.22.0, on G7 |
+| O16 | **Backup of the boot project** (W2), with checksums, a comparison and a restore that says what it did | 5 | 4 | 4 | 3 | 3 | **19** | v0.23.0 |
+| O17 | **A recording explained** (W4): `adsctl capture`, on the code of O7 | 4 | 4 | 4 | 3 | 4 | **19** | v0.23.0 |
+| O18 | **Trace of one's own traffic** (W5) | 4 | 3 | 3 | 3 | 3 | **16** | v0.23.0 |
+| O5 | **Groups of values**: a list of names with a rate each, from which sums and subscriptions are planned, within the limits of the device | 5 | 4 | 4 | 2 | 3 | **18** | v0.23.0, on G7 |
 | O6 | **Long runs**: restart, silence and leftovers noticed, one place that tells the health of a connection | 5 | 3 | 4 | 3 | 3 | **18** | v0.18.0 |
-| O7 | **Record and replay**: a pcap becomes a server that gives the same answers each time | 3 | 5 | 3 | 3 | 4 | **18** | v0.22.0 |
-| O13 | **Published benchmarks** against AdsLib, ads-rs and pyads, with the code | 3 | 3 | 4 | 4 | 3 | **17** | v0.22.0 |
+| O7 | **Record and replay**: a pcap becomes a server that gives the same answers each time | 3 | 5 | 3 | 3 | 4 | **18** | v0.23.0 |
+| O13 | **Published benchmarks** against AdsLib, ads-rs and pyads, with the code | 3 | 3 | 4 | 4 | 3 | **17** | v0.23.0 |
 | O14 | **OT Fabric**: go-otfp recognises ADS devices with it, the values go to the other stacks of OT Fabric | 3 | 4 | 3 | 4 | 3 | **17** | Any time |
-| O9 | **OpenTelemetry**, in a module of its own | 3 | 3 | 3 | 4 | 3 | **16** | v0.22.0 |
+| O9 | **OpenTelemetry**, in a module of its own | 3 | 3 | 3 | 4 | 3 | **16** | v0.23.0 |
 | O11 | **Gateway and plugins**: Telegraf (written in Go, no ADS plugin was found), Redpanda Connect, OPC UA | 4 | 3 | 4 | 2 | 2 | **15** | After v1.0.0 |
 | O12 | **One connection for many programs**: a router that forwards to devices. Three separate tools exist for this | 3 | 4 | 3 | 2 | 3 | **15** | After v1.0.0 |
-| O10 | **ADS over MQTT** (G14) | 3 | 5 | 3 | 1 | 2 | **14** | v0.22.0 |
+| O10 | **ADS over MQTT** (G14) | 3 | 5 | 3 | 1 | 2 | **14** | v0.23.0 |
 
 ## The first five
 
@@ -45,9 +45,9 @@ O1, O2 and O3 change what the first day with go-ads is like, and nobody in Go ha
 
 O15 and O16 are for those who maintain machines and write no Go. They need little new code in the library, and make adsctl a tool of its own: on any system, without the engineering of TwinCAT. [Section 6](GAP-ANALYSIS.md#6-workflows-of-engineering-tools) of the gap analysis has the tools that were compared.
 
-**The union comes first.** O1 is G43, O3 is G31 and O6 is G28, so these close gaps. The others wait for v0.22.0, unless they share so much code with a gap that they cost nothing extra.
+**The union comes first.** O1 is G43, O3 is G31 and O6 is G28, so these close gaps. The others wait for v0.23.0, unless they share so much code with a gap that they cost nothing extra.
 
-O8 has a high sum because it is cheap. A guide for an API that still changes is work done twice, so the large ones wait for v0.22.0.
+O8 has a high sum because it is cheap. A guide for an API that still changes is work done twice, so the large ones wait for v0.23.0.
 
 ## Already there, and to be kept
 

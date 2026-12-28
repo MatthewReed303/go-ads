@@ -216,6 +216,18 @@ func (t *Types) WithUnknownStrings() *Types {
 	return &out
 }
 
+// StringEncoding returns "UTF-8" or "Latin-1", as the program stores a STRING whose
+// declaration does not say it, and "" when that is not known.
+func (t *Types) StringEncoding() string {
+	switch t.textOf(encodingDefault) {
+	case encodingUTF8:
+		return "UTF-8"
+	case encodingLatin1:
+		return "Latin-1"
+	}
+	return ""
+}
+
 // textOf returns the encoding of a STRING whose declaration says e.
 func (t *Types) textOf(e encoding) encoding {
 	switch {

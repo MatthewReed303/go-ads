@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: MIT
+
+package snapshot
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"math"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/iotest"
+	"time"
+
+	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/client"
+)
+
+func table(t testing.TB, list ...adscodec.DataType) *adscodec.Types {
+	t.Helper()
+	types, err := adscodec.NewTypes(list, adscodec.TypeLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return types
+}
+
+func axisTypes() []adscodec.DataType {
+	return []adscodec.DataType{
+		{Name: "E_Mode", Type: "INT", DataType: 2, Size: 2, Flags: adscodec.TypeFlagDataType | adscodec.TypeFlagEnum, Enum: []adscodec.EnumValue{{Name: "off", Value: int64(-1)}, {Name: "on", Value: int64(1)}}},
+		{Name: "ARRAY [1..2] OF REAL", Type: "REAL", DataType: 4, Size: 8, Dimensions: []adscodec.Dimension{{Lower: 1, Length: 2}}},
+		{Name: "ST_Axis", DataType: 65, Size: 32, Members: []adscodec.DataType{
+			{Name: "mode", Type: "E_Mode", DataType: 2, Size: 2},
+			{Name: "limits", Type: "ARRAY [1..2] OF REAL", DataType: 4, Offset: 4, Size: 8},
+			{Name: "name", Type: "STRING(9)", DataType: 30, Offset: 12, Size: 10, Flags: adscodec.TypeFlagAttributes, Attributes: []adscodec.Attribute{{Name: "TcEncoding", Value: "UTF-8"}}},
+			{Name: "wait", Type: "TIME", DataType: 19, Offset: 24, Size: 4},
+			{Name: "raw", Type: "T_Unknown", DataType: 65, Offset: 28, Size: 4},
+		}},
+	}
+}
+
+func example(t testing.TB) *Snapshot {
+	t.Helper()
+	types := table(t, axisTypes()...)
+	data := make([]byte, 32)
+	copy(data, []byte{1, 0, 0, 0, 0, 0, 0xC0, 0x7F, 0, 0, 0x80, 0xFF})
+	copy(data[12:], "Pümpe")
+	copy(data[24:], []byte{0xDC, 5, 0, 0, 1, 2, 3, 4})
+	one := uint32(1)
+	return &Snapshot{
+		Taken:   Taken{By: "test", Begin: time.Unix(1, 0).UTC(), End: time.Unix(2, 0).UTC(), Commands: 1},
+		Device:  Device{Address: ams.Addr{NetID: ams.NetID{192, 0, 2, 1, 1, 1}, Port: 851}, Name: "PLC", Version: "3.1.4024"},
+		Program: Program{SymbolVersion: 3, OnlineChanges: &one},
+		Types:   types,
+		Variables: []Variable{
+			{Symbol: adscodec.Symbol{Name: "Main.axis", Type: "ST_Axis", Group: 0x4040, Offset: 8, Size: 32, DataType: 65, Flags: adscodec.SymbolFlagPersistent}, Data: data},
+			{Symbol: adscodec.Symbol{Name: "Main.x", Type: "LREAL", Size: 8, DataType: 5}, Data: []byte{0, 0, 0, 0, 0, 0, 0xF0, 0x7F}},
+			{Symbol: adscodec.Symbol{Name: "Main.odd", Type: "T_Unknown", Size: 2, DataType: 65}, Data: []byte{7, 8}},
+			{Symbol: adscodec.Symbol{Name: "Main.p", Type: "POINTER TO INT", Size: 8, DataType: 65}, Missing: "an address"},
+		},
+	}
+}
+
+func written(t testing.TB, s *Snapshot) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if err := s.Write(&b); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func TestFile(t *testing.T) {
+	s := example(t)
+	b := written(t, s)
+	got, err := Read(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Variables, s.Variables) || !reflect.DeepEqual(got.Types.List(), s.Types.List()) ||
+		!reflect.DeepEqual(got.Taken, s.Taken) || got.Device != s.Device || !reflect.DeepEqual(got.Program, s.Program) || got.Complete() {
+		t.Errorf("%+v\nwant %+v", got, s)
+	}
+	if again := written(t, got); !bytes.Equal(again, b) {
+		t.Errorf("another file:\n%s\n%s", again, b)
+	}
+	for _, want := range []string{`"limits": [`, `"NaN"`, `"-Inf"`, `"+Inf"`, `"Pümpe"`, `"1.5s"`, `"hex": "01020304"`, `"complete": false`} {
+		if !bytes.Contains(b, []byte(want)) {
+			t.Errorf("no %s in\n%s", want, b)
+		}
+	}
+	for _, types := range []*adscodec.Types{s.Types.WithUTF8Strings(), s.Types.WithUnknownStrings()} {
+		s.Types = types
+		if got, err := Read(bytes.NewReader(written(t, s))); err != nil || got.Types.StringEncoding() != types.StringEncoding() {
+			t.Error(got, err)
+		}
+	}
+}
+
+// change writes the example, lets a test change its content, and gives it a right checksum.
+func change(t testing.TB, edit func(c map[string]any)) []byte {
+	t.Helper()
+	var f struct {
+		Content map[string]any `json:"content"`
+	}
+	if err := json.Unmarshal(written(t, example(t)), &f); err != nil {
+		t.Fatal(err)
+	}
+	edit(f.Content)
+	content, err := json.Marshal(f.Content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(fileJSON{Format: format, Version: version, SHA256: sum(content), Content: content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// A snapshot that was made in memory gets the checks of a file, before the device is asked.
+func TestMemoryRefused(t *testing.T) {
+	d := new(client.Client).Device(plc)
+	for name, tt := range map[string]struct {
+		edit func(s *Snapshot)
+		want error
+	}{
+		"no types":         {func(s *Snapshot) { s.Types = nil }, ErrFile},
+		"no name":          {func(s *Snapshot) { s.Variables[0].Symbol.Name = "" }, ErrFile},
+		"twice":            {func(s *Snapshot) { s.Variables[1].Symbol.Name = "MAIN.axis" }, ErrFile},
+		"short":            {func(s *Snapshot) { s.Variables[1].Data = []byte{1, 2} }, ErrFile},
+		"long":             {func(s *Snapshot) { s.Variables[1].Data = make([]byte, 9) }, ErrFile},
+		"no value":         {func(s *Snapshot) { s.Variables[1].Data = nil }, ErrFile},
+		"missing and here": {func(s *Snapshot) { s.Variables[0].Missing = "gone" }, ErrFile},
+		"many":             {func(s *Snapshot) { s.Variables = make([]Variable, MaxVariables+1) }, ErrLimit},
+		"large": {func(s *Snapshot) {
+			s.Variables[1].Data, s.Variables[1].Symbol.Size = make([]byte, maxBytes), maxBytes
+		}, ErrLimit},
+	} {
+		s := example(t)
+		tt.edit(s)
+		if p, err := s.Validate(t.Context(), d, nil); p != nil || !errors.Is(err, tt.want) {
+			t.Errorf("Validate, %s: %v", name, err)
+		}
+		s.Device.Address = plc
+		if r, err := s.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup}); r != nil || !errors.Is(err, tt.want) {
+			t.Errorf("Restore, %s: %v", name, err)
+		}
+	}
+	if err := (limits{variables: 9, types: 5, bytes: 99}).check(example(t)); !errors.Is(err, ErrLimit) {
+		t.Error(err)
+	}
+}
+
+func TestFileRefused(t *testing.T) {
+	good := string(written(t, example(t)))
+	variable := func(c map[string]any, i int) map[string]any { return c["variables"].([]any)[i].(map[string]any) }
+	typ := func(c map[string]any, i int) map[string]any { return c["types"].([]any)[i].(map[string]any) }
+	for name, tt := range map[string]struct {
+		file string
+		want error
+	}{
+		"empty":           {"", ErrFile},
+		"cut":             {good[:len(good)/2], ErrFile},
+		"more":            {good + "{}", ErrFile},
+		"unknown field":   {strings.Replace(good, `"format"`, `"fromat"`, 1), ErrFile},
+		"another format":  {strings.Replace(good, format, "x", 1), ErrFile},
+		"another version": {strings.Replace(good, `"version": 1`, `"version": 2`, 1), ErrFile},
+		"no content":      {`{"format":"` + format + `","version":1}`, ErrFile},
+		"changed":         {strings.Replace(good, "Main.x", "Main.y", 1), ErrFile},
+		"field":           {string(change(t, func(c map[string]any) { c["more"] = 1 })), ErrFile},
+		"address":         {string(change(t, func(c map[string]any) { c["device"].(map[string]any)["address"] = "1.2.3" })), ErrFile},
+		"strings":         {string(change(t, func(c map[string]any) { c["strings"] = "EBCDIC" })), ErrFile},
+		"complete":        {string(change(t, func(c map[string]any) { c["complete"] = true })), ErrFile},
+		"value":           {string(change(t, func(c map[string]any) { variable(c, 1)["value"] = 5 })), ErrFile},
+		"no value":        {string(change(t, func(c map[string]any) { delete(variable(c, 1), "value") })), ErrFile},
+		"a value":         {string(change(t, func(c map[string]any) { variable(c, 2)["value"] = 5 })), ErrFile},
+		"bytes":           {string(change(t, func(c map[string]any) { variable(c, 1)["hex"] = "00" })), ErrFile},
+		"no bytes":        {string(change(t, func(c map[string]any) { variable(c, 2)["hex"], variable(c, 2)["size"] = "", 0 })), ErrFile},
+		"hex":             {string(change(t, func(c map[string]any) { variable(c, 1)["hex"] = "0" })), ErrFile},
+		"missing, but":    {string(change(t, func(c map[string]any) { variable(c, 3)["hex"] = "00" })), ErrFile},
+		"twice":           {string(change(t, func(c map[string]any) { variable(c, 1)["name"] = "main.AXIS" })), ErrFile},
+		"no name":         {string(change(t, func(c map[string]any) { variable(c, 1)["name"] = "" })), ErrFile},
+		"enum":            {string(change(t, func(c map[string]any) { typ(c, 0)["enum"].([]any)[0].(map[string]any)["value"] = 1.5 })), ErrFile},
+		"types":           {string(change(t, func(c map[string]any) { typ(c, 1)["name"] = "E_Mode" })), ErrFile},
+		"type in itself": {string(change(t, func(c map[string]any) {
+			typ(c, 2)["members"].([]any)[0].(map[string]any)["type"] = "ST_Axis"
+		})), ErrFile},
+		"long name": {string(change(t, func(c map[string]any) { typ(c, 1)["name"] = strings.Repeat("x", maxName+1) })), ErrLimit},
+		"long member": {string(change(t, func(c map[string]any) {
+			typ(c, 2)["members"].([]any)[0].(map[string]any)["name"] = strings.Repeat("x", maxName+1)
+		})), ErrLimit},
+	} {
+		if s, err := Read(strings.NewReader(tt.file)); s != nil || !errors.Is(err, tt.want) {
+			t.Errorf("%s: %v, %v", name, s, err)
+		}
+	}
+	for name, l := range map[string]limits{"file": {10, 99, 99, 9999}, "variables": {1 << 20, 3, 99, 9999}, "types": {1 << 20, 99, 5, 9999}, "bytes": {1 << 20, 99, 99, 41}} {
+		if s, err := l.read(strings.NewReader(good)); s != nil || !errors.Is(err, ErrLimit) {
+			t.Errorf("%s: %v, %v", name, s, err)
+		}
+	}
+	if _, err := Read(iotest.ErrReader(io.ErrUnexpectedEOF)); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Error(err)
+	}
+}
+
+// A snapshot that nobody could read again is not written.
+func TestWriteRefused(t *testing.T) {
+	s := example(t)
+	s.Variables[0].Data = nil
+	var b bytes.Buffer
+	if err := s.Write(&b); !errors.Is(err, ErrFile) || b.Len() > 0 {
+		t.Errorf("%v, %d bytes", err, b.Len())
+	}
+	s = example(t)
+	s.Taken.Begin = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) // JSON has no form for it
+	if err := s.Write(&b); !errors.Is(err, ErrFile) || b.Len() > 0 {
+		t.Errorf("%v, %d bytes", err, b.Len())
+	}
+	if err := example(t).Write(failing{}); !errors.Is(err, io.ErrShortWrite) {
+		t.Error(err)
+	}
+}
+
+type failing struct{}
+
+func (failing) Write([]byte) (int, error) { return 0, io.ErrShortWrite }
+
+func TestPlain(t *testing.T) {
+	for _, v := range []any{float32(1.5), 2.5, true, "x", int64(math.MinInt64), uint64(math.MaxUint64), time.Unix(5, 0).UTC()} {
+		if got := plain(v); got != v {
+			t.Errorf("%v became %v", v, got)
+		}
+	}
+	if got := plain(float32(math.Inf(1))); got != "+Inf" {
+		t.Error(got)
+	}
+}
+
+func FuzzRead(f *testing.F) {
+	f.Add(string(written(f, example(f))))
+	f.Add(`{"format":"` + format + `","version":1,"sha256":"","content":{}}`)
+	f.Fuzz(func(t *testing.T, text string) {
+		// The checksum would stop nearly every change, so the content is tried too.
+		for _, b := range [][]byte{[]byte(text), signed(text)} {
+			s, err := Read(bytes.NewReader(b))
+			if err != nil {
+				continue
+			}
+			var out bytes.Buffer
+			if err := s.Write(&out); err != nil {
+				t.Fatalf("read and not written: %v", err)
+			}
+		}
+	})
+}
+
+// signed gives a file that a fuzzer changed a right checksum.
+func signed(text string) []byte {
+	var f fileJSON
+	var packed bytes.Buffer
+	if json.Unmarshal([]byte(text), &f) != nil || json.Compact(&packed, f.Content) != nil {
+		return nil
+	}
+	f.SHA256 = sum(packed.Bytes())
+	b, _ := json.Marshal(f)
+	return b
+}

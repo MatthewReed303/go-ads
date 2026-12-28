@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -500,4 +501,22 @@ func TestShutdownBetweenSubscriptions(t *testing.T) {
 		want(t, got[1].Err, ErrClosed, ErrNotSent)
 		want(t, got[2].Err, ErrClosed, ErrSkipped)
 	})
+}
+
+// The caller of the parts sends a request for each of them, so it can look at the device
+// between any two.
+func TestSingleParts(t *testing.T) {
+	c := &Client{cfg: config{limits: Limits{SumItems: 10, FrameData: 1000}}}
+	for _, single := range []bool{false, true} {
+		c.cfg.single = single
+		want := []int{3}
+		if single {
+			want = []int{1, 1, 1}
+		}
+		r, err := c.Device(plcAddr).SumReadParts(make([]adscodec.ReadRequest, 3))
+		w, err2 := c.Device(plcAddr).SumWriteParts(make([]adscodec.WriteRequest, 3))
+		if !slices.Equal(r, want) || !slices.Equal(w, want) || err != nil || err2 != nil {
+			t.Errorf("single %t: %v, %v, %v, %v", single, r, w, err, err2)
+		}
+	}
 }

@@ -516,6 +516,10 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 		return c, got
 	}
 	// The known deviation of this server, with and without the option.
+	t.Run("snapshot", func(t *testing.T) {
+		_, d, ctx := connect(t, client.WithSingleRequests()) // it has no sum commands
+		testSnapshot(ctx, t, d, map[string]any{"Main.dint1": 5, "Main.string1": "changed", "Main.array1": []any{1, 2, 3, 4, 5}, "Main.lreal1": 0.25})
+	})
 	t.Run("notifications/strict", func(t *testing.T) {
 		if c, got := watch(t); len(got) != 0 || c.Stats().Compatibility != 0 || c.Err() != nil {
 			t.Errorf("%d samples, %+v, %v", len(got), c.Stats(), c.Err())

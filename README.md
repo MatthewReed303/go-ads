@@ -18,6 +18,7 @@ A Go implementation of ADS (Automation Device Specification) and AMS, the protoc
 - `server`: one or several devices, or a program on a local router, with symbols, handlers for index groups and methods, files of a directory, services of the system that the application enables, notifications, and an allow list of clients
 - `secure`: who is trusted with Secure ADS (experimental), for the client and the server
 - `tmc`: reads the types and symbols of a TwinCAT project from its `.tmc` file
+- `snapshot`: keeps the persistent variables of a device in a file, compares them, and restores them (experimental)
 - `adscodec` and `ams`: the wire format, without I/O
 
 New to ADS? Start with [PROTOCOL.md](PROTOCOL.md).

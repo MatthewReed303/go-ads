@@ -75,7 +75,15 @@ Done, but for what section 3 of the gap analysis names.
 | Needs | Nothing |
 | Done when | Two independent clients list, read and write the symbols of a server made from a file of TwinCAT |
 
-### v0.22.0: the union
+### v0.22.0: snapshots
+
+| | |
+|---|---|
+| Deliverables | W1 of the workflows below: package `snapshot`, by [ADR 0014](adr/0014-snapshots.md) |
+| Needs | Nothing |
+| Done when | Persistent variables are saved, compared and restored, also at an independent server. A restore that is cut off at any request says what was written and what is unknown |
+
+### v0.23.0: the union
 
 | | |
 |---|---|
@@ -109,14 +117,14 @@ Then:
 | | |
 |---|---|
 | Deliverables | O2: Go code from a `.tmc` file. O4: a server from such a file, with values that change, methods, errors and restarts on demand, as a container. O7: recording and replay. O5: groups of values. O9: measurements, in a module of its own. O8: guides for those who come from pyads, AdsLib and .NET. O13: published benchmarks |
-| Needs | v0.22.0 |
+| Needs | v0.23.0 |
 | Done when | Generated code compiles and is the same each time, for every `.tmc` file in the tests. Every client in ads-interop reads and subscribes to symbols of a server that was made from a `.tmc` file. A recording gives the same result in each of 100 replays. Each guide is code that CI runs |
 
 ### v1.0.0: the API as it stays
 
 | Condition | Measured by |
 |---|---|
-| go-ads has the union of the references | The audit of v0.22.0, repeated |
+| go-ads has the union of the references | The audit of v0.23.0, repeated |
 | The API is the one to keep | Every exported name was read once, and what is there twice is gone. At least one release before in which nothing had to change |
 | It is confirmed by others | Every feature that at least one reference has in the other role is tested with one |
 | It holds for long | A run of eight hours with 100 connections, forced losses and 10,000 subscriptions ends with the goroutines, memory and handles that it had after the first ten minutes |
@@ -135,7 +143,7 @@ Until v1.0.0 they keep the mark "experimental", because their API may still chan
 
 ## References to add
 
-tcads-rs, aioads and kevinherron/beckhoff-secure-ads, each with an adapter in ads-interop and its results in the matrix. aioads comes with v0.22.0.
+tcads-rs, aioads and kevinherron/beckhoff-secure-ads, each with an adapter in ads-interop and its results in the matrix. aioads comes with v0.23.0.
 
 ## After v1.0.0
 

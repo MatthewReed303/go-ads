@@ -47,7 +47,7 @@ func (d *Device) SumRead(ctx context.Context, items []adscodec.ReadRequest) ([]a
 // When a command fails, there are no results. An item too long for any command
 // gives [ErrLimit] before the first one is sent.
 func (d *Device) SumReadAll(ctx context.Context, items []adscodec.ReadRequest) ([]adscodec.SumResult, error) {
-	parts, err := d.parts("sum read", len(items), func(i int) (uint64, uint64) { return 12, 4 + uint64(items[i].Length) })
+	parts, err := d.SumReadParts(items)
 	if err != nil {
 		return nil, err
 	}
@@ -60,6 +60,19 @@ func (d *Device) SumReadAll(ctx context.Context, items []adscodec.ReadRequest) (
 		results, items = append(results, part...), items[n:]
 	}
 	return results, nil
+}
+
+// SumReadParts returns how many of the items [Device.SumReadAll] puts in each command, in
+// their order. It sends nothing. It is for a caller that has something to do between two of
+// them, and sends each with [Device.SumRead]. With [WithSingleRequests] each part is one
+// item, because each is a request of its own.
+func (d *Device) SumReadParts(items []adscodec.ReadRequest) ([]int, error) {
+	return d.parts("sum read", len(items), func(i int) (uint64, uint64) { return 12, 4 + uint64(items[i].Length) })
+}
+
+// SumWriteParts is [Device.SumReadParts] for [Device.SumWriteAll] and [Device.SumWrite].
+func (d *Device) SumWriteParts(items []adscodec.WriteRequest) ([]int, error) {
+	return d.parts("sum write", len(items), func(i int) (uint64, uint64) { return 12 + uint64(len(items[i].Data)), 4 })
 }
 
 // parts returns how many of n items each command has within [Limits], in their order. size
@@ -76,7 +89,7 @@ func (d *Device) parts(op string, n int, size func(i int) (request, answer uint6
 			return nil, fmt.Errorf("%s %s: %w: %w: item %d takes %d bytes to send and %d to receive, a frame has %d", op, d.addr, ErrNotSent, ErrLimit, i, 16+q, 8+a, frame)
 		}
 		request, answer = request+q, answer+a
-		if len(parts) == 0 || parts[len(parts)-1] == limit.SumItems || 16+request > frame || 8+answer > frame {
+		if len(parts) == 0 || d.c.cfg.single || parts[len(parts)-1] == limit.SumItems || 16+request > frame || 8+answer > frame {
 			parts = append(parts, 0)
 			request, answer = q, a
 		}
@@ -139,11 +152,12 @@ func (d *Device) SumWrite(ctx context.Context, items []adscodec.WriteRequest) ([
 	for _, r := range items {
 		size += uint64(len(r.Data))
 	}
-	return d.sum(ctx, "sum write", adscodec.GroupSumWrite, len(items), size, func(b []byte) ([]byte, error) {
+	results, err := d.sum(ctx, "sum write", adscodec.GroupSumWrite, len(items), size, func(b []byte) ([]byte, error) {
 		return adscodec.AppendSumWriteRequest(b, items)
 	}, 4*uint64(len(items)), func(b []byte) ([]adscodec.SumResult, error) {
 		return adscodec.ParseSumWriteAnswer(b, len(items))
 	})
+	return results, noAnswer(err)
 }
 
 // SumWriteAll is [Device.SumWrite] for any number of items: it sends as many commands as
@@ -163,7 +177,7 @@ func (d *Device) SumWrite(ctx context.Context, items []adscodec.WriteRequest) ([
 // is sent.
 func (d *Device) SumWriteAll(ctx context.Context, items []adscodec.WriteRequest) ([]adscodec.SumResult, error) {
 	const op = "sum write"
-	parts, err := d.parts(op, len(items), func(i int) (uint64, uint64) { return 12 + uint64(len(items[i].Data)), 4 })
+	parts, err := d.SumWriteParts(items)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +193,7 @@ func (d *Device) SumWriteAll(ctx context.Context, items []adscodec.WriteRequest)
 			}
 			at, n, part = at+n, 0, nil
 			err = fmt.Errorf("%s %s: %w: an item before it was refused: %s", op, d.addr, ErrNotSent, adscodec.CodeSymbolVersionInvalid.Error())
-		} else if err = noAnswer(err); at == 0 && (len(parts) == 1 || errors.Is(err, ErrNotSent)) {
+		} else if at == 0 && (len(parts) == 1 || errors.Is(err, ErrNotSent)) {
 			return part, err
 		}
 		errs := make([]error, len(items))

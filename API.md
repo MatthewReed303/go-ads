@@ -36,6 +36,8 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Source` | Where the types come from: a `Types`, or a `Device` that reads what one call needs |
 | `Device.Types`, `Types` | The type table of a device, tied to the device, the client and the revision of the program |
 | `Device.ElementaryTypes` | `Types` with the elementary types and strings only, without reading the table of the device |
+| `Device.SumReadParts`, `Device.SumWriteParts` | How many items the two calls above put in each command. They send nothing |
+| `Types.Table` | The type table without the device, to convert values that were read before |
 | `Device.Revision`, `Types.Revision`, `Revision` | What tells one state of a PLC program from another: symbol version, count of online changes, compile time, and which of them the device has. A series of observations, not a snapshot |
 | `Types.List`, `Types.Lookup`, `Types.SizeOf`, `Types.EnumName`, `Types.Decode`, `Types.Encode` | Read it and convert with it, as with an `adscodec.Types` |
 | `Types.Method` | The description of a method, if it can be called. Sends nothing |
@@ -349,6 +351,9 @@ The data of the ADS commands. It does no I/O.
 | `ParameterFlagIn`, `ParameterFlagOut`, `ParameterFlagReference`, `ParameterFlagOutPointer`, `ParameterFlagAttributes` | `Parameter.Flags` |
 | `Types.Method`, `ErrNoMethod` | Finds a method by name |
 | `Types.MethodCodec`, `MethodCodec` | Checks that the values of a method can be converted safely, and converts them: `EncodeInputs`, `DecodeInputs`, `EncodeResult`, `DecodeResult`, `InputSize`, `ResultSize`, `Memory`, `Method`. `Counted` tells that an input has the length of another parameter: then `Sizes` has the sizes of one call |
+| `Types.Children` | The members of a structure or the elements of an array, as symbols with an address |
+| `Types.CheckBytes` | Whether bytes that were read of a symbol can be written to it again: not those of a function block, or with an address in them |
+| `Types.StringEncoding` | How the program stores a `STRING` |
 | `MethodAddress`, `SplitMethodAddress` | The name `instance#method` of a method, and its parts |
 | `EncodeValue`, `DecodeValue`, `SizeOf`, `DataTypeID` | IEC 61131-3 elementary types and strings. `TIME`, `LTIME` and the times of day are `time.Duration`; the dates are `time.Time` in UTC and show the clock of the device, whose time zone is not known |
 | `ErrMalformed`, `ErrUnsupportedType`, `ErrValue`, `ErrTypeLimit` | See [ERRORS.md](ERRORS.md) |
@@ -385,3 +390,34 @@ Addresses and the header of AMS, the routing layer that carries ADS commands. It
 | `ErrInvalidAddress`, `ErrShortHeader` | See [ERRORS.md](ERRORS.md) |
 
 Parsing accepts the canonical text only: no leading zeros, signs or spaces. `ParseHeader` does not check `Header.Length`; check it against a limit before you allocate.
+
+## Package `snapshot`
+
+**Experimental.** Keeps the values of variables in a file, compares such files with each other and with a device, and restores them. [ADR 0014](docs/adr/0014-snapshots.md) has the rules and the reasons.
+
+| Identifier | Purpose |
+|---|---|
+| `Take`, `Options` | Reads the persistent variables of a device, or those that `Patterns` name, without those of `Except`. `ReadTwice` reads all again and names what changed |
+| `Snapshot`, `Taken`, `Device`, `Program`, `Variable` | What was read, where and when. `Complete` reports whether every variable has its value |
+| `Snapshot.Write`, `Read` | The file: JSON with the types, the values and the bytes, and a SHA-256 |
+| `Diff`, `Difference`, `Status` | Compares two snapshots without a device |
+| `TypeDifference` | The first thing in which two types differ, on every level |
+| `Snapshot.Validate`, `Plan`, `Plan.Problems` | Compares a snapshot with a device, and writes nothing |
+| `Snapshot.Restore`, `RestoreOptions`, `NoBackup` | Writes what differs, by handle. Every risk needs a consent of its own, also writing to addresses (`ByAddress`) |
+| `Result`, `Write`, `Outcome`, `Verification`, `ProblemsError` | What happened to each variable. Only `Result.Complete` says that all of it is written and verified |
+| `ErrFile`, `ErrLimit`, `ErrNotFound`, `ErrNotRestorable`, `ErrOtherDevice`, `ErrState`, `ErrBackup`, `ErrOverlap` | See [ERRORS.md](ERRORS.md#snapshots) |
+| `MaxFile`, `MaxVariables`, `MaxTypes` | What a file can have |
+
+```go
+s, err := snapshot.Take(ctx, plc, snapshot.Options{})
+err = s.Write(file)
+
+r, err := s.Restore(ctx, plc, snapshot.RestoreOptions{
+	Backup: func(ctx context.Context, before *snapshot.Snapshot) error { return keep(before) }, // yours: there is no undo
+})
+if err == nil && !r.Complete() {
+	// Something was refused, or has another value when it is read again: see r.Writes.
+}
+```
+
+**The backup is the duty of the caller.** `Restore` hands over the values that it is about to replace, and does not look at what becomes of them. Write them to a disk and read them back before the function returns.

@@ -2,6 +2,28 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.22.0
+
+**Date:** 2026-12-29
+**Previous release:** v0.21.0
+
+Persistent variables can be saved to a file, compared and restored. Functions that existed keep their signatures.
+
+### Added
+
+- **Package `snapshot`** (experimental), as [ADR 0014](docs/adr/0014-snapshots.md) describes it. `Take` reads the persistent variables of a device, `Diff` compares two files without a device, and `Validate` compares one with a device.
+- **`Snapshot.Restore`** writes what differs. It checks everything first and writes nothing when one variable cannot be restored. Another AMS address, a PLC in Run, and a device that does not tell about online changes need a consent each. It writes by handle and not by address, unless the caller allows that (`ByAddress`). Before each request that writes, it reads the state and the revision of the program again, also with single requests.
+- A restore needs a function that keeps the values it replaces: there is no undo. The result tells an acknowledged write from a value that was read back, and only both together are a success.
+- `adscodec.Types.Children`, `CheckBytes` and `StringEncoding`, `client.Types.Table`, and `client.Device.SumReadParts` and `SumWriteParts`, which tell how the client splits a long sum command.
+
+### Fixed
+
+- `Device.SumWrite`, and with it `SumWriteHandles` and `WriteAll`, match `ErrOutcomeUnknown` when a router answers that the device did not. Before, only `SumWriteAll` and single requests did.
+
+It was tested against our own server, with the connection cut at each request of a restore, and against Beckhoff's .NET server. **Not with a TwinCAT device.**
+
+---
+
 ## v0.21.0
 
 **Date:** 2026-12-28
