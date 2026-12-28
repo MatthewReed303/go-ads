@@ -58,6 +58,7 @@ type host struct {
 	clients   int      // the conns of all links
 	ports     *portMap // of the programs on this machine; nil without
 	forwards  map[ams.NetID]*forwarding
+	number    uint32 // the last one of a handle at a forwarded device; none is given twice
 }
 
 func newHost(opts []Option) (*host, error) {

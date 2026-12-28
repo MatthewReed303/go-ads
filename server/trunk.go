@@ -38,7 +38,6 @@ type forwarding struct {
 	unsure map[uint16]bool   // where the device may still have something of a guest
 	last   uint16            // the port that was given last
 	held   map[uint32]*loan
-	number uint32         // the last one of a handle; none is given twice
 	shared map[atPort]int // how many handles of symbols and files are the same at the device
 }
 
@@ -296,10 +295,11 @@ func frameOf(h ams.Header, body []byte) []byte {
 const maxGuestFiles = 256
 
 // numbersLeft reports whether there are n more numbers for handles, with those on their
-// way. It is 2^32 in the life of the router.
+// way. It is 2^32 in the life of the router, for all its forwardings together: a number
+// that a client kept means nothing after StopForwarding and Forward either.
 func (f *forwarding) numbersLeft(n int) bool {
 	pending := maxWaiting * f.h.cfg.limits.SumItems
-	return int64(f.number)+int64(pending)+int64(n) < 1<<32-1
+	return int64(f.h.number)+int64(pending)+int64(n) < 1<<32-1
 }
 
 // newGuestLocked gives a client its source port, or returns nil when there is no room.
@@ -392,8 +392,8 @@ func (f *forwarding) holdLocked(g *guest, at atPort) *loan {
 		}
 		f.letGoLocked(u) // the device gives the number again: it has forgotten the old one
 	}
-	f.number++
-	u := &loan{atPort: at, number: f.number, guest: g}
+	f.h.number++
+	u := &loan{atPort: at, number: f.h.number, guest: g}
 	f.held[u.number], g.held[u.number] = u, u
 	if at.kind == aSubscription {
 		g.subs[at] = u

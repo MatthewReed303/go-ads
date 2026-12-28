@@ -232,7 +232,7 @@ func TestForwardNoRoom(t *testing.T) {
 	if len(f.sent()) != 0 || !f.unsure[g.port] {
 		t.Error("the port of a client whose handle stayed is not marked")
 	}
-	f.number = 1<<32 - 1000
+	f.h.number = 1<<32 - 1000
 	if c := f.ask(t, l, nearID, adscodec.CmdReadWrite, openRequest()); c != adscodec.CodeNoMoreHandles {
 		t.Error("the numbers are used up:", c)
 	}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -1175,6 +1176,109 @@ func TestForwardLimits(t *testing.T) {
 		d.ok(d.next(), []byte{5, 0, 0, 0})
 		if c := codeOf(t, a.next()); c != adscodec.CodeOK {
 			t.Error(c)
+		}
+	})
+}
+
+// A client without a rule gets for every command what it gets for a NetID that nobody
+// has, and the device hears nothing.
+func TestForwardWithoutRuleIsNobody(t *testing.T) {
+	onlyOther := server.ForwardRule{Clients: []ams.NetID{otherID}, Ports: []uint16{far.Port}, Access: server.Full}
+	scripted(t, nil, server.Forwarding{Rules: []server.ForwardRule{onlyOther}}, func(t *testing.T, g gateway, conns chan rawProgram) {
+		a := g.raw(t, source)
+		nowhere := ams.Addr{NetID: ams.NetID{203, 0, 113, 9, 1, 1}, Port: far.Port}
+		answer := func(target ams.Addr, cmd uint16) string {
+			a.send(ams.Header{Source: source, Target: target, Command: cmd, InvokeID: 5}, []byte{1, 2, 3})
+			synctest.Wait()
+			select {
+			case f, ok := <-a.frames:
+				if !ok {
+					t.Fatal("the connection has ended")
+				}
+				return fmt.Sprintf("command %d, flags %#x, code %#x, %d bytes, invoke ID %d, from port %d", f.Command, f.StateFlags, f.ErrorCode, len(f.data), f.InvokeID, f.Source.Port)
+			default:
+				return "no answer"
+			}
+		}
+		for cmd := uint16(0); cmd <= 10; cmd++ {
+			if nobody, got := answer(nowhere, cmd), answer(far, cmd); got != nobody || got == "no answer" {
+				t.Errorf("command %d: %s, and for a NetID that nobody has: %s", cmd, got, nobody)
+			}
+		}
+		if n := g.count(server.ForwardRefused); n != 11 {
+			t.Error(n, "events")
+		}
+		// With a rule, a notification that is refused has no answer: it is no request.
+		b := g.raw(t, other)
+		b.send(ams.Header{Source: other, Target: ams.Addr{NetID: far.NetID, Port: 852}, Command: adscodec.CmdNotification, InvokeID: 5}, nil)
+		b.send(ams.Header{Source: other, Target: ams.Addr{NetID: far.NetID, Port: 852}, Command: adscodec.CmdReadState, InvokeID: 6}, nil)
+		if f := b.next(); f.InvokeID != 6 || adscodec.ReturnCode(f.ErrorCode) != adscodec.CodeTargetPortNotFound {
+			t.Errorf("%+v", f)
+		}
+		if len(conns) != 0 {
+			t.Error("the device was asked")
+		}
+	})
+}
+
+// The numbers of handles go on when a forwarding is stopped and made again: a number of
+// before is no handle of anything.
+func TestForwardedHandleNumbersGoOn(t *testing.T) {
+	ln := new(pipe.Listener)
+	f := server.Forwarding{Rules: []server.ForwardRule{rule(server.Full)}}
+	f.Dial = func(ctx context.Context, n, a string) (net.Conn, error) {
+		return ln.Dialer("192.0.2.10:40000")(ctx, n, a)
+	}
+	forwarded(t, nil, f, func(t *testing.T, g gateway) {
+		*ln = *pipe.Listen(farIP + ":48898")
+		d, err := server.New(far, server.WithRoute(gatewayID, netip.MustParseAddr("192.0.2.10")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"Main.x", "Main.y"} {
+			if err := d.AddSymbol(server.Symbol{Name: name, Type: "INT", Writable: true, Data: []byte{7, 0}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		served := make(chan error, 1)
+		go func() { served <- d.Serve(ln) }()
+		defer func() { _ = d.Close(); <-served; <-d.Done() }()
+		a := g.raw(t, source)
+		byName := func(name string) uint32 {
+			data, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupHandleByName, ReadLength: 4, Data: []byte(name + "\x00")}.Append(nil)
+			code, r := a.ask(source, far, adscodec.CmdReadWrite, 1, data)
+			if code != adscodec.CodeOK {
+				t.Fatal(code)
+			}
+			return binary.LittleEndian.Uint32(r[4:])
+		}
+		write := func(handle uint32) adscodec.ReturnCode {
+			w, _ := adscodec.WriteRequest{Group: adscodec.GroupValueByHandle, Offset: handle, Data: []byte{9, 9}}.Append(nil)
+			code, _ := a.ask(source, far, adscodec.CmdWrite, 3, w)
+			return code
+		}
+		x := byName("Main.x")
+		if err := g.StopForwarding(far.NetID); err != nil {
+			t.Fatal(err)
+		}
+		again := f
+		again.Target, again.Source, again.Address = far.NetID, gatewayID, farIP
+		if err := g.Forward(again); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		y := byName("Main.y")
+		if y == x {
+			t.Errorf("the number %d was given twice", x)
+		}
+		if code := write(x); code != adscodec.CodeSymbolNotFound {
+			t.Error("a write with the handle of before:", code)
+		}
+		if code := write(y); code != adscodec.CodeOK {
+			t.Error("a write with the new handle:", code)
+		}
+		if x, _ := d.Value("Main.x"); !bytes.Equal(x, []byte{7, 0}) {
+			t.Errorf("Main.x is % X", x)
 		}
 	})
 }

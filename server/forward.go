@@ -80,8 +80,8 @@ const (
 // request, and one source port on it for each client. It is one hop: chains of routers are
 // not supported.
 //
-// A client without a rule gets [adscodec.CodeTargetMachineNotFound], as for a device that
-// does not exist, [adscodec.CodeTargetPortNotFound] for a port that its rule does not have,
+// A client without a rule gets [adscodec.CodeTargetMachineNotFound] for every command, as
+// for a device that does not exist, [adscodec.CodeTargetPortNotFound] for a port that its rule does not have,
 // and [adscodec.CodeAccessDenied] for a request that it may not send.
 //
 // The handles of symbols, subscriptions and files that a client gets are numbers of the
@@ -284,7 +284,9 @@ func (c *link) forwardOut(f *forwarding, h ams.Header, from *program) error {
 		if reason != "" {
 			c.refused(h, code, reason)
 		}
-		if h.Command == adscodec.CmdNotification { // it has no answer
+		// A notification has no answer. Where a NetID that nobody has gets one, this one
+		// does too, or a client without a rule could tell the two apart: see link.route.
+		if h.Command == adscodec.CmdNotification && code != adscodec.CodeTargetMachineNotFound {
 			return nil
 		}
 		o := refusal(h, code)
