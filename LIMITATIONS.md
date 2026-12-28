@@ -12,7 +12,7 @@
 - Earlier names of a type or a member (refactoring), which the entries of newer devices can have. They are read over.
 - **The server has no answers of its own for JSON** (0xF070 to 0xF074). `HandleRead` and `HandleChange` take these groups. Beckhoff documents requests and answers by example, and not the errors, nor how a time, an enumeration or a name that does not exist looks.
 - `SumSubscribe` and `SumUnsubscribe` send one command and nothing else: a device without it answers with an error, as TwinCAT 2 is reported to do, and the subscriptions are not made one by one unless the client has `WithSingleRequests`. A sample that arrives before the answer waits for it, unless the connection had a notification with the same number before: then it is dropped. No TwinCAT was asked.
-- Notifications "in context" in the server: it refuses these modes. `Device.Subscribe` sends them, also with the number of a task (`adscodec.TransCyclicContext`), and no device was tested.
+- Notifications "in context" in the server: it has no tasks, so it samples as without a context. It takes these modes for symbols, and the number of a task only when `Symbol.Flags` has the same. `Device.Subscribe` sends them, also with the number of a task (`adscodec.TransCyclicContext`), and no device was tested.
 - Removing a route over UDP, and route requests with an encrypted password ([docs/STANDARDS.md](docs/STANDARDS.md#discovery-and-routes)). Over ADS, `client.Device.RemoveRoute` removes a route.
 - In `server.Router`: the services on AMS port 1 are there only when the application gives them, with `ServeRouterInfo`.
 - In `connect.Dial`: a login with Secure ADS. It adds a route over UDP only, with the password in clear. For Secure ADS, call `client.RegisterSecure` first.

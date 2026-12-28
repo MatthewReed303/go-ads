@@ -144,7 +144,7 @@ func (c *conn) newSubscription(r adscodec.AddNotificationRequest) (*subscription
 	if code != adscodec.CodeOK {
 		return nil, code
 	}
-	sub := &subscription{conn: c, reg: reg, own: own, log: messages, cyclic: r.Mode == adscodec.TransCyclic, cycle: max(r.Cycle, c.s.cfg.minCycle), delay: r.MaxDelay,
+	sub := &subscription{conn: c, reg: reg, own: own, log: messages, cyclic: r.Mode != adscodec.TransOnChange && r.Mode != adscodec.TransOnChangeInContext, cycle: max(r.Cycle, c.s.cfg.minCycle), delay: r.MaxDelay,
 		reserved: subscriptionOverhead + int64(reg.size)}
 	if !c.h.reserve(sub.reserved) {
 		return nil, adscodec.CodeNoMemory
@@ -209,13 +209,29 @@ func (c *conn) watched(r adscodec.AddNotificationRequest) (reg region, own func(
 		}
 		own = func() []byte { return c.s.publishedAt(r.Group, r.Offset)[:r.Length] }
 	}
-	if code == adscodec.CodeOK && r.Mode != adscodec.TransCyclic && r.Mode != adscodec.TransOnChange {
+	if code == adscodec.CodeOK && !c.s.table.samples(r.Mode, reg, own == nil && messages == nil) {
 		code = adscodec.CodeTransModeNotSupported
 	}
 	if code == adscodec.CodeOK && uint64(reg.size)+adscodec.NotificationOverhead > uint64(c.h.cfg.limits.FrameData) {
 		code = adscodec.CodeInvalidSize // no frame can hold a sample
 	}
 	return reg, own, messages, code
+}
+
+// samples reports whether the server has a mode for a value. It has no tasks: the modes "in
+// context" are for symbols, whose application says which task they belong to, and the samples
+// come as in the others. So a client that asks for another task than that of the value is
+// refused, as nothing would be sampled in it.
+func (t *table) samples(mode adscodec.TransMode, r region, symbol bool) bool {
+	switch {
+	case mode == adscodec.TransCyclic, mode == adscodec.TransOnChange:
+		return true
+	case mode == adscodec.TransCyclicInContext, mode == adscodec.TransOnChangeInContext:
+		return symbol
+	case mode >= adscodec.TransCyclicContext && mode < adscodec.TransCyclicContext+16:
+		return symbol && t.contextOf(r) == int(mode-adscodec.TransCyclicContext)
+	}
+	return false
 }
 
 // start makes the first samples of subs due. write calls it when the answer with

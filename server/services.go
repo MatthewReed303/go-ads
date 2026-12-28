@@ -193,6 +193,14 @@ func (s *Server) ServeTask(t TaskService) error {
 	}), offsets(map[uint32]Handler{adscodec.OffsetTaskExceeded: written(t.ResetExceeded, 4)}), nil})
 }
 
+// ServeSystemState gives clients the state of the system service of a device, at AMS port
+// [adscodec.PortSystemService], or takes it away with nil. get is called for each request.
+// Clients see from its RestartIndex that TwinCAT started again, and end what they had: see
+// [adscodec.SystemState.RestartedSince].
+func (s *Server) ServeSystemState(get func(context.Context) (adscodec.SystemState, error)) error {
+	return s.serve("system state", service{adscodec.GroupSystemState, offsets(map[uint32]Handler{0: reading(get, func(v adscodec.SystemState) []byte { return v.Append(nil) })}), nil, nil})
+}
+
 // RouterInfo is what clients see of the router of a device, at AMS port
 // [adscodec.PortRouter]. It says nothing of the [Router] by itself. See
 // [RealtimeService] for functions that are nil.
