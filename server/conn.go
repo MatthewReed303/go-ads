@@ -37,6 +37,7 @@ type link struct {
 	conns         map[owner]*conn // h.mu guards it; nil when the connection has ended
 	handles, subs atomic.Int32    // of all clients and devices, for the limits
 	held          atomic.Int64    // memory of the samples in all batches
+	ended         int             // subscriptions that its clients had at devices on other machines; h.mu guards it
 	local         *local          // of a program on this machine, or to its router; nil without
 
 	// The numbers of the last symbol and notification handle. They go on when a
@@ -448,6 +449,18 @@ func take(n *atomic.Int32, limit int) bool {
 	}
 	return true
 }
+
+// takeSome is take for n at once: all of them or none.
+func takeSome(of *atomic.Int32, n, limit int) bool {
+	if n > 0 && int(of.Add(some32(n))) > limit {
+		of.Add(-some32(n))
+		return false
+	}
+	return true
+}
+
+// some32 is a count for a counter of 32 bits: no count of a server is beyond it.
+func some32(n int) int32 { return int32(min(max(n, 0), math.MaxInt32)) }
 
 // command carries out one request. It returns true when a handler took over
 // the body, and with it the memory reserved for it.

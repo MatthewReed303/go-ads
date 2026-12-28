@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/otfabric/go-ads/adscodec"
@@ -64,6 +65,32 @@ type guest struct {
 	ended   map[atPort]bool // subscriptions that it had: a late sample is none of a new one
 }
 
+// counter returns the count of the connection that a kind of handle belongs to, or nil:
+// [Limits] has Handles and Subscriptions for each connection, all its clients together.
+func (g *guest) counter(kind holds) *atomic.Int32 {
+	switch kind {
+	case aSymbol:
+		return &g.link.handles
+	case aSubscription:
+		return &g.link.subs
+	}
+	return nil
+}
+
+// fewer is for handles of a kind that the client has not any more, or does not get.
+func (g *guest) fewer(kind holds, n int) {
+	g.count[kind] -= n
+	if of := g.counter(kind); of != nil {
+		of.Add(-some32(n))
+	}
+}
+
+// forgetEnded forgets the subscriptions that the client had, which its connection counts.
+func (g *guest) forgetEnded() {
+	g.link.ended -= len(g.ended)
+	clear(g.ended)
+}
+
 func (g *guest) gone() bool { return g.left || g.party.gone() }
 
 // atPort is a handle of the device: at one of its ports, and of a kind.
@@ -85,7 +112,7 @@ type loan struct {
 
 const (
 	maxKept      = 1 << 20 // bytes of the samples that wait, for each client
-	maxEnded     = 1 << 14 // subscriptions of a client; after that no sample waits
+	maxEnded     = 1 << 14 // subscriptions that have ended, of a connection; after that no sample waits
 	keptOverhead = 64      // for each of them
 )
 
@@ -135,6 +162,10 @@ func (f *forwarding) reset() {
 	for _, g := range f.ports {
 		f.h.memory.Add(-g.kept)
 		g.kept = 0
+		for kind, n := range g.count { // the connection has them no more
+			g.fewer(holds(kind), n)
+		}
+		g.forgetEnded()
 	}
 	f.guests, f.ports, f.held, f.shared = map[guestKey]*guest{}, map[uint16]*guest{}, map[uint32]*loan{}, map[atPort]int{}
 }
@@ -206,8 +237,19 @@ func (f *forwarding) admitLocked(who party, h ams.Header, q *apart, b []byte, re
 			return adscodec.CodeNoMoreHandles
 		}
 	}
+	// The connection has its limits for all its clients together, here and at the devices
+	// of the process: an address is no client of its own for them.
+	if !takeSome(&who.link.handles, makes[aSymbol], limits[aSymbol]) {
+		return adscodec.CodeNoMoreHandles
+	}
+	if !takeSome(&who.link.subs, makes[aSubscription], limits[aSubscription]) {
+		who.link.handles.Add(-some32(makes[aSymbol]))
+		return adscodec.CodeNoMoreHandles
+	}
 	if g == nil {
 		if g = f.newGuestLocked(who, h.Source); g == nil {
+			who.link.handles.Add(-some32(makes[aSymbol]))
+			who.link.subs.Add(-some32(makes[aSubscription]))
 			return adscodec.CodeNoMemory
 		}
 	}
@@ -335,6 +377,7 @@ func (f *forwarding) settleLocked(g *guest) {
 		return
 	}
 	delete(f.ports, g.port)
+	g.forgetEnded()
 	if g.unsure {
 		f.unsure[g.port] = true
 	}
@@ -369,12 +412,15 @@ func (f *forwarding) letGoLocked(u *loan) {
 	delete(u.guest.held, u.number)
 	f.h.stats.unrouted.Add(uint64(len(f.takeKeptLocked(u))))
 	if !u.early {
-		u.guest.count[u.kind]--
+		u.guest.fewer(u.kind, 1)
 	}
 	if u.kind == aSubscription {
 		delete(u.guest.subs, u.atPort)
-		if !u.early {
+		// At maxEnded no sample waits for an answer any more (samplesLocked), so there is
+		// nothing to tell apart.
+		if l := u.guest.link; !u.early && !u.guest.ended[u.atPort] && l.ended < maxEnded {
 			u.guest.ended[u.atPort] = true
+			l.ended++
 		}
 	} else if f.shared[u.atPort]--; f.shared[u.atPort] == 0 {
 		delete(f.shared, u.atPort)
@@ -449,7 +495,7 @@ func (t *trunk) unansweredLocked(a *asked) {
 	g := a.guest
 	for i, p := range a.q.parts {
 		if p.makes && !a.q.left(i) {
-			g.count[p.made]--
+			g.fewer(p.made, 1)
 			if p.made == aSubscription {
 				g.adding--
 			}
@@ -713,7 +759,7 @@ func (f *forwarding) samplesLocked(g *guest, port uint16, body []byte) {
 	for s := range n.Samples() {
 		at := atPort{port, aSubscription, s.Handle}
 		u := g.subs[at]
-		if u == nil && g.fresh && g.adding > 0 && !g.ended[at] && len(g.ended) < maxEnded && len(g.subs) < f.h.cfg.limits.Subscriptions {
+		if u == nil && g.fresh && g.adding > 0 && !g.ended[at] && g.link.ended < maxEnded && len(g.subs) < f.h.cfg.limits.Subscriptions {
 			u = f.holdLocked(g, at)
 			u.early = true
 		}
@@ -866,7 +912,7 @@ func (f *forwarding) partLocked(g *guest, a *asked, i int, p part, r answered) {
 		if ok {
 			putHandle(r.handle, f.holdLocked(g, atPort{a.header.Target.Port, p.made, handleIn(r.handle)}).number)
 		} else {
-			g.count[p.made]--
+			g.fewer(p.made, 1)
 		}
 	}
 	u := a.used[i]

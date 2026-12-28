@@ -22,8 +22,8 @@ type Limits struct {
 	Connections   int // 64, with those whose TLS handshake is not done
 	Handshakes    int // of TLS at the same time; 16
 	Clients       int // AMS addresses that use a device, on all connections together, and programs that are registered; 1024. A connection can have a quarter. Who holds nothing at a device makes room for others; at a program, an address stays with its connection
-	Subscriptions int // for each connection; 1024
-	Handles       int // symbol handles for each connection; 4096
+	Subscriptions int // for each connection, all its clients together, also at devices on other machines; 1024
+	Handles       int // symbol handles for each connection, in the same way; 4096
 	SumItems      int // items of a sum command; 500, the most Beckhoff specifies
 	Handlers      int // handlers running at once, abandoned ones and those whose answer waits for a slow client included; 32
 	Memory        int // bytes in requests, answers, subscriptions and the converted values of method calls, of every connection together; 64 MiB

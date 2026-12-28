@@ -307,6 +307,126 @@ func TestForwardStrangeAnswers(t *testing.T) {
 	}
 }
 
+// The limits for handles and subscriptions are those of a connection, whatever the
+// source addresses of its requests are, and what ends gives its place back.
+func TestForwardLimitCountsForConnection(t *testing.T) {
+	f, l := still(t, WithLimits(Limits{Handles: 2, Subscriptions: 1}))
+	from := func(port uint16) ams.Addr { return ams.Addr{NetID: nearID.NetID, Port: port} }
+	open := func(port uint16) adscodec.ReturnCode {
+		return f.ask(t, l, from(port), adscodec.CmdReadWrite, openRequest())
+	}
+	add := func(port uint16) adscodec.ReturnCode {
+		return f.ask(t, l, from(port), adscodec.CmdAddNotification, make([]byte, 40))
+	}
+	counts := func(what string, handles, subs int32) {
+		t.Helper()
+		if h, s := l.handles.Load(), l.subs.Load(); h != handles || s != subs {
+			t.Errorf("%s: %d handles and %d subscriptions of the connection, want %d and %d", what, h, s, handles, subs)
+		}
+	}
+	if a, b, c := open(1), open(2), open(3); a != 0 || b != 0 || c != adscodec.CodeNoMoreHandles {
+		t.Error("handles:", a, b, c)
+	}
+	if a, b := add(1), add(4); a != 0 || b != adscodec.CodeNoMoreHandles {
+		t.Error("subscriptions:", a, b)
+	}
+	if n := len(f.guests); n != 2 {
+		t.Error(n, "clients: one that is refused is not remembered")
+	}
+	counts("on their way", 2, 1)
+	sent := f.sent()
+	// One handle is refused by the device, the other given, and the subscription made.
+	if !f.reply(t, sent[0], []byte{0x10, 7, 0, 0, 0, 0, 0, 0}) || !f.reply(t, sent[1], handleAnswer(5)) || !f.reply(t, sent[2], []byte{0, 0, 0, 0, 9, 0, 0, 0}) {
+		t.Fatal("no answer")
+	}
+	counts("answered", 1, 1)
+	if a, b := open(3), open(4); a != 0 || b != adscodec.CodeNoMoreHandles {
+		t.Error("after a refusal of the device:", a, b)
+	}
+	// A handle at a device in the process counts for the same connection.
+	l.handles.Add(-1)
+	if c := open(4); c != 0 {
+		t.Error(c)
+	}
+	counts("with a place more", 2, 1)
+	l.handles.Add(1)
+	// A request without an answer, and clients that end.
+	f.sent()
+	f.h.mu.Lock()
+	f.trunk.pruneLocked(time.Now().Add(2 * waitingAge))
+	f.h.mu.Unlock()
+	counts("not answered", 1, 1)
+	f.leave(l)
+	counts("the clients ended", 0, 0)
+	f.sent() // what the router releases at the device
+
+	// What the clients have when the connection to the device ends.
+	if a, b := open(1), add(1); a != 0 || b != 0 {
+		t.Fatal(a, b)
+	}
+	sent = f.sent()
+	if !f.reply(t, sent[0], handleAnswer(6)) || !f.reply(t, sent[1], []byte{0, 0, 0, 0, 10, 0, 0, 0}) {
+		t.Fatal("no answer")
+	}
+	counts("again", 1, 1)
+	f.h.mu.Lock()
+	f.reset()
+	f.h.mu.Unlock()
+	counts("the device is lost", 0, 0)
+}
+
+// The subscriptions that have ended are remembered up to a number for each connection, and
+// forgotten with the client.
+func TestEndedSubscriptionsAreBounded(t *testing.T) {
+	f, l := still(t)
+	cycle := func(from ams.Addr, handle uint32) {
+		t.Helper()
+		if c := f.ask(t, l, from, adscodec.CmdAddNotification, make([]byte, 40)); c != 0 {
+			t.Fatal(c)
+		}
+		if !f.reply(t, f.sent()[0], append([]byte{0, 0, 0, 0}, adscodec.AppendHandle(nil, handle)...)) {
+			t.Fatal("no answer")
+		}
+		g := f.guests[guestKey{l, from}]
+		f.h.mu.Lock()
+		f.letGoLocked(g.subs[atPort{851, aSubscription, handle}])
+		f.h.mu.Unlock()
+	}
+	other := ams.Addr{NetID: nearID.NetID, Port: 1}
+	for i := range uint32(maxEnded/2 + 10) {
+		cycle(nearID, i)
+		cycle(other, i)
+	}
+	a, b := f.guests[guestKey{l, nearID}], f.guests[guestKey{l, other}]
+	if n := len(a.ended) + len(b.ended); n != maxEnded || l.ended != maxEnded {
+		t.Errorf("%d are remembered, and %d counted: want %d", n, l.ended, maxEnded)
+	}
+	// From then on no sample waits for an answer: it could be one of a subscription before.
+	if c := f.ask(t, l, nearID, adscodec.CmdAddNotification, make([]byte, 40)); c != 0 {
+		t.Fatal(c)
+	}
+	body, _ := adscodec.AppendNotification(nil, []adscodec.Sample{{Handle: 1 << 20, Time: time.Now(), Data: []byte{1}}})
+	f.h.mu.Lock()
+	f.samplesLocked(a, 851, body)
+	f.h.mu.Unlock()
+	if len(a.subs) != 0 || a.kept != 0 {
+		t.Error("a sample waits")
+	}
+	f.sent()
+	f.h.mu.Lock()
+	f.leaveLocked(b)
+	f.h.mu.Unlock()
+	if l.ended != len(a.ended) || len(b.ended) != 0 {
+		t.Errorf("after a client ended: %d counted, %d and %d remembered", l.ended, len(a.ended), len(b.ended))
+	}
+	f.h.mu.Lock()
+	f.reset()
+	f.h.mu.Unlock()
+	if l.ended != 0 || len(a.ended) != 0 {
+		t.Errorf("after the device was lost: %d counted, %d remembered", l.ended, len(a.ended))
+	}
+}
+
 // Samples that come before the answer wait for it, within limits, and leave nothing behind.
 func TestSamplesThatWait(t *testing.T) {
 	f, l := still(t)

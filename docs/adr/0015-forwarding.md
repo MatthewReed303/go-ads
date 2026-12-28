@@ -1,6 +1,6 @@
 # ADR 0015: A router that forwards to other machines
 
-- Status: Accepted, with four amendments of the maintainer: what a lost connection leaves behind (12, 17), one hop only (19), what Observe promises (6, 7), and outcomes (14 to 16)
+- Status: Accepted, with four amendments of the maintainer: what a lost connection leaves behind (12, 17), one hop only (19), what Observe promises (6, 7), and outcomes (14 to 16). Later amendments are marked in the points: 9, 13 and 17
 - Date: 2026-12-28
 
 ## Context
@@ -46,7 +46,7 @@ How a TwinCAT router passes a frame on to a third machine, and whose address the
 
 11. A symbol handle belongs to the client that got it. The gateway remembers which, and refuses to read, write or release that of another with 0x723, also inside a sum. A transaction handle of one client means nothing for another in the same way.
 12. When a client goes, the gateway deletes its notifications and releases its handles at the device. A source port is free when the device has answered all of that. When an answer is missing, or the connection ended before, the port is given out again only after every other one, which is after some 32000 clients. The port alone protects nobody even then: every handle of a symbol, a subscription or a file is translated (17), so a late sample or a handle that is still valid finds no client.
-13. Limits hold for each client and for each device: requests in flight, bytes that wait, handles and notifications. A client that reads slowly loses its own connection and delays no other.
+13. Limits hold for each client and for each device: requests in flight, bytes that wait, handles and notifications. A client that reads slowly loses its own connection and delays no other. *Amended:* a client is an address, and a connection can speak for many. Handles and notifications are also counted for the connection, all its addresses together and with what it has at devices in the process of the router: `Limits.Handles` and `Limits.Subscriptions` say "for each connection", and more source ports must not give more.
 
 ### When something is lost
 
