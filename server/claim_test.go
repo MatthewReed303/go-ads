@@ -14,6 +14,7 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/internal/pipe"
 	"github.com/otfabric/go-ads/server"
 )
 
@@ -260,4 +261,34 @@ func TestPortBeforeRequests(t *testing.T) {
 	if st := r.Stats(); st.Malformed != 0 || st.Connections != 4 {
 		t.Errorf("%+v", st)
 	}
+}
+
+// A router whose NetID is known through ServeLocal only, without a device of its own: a
+// port of that NetID that nobody has is a port that was not found, as the documentation of
+// Router says for another port on a known NetID. A NetID that it does not know is a machine
+// that was not found.
+func TestUnknownPortOfRouterWithoutDevices(t *testing.T) {
+	route(t, nil, func(t *testing.T, r *routed) {
+		l := localRouter{r, pipe.Listen("127.0.0.1:48898")}
+		served := make(chan error, 1)
+		go func() { served <- r.ServeLocal(l.local, plc.NetID) }()
+		program := device(t, ams.Addr{NetID: plc.NetID, Port: 900}, 1) // a program with a port of its own choice
+		reg := l.serve(t, program)
+		defer func() { _ = reg.Close(); <-reg.Done() }()
+		c := l.register(t, 0)
+		defer shut(t, c)
+		if _, err := c.Device(program.Addr()).State(t.Context()); err != nil {
+			t.Fatal("the program that is there:", err)
+		}
+		_, err := c.Device(ams.Addr{NetID: plc.NetID, Port: 999}).State(t.Context())
+		if !errors.Is(err, adscodec.CodeTargetPortNotFound) {
+			t.Errorf("a port that nobody has on the NetID of the router: %v, want %v", err, adscodec.CodeTargetPortNotFound)
+		}
+		_, err = c.Device(ams.Addr{NetID: otherID, Port: 999}).State(t.Context())
+		code(t, "a NetID that the router does not know", err, adscodec.CodeTargetMachineNotFound)
+		_ = r.Close()
+		if err := <-served; !errors.Is(err, server.ErrClosed) {
+			t.Error(err)
+		}
+	})
 }

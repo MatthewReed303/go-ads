@@ -396,6 +396,9 @@ func (c *link) device(addr, client ams.Addr) (*conn, adscodec.ReturnCode) {
 	defer c.h.mu.Unlock()
 	s := c.h.devices[addr]
 	if s == nil {
+		if c.h.ports != nil && addr.NetID == c.h.ports.id { // the machine of the router, also without a device
+			return nil, adscodec.CodeTargetPortNotFound
+		}
 		for a := range c.h.devices {
 			if a.NetID == addr.NetID {
 				return nil, adscodec.CodeTargetPortNotFound
