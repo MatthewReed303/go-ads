@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,20 +71,20 @@ type Original struct {
 // since their terms do not allow it or are not known, and checks it against the
 // originals in another directory. Every one must be there.
 func LoadExtended(dir, originals string) (Manifest, error) {
-	return load(filepath.Join(dir, "extended.json"), originals)
+	return load(dir, "extended.json", originals)
 }
 
 // LoadAoE does the same for the captures with ADS over EtherCAT, which are kept
 // apart from those of a TCP connection.
 func LoadAoE(dir, originals string) (Manifest, error) {
-	return load(filepath.Join(dir, "aoe.json"), originals)
+	return load(dir, "aoe.json", originals)
 }
 
 // Load reads the manifest in dir, and checks it against the files there: each
 // has its checksum, also the results of the other decoders, which have theirs in
 // SHA256SUMS, and there is no other file in the directories there.
 func Load(dir string) (Manifest, error) {
-	m, err := load(filepath.Join(dir, "manifest.json"), dir)
+	m, err := load(dir, "manifest.json", dir)
 	if err != nil {
 		return m, err
 	}
@@ -110,7 +111,7 @@ func Load(dir string) (Manifest, error) {
 // checkSums checks that SHA256SUMS has the files, and no others, with their
 // checksums.
 func checkSums(dir string, files []string) error {
-	b, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	b, err := readIn(dir, "SHA256SUMS")
 	if err != nil {
 		return err
 	}
@@ -123,7 +124,7 @@ func checkSums(dir string, files []string) error {
 		sums[name] = sum
 	}
 	for _, f := range files {
-		b, err := os.ReadFile(filepath.Join(dir, f))
+		b, err := readIn(dir, f)
 		if err != nil {
 			return err
 		}
@@ -139,7 +140,7 @@ func checkSums(dir string, files []string) error {
 func Distinct(dir string) error {
 	seen := map[string]string{}
 	for _, list := range []string{"manifest.json", "extended.json", "aoe.json"} {
-		m, err := read(filepath.Join(dir, list))
+		m, err := read(dir, list)
 		if err != nil {
 			return err
 		}
@@ -156,9 +157,20 @@ func Distinct(dir string) error {
 	return nil
 }
 
-func read(list string) (Manifest, error) {
+// readIn reads a file below dir. The name comes from a list, and cannot lead elsewhere.
+func readIn(dir, name string) ([]byte, error) {
+	f, err := os.OpenInRoot(dir, filepath.FromSlash(name))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(f)
+}
+
+// read reads a list in dir.
+func read(dir, list string) (Manifest, error) {
 	var m Manifest
-	b, err := os.ReadFile(list)
+	b, err := readIn(dir, list)
 	if err != nil {
 		return m, err
 	}
@@ -177,15 +189,15 @@ func read(list string) (Manifest, error) {
 	return m, nil
 }
 
-// load reads a list, and checks the files in a directory against it.
-func load(list, dir string) (Manifest, error) {
-	m, err := read(list)
+// load reads a list in a directory, and checks the files in dir against it.
+func load(lists, list, dir string) (Manifest, error) {
+	m, err := read(lists, list)
 	if err != nil {
 		return m, err
 	}
 	seen := map[string]bool{}
 	for _, c := range m.Captures {
-		b, err := os.ReadFile(filepath.Join(dir, c.File))
+		b, err := readIn(dir, c.File)
 		if err != nil {
 			return m, err
 		}

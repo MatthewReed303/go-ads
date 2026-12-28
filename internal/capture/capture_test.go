@@ -623,3 +623,30 @@ func FuzzRead(f *testing.F) {
 		}
 	})
 }
+
+// A file of a list is read below the directory of the captures, also when a link there
+// leads elsewhere.
+func TestLoadStaysInside(t *testing.T) {
+	outside, dir, lists := t.TempDir(), t.TempDir(), t.TempDir()
+	data := file(up(1, 0, message("x")))
+	list, _ := json.Marshal(capture.Manifest{Captures: []capture.Capture{{File: "a/x.pcap", SHA256: capture.Sum(data)}}})
+	if err := errors.Join(os.WriteFile(filepath.Join(outside, "x.pcap"), data, 0o600), os.WriteFile(filepath.Join(lists, "extended.json"), list, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "a")); err != nil {
+		t.Log("this system makes no link:", err) // Windows without the right to
+		return
+	}
+	if _, err := capture.LoadExtended(lists, dir); err == nil {
+		t.Error("read a capture outside of the directory")
+	}
+	if err := os.Remove(filepath.Join(dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(outside, filepath.Join(dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := capture.LoadExtended(lists, dir); err != nil {
+		t.Error(err)
+	}
+}
