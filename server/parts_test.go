@@ -109,3 +109,36 @@ func TestWriteParts(t *testing.T) {
 		}
 	})
 }
+
+// TestReference has a reference as TwinCAT answers for it, which the tests of ads-client rely
+// on: its name has the type, the size and the bytes of the variable that it refers to.
+func TestReference(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		if err := b.AddTypes(adscodec.DataType{Name: "ST_Point", DataType: 65, Size: 4, Members: []adscodec.DataType{
+			{Name: "x", Type: "INT", DataType: 2, Size: 2}, {Name: "y", Type: "INT", DataType: 2, Size: 2, Offset: 2}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.AddSymbol(server.Symbol{Name: "Main.point", Type: "ST_Point"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.HandleSymbol("Main.ref", "ST_Point", func(context.Context, server.Request) ([]byte, error) { return b.Value("Main.point") },
+			func(_ context.Context, r server.Request) ([]byte, error) {
+				return nil, b.SetValue("Main.point", r.Data)
+			}); err != nil {
+			t.Fatal(err)
+		}
+		type point struct{ X, Y int16 }
+		d, ctx := dial(t, b), t.Context()
+		if err := client.Write(ctx, d, "Main.ref", point{3, -4}); err != nil {
+			t.Error(err)
+		}
+		for _, name := range []string{"Main.ref", "Main.point"} {
+			if got, err := client.Read[point](ctx, d, name); err != nil || got != (point{3, -4}) {
+				t.Errorf("%s: %+v, %v", name, got, err)
+			}
+		}
+		if err := client.WritePointer(ctx, d, "Main.ref", 1); !errors.Is(err, client.ErrNotSent) {
+			t.Error(err)
+		}
+	})
+}
