@@ -250,10 +250,14 @@ func (r *reader) answer(e *Exchange, m *capture.Message) {
 	r.malformed(err)
 }
 
+// symbolHandle returns the handle of a symbol. When the client has room for it, the size and
+// the type of the symbol come after it.
+func symbolHandle(b []byte) (uint32, error) { return adscodec.ParseHandle(b[:min(len(b), 4)]) }
+
 // given takes the answer of a ReadWrite: a handle, or the results of a sum command.
 func (r *reader) given(e *Exchange, q adscodec.ReadWriteRequest, data []byte) error {
 	if e.Group == adscodec.GroupHandleByName {
-		n, err := adscodec.ParseHandle(data)
+		n, err := symbolHandle(data)
 		if err == nil {
 			r.names[handle{e.Client, e.Device, n}] = e.Name
 		}
@@ -282,7 +286,7 @@ func (r *reader) given(e *Exchange, q adscodec.ReadWriteRequest, data []byte) er
 		all, _ := adscodec.ParseSumReadWriteRequest(q.Data, q.Offset)
 		results, err = adscodec.ParseSumReadWriteAnswer(data, all)
 		for i, s := range results {
-			if n, bad := adscodec.ParseHandle(s.Data); bad == nil && all[i].Group == adscodec.GroupHandleByName && s.Code == adscodec.CodeOK {
+			if n, bad := symbolHandle(s.Data); bad == nil && all[i].Group == adscodec.GroupHandleByName && s.Code == adscodec.CodeOK {
 				r.names[handle{e.Client, e.Device, n}] = r.name(e, all[i].Group, 0, all[i].Data)
 			}
 		}

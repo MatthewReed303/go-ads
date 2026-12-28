@@ -188,7 +188,8 @@ func TestHandles(t *testing.T) {
 	p.request(adscodec.CmdWrite, release)
 	p.answer(adscodec.CmdWrite, ok())
 	p.request(adscodec.CmdRead, read) // after the release
-	p.readWrite(adscodec.GroupHandleByName, 0, []byte("Main.b\x00"), handleOf(7))
+	// With room for it, a device gives the size and the type after the handle.
+	p.readWrite(adscodec.GroupHandleByName, 0, []byte("Main.b\x00"), append(handleOf(7), 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 'I', 'N', 'T', 0))
 	p.request(adscodec.CmdRead, read)
 	names := []string{}
 	r := p.read(10)

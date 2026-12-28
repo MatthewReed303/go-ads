@@ -5,7 +5,7 @@
 
 ## Context
 
-When an ADS connection fails or is slow, somebody records it, and then reads single frames in Wireshark. That shows the fields of a frame, and not the answers people look for: who talks to whom, which request had no answer, which variable a handle stands for, how long the device took, and what changed right before the error. Beckhoff's TF6010 records traffic. None of the eight reference implementations reads a recording.
+When an ADS connection fails or is slow, somebody records it, and then reads single frames in Wireshark. That shows the fields of a frame, and not the answers people look for: who talks to whom, which request had no answer, which variable a handle stands for, how long the device took, and what changed right before the error. Beckhoff's TF6010 records traffic. None of the eight reference implementations explains a recording. PLC4X can play one into a driver, and reports nothing about it.
 
 go-ads has a reader for pcap, pcapng and Network Monitor files (`internal/capture`). It puts TCP streams together and pairs requests with answers. It was compared with Wireshark, frame by frame, for every recording in `testdata/captures`. It is for our tests only.
 
