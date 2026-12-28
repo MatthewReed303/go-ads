@@ -53,6 +53,9 @@ func WriteMembers(ctx context.Context, from Source, name string, value any) erro
 //
 // It is not one moment: each VARIANT takes a request of its own, after that for the bytes of
 // the variable, and the program goes on in between. When the program was changed, it fails.
+//
+// Limits.TypeValues and Limits.FrameData are for all of it together, with what is in the
+// VARIANTs: a structure of many large ones fails with [ErrLimit].
 func ReadMembers(ctx context.Context, from Source, name string) (any, error) {
 	types, _, err := from.typesOf(ctx, true)
 	if err != nil {
@@ -69,8 +72,9 @@ func ReadMembers(ctx context.Context, from Source, name string) (any, error) {
 	}
 	s := b.declared
 	s.Name = name
-	v, err := b.table.DecodeParts(s, data, func(part string) (adscodec.Variant, error) {
-		return ReadVariant(ctx, types, part)
+	v, err := b.table.DecodeParts(s, data, func(part string) ([]byte, error) {
+		b, _, err := readVariant(ctx, types, part)
+		return b, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("symbol %q: %w", name, limit(err))

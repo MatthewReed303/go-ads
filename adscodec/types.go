@@ -328,8 +328,8 @@ type conversion struct {
 	bytes int // bytes it may still decode
 	// anyNumber takes numbers outside a subrange: to try a type with zeros.
 	anyNumber bool
-	// variant, when there is one, gives the value of a VARIANT, which has the name path.
-	variant func(name string) (Variant, error)
+	// variant, when there is one, gives the bytes of a VARIANT, which has the name path.
+	variant func(name string) ([]byte, error)
 	path    string
 }
 
@@ -400,9 +400,10 @@ func (t *Types) DecodeSymbol(s Symbol, b []byte) (any, error) {
 }
 
 // DecodeParts is [Types.DecodeSymbol] for a value with a VARIANT in it, which has no value in
-// the bytes b. It calls variant for each one, with the name that the device knows it by, such
-// as "Main.data.list[2]", and puts what that returns in its place. It ends at the first error.
-func (t *Types) DecodeParts(s Symbol, b []byte, variant func(name string) (Variant, error)) (any, error) {
+// the bytes b. It calls variant for the bytes of each one, with the name that the device knows
+// it by, such as "Main.data.list[2]", and puts the [Variant] of [Types.DecodeVariant] in its
+// place. The [TypeLimits] are for all of it together. It ends at the first error.
+func (t *Types) DecodeParts(s Symbol, b []byte, variant func(name string) ([]byte, error)) (any, error) {
 	c := t.conversion()
 	c.variant, c.path = variant, s.Name
 	return t.decodeWith(c, s.Type, s.encoding(), b)
@@ -448,7 +449,7 @@ func (c *conversion) decode(typ string, id uint32, enc encoding, b []byte) (any,
 	e := &c.list[r.entry]
 	if err := variantEntry(e); err != nil {
 		if c.variant != nil {
-			return c.variant(c.path)
+			return c.decodeMember()
 		}
 		return nil, err
 	}

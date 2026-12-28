@@ -10,7 +10,7 @@ Each release gets a section here before it is made. The Release workflow publish
 ### Added
 
 - **`server.SetPointer`** makes a pointer or a reference point to a symbol. A client then reaches the target as `Main.p^`, and by the name of a reference, with the type and size of the target. Tested with the clients of .NET and ads-client.
-- **`client.ReadMembers`** reads a structure with a `VARIANT` in it, as the .NET client does: each has a name of its own. `adscodec.Types.DecodeParts` is the conversion below it.
+- **`client.ReadMembers`** reads a structure with a `VARIANT` in it, as the .NET client does: each has a name of its own. The limits of the client are for all of it together. `adscodec.Types.DecodeParts` is the conversion below it.
 - `server.SetVariant` also takes a member of a structure that is a `VARIANT`, as `Main.data.value`.
 
 ---

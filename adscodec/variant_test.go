@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -220,11 +221,64 @@ func FuzzDecodeVariant(f *testing.F) {
 	})
 }
 
+// The limits are for a value with everything that is in its VARIANTs, and not for each one.
+func TestDecodePartsLimits(t *testing.T) {
+	const n = 10
+	list := []DataType{
+		{Name: "INT", DataType: 2, Size: 2, Flags: TypeFlagGUID, GUID: GUID{1}}, {Name: VariantType, DataType: 65, Size: 24},
+		{Name: "ARRAY [1..10] OF VARIANT_", Type: VariantType, DataType: 65, Size: n * 24, Dimensions: []Dimension{{Lower: 1, Length: n}}},
+		{Name: "ST_Plain", DataType: 65, Size: 200, Members: []DataType{{Name: "text", Type: "STRING(99)", DataType: 30, Size: 100}, {Name: "more", Type: "ARRAY [0..49] OF INT", DataType: 2, Offset: 100, Size: 100}}},
+		{Name: "ARRAY [0..49] OF INT", Type: "INT", DataType: 2, Size: 100, Dimensions: []Dimension{{Length: 50}}}}
+	words := make([]any, 100)
+	for i := range words {
+		words[i] = int64(i)
+	}
+	array := Variant{Type: "INT", Array: true, Value: words} // 100 values, 200 bytes
+	whole, err := NewTypes(list, TypeLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, x := range map[string]struct {
+		typ    string
+		size   int
+		limits TypeLimits
+		asked  int // for the bytes of a VARIANT, before it ends
+		ok     bool
+	}{
+		"all of it fits":        {list[2].Name, n * 24, TypeLimits{Values: 1 + n + n*100, Bytes: n * 200}, n, true},
+		"one value too many":    {list[2].Name, n * 24, TypeLimits{Values: n + n*100}, n, false},
+		"one byte too many":     {list[2].Name, n * 24, TypeLimits{Bytes: n*200 - 1}, n, false},
+		"each alone would fit":  {list[2].Name, n * 24, TypeLimits{Bytes: 200}, 2, false},
+		"without a VARIANT":     {"ST_Plain", 200, TypeLimits{Values: 1 + 1 + 1 + 50, Bytes: 200}, 0, true},
+		"that, with less room":  {"ST_Plain", 200, TypeLimits{Bytes: 199}, 0, false},
+		"that, and fewer parts": {"ST_Plain", 200, TypeLimits{Values: 52}, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			types, err := NewTypes(list, x.limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := whole.EncodeVariant(array)
+			if err != nil {
+				t.Fatal(err)
+			}
+			asked := 0
+			_, err = types.DecodeParts(Symbol{Name: "M.v", Type: x.typ}, make([]byte, x.size), func(string) ([]byte, error) {
+				asked++
+				return data, nil
+			})
+			if asked != x.asked || (err == nil) != x.ok || err != nil && !errors.Is(err, ErrTypeLimit) {
+				t.Errorf("%d asked, %v", asked, err)
+			}
+		})
+	}
+}
+
 // A VARIANT inside a value is asked for by its name, which has each index and member.
 func TestDecodeParts(t *testing.T) {
 	small := DataType{Name: "ST_Small", DataType: 65, Size: 26, Members: []DataType{{Name: "v", Type: VariantType, DataType: 65, Size: 24}, {Name: "n", Type: "INT", DataType: 2, Offset: 24, Size: 2}}}
 	grid := DataType{Name: "ARRAY [0..1,-1..0] OF ST_Small", Type: "ST_Small", DataType: 65, Size: 4 * 26, Dimensions: []Dimension{{Lower: 0, Length: 2}, {Lower: -1, Length: 2}}}
-	types, err := NewTypes([]DataType{{Name: VariantType, DataType: 65, Size: 24}, small, grid,
+	types, err := NewTypes([]DataType{{Name: "INT", DataType: 2, Size: 2, Flags: TypeFlagGUID, GUID: GUID{1}}, {Name: VariantType, DataType: 65, Size: 24}, small, grid,
 		{Name: "ST_Big", DataType: 65, Size: 4*26 + 24, Members: []DataType{{Name: "grid", Type: grid.Name, DataType: 65, Size: 4 * 26}, {Name: "last", Type: VariantType, DataType: 65, Offset: 4 * 26, Size: 24}}}}, TypeLimits{})
 	if err != nil {
 		t.Fatal(err)
@@ -232,9 +286,16 @@ func TestDecodeParts(t *testing.T) {
 	s, b := Symbol{Name: "M.big", Type: "ST_Big"}, make([]byte, 4*26+24)
 	b[24], b[3*26+24] = 1, 4
 	var names []string
-	v, err := types.DecodeParts(s, b, func(name string) (Variant, error) {
+	number := func(n int) []byte {
+		b, err := types.EncodeVariant(Variant{Type: "INT", Value: int64(n)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	v, err := types.DecodeParts(s, b, func(name string) ([]byte, error) {
 		names = append(names, name)
-		return Variant{Type: "INT", Value: int64(len(names))}, nil
+		return number(len(names)), nil
 	})
 	at := func(v, n int64) any {
 		return map[string]any{"v": Variant{Type: "INT", Value: v}, "n": n}
@@ -246,7 +307,10 @@ func TestDecodeParts(t *testing.T) {
 	if want := []string{"M.big.grid[0,-1].v", "M.big.grid[0,0].v", "M.big.grid[1,-1].v", "M.big.grid[1,0].v", "M.big.last"}; !reflect.DeepEqual(names, want) {
 		t.Errorf("%q", names)
 	}
-	if _, err := types.DecodeParts(s, b, func(string) (Variant, error) { return Variant{}, ErrMalformed }); !errors.Is(err, ErrMalformed) {
+	if _, err := types.DecodeParts(s, b, func(string) ([]byte, error) { return nil, ErrMalformed }); !errors.Is(err, ErrMalformed) {
+		t.Error(err)
+	}
+	if _, err := types.DecodeParts(s, b, func(string) ([]byte, error) { return []byte{1}, nil }); !errors.Is(err, ErrMalformed) || !strings.Contains(err.Error(), "M.big.grid[0,-1].v") {
 		t.Error(err)
 	}
 	if _, err := types.DecodeSymbol(s, b); !errors.Is(err, ErrUnsupportedType) {
