@@ -38,6 +38,7 @@ import (
 	"github.com/otfabric/go-ads/interop"
 	"github.com/otfabric/go-ads/secure"
 	"github.com/otfabric/go-ads/server"
+	"github.com/otfabric/go-ads/tmc"
 )
 
 func main() {
@@ -68,6 +69,7 @@ func run() error {
 	})
 	declared := flag.Bool("declarations", false, "add symbols whose value depends on more than their type")
 	utf8 := flag.Bool("utf8", false, "say that every STRING and every name is UTF-8, and add symbols with such text")
+	project := flag.String("tmc", "", ".tmc file whose types and symbols to add")
 	udp := flag.String("udp", "", "UDP address")
 	services := flag.Bool("services", false, "with -files: serve the registry, licences, EtherCAT and the other services of a computer with TwinCAT")
 	files := flag.String("files", "", "directory for the file service")
@@ -169,6 +171,11 @@ func run() error {
 	}
 	if *utf8 {
 		if err := addTexts(s); err != nil {
+			return err
+		}
+	}
+	if *project != "" {
+		if err := addProject(s, *project); err != nil {
 			return err
 		}
 	}
@@ -400,6 +407,28 @@ func addMethods(s *server.Server, f interop.Fixture) error {
 					return err
 				}
 			}
+		}
+	}
+	return nil
+}
+
+// addProject adds what a PLC project declares.
+func addProject(s *server.Server, name string) error {
+	b, err := os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	f, err := tmc.Parse(b, tmc.Options{})
+	if err != nil {
+		return err
+	}
+	if err := s.AddTypes(f.Types...); err != nil {
+		return err
+	}
+	for _, m := range f.Modules {
+		sized := slices.DeleteFunc(m.Symbols, func(v adscodec.Symbol) bool { return v.Size == 0 })
+		if err := s.AddSymbols(sized, true); err != nil {
+			return err
 		}
 	}
 	return nil

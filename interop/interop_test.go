@@ -183,6 +183,7 @@ func testAll(t *testing.T, net lan) {
 	t.Run("UTF-8", func(t *testing.T) { t.Parallel(); testUTF8(t, net) })
 	t.Run("types", func(t *testing.T) { t.Parallel(); testTypes(t, net) })
 	t.Run("shapes", func(t *testing.T) { t.Parallel(); testShapes(t, net) })
+	t.Run("project", func(t *testing.T) { t.Parallel(); testProject(t, net) })
 	t.Run("files", func(t *testing.T) { t.Parallel(); testFiles(t, net, f, target, raw) })
 	t.Run("transactions", func(t *testing.T) { t.Parallel(); testTransactions(t, net) })
 	t.Run("services", func(t *testing.T) { t.Parallel(); testServices(t, net, raw, target) })
@@ -1129,7 +1130,11 @@ func serverArgs(t *testing.T, net lan, raw []byte) []string {
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"--network", net.name, "-v", dir + ":/srv:ro", "--entrypoint", "/srv/testserver", "--no-healthcheck", image("adslib"),
+	projects, err := filepath.Abs("../tmc/testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--network", net.name, "-v", dir + ":/srv:ro", "-v", projects + ":/tmc:ro", "--entrypoint", "/srv/testserver", "--no-healthcheck", image("adslib"),
 		"-fixture", "/srv/fixture.json", "-listen", ":" + net.port()}
 	if net.tls != nil {
 		args = append([]string{"-v", net.tls.dir + ":/tls:ro"}, append(args, net.serverFlags()...)...)
