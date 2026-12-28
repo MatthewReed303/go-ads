@@ -5,6 +5,7 @@
 | `make check` | What the pull request gate runs for the root module and `adsmqtt`. It leaves out fuzzing, cross-compilation, `make serial`, the interoperability tests and the run on arm64 | |
 | `make test` | Every test without a build tag, with the race detector | Yes |
 | `make e2e` | The client against the server on loopback TCP; part of `make test` | Yes |
+| `make examples` | Builds the programs of [examples](examples/README.md) and runs their tests, which compare the output of each with a simulated device; part of `make check`. `make mqtt` and `make serial` do the same for theirs | |
 | `make fuzz` | Every fuzz target for `FUZZTIME` (10 s by default) | Yes; 5 minutes each in the Nightly workflow |
 | `make coverage-check coverage-pkg-check` | The coverage gates: 90 % in total, 80 % per package | Yes |
 | `make cross` | Compiles for the supported platforms, 32-bit ARM included | Yes |
@@ -106,7 +107,7 @@ Tests of `client`, `server` and `internal/transport` run in a `testing/synctest`
 
 ## Coverage policy
 
-Coverage counts every package except `e2e`, `interop`, `internal/pipe`, `internal/leakcheck`, `internal/testcert` and `internal/cmd`, which are test code and tools for it. `internal/capture`, which reads the recorded traffic, counts.
+Coverage counts every package except `e2e`, `interop`, `internal/pipe`, `internal/leakcheck`, `internal/testcert`, `internal/simplc` and `internal/cmd`, which are test code and tools for it, and the programs of `examples`. `internal/capture`, which reads the recorded traffic, counts.
 
 ## Contract test matrix
 

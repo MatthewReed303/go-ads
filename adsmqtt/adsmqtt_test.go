@@ -17,6 +17,7 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/adsmqtt"
+	"github.com/otfabric/go-ads/adsmqtt/internal/testbroker"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/server"
@@ -30,7 +31,7 @@ var (
 )
 
 func (b *broker) config(id ams.NetID) adsmqtt.Config {
-	return adsmqtt.Config{Address: b.ln.Addr().String(), Network: "Line1", NetID: id, InsecurePlain: true, Name: "a <name> & more"}
+	return adsmqtt.Config{Address: b.Ln.Addr().String(), Network: "Line1", NetID: id, InsecurePlain: true, Name: "a <name> & more"}
 }
 
 // events collects what is reported.
@@ -107,7 +108,7 @@ func dial(t *testing.T, cfg adsmqtt.Config, opts ...client.Option) *client.Clien
 
 func (b *broker) online(t *testing.T) {
 	t.Helper()
-	eventually(t, "the document of the device", func() bool { return len(b.all(plcID.String()+"/info")) > 0 })
+	eventually(t, "the document of the device", func() bool { return len(b.All(plcID.String()+"/info")) > 0 })
 }
 
 func TestReadWriteNotify(t *testing.T) {
@@ -142,15 +143,15 @@ func TestReadWriteNotify(t *testing.T) {
 	if list := s.Clients(); len(list) != 1 || list[0].Subscriptions != 0 {
 		t.Errorf("after Unsubscribe: %+v", list)
 	}
-	for _, p := range b.seen {
+	for _, p := range b.Seen {
 		if p.Qos != 0 || p.Retain && !strings.HasSuffix(p.TopicName, "/info") {
 			t.Errorf("%s: QoS %d, retained %v", p.TopicName, p.Qos, p.Retain)
 		}
 	}
-	if len(b.all(clientID.String()+"/ams/res")) == 0 || len(b.all(clientID.String()+"/ams")) != 0 {
+	if len(b.All(clientID.String()+"/ams/res")) == 0 || len(b.All(clientID.String()+"/ams")) != 0 {
 		t.Error("answers belong on ams/res")
 	}
-	for _, l := range b.logins {
+	for _, l := range b.Logins {
 		if !l.CleanSession || l.ProtocolVersion != 4 {
 			t.Errorf("%+v", l)
 		}
@@ -160,7 +161,7 @@ func TestReadWriteNotify(t *testing.T) {
 // Answers on ams, where the .NET package of Beckhoff sends them, are taken too.
 func TestAnswersOnAMS(t *testing.T) {
 	b := startBroker(t)
-	b.change = func(p *packets.PublishPacket) int { p.TopicName = strings.TrimSuffix(p.TopicName, "/res"); return 1 }
+	b.Change = func(p *packets.PublishPacket) int { p.TopicName = strings.TrimSuffix(p.TopicName, "/res"); return 1 }
 	serve(t, b.config(plcID))
 	b.online(t)
 	if v, err := client.Read[int16](t.Context(), dial(t, b.config(clientID)).Device(plc), "Main.x"); err != nil || v != 7 {
@@ -172,7 +173,7 @@ func TestAnswersOnAMS(t *testing.T) {
 func TestLostAnswer(t *testing.T) {
 	b := startBroker(t)
 	var lose atomic.Bool
-	b.change = func(p *packets.PublishPacket) int {
+	b.Change = func(p *packets.PublishPacket) int {
 		if lose.Load() && strings.HasSuffix(p.TopicName, "/res") {
 			return 0
 		}
@@ -182,7 +183,7 @@ func TestLostAnswer(t *testing.T) {
 	b.online(t)
 	d := dial(t, b.config(clientID), client.WithRequestTimeout(300*time.Millisecond)).Device(plc)
 	lose.Store(true)
-	before := len(b.all(plcID.String() + "/ams"))
+	before := len(b.All(plcID.String() + "/ams"))
 	err := d.Write(t.Context(), 0x4020, 0, []byte{1})
 	if !errors.Is(err, client.ErrOutcomeUnknown) || !errors.Is(err, client.ErrTimeout) || errors.Is(err, client.ErrNotSent) {
 		t.Error(err)
@@ -193,7 +194,7 @@ func TestLostAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	var commands []uint16
-	for _, p := range b.all(plcID.String() + "/ams")[before:] {
+	for _, p := range b.All(plcID.String() + "/ams")[before:] {
 		commands = append(commands, binary.LittleEndian.Uint16(p.Payload[16:]))
 	}
 	if !slices.Equal(commands, []uint16{adscodec.CmdWrite, adscodec.CmdReadState}) {
@@ -229,7 +230,7 @@ func TestRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "samples", func() bool { return samples.Load() > 2 })
-	b.cut()
+	b.Cut()
 	eventually(t, "the gap", func() bool { return gaps.Load() == 1 })
 	before := samples.Load()
 	eventually(t, "samples after the loss", func() bool { return samples.Load() > before+2 })
@@ -298,13 +299,13 @@ func TestClientGone(t *testing.T) {
 		if i == 0 {
 			_ = c.Close()
 		} else {
-			b.mu.Lock()
-			for id, m := range b.members {
-				if m.will != nil && strings.Contains(m.will.TopicName, clientID.String()) {
-					_ = b.members[id].conn.Close()
+			b.Mu.Lock()
+			for id, m := range b.Members {
+				if m.Will != nil && strings.Contains(m.Will.TopicName, clientID.String()) {
+					_ = b.Members[id].Conn.Close()
 				}
 			}
-			b.mu.Unlock()
+			b.Mu.Unlock()
 		}
 		eventually(t, "the end at the device", func() bool { return closed.Load() == i+1 })
 	}
@@ -317,10 +318,10 @@ func TestConnectedIsReady(t *testing.T) {
 	cfg := b.config(plcID)
 	cfg.Events = func(e adsmqtt.Event) {
 		if e.Kind == adsmqtt.Connected {
-			b.mu.Lock()
-			defer b.mu.Unlock()
-			for _, m := range b.members {
-				ready = slices.ContainsFunc(m.topics, func(topic string) bool { return strings.Contains(topic, plcID.String()+"/ams") })
+			b.Mu.Lock()
+			defer b.Mu.Unlock()
+			for _, m := range b.Members {
+				ready = slices.ContainsFunc(m.Topics, func(topic string) bool { return strings.Contains(topic, plcID.String()+"/ams") })
 			}
 		}
 	}
@@ -348,7 +349,7 @@ func TestClientIsFound(t *testing.T) {
 		c := dial(t, b.config(clientID))
 		if !online {
 			_ = c.Close()
-			eventually(t, "the last word", func() bool { return len(b.all(clientID.String()+"/info")) == 4 })
+			eventually(t, "the last word", func() bool { return len(b.All(clientID.String()+"/info")) == 4 })
 		}
 		if all := find(); len(all) != 1 || all[0].NetID != clientID || all[0].Online != online || all[0].Name != "a <name> & more" {
 			t.Errorf("online %t: %+v", online, all)
@@ -371,7 +372,7 @@ func TestNoRetain(t *testing.T) {
 		device, first, second := b.config(plcID), b.config(clientID), b.config(otherID)
 		device.NoRetain, first.NoRetain, second.NoRetain = true, !clientRetains, !clientRetains
 		device.Events = seen.add
-		documents := func() int { return len(b.all(plcID.String() + "/info")) }
+		documents := func() int { return len(b.All(plcID.String() + "/info")) }
 		works := func(what string, c *client.Client) {
 			t.Helper()
 			if v, err := client.Read[int16](t.Context(), c.Device(plc), "Main.x"); err != nil || v != 7 {
@@ -410,7 +411,7 @@ func TestStartedAgain(t *testing.T) {
 	serve(t, cfg)
 	b.online(t)
 	online := func(id ams.NetID) {
-		b.publish(publishPacket("Line1/"+id.String()+"/info", []byte(`<info><online>true</online></info>`), false))
+		b.Publish(testbroker.Packet("Line1/"+id.String()+"/info", []byte(`<info><online>true</online></info>`), false))
 	}
 	connect := func() *client.Client {
 		c := dial(t, mine)
@@ -463,29 +464,29 @@ func TestDropped(t *testing.T) {
 	cfg.Events, cfg.Limits = seen.add, adsmqtt.Limits{FrameData: 100, Peers: 1}
 	at := "Line1/" + plcID.String()
 	from := ams.Addr{NetID: clientID, Port: 1}
-	b.publish(publishPacket(at+"/ams", frame(from, plc), true)) // of another time
+	b.Publish(testbroker.Packet(at+"/ams", frame(from, plc), true)) // of another time
 	serve(t, cfg)
 	b.online(t)
 	eventually(t, "the retained one", func() bool { return seen.has(adsmqtt.Dropped, "retained") })
-	if len(b.all("/res")) != 0 {
+	if len(b.All("/res")) != 0 {
 		t.Fatal("a retained request was answered")
 	}
 	long := append(frame(from, plc), make([]byte, 101)...)
 	binary.LittleEndian.PutUint32(long[20:], 101)
 	for reason, p := range map[string]*packets.PublishPacket{
-		"no AMS frame":          publishPacket(at+"/ams", frame(from, plc)[:31], false),
-		"over the limit":        publishPacket(at+"/ams", long, false),
-		"for another AMS NetID": publishPacket(at+"/ams", frame(from, ams.Addr{NetID: otherID, Port: 851}), false),
-		"document":              publishPacket("Line1/"+otherID.String()+"/info", []byte("<x/>"), false),
+		"no AMS frame":          testbroker.Packet(at+"/ams", frame(from, plc)[:31], false),
+		"over the limit":        testbroker.Packet(at+"/ams", long, false),
+		"for another AMS NetID": testbroker.Packet(at+"/ams", frame(from, ams.Addr{NetID: otherID, Port: 851}), false),
+		"document":              testbroker.Packet("Line1/"+otherID.String()+"/info", []byte("<x/>"), false),
 	} {
-		b.publish(p)
+		b.Publish(p)
 		eventually(t, reason, func() bool { return seen.has(adsmqtt.Dropped, reason) })
 	}
-	b.publish(publishPacket("Line1/"+otherID.String()+"/info", nil, false)) // as when a retained one is removed
-	b.publish(publishPacket(at+"/ams/else", frame(from, plc), false))
-	b.publish(publishPacket(at+"/ams", frame(from, plc), false))
-	eventually(t, "an answer", func() bool { return len(b.all("/res")) == 1 })
-	b.publish(publishPacket(at+"/ams", frame(ams.Addr{NetID: otherID, Port: 1}, plc), false))
+	b.Publish(testbroker.Packet("Line1/"+otherID.String()+"/info", nil, false)) // as when a retained one is removed
+	b.Publish(testbroker.Packet(at+"/ams/else", frame(from, plc), false))
+	b.Publish(testbroker.Packet(at+"/ams", frame(from, plc), false))
+	eventually(t, "an answer", func() bool { return len(b.All("/res")) == 1 })
+	b.Publish(testbroker.Packet(at+"/ams", frame(ams.Addr{NetID: otherID, Port: 1}, plc), false))
 	eventually(t, "the limit of clients", func() bool { return seen.has(adsmqtt.Dropped, "too many clients") })
 }
 
@@ -495,15 +496,15 @@ func TestLateWill(t *testing.T) {
 	serve(t, b.config(plcID))
 	b.online(t)
 	topic := "Line1/" + plcID.String() + "/info"
-	b.publish(publishPacket(topic, []byte(`<info><online>false</online></info>`), true))
+	b.Publish(testbroker.Packet(topic, []byte(`<info><online>false</online></info>`), true))
 	eventually(t, "the document again", func() bool {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		return strings.Contains(string(b.retained[topic].Payload), "true")
+		b.Mu.Lock()
+		defer b.Mu.Unlock()
+		return strings.Contains(string(b.Retained[topic].Payload), "true")
 	})
 	// For a client it is the end: the devices may have dropped what they kept for it.
 	c := dial(t, b.config(clientID))
-	b.publish(publishPacket("Line1/"+clientID.String()+"/info", []byte(`<info><online>false</online></info>`), false))
+	b.Publish(testbroker.Packet("Line1/"+clientID.String()+"/info", []byte(`<info><online>false</online></info>`), false))
 	select {
 	case <-c.Done():
 	case <-time.After(5 * time.Second):
@@ -532,20 +533,20 @@ func TestDiscover(t *testing.T) {
 	if all := find(); len(all) != 1 || !all[0].Online || all[0].NetID != plcID || all[0].Name != "a <name> & more" {
 		t.Errorf("%+v", all)
 	}
-	before := len(b.all(otherID.String() + "/info"))
-	hello := publishPacket("Line1/"+clientID.String()+"/info", []byte(`<info><online name='x'>true</online></info>`), false)
-	b.publish(hello)
-	b.publish(hello)
-	eventually(t, "the document of the one that does not leave it", func() bool { return len(b.all(otherID.String()+"/info")) > before })
+	before := len(b.All(otherID.String() + "/info"))
+	hello := testbroker.Packet("Line1/"+clientID.String()+"/info", []byte(`<info><online name='x'>true</online></info>`), false)
+	b.Publish(hello)
+	b.Publish(hello)
+	eventually(t, "the document of the one that does not leave it", func() bool { return len(b.All(otherID.String()+"/info")) > before })
 	// A station that is new gets an answer too. When that one is there, the second word of
 	// the first station has been heard, and got none.
-	b.publish(publishPacket("Line1/"+ams.NetID{192, 0, 2, 22, 1, 1}.String()+"/info", []byte(`<info><online>true</online></info>`), false))
-	eventually(t, "the document for the next station", func() bool { return len(b.all(otherID.String()+"/info")) > before+1 })
-	if n := len(b.all(otherID.String()+"/info")) - before; n != 2 {
+	b.Publish(testbroker.Packet("Line1/"+ams.NetID{192, 0, 2, 22, 1, 1}.String()+"/info", []byte(`<info><online>true</online></info>`), false))
+	eventually(t, "the document for the next station", func() bool { return len(b.All(otherID.String()+"/info")) > before+1 })
+	if n := len(b.All(otherID.String()+"/info")) - before; n != 2 {
 		t.Errorf("%d answers to two stations, of which one spoke twice", n)
 	}
 	stop()
-	b.publish(publishPacket("Line1/"+otherID.String()+"/info", []byte(`<info><online>true</online></info>`), true))
+	b.Publish(testbroker.Packet("Line1/"+otherID.String()+"/info", []byte(`<info><online>true</online></info>`), true))
 	if all := find(); len(all) != 2 || all[0].Online || !all[1].Online {
 		t.Errorf("%+v", all)
 	}
@@ -555,7 +556,7 @@ func TestDiscover(t *testing.T) {
 // NetID does not take it for news. That holds also when the connection ended by itself.
 func TestCloseWaits(t *testing.T) {
 	b := startBroker(t)
-	b.change = func(p *packets.PublishPacket) int {
+	b.Change = func(p *packets.PublishPacket) int {
 		if strings.Contains(string(p.Payload), "false") {
 			time.Sleep(20 * time.Millisecond) // a slow broker
 		}
@@ -570,7 +571,7 @@ func TestCloseWaits(t *testing.T) {
 		}
 		end()
 		_ = c.Close()
-		if n := len(b.all(clientID.String() + "/info")); n != 2*(i+1) {
+		if n := len(b.All(clientID.String() + "/info")); n != 2*(i+1) {
 			t.Errorf("%d: %d documents", i, n)
 		}
 	}
@@ -580,7 +581,7 @@ func TestCloseWaits(t *testing.T) {
 // that it is there again, and a client does not take itself for another station.
 func TestOwnLastWord(t *testing.T) {
 	b := startBroker(t)
-	b.ackAfter = 50 * time.Millisecond
+	b.AckAfter = 50 * time.Millisecond
 	ours := new(events)
 	_, stop := serve(t, b.config(plcID))
 	b.online(t)
@@ -595,15 +596,15 @@ func TestOwnLastWord(t *testing.T) {
 		t.Error("the client is told that it is gone itself")
 	}
 	stop()
-	eventually(t, "the last word of the device", func() bool { return len(b.all(plcID.String()+"/info")) > 1 })
+	eventually(t, "the last word of the device", func() bool { return len(b.All(plcID.String()+"/info")) > 1 })
 	// The broker reads the messages of a connection in order: when it has seen the end of each,
 	// nothing more can come.
 	eventually(t, "the end of every connection", func() bool {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		return len(b.members) == 0
+		b.Mu.Lock()
+		defer b.Mu.Unlock()
+		return len(b.Members) == 0
 	})
-	if all := b.all(plcID.String() + "/info"); len(all) != 2 || !strings.Contains(string(all[1].Payload), "false") {
+	if all := b.All(plcID.String() + "/info"); len(all) != 2 || !strings.Contains(string(all[1].Payload), "false") {
 		t.Errorf("%d documents of the device, the last one is %s", len(all), all[len(all)-1].Payload)
 	}
 }

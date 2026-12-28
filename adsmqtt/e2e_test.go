@@ -79,7 +79,7 @@ func TestBehaviour(t *testing.T) {
 	if st := s.Stats(); st.Accepted != 1 || st.Connections != 1 {
 		t.Errorf("%+v", st)
 	}
-	for _, p := range b.all("") {
+	for _, p := range b.All("") {
 		if p.Qos != 0 {
 			t.Errorf("%s with QoS %d", p.TopicName, p.Qos)
 		}
@@ -121,7 +121,7 @@ func TestFrameThatDoesNotFit(t *testing.T) {
 	if err := d.Write(t.Context(), 0x9200, 0, make([]byte, frame-12)); err != nil || writes.Load() != 1 {
 		t.Fatal(err, writes.Load())
 	}
-	requests := len(b.all(plcID.String() + "/ams"))
+	requests := len(b.All(plcID.String() + "/ams"))
 	err := d.Write(t.Context(), 0x9200, 0, make([]byte, frame-11))
 	if !errors.Is(err, client.ErrNotSent) || errors.Is(err, client.ErrOutcomeUnknown) {
 		t.Error(err)
@@ -132,7 +132,7 @@ func TestFrameThatDoesNotFit(t *testing.T) {
 	if st, err := again.Device(plc).State(t.Context()); err != nil || st.ADS != adscodec.StateRun {
 		t.Fatal(st, err)
 	}
-	if n, published := writes.Load(), len(b.all(plcID.String()+"/ams"))-requests; n != 1 || published != 1 {
+	if n, published := writes.Load(), len(b.All(plcID.String()+"/ams"))-requests; n != 1 || published != 1 {
 		t.Errorf("the device got %d writes, and %d messages were published after the one that fits, want only the state", n, published)
 	}
 }
@@ -332,7 +332,7 @@ func TestTLSWithDevice(t *testing.T) {
 		t.Errorf("%+v", list)
 	}
 
-	published := len(b.all(""))
+	published := len(b.All(""))
 	for name, change := range map[string]func(*adsmqtt.Config){
 		"another authority": func(cfg *adsmqtt.Config) {
 			cfg.TLS = &adsmqtt.TLS{Roots: testcert.New(t, nil).Pool(), Certificate: &mine.Certificate}
@@ -352,7 +352,7 @@ func TestTLSWithDevice(t *testing.T) {
 	if st := s.Stats(); st.Accepted != 1 || len(s.Clients()) != 1 {
 		t.Errorf("the device heard of the refused clients: %+v", st)
 	}
-	for _, p := range b.all("")[published:] {
+	for _, p := range b.All("")[published:] {
 		if strings.Contains(p.TopicName, otherID.String()) || !strings.Contains(p.TopicName, clientID.String()+"/ams") {
 			t.Errorf("a message on %s after the refused clients", p.TopicName)
 		}
