@@ -17,6 +17,7 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Device.SumReadAll` | Any number of reads, in as many commands as they need. The values are then not from one moment |
 | `Device.SumWriteAll` | The same for writes that do not depend on each other. Some can be written when others are not, and the error says which |
 | `Device.Routes`, `Device.AddRoute`, `Device.RemoveRoute` | The route table of a TwinCAT device, through its system service (`adscodec.PortSystemService`) |
+| `Device.SwitchRoute` | Enables or disables a route over MQTT of a device, for good or until its restart |
 | `Device.Symbols`, `Device.Symbol` | The symbol table, or one entry |
 | `Device.ReadAddress`, `Device.WriteAddress` | The bytes at an address of the PLC, such as `%MW10`, `%IX0.3` or `%QD4`, without a symbol. A bit is one byte, 0 or 1 |
 | `Device.AreaSize` | How many bytes an area of the memory or of the process image has |
@@ -316,7 +317,8 @@ The data of the ADS commands. It does no I/O.
 | `ServiceMessage`, `ServiceMessage.Append`, `ServiceMessage.Tag`, `ParseServiceMessage`, `ServiceMessageLen`, `ServiceIdentify`, `ServiceAddRoute`, `ServiceAnswer` | The datagrams of the system service |
 | `ServiceTag`, `ServiceTag.Text`, `TextTag`, `TagID`, `OSVersion`, `ParseOSVersion` | Their tags; the IDs are the `Tag` constants |
 | `RouteEntry`, `RouteEntry.Append`, `ParseRouteEntry`, `AppendRouteName`, `ParseRouteName`, `RouteTransportTCP`, `RouteFlags`, `RouteFlags.Names`, `RouteFlagTemporary`, `RouteFlagUnidirectional`, `RouteFlagVirtual` | An entry of the route table |
-| `GroupAddRoute`, `GroupRemoveRoute`, `GroupListRoutes`, `PortSystemService` | Where the route table is |
+| `GroupAddRoute`, `GroupRemoveRoute`, `GroupListRoutes`, `GroupSwitchRoute`, `PortSystemService` | Where the route table is |
+| `RouteSwitch`, `MQTTRoute`, `AppendRouteSwitch` | What `Device.SwitchRoute` sends |
 | `GroupFileOpen`, `GroupFileClose`, `GroupFileRead`, `GroupFileWrite`, `GroupFileDelete`, `GroupFileRename`, `GroupFileFind` | Index groups of files |
 | `FileMode`, `FileMode.WithRoot`, `FileMode.Root`, `FileModeRead`, `FileModeWrite`, `FileModeAppend`, `FileModePlus`, `FileModeBinary`, `FileModeText`, `FileModeEnsureDir`, `FileModeEnableDir`, `FileModeOverwrite` | The index offset of a request for a file |
 | `FileRoot`, `FileRootGeneric`, `FileRootBoot`, `CheckFilePath`, `MaxFilePath` | Where a path starts, and which paths can be sent |

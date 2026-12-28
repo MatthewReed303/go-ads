@@ -2,6 +2,17 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.24.0
+
+**Status:** draft
+**Previous release:** v0.23.0
+
+### Added
+
+- **`client.Device.SwitchRoute`** enables or disables a route over MQTT of a TwinCAT device, for good or until its restart, as Beckhoff documents it. `server.RouteService.Switch` is the other side. Tested between the two only, and **not with a TwinCAT device**.
+
+---
+
 ## v0.23.0
 
 **Status:** draft

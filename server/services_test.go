@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -719,6 +720,24 @@ func TestServeRoutes(t *testing.T) {
 		works(t, "serve", on[10000].ServeRoutes(full))
 		_, err = d.Routes(ctx)
 		code(t, "busy", err, adscodec.CodeBusy)
+
+		switched := ""
+		works(t, "serve", on[10000].ServeRoutes(server.RouteService{Switch: func(_ context.Context, route string, to adscodec.RouteSwitch) error {
+			if route == "MQTT:none" {
+				return adscodec.CodeNotFound
+			}
+			switched = fmt.Sprint(route, " ", to)
+			return nil
+		}}))
+		works(t, "disable", d.SwitchRoute(ctx, adscodec.MQTTRoute("a", "b"), adscodec.RouteDisable))
+		gives(t, "disabled", switched, nil, "MQTT:a:b 1")
+		works(t, "with a zero byte", d.Write(ctx, adscodec.GroupSwitchRoute, 4, []byte("MQTT:c\x00")))
+		gives(t, "enabled", switched, nil, "MQTT:c 4")
+		code(t, "no such route", d.SwitchRoute(ctx, "MQTT:none", adscodec.RouteEnable), adscodec.CodeNotFound)
+		code(t, "no text", d.Write(ctx, adscodec.GroupSwitchRoute, 1, nil), adscodec.CodeInvalidData)
+		code(t, "no such switch", d.Write(ctx, adscodec.GroupSwitchRoute, 5, []byte("MQTT:c")), adscodec.CodeInvalidIndexOffset)
+		_, err = d.ReadWrite(ctx, adscodec.GroupSwitchRoute, 1, 4, []byte("MQTT:c"))
+		code(t, "no write", err, adscodec.CodeInvalidData)
 
 		// Without the functions that change it, the table can only be read.
 		works(t, "serve", on[10000].ServeRoutes(server.RouteService{List: yields([]adscodec.RouteEntry(nil))}))

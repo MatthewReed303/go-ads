@@ -163,6 +163,7 @@ A datagram has the magic number 0x71146603, an invoke ID, a service, an AMS addr
 | Service 7 (delete route) | PLC4X only | Not implemented |
 | A route request with an encrypted password | [Advisory 2017-002](https://download.beckhoff.com/download/document/product-security/Advisories/advisory-2017-002.pdf): the key is fixed | Not implemented: it protects nothing |
 | Index groups 801 (add), 802 (remove by name) and 803 (list, the index offset is the position); the route entry | Observed: ads-rs, and [TwincatMCP](https://github.com/janwillner/TwincatMCP/tree/a7208894930fd6af91f7358ff3b004ff78fb28f0), which names a Beckhoff SDK header as its source | Implemented |
+| Index group 808, offsets 1 to 4: a route over MQTT is disabled or enabled, for good or until the restart. The data is `MQTT:<address>:<topic>` or `MQTT:<name>` | [Enabling/disabling](https://infosys.beckhoff.com/content/1033/tc3_grundlagen/18943811979.html). It does not say whether a zero byte ends the text | Implemented. Sent without one, as aioads does, whose author had it work with a device. The server takes both |
 | The end of the list | Observed: 0x716 (ads-rs), 0x70C (TwincatMCP) | Both end it |
 
 ## Files
