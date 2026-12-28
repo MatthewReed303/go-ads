@@ -431,10 +431,10 @@ func TestDocumentsStartNoGoroutines(t *testing.T) {
 			for range 1000 {
 				if noRetain {
 					topic := "Line1/" + otherID.String() + "/info"
-					b.publish(publishPacket(topic, []byte(`<info><online>false</online></info>`), false))
-					b.publish(publishPacket(topic, []byte(`<info><online>true</online></info>`), false))
+					b.Publish(testbroker.Packet(topic, []byte(`<info><online>false</online></info>`), false))
+					b.Publish(testbroker.Packet(topic, []byte(`<info><online>true</online></info>`), false))
 				} else {
-					b.publish(publishPacket("Line1/"+plcID.String()+"/info", []byte(`<info><online>false</online></info>`), false))
+					b.Publish(testbroker.Packet("Line1/"+plcID.String()+"/info", []byte(`<info><online>false</online></info>`), false))
 				}
 			}
 			time.Sleep(500 * time.Millisecond)
