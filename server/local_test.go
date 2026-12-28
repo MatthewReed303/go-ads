@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -794,6 +795,16 @@ func TestRegisterRefused(t *testing.T) {
 		_ = closed.Close()
 		if _, err := closed.RegisterAt(ctx, r.conn(t)); !errors.Is(err, server.ErrClosed) {
 			t.Error(err)
+		}
+		// It does not ask for a port that it cannot use: the router gets the end of the connection only.
+		near, far := net.Pipe()
+		got := make(chan int64, 1)
+		go func() { n, _ := io.Copy(io.Discard, far); got <- n }()
+		if _, err := closed.RegisterAt(ctx, near); !errors.Is(err, server.ErrClosed) {
+			t.Error(err)
+		}
+		if n := <-got; n != 0 {
+			t.Errorf("sent %d bytes", n)
 		}
 		full, err := server.New(helper, server.WithLimits(server.Limits{Connections: 1}))
 		if err != nil {

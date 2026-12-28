@@ -929,6 +929,15 @@ func (s *Server) Register(ctx context.Context, address string) (*Registration, e
 }
 
 func (s *Server) registerAt(ctx context.Context, nc net.Conn) (*Registration, error) {
+	// The router keeps a port for a moment after it was given back, so a server that cannot use
+	// one does not ask.
+	s.mu.Lock()
+	err := s.canRegisterLocked()
+	s.mu.Unlock()
+	if err != nil {
+		_ = nc.Close()
+		return nil, err
+	}
 	t, addr, err := transport.Register(ctx, nc, s.addr.Port, uint32(s.cfg.limits.FrameData), s.cfg.ioTimeout)
 	if err != nil {
 		return nil, err
@@ -937,15 +946,8 @@ func (s *Server) registerAt(ctx context.Context, nc net.Conn) (*Registration, er
 	l.port, l.over = &addr.Port, make(chan struct{})
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	switch {
-	case addr != s.addr:
+	if err = s.canRegisterLocked(); addr != s.addr {
 		err = fmt.Errorf("%w: the router has the NetID %s", ErrDevice, addr.NetID)
-	case s.joined:
-		err = errJoined
-	case s.closed:
-		err = ErrClosed
-	case len(s.links)+s.shaking >= s.cfg.limits.Connections:
-		err = errors.New("connection limit")
 	}
 	if err != nil {
 		_ = t.WriteControl(transport.KindPortClose, transport.Port(addr.Port))
@@ -954,6 +956,18 @@ func (s *Server) registerAt(ctx context.Context, nc net.Conn) (*Registration, er
 	}
 	s.nextConn++
 	return &Registration{s.linkLocked(s.nextConn, remoteAddr(nc), t, nil, l)}, nil
+}
+
+func (s *Server) canRegisterLocked() error {
+	switch {
+	case s.joined:
+		return errJoined
+	case s.closed:
+		return ErrClosed
+	case len(s.links)+s.shaking >= s.cfg.limits.Connections:
+		return errors.New("connection limit")
+	}
+	return nil
 }
 
 // Done returns a channel that is closed when the registration has ended: with Close or

@@ -27,6 +27,7 @@ Beckhoff's own command-line program for AdsLib, `adstool`, uses the registry, li
 
 ### Fixed
 
+- **`Server.Register` for a server that is closed, belongs to a `Router` or has no room** took the port of the AMS router and gave it back, and the next registration of that port could be refused. It does not ask for the port any more.
 - **A router that answers for a silent device, in more places.** v0.19.1 made 0x719, 0x745, 10053, 10054 and 10060 an `ErrOutcomeUnknown` for writes and subscriptions. The same now holds when a symbol handle is asked for, when a file or a listing is opened, and for `Session.Restart`. For a handle, `ErrNoHandle` does not come with these codes any more, because the device may have made one.
 
 ---
