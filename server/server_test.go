@@ -352,6 +352,7 @@ func TestNotifications(t *testing.T) {
 		code(t, "handle", sub(client.SubscribeRequest{Group: adscodec.GroupValueByHandle, Offset: 99, Length: 1}), adscodec.CodeSymbolNotFound)
 		code(t, "length", sub(client.SubscribeRequest{Group: adscodec.GroupValueByHandle, Offset: 1, Length: 3}), adscodec.CodeInvalidSize)
 		code(t, "mode", sub(client.SubscribeRequest{Group: server.SymbolGroup, Length: 1, Mode: 99}), adscodec.CodeTransModeNotSupported)
+		code(t, "context", sub(client.SubscribeRequest{Group: server.SymbolGroup, Length: 1, Mode: adscodec.TransCyclicContext + 3}), adscodec.CodeTransModeNotSupported)
 	})
 }
 

@@ -2,6 +2,32 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.21.0
+
+**Date:** 2026-12-29
+**Previous release:** v0.20.0
+
+A server can be made from the description of a real program, and does more by itself for which it needed handlers of the application. Nothing that existed changed.
+
+### Added, in the server
+
+- **`Server.AddSymbols`** adds the symbols of a `.tmc` file or of the symbol table of another device, all or none. Beckhoff's .NET client and ads-client list, read and write the symbols of a server made from the file of a TwinCAT project.
+- **`Server.Publish`** gives a value to clients that subscribe to an address in an index group of the application. Such a subscription was refused before.
+- **`Server.ServeRoutes`** serves the route table over ADS with functions of yours: list, add and remove. It does not change who may connect.
+- **`Symbol.Persistent`** says that a value outlives a restart.
+- `discovery.Info` has `FQDN`, `Description` and `Fingerprint`, which the `Responder` sends. Nothing proves a fingerprint that came in a datagram.
+
+### Added, in the client
+
+- **`Device.SumWriteAll`** writes any number of items, in as many commands as they need. It sends nothing twice, and stops after a command that fails as a whole. Some items can be written when others are not: the error has what is known about each.
+- `adscodec.TransCyclicContext`: a subscription in the context of a task by its number. `adscodec.ParseRouteName`.
+
+### Evidence
+
+- The value behind a reference is read and written by the name of the reference, and that behind a pointer with `^`. Both have tests now. The upstream tests of ads-client expect the same of a PLC.
+
+---
+
 ## v0.20.0
 
 **Date:** 2026-12-28
