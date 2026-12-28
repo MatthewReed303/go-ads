@@ -134,3 +134,49 @@ With Secure ADS, a failed handshake is a `ConnectionRefused` event with the reas
 `Clients` of a server or router lists who holds handles, subscriptions and files, and when each last sent a request.
 
 The logger and the event function run on goroutines of their own behind a bounded queue. A slow one loses records and delays nothing else.
+
+## The transports in modules of their own
+
+`adsmqtt.Config` and `adsserial.Config` have `Logger` and `Metrics`. Both are silent without them. A `Metrics` can be shared by several configurations, its `Stats` has no label, and counting never waits.
+
+| `adsmqtt.Stats` | Meaning |
+|---|---|
+| `connections` | Connections to the broker that were set up; for a session or `Serve`, those after the first are made again |
+| `lost` | Of them, ended by the broker or the network and not by a `Close` |
+| `sent`, `received` | Frames given to the broker, and frames given to the client or the server |
+| `dropped` | Messages that were not given on: retained, no frame, for another NetID, over a limit, or a document that cannot be read |
+| `queueFull` | Of them, because of the limits `Queue` or `Peers` |
+| `peersGone` | Stations that left or started again while they were in use |
+| `limited` | Times that the broker allowed less than wanted |
+| `eventsDropped` | Events, with their log records, that had no room because the function of `Events` or the logger was slow |
+| `panics` | Of the function of `Events` |
+
+| Level | Message of `adsmqtt` | Attributes |
+|---|---|---|
+| Info | `ads over mqtt: connected` | `network`, `local` |
+| Info, Warn | `ads over mqtt: disconnected` | `cause` (`closed` at Info, `lost` at Warn), `network`, `local` |
+| Warn | `ads over mqtt: message dropped` | `cause` (`retained`, `no frame`, `another target`, `frame limit`, `queue limit`, `peer limit`, `document`), `netid` as the frame claims it, `suppressed`, `network`, `local` |
+| Info | `ads over mqtt: peer gone` | `netid`, `suppressed`, `network`, `local` |
+| Warn | `ads over mqtt: limited by the broker` | `network`, `local` |
+| Error | `ads over mqtt: callback panicked` | `callback`: `events` |
+
+The records of dropped messages and of peers come at most once a second for each cause. None has the login at the broker, a topic, the name of a station or the reason of an event, which can have text of a peer. The function of `Events` and the logger are called on one goroutine for each connection to the broker, apart from the one that receives: 64 events wait for them, the end of the connection has room of its own, and `Close` returns after the function has returned for it.
+
+| `adsserial.Stats` | Meaning |
+|---|---|
+| `connections` | Times that the port was taken over |
+| `lost` | Of them, ended by the line or the other end and not by a `Close` |
+| `sent` | Data frames that the other end confirmed |
+| `repeats` | Times that a data frame was sent again, which only `Repeats` of the configuration allows |
+| `unconfirmed` | Data frames that were given up; each ended its connection |
+| `received` | Data frames given to the client or the server |
+| `duplicates` | Data frames that came again: confirmed, and not given on |
+| `discarded` | Frames of other addresses, and data frames with a number that was not expected or without room |
+| `resets` | Reset frames of the other end |
+
+| Level | Message of `adsserial` | Attributes |
+|---|---|---|
+| Info | `ads over a serial line: opened` | |
+| Info, Warn | `ads over a serial line: closed` | `cause`: `closed` at Info; `no acknowledgement`, `frame too long`, `line` at Warn |
+
+They are written on a goroutine of their own, so a logger that is slow delays nothing else.

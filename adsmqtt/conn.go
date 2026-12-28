@@ -65,6 +65,7 @@ func (c *conn) put(frame []byte) bool {
 		c.s.queued.Add(-n)
 		return true // nobody waits for it
 	}
+	c.s.cfg.Metrics.add(&c.s.cfg.Metrics.received)
 	c.signal()
 	return true
 }
@@ -169,7 +170,10 @@ func (c *conn) send(frame []byte, n int) (int, error) {
 		ctx, cancel = context.WithDeadline(ctx, until)
 		defer cancel()
 	}
-	return n, c.why(c.s.publish(ctx, m))
+	if err = c.why(c.s.publish(ctx, m)); err == nil {
+		c.s.cfg.Metrics.add(&c.s.cfg.Metrics.sent)
+	}
+	return n, err
 }
 
 // why returns the reason of an error: when the connection has ended, the library only says that

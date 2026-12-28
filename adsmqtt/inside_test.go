@@ -13,7 +13,8 @@ import (
 )
 
 func testStation() *station {
-	return &station{cfg: Config{Network: "Line1", NetID: ams.NetID{1}, Limits: Limits{FrameData: 100, Queue: 100}, Events: func(Event) {}}, done: make(chan struct{})}
+	cfg := Config{Network: "Line1", NetID: ams.NetID{1}, Limits: Limits{FrameData: 100, Queue: 100}, Events: func(Event) {}, Metrics: new(Metrics)}
+	return &station{cfg: cfg, done: make(chan struct{}), notes: &notes{cfg: cfg, closed: true}} // nobody listens
 }
 
 // A frame that comes when the connection has just ended is forgotten, and not counted.
