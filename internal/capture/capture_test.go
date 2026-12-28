@@ -446,6 +446,9 @@ func TestLoad(t *testing.T) {
 		"no manifest":           {nil, "manifest.json"},
 		"no JSON":               {map[string][]byte{"manifest.json": []byte("{")}, "JSON"},
 		"none":                  {map[string][]byte{"manifest.json": manifest()}, "has no captures"},
+		"outside":               {map[string][]byte{"manifest.json": manifest("a/x.pcap", "a/../../x.pcap")}, "is no file below"},
+		"a full path":           {map[string][]byte{"manifest.json": manifest(filepath.Join(os.TempDir(), "x.pcap"))}, "is no file below"},
+		"no name":               {map[string][]byte{"manifest.json": manifest("")}, "is no file below"},
 		"missing":               {map[string][]byte{"manifest.json": manifest("a/x.pcap", "a/y.pcap")}, "y.pcap"},
 		"twice":                 {map[string][]byte{"manifest.json": manifest("a/x.pcap", "a/x.pcap")}, "twice"},
 		"unknown":               {map[string][]byte{"manifest.json": manifest("a/x.pcap"), "a/z.pcap": data}, "a/z.pcap is not in"},
@@ -537,6 +540,7 @@ func TestDistinct(t *testing.T) {
 		"c is the same as b": {one("a", "1", "2"), one("b", "3", "3"), one("c", "3", "3")},
 		"extended.json":      {one("a", "1", "2")},
 		"has no captures":    {one("a", "1", "2"), {}},
+		"is no file below":   {one("a", "1", "2"), one("../b", "3", "3")},
 		"aoe.json":           {one("a", "1", "2"), one("b", "3", "3")},
 	} {
 		dir := t.TempDir()

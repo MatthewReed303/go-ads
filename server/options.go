@@ -18,7 +18,7 @@ import (
 // Limits bounds what a server accepts and keeps. A zero field means the
 // default.
 type Limits struct {
-	FrameData     int // bytes of data in a frame, sent or received; 16 MiB
+	FrameData     int // bytes of data in a frame, sent or received; 16 MiB, and 40 at least
 	Connections   int // 64, with those whose TLS handshake is not done
 	Handshakes    int // of TLS at the same time; 16
 	Clients       int // AMS addresses that use a device, on all connections together, and programs that are registered; 1024. A connection can have a quarter. Who holds nothing at a device makes room for others; at a program, an address stays with its connection
@@ -45,8 +45,16 @@ func (l Limits) withDefaults() (Limits, error) {
 			return l, fmt.Errorf("ads: limit %s is %d", f.name, *f.v)
 		}
 	}
+	if l.FrameData < minFrameData {
+		return l, fmt.Errorf("ads: limit FrameData is %d, and a frame needs %d", l.FrameData, minFrameData)
+	}
 	return l, nil
 }
+
+// minFrameData is the least that Limits.FrameData can be: the longest fixed part of a
+// command, which is the request of a subscription. What is computed from the limit
+// takes the 8 to 32 bytes around a value from it, and has to have something left.
+const minFrameData = adscodec.AddNotificationLen
 
 type route struct {
 	netID ams.NetID

@@ -168,6 +168,12 @@ func read(list string) (Manifest, error) {
 	if len(m.Captures) == 0 {
 		return m, errors.New("capture: the manifest has no captures")
 	}
+	// What reads and writes the captures joins File to a directory.
+	for _, c := range m.Captures {
+		if !filepath.IsLocal(filepath.FromSlash(c.File)) {
+			return m, fmt.Errorf("capture: %q is no file below the directory of the captures", c.File)
+		}
+	}
 	return m, nil
 }
 

@@ -126,6 +126,9 @@ type entry struct {
 	problem string // why no request can name it
 }
 
+// version is the file for a comparison. The size is the 64 bits that the device reports.
+func (e entry) version() Version { return Version{e.Size, e.Modified} }
+
 // tree is what the boot directory has. The keys are folded paths.
 type tree struct {
 	files map[string]entry

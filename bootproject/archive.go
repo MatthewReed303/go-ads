@@ -372,7 +372,7 @@ type Difference struct {
 
 // Version is a file on one side. It is zero when that side does not have it.
 type Version struct {
-	Size     int64
+	Size     uint64 // in bytes, as the device or the archive has it
 	Modified time.Time
 }
 
@@ -409,7 +409,7 @@ func Diff(old, now *Archive) []Difference {
 	return out
 }
 
-func (f File) version() Version { return Version{int64(len(f.Data)), f.Modified} }
+func (f File) version() Version { return Version{uint64(len(f.Data)), f.Modified} }
 
 func sortByPath(d []Difference) {
 	slices.SortFunc(d, func(a, b Difference) int { return cmp.Compare(a.Path, b.Path) })

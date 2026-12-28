@@ -94,7 +94,7 @@ func (c *comparison) item(at string, x, y adscodec.DataType) string {
 			return differs(at, fmt.Sprintf("member %d is", i+1), m.Name, n.Name)
 		}
 		if m.Offset != n.Offset {
-			return differs(name, "offset", int32(m.Offset), int32(n.Offset))
+			return differs(name, "offset", m.Offset, n.Offset)
 		}
 		if d := c.item(name, m, n); d != "" {
 			return d

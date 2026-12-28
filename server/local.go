@@ -3,6 +3,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -872,13 +873,16 @@ func (h *host) Clients() []ClientInfo {
 				Handles: g.count[aSymbol], Subscriptions: g.count[aSubscription], Files: g.count[aFile], Requests: g.waiting, LastRequest: g.last})
 		}
 	}
-	slices.SortFunc(list, func(a, b ClientInfo) int {
-		if a.ConnID != b.ConnID {
-			return int(int64(a.ConnID) - int64(b.ConnID))
-		}
-		return strings.Compare(a.Client.String()+" "+a.Device.String(), b.Client.String()+" "+b.Device.String())
-	})
+	slices.SortFunc(list, byConnection)
 	return list
+}
+
+// byConnection orders the clients of a host: by connection, then by their addresses.
+func byConnection(a, b ClientInfo) int {
+	if c := cmp.Compare(a.ConnID, b.ConnID); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Client.String()+" "+a.Device.String(), b.Client.String()+" "+b.Device.String())
 }
 
 // ReleaseClient ends all that a client holds on a connection, as if the connection of

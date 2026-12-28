@@ -9,11 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 )
 
@@ -210,12 +213,22 @@ func TestDiff(t *testing.T) {
 	gone := func(path string) File { return File{Path: path, Modified: day, Missing: "busy"} }
 	old := archive(file("a", "1"), file("b", "2"), file("c", "3"), file("d", "4"), gone("e"))
 	now := archive(file("A", "1"), file("b", "22"), file("e", "5"), file("f", "6"), gone("d"))
-	one := func(n int64) Version { return Version{n, day} }
+	one := func(n uint64) Version { return Version{n, day} }
 	want := []Difference{
 		{"a", Same, "", one(1), one(1)}, {"b", Differs, "", one(1), one(2)}, {"c", Missing, "", one(1), Version{}},
 		{"d", Unreadable, "busy", one(1), one(0)}, {"e", NoContent, "busy", one(0), one(1)}, {"f", OnlyThere, "", Version{}, one(1)},
 	}
 	if got := Diff(old, now); !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+// A device reports the size of a file in 64 bits, and a plan shows all of them.
+func TestVersionSize(t *testing.T) {
+	for _, size := range []uint64{0, 1, math.MaxInt64, math.MaxInt64 + 1, math.MaxUint64} {
+		e := entry{FileEntry: adscodec.FileEntry{Size: size, Modified: day}}
+		if got := e.version(); got != (Version{size, day}) || fmt.Sprint(got.Size) != strconv.FormatUint(size, 10) {
+			t.Errorf("%d bytes: %+v", size, got)
+		}
 	}
 }

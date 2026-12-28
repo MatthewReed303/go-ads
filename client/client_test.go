@@ -809,3 +809,31 @@ func TestByName(t *testing.T) {
 		}
 	})
 }
+
+// A frame that cannot hold the fixed part of every command is no limit: the lengths that
+// the client takes from Limits.FrameData would be below zero.
+func TestFrameDataFloor(t *testing.T) {
+	boom := errors.New("boom")
+	for _, n := range []int{1, 7, 8, 15, 16, 31, 32, minFrameData - 1} {
+		if _, err := (Limits{FrameData: n}).withDefaults(); err == nil || !strings.Contains(err.Error(), "FrameData") {
+			t.Errorf("%d bytes: %v", n, err)
+		}
+		dialer := WithDialer(func(context.Context, string, string) (net.Conn, error) { return nil, boom })
+		if _, err := Dial(t.Context(), "x", WithLimits(Limits{FrameData: n}), dialer); err == nil || errors.Is(err, boom) {
+			t.Errorf("%d bytes: connected, %v", n, err)
+		}
+	}
+	for _, n := range []int{minFrameData, minFrameData + 1, 223, 1 << 20} {
+		l, err := Limits{FrameData: n}.withDefaults()
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &Device{c: &Client{cfg: config{limits: l}}}
+		if d.room(maxSymbolEntry+8)-8 < 0 || d.room(1<<30) != n-8 || (&Files{d: d}).block() != min(n-32, 64<<10) || d.entries([]string{"a", "b"}) < 1 {
+			t.Errorf("%d bytes: room for %d and %d, blocks of %d", n, d.room(maxSymbolEntry+8)-8, d.room(1<<30), (&Files{d: d}).block())
+		}
+	}
+	if l, err := (Limits{}).withDefaults(); err != nil || l.FrameData != 16<<20 {
+		t.Error(l, err)
+	}
+}

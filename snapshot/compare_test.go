@@ -30,6 +30,7 @@ func TestTypeDifference(t *testing.T) {
 		"members swapped":  {func(l []adscodec.DataType) { m := l[2].Members; m[0], m[1] = m[1], m[0] }, "member 1 is"},
 		"member type":      {func(l []adscodec.DataType) { l[2].Members[3].Type = "TOD" }, `Main.axis (ST_Axis).wait: type "TIME", and "TOD"`},
 		"member offset":    {func(l []adscodec.DataType) { l[2].Members[3].Offset = 22 }, "wait: offset 24, and 22"},
+		"a far offset":     {func(l []adscodec.DataType) { l[2].Members[3].Offset = 1 << 31 }, "wait: offset 24, and 2147483648"},
 		"member size":      {func(l []adscodec.DataType) { l[2].Members[4].Size = 2 }, "raw: size 4, and 2"},
 		"member data type": {func(l []adscodec.DataType) { l[2].Members[4].DataType = 19 }, "raw: data type 65, and 19"},
 		"member flags":     {func(l []adscodec.DataType) { l[2].Members[0].Flags = adscodec.TypeFlagStatic }, "mode: flags 0x0, and 0x20000"},

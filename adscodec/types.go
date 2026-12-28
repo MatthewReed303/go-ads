@@ -513,8 +513,12 @@ func (c *conversion) decodeUnknown(p platform, id uint32, enc encoding, b []byte
 	return bytes.Clone(b), nil
 }
 
-// elements returns the number of elements of an array, and the size of one.
+// elements returns the number of elements of an array, and the size of one. A size
+// that the int of the platform cannot hold arrives here below zero, and is refused.
 func elements(dimensions []Dimension, size int) (n, each int, err error) {
+	if size < 0 {
+		return 0, 0, malformed("array of more bytes than fit this platform")
+	}
 	total := uint64(1)
 	for _, d := range dimensions {
 		if total *= uint64(d.Length); total > uint64(size) {

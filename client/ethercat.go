@@ -134,7 +134,9 @@ func (c *Client) EtherCATMaster(id ams.NetID) *EtherCATMaster {
 // State reads the state of the master.
 func (m *EtherCATMaster) State(ctx context.Context) (adscodec.EtherCATState, error) {
 	n, err := readAs(ctx, m.d, "state of the EtherCAT master", adscodec.GroupEtherCATState, adscodec.OffsetEtherCATMasterState, 2, parseUint16)
-	return adscodec.EtherCATState(n), err
+	// Beckhoff gives five values for the 16 bits, all in the low byte. The meaning of the
+	// high byte is not documented: it is left out, as it was.
+	return adscodec.EtherCATState(n & 0xFF), err
 }
 
 // SetEtherCATState says what [EtherCATMaster.SetState] asks for.

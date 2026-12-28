@@ -120,8 +120,8 @@ func TestBind(t *testing.T) {
 	}
 	// Again into the same memory, and nothing of the last value stays.
 	grid, raw := &got.Grid[0], &got.Raw[0]
-	got.Grid, got.Raw, got.Note = got.Grid[:1], got.Raw[:2], "kept"
-	want.Note, want.Text = "kept", "x"
+	got.Grid, got.Raw, got.Note, got.private = got.Grid[:1], got.Raw[:2], "kept", 7
+	want.Note, want.Text, want.private = "kept", "x", 7 // what has no member stays as it was
 	copy(data[56:], "x\x00\x00\x00\x00")
 	if err := b.DecodeInto(data, &got); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("%+v, %v", got, err)

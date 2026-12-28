@@ -3,10 +3,13 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"math"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -208,4 +211,26 @@ func TestClosedWhileThePortGoesBack(t *testing.T) {
 			t.Error(err)
 		}
 	})
+}
+
+// Connections have 64-bit numbers. Their order is that of the numbers on every platform,
+// also when two are further apart than an int can say.
+func TestByConnection(t *testing.T) {
+	a, b := ams.Addr{NetID: ams.NetID{1, 1, 1, 1, 1, 1}, Port: 851}, ams.Addr{NetID: ams.NetID{1, 1, 1, 1, 1, 1}, Port: 852}
+	ids := []uint64{0, 1, 2, 1 << 31, 1<<31 + 1, 1 << 32, 1<<32 + 1, 1 << 62, 1 << 63, 1<<63 + 1, math.MaxUint64}
+	for i, x := range ids {
+		for j, y := range ids {
+			if got := byConnection(ClientInfo{ConnID: x, Client: a}, ClientInfo{ConnID: y, Client: b}); i != j && got != cmp.Compare(i, j) {
+				t.Errorf("%d and %d: %d", x, y, got)
+			}
+		}
+		if byConnection(ClientInfo{ConnID: x, Client: a}, ClientInfo{ConnID: x, Client: b}) >= 0 || byConnection(ClientInfo{ConnID: x, Client: a, Device: b}, ClientInfo{ConnID: x, Client: a, Device: a}) <= 0 || byConnection(ClientInfo{ConnID: x}, ClientInfo{ConnID: x}) != 0 {
+			t.Errorf("%d: the addresses do not decide", x)
+		}
+	}
+	list := []ClientInfo{{ConnID: 1 << 63}, {ConnID: 1<<31 + 5}, {ConnID: 3}, {ConnID: math.MaxUint64}, {ConnID: 4}}
+	slices.SortFunc(list, byConnection)
+	if !slices.IsSortedFunc(list, func(x, y ClientInfo) int { return cmp.Compare(x.ConnID, y.ConnID) }) {
+		t.Error(list)
+	}
 }

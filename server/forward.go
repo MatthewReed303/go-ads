@@ -194,11 +194,6 @@ type permission struct {
 	groups []uint32
 }
 
-type permitted struct {
-	client ams.NetID
-	port   uint16
-}
-
 // checkRules returns the permission of each client at each port.
 func checkRules(rules []ForwardRule) (map[ams.NetID]map[uint16]permission, error) {
 	all := map[ams.NetID]map[uint16]permission{}

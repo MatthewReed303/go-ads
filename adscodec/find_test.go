@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 )
@@ -181,6 +182,51 @@ func TestChildren(t *testing.T) {
 		}
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// A size that the int of a platform cannot hold arrives below zero: it is refused, and is
+// not divided into elements of a size below zero.
+func TestElementsSize(t *testing.T) {
+	two := []Dimension{{0, 2}}
+	for _, c := range []struct {
+		dimensions []Dimension
+		size       int
+		n, each    int
+		ok         bool
+	}{
+		{two, 8, 2, 4, true}, {two, 2, 2, 1, true}, {[]Dimension{{0, 0}}, 0, 0, 0, true}, {[]Dimension{{1, 2}, {0, 3}}, 12, 6, 2, true},
+		{two, 0, 0, 0, false}, {two, 1, 0, 0, false}, {two, 7, 0, 0, false},
+		{two, -8, 0, 0, false}, {two, -1, 0, 0, false}, {[]Dimension{{0, 0}}, -1, 0, 0, false}, {nil, -4, 0, 0, false},
+		{two, math.MinInt, 0, 0, false}, {two, math.MinInt32, 0, 0, false}, {[]Dimension{{0, 1 << 30}}, math.MinInt32, 0, 0, false},
+	} {
+		n, each, err := elements(c.dimensions, c.size)
+		if n != c.n || each != c.each || (err == nil) != c.ok || err != nil && !errors.Is(err, ErrMalformed) {
+			t.Errorf("%v in %d bytes: %d of %d, %v", c.dimensions, c.size, n, each, err)
+		}
+	}
+}
+
+// An entry of a type table can say 2 GiB and more. Where an int has 32 bits, nothing is
+// found in such an array; nowhere does an element get another size than its type has.
+func TestFindSize(t *testing.T) {
+	for _, size := range []uint32{1 << 20, math.MaxInt32 - 1, 1 << 31, math.MaxUint32 - 1} {
+		list := []DataType{{Name: "Far", Type: "INT", DataType: 2, Size: size, Dimensions: []Dimension{{0, size / 2}}}}
+		types, err := NewTypes(list, TypeLimits{Values: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		var last error
+		for s, err := range types.Find([]Symbol{{Name: "far", Type: "Far", Size: size}}, "far[*]") {
+			if last = err; err == nil && s.Size != 2 || err == nil && uint64(s.Offset) != 2*uint64(n) {
+				t.Fatalf("%d bytes: element %d has %d bytes at %d", size, n, s.Size, s.Offset)
+			}
+			n++
+		}
+		if fits := uint64(size) <= math.MaxInt; fits && (n != 100 || !errors.Is(last, ErrTypeLimit)) || !fits && n != 0 {
+			t.Errorf("%d bytes: %d results, %v", size, n, last)
 		}
 	}
 }
