@@ -112,14 +112,35 @@ func (b *broker) online(t *testing.T) {
 
 func TestReadWriteNotify(t *testing.T) {
 	b := startBroker(t)
-	serve(t, b.config(plcID))
+	s, _ := serve(t, b.config(plcID))
 	b.online(t)
 	d := dial(t, b.config(clientID)).Device(plc)
+	var sample atomic.Int32
+	sub, err := d.Subscribe(t.Context(), client.SubscribeRequest{Group: server.SymbolGroup, Length: 2, Cycle: time.Millisecond}, func(s client.Sample) {
+		sample.Store(int32(binary.LittleEndian.Uint16(s.Data)))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the first sample", func() bool { return sample.Load() == 7 })
 	if err := client.Write(t.Context(), d, "Main.x", int16(1234)); err != nil {
 		t.Fatal(err)
 	}
 	if v, err := client.Read[int16](t.Context(), d, "Main.x"); err != nil || v != 1234 {
 		t.Error(v, err)
+	}
+	if got, err := s.Value("Main.x"); err != nil || binary.LittleEndian.Uint16(got) != 1234 {
+		t.Errorf("the device has %x, %v", got, err)
+	}
+	eventually(t, "the sample of the write", func() bool { return sample.Load() == 1234 })
+	if list := s.Clients(); len(list) != 1 || list[0].Subscriptions != 1 || list[0].Client.NetID != clientID {
+		t.Errorf("%+v", list)
+	}
+	if err := sub.Unsubscribe(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if list := s.Clients(); len(list) != 1 || list[0].Subscriptions != 0 {
+		t.Errorf("after Unsubscribe: %+v", list)
 	}
 	for _, p := range b.seen {
 		if p.Qos != 0 || p.Retain && !strings.HasSuffix(p.TopicName, "/info") {
@@ -163,12 +184,20 @@ func TestLostAnswer(t *testing.T) {
 	lose.Store(true)
 	before := len(b.all(plcID.String() + "/ams"))
 	err := d.Write(t.Context(), 0x4020, 0, []byte{1})
-	if !errors.Is(err, client.ErrOutcomeUnknown) {
+	if !errors.Is(err, client.ErrOutcomeUnknown) || !errors.Is(err, client.ErrTimeout) || errors.Is(err, client.ErrNotSent) {
 		t.Error(err)
 	}
-	time.Sleep(300 * time.Millisecond)
-	if n := len(b.all(plcID.String()+"/ams")) - before; n != 1 {
-		t.Errorf("%d requests", n)
+	// A request behind it: a repetition would have been published before that one.
+	lose.Store(false)
+	if _, err := d.State(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var commands []uint16
+	for _, p := range b.all(plcID.String() + "/ams")[before:] {
+		commands = append(commands, binary.LittleEndian.Uint16(p.Payload[16:]))
+	}
+	if !slices.Equal(commands, []uint16{adscodec.CmdWrite, adscodec.CmdReadState}) {
+		t.Errorf("the requests %v were published, want the write once and then the state", commands)
 	}
 }
 
@@ -179,7 +208,7 @@ func TestRecovery(t *testing.T) {
 	seen := new(events)
 	cfg := b.config(plcID)
 	cfg.Events = seen.add
-	serve(t, cfg)
+	device, _ := serve(t, cfg)
 	b.online(t)
 	s, err := adsmqtt.DialSession(t.Context(), b.config(clientID), client.Reconnect{MinWait: 50 * time.Millisecond}, client.WithRequestTimeout(time.Second))
 	if err != nil {
@@ -188,9 +217,12 @@ func TestRecovery(t *testing.T) {
 	defer func() { _ = s.Close() }()
 	var samples, gaps atomic.Int32
 	if _, err := s.Subscribe(t.Context(), plc, "Main.x", client.SubscribeRequest{Mode: adscodec.TransCyclic, Cycle: 20 * time.Millisecond}, func(u client.Update) {
-		if u.Gap != nil {
+		switch {
+		case u.Gap != nil:
 			gaps.Add(1)
-		} else {
+		case len(u.Sample.Data) != 2 || u.Sample.Data[0] != 7:
+			t.Errorf("a sample with %x", u.Sample.Data)
+		default:
 			samples.Add(1)
 		}
 	}); err != nil {
@@ -212,6 +244,15 @@ func TestRecovery(t *testing.T) {
 		v, err := client.Read[int16](ctx, c.Device(plc), "Main.x")
 		return err == nil && v == 7
 	})
+	// The device has the subscription once, for the connection of now, and the handler heard
+	// of one interruption.
+	eventually(t, "one subscription at the device", func() bool {
+		list := device.Clients()
+		return len(list) == 1 && list[0].Subscriptions == 1 && list[0].Client.NetID == clientID
+	})
+	if st := s.Stats(); gaps.Load() != 1 || st.Subscriptions != 1 || st.Connections < 2 {
+		t.Errorf("%d gaps, %+v", gaps.Load(), st)
+	}
 }
 
 // When a device goes, the connection that was used for it ends.
@@ -496,9 +537,12 @@ func TestDiscover(t *testing.T) {
 	b.publish(hello)
 	b.publish(hello)
 	eventually(t, "the document of the one that does not leave it", func() bool { return len(b.all(otherID.String()+"/info")) > before })
-	time.Sleep(50 * time.Millisecond)
-	if n := len(b.all(otherID.String()+"/info")) - before; n != 1 {
-		t.Errorf("%d answers", n)
+	// A station that is new gets an answer too. When that one is there, the second word of
+	// the first station has been heard, and got none.
+	b.publish(publishPacket("Line1/"+ams.NetID{192, 0, 2, 22, 1, 1}.String()+"/info", []byte(`<info><online>true</online></info>`), false))
+	eventually(t, "the document for the next station", func() bool { return len(b.all(otherID.String()+"/info")) > before+1 })
+	if n := len(b.all(otherID.String()+"/info")) - before; n != 2 {
+		t.Errorf("%d answers to two stations, of which one spoke twice", n)
 	}
 	stop()
 	b.publish(publishPacket("Line1/"+otherID.String()+"/info", []byte(`<info><online>true</online></info>`), true))
@@ -552,7 +596,13 @@ func TestOwnLastWord(t *testing.T) {
 	}
 	stop()
 	eventually(t, "the last word of the device", func() bool { return len(b.all(plcID.String()+"/info")) > 1 })
-	time.Sleep(100 * time.Millisecond)
+	// The broker reads the messages of a connection in order: when it has seen the end of each,
+	// nothing more can come.
+	eventually(t, "the end of every connection", func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return len(b.members) == 0
+	})
 	if all := b.all(plcID.String() + "/info"); len(all) != 2 || !strings.Contains(string(all[1].Payload), "false") {
 		t.Errorf("%d documents of the device, the last one is %s", len(all), all[len(all)-1].Payload)
 	}
