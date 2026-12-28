@@ -1072,3 +1072,85 @@ func TestSessionWaitClientClose(t *testing.T) {
 		}
 	})
 }
+
+// A subscription that is made again repeats no request while nobody knows what the device did
+// with the one before: it waits for a late answer, and for the next connection when a router
+// says that there is none.
+func TestSessionSubscribesOnceOnAConnection(t *testing.T) {
+	held := func(p *plant) (n int) {
+		for _, c := range p.Clients() {
+			n += c.Handles + c.Subscriptions
+		}
+		return n
+	}
+	t.Run("answers that are late", func(t *testing.T) {
+		session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+			var got record
+			u := subscribe(t, s, got.add)
+			// A download: the device ends the subscription, and the connection stays. From
+			// now on each answer is later than the time of a request.
+			p.delay.Store(int64(7 * time.Second))
+			if err := errors.Join(p.Remove(plcAddr), p.Add(p.plc)); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(40 * time.Second)
+			p.delay.Store(0)
+			time.Sleep(time.Minute)
+			if st := u.Stats(); u.Err() != nil || st.Unknown != 0 || st.Subscribed != 2 || s.Stats().Connections != 1 || got.text() != "1 gap 1" {
+				t.Errorf("%v, %+v, %d connections, %q", u.Err(), st, s.Stats().Connections, got.text())
+			}
+			if n := held(p); n != 2 {
+				t.Errorf("the device has %d handles and notifications, and the subscription has one of each", n)
+			}
+		})
+	})
+	t.Run("a router without an answer of the device", func(t *testing.T) {
+		session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+			var got record
+			u := subscribe(t, s, got.add)
+			var asked atomic.Int64
+			p.mu.Lock()
+			p.forge = func(h ams.Header, _ []byte) (ams.Header, []byte) {
+				asked.Add(1)
+				h.ErrorCode = uint32(adscodec.CodeDeviceTimeout)
+				return h, binary.LittleEndian.AppendUint32(nil, h.ErrorCode)
+			}
+			p.mu.Unlock()
+			p.cut(nil)
+			time.Sleep(5 * time.Minute)
+			if st := u.Stats(); u.Err() != nil || st.Unknown != 1 || st.Subscribed != 1 || asked.Load() != 1 || s.Stats().Connections != 2 {
+				t.Errorf("%v, %+v, %d requests on %d connections", u.Err(), st, asked.Load(), s.Stats().Connections)
+			}
+			// The application decides: with another connection it comes back.
+			p.mu.Lock()
+			p.forge = nil
+			p.mu.Unlock()
+			p.cut(nil)
+			time.Sleep(time.Minute)
+			if st := u.Stats(); u.Err() != nil || st.Unknown != 1 || st.Subscribed != 2 || got.text() != "1 gap 1" || held(p) != 2 {
+				t.Errorf("%v, %+v, %q, %d", u.Err(), st, got.text(), held(p))
+			}
+		})
+	})
+	t.Run("it ends while it waits", func(t *testing.T) {
+		session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+			u := subscribe(t, s, func(client.Update) {})
+			p.mu.Lock()
+			p.forge = func(h ams.Header, _ []byte) (ams.Header, []byte) {
+				return h, binary.LittleEndian.AppendUint32(nil, uint32(adscodec.CodeDeviceTimeout))
+			}
+			p.mu.Unlock()
+			p.cut(nil)
+			time.Sleep(time.Minute)
+			_ = u.Unsubscribe(t.Context())
+			select {
+			case <-u.Done():
+			case <-time.After(time.Minute):
+				t.Error("it does not end")
+			}
+			if st := u.Stats(); st.Unknown != 1 {
+				t.Errorf("%+v", st)
+			}
+		})
+	})
+}

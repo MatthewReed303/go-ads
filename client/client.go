@@ -425,6 +425,11 @@ func raw(data []byte) payload {
 	return payload{len(data), func(b []byte) ([]byte, error) { return append(b, data...), nil }}
 }
 
+// patient is the key of a context whose requests wait for their answer as long as the
+// connection and the context last, and not for the request timeout: see
+// [SessionSubscription.again].
+type patient struct{}
+
 // request sends one request and waits for its answer, whose data after the
 // return code has at most maxAnswer bytes.
 func (c *Client) request(ctx context.Context, target ams.Addr, cmd uint16, data payload, maxAnswer uint32, confirm func(*call, []byte) error) ([]byte, error) {
@@ -438,8 +443,11 @@ func (c *Client) tell(ctx context.Context, target ams.Addr, cmd uint16, data []b
 }
 
 func (c *Client) exchange(ctx context.Context, r *call, data payload, maxAnswer uint32) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.cfg.timeout)
-	defer cancel()
+	if ctx.Value(patient{}) == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.cfg.timeout)
+		defer cancel()
+	}
 	notSent := func(err error) ([]byte, error) { return nil, fmt.Errorf("%w: %w", ErrNotSent, err) }
 	if ctx.Err() != nil {
 		return notSent(contextError(ctx))
