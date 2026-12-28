@@ -299,7 +299,7 @@ func TestFileCountedFirst(t *testing.T) {
 		"attributes":               {`{"variables":[{"attributes":[` + many(smallParts*(MaxTypes+1)) + `]}]}`, ErrLimit},
 		"a value is not looked at": {`{"variables":[{"value":{"members":[` + many(MaxTypes+1) + `]}}]}`, ErrFile},
 		"no object":                {`[1,[2]]`, ErrFile},
-		"deep":                     {strings.Repeat("[", maxNesting+2) + strings.Repeat("]", maxNesting+2), ErrFile},
+		"deep":                     {strings.Repeat("[", 10_002) + strings.Repeat("]", 10_002), ErrFile},
 	} {
 		text := file(tt.content)
 		var err error

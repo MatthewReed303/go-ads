@@ -372,14 +372,10 @@ func (l limits) counted(content []byte) error {
 	})
 }
 
-// maxNesting is how deep the arrays and objects of a document can be: what encoding/json
-// takes.
-const maxNesting = 10_000
-
 // elements goes through the JSON in b before anything is made of it, and calls each for
 // every element of an array, with the names of the members that lead to the array. It
-// ends with the error of each. JSON that is not valid ends it without an error: the
-// decoder says what is wrong with it.
+// ends with the error of each. JSON that is not valid, or nested deeper than encoding/json
+// reads, ends it without an error: the decoder says what is wrong with it.
 func elements(b []byte, each func(keys []string) error) error {
 	d := json.NewDecoder(bytes.NewReader(b))
 	var arrays []bool // for what is open: whether it is an array
@@ -405,9 +401,6 @@ func elements(b []byte, each func(keys []string) error) error {
 				}
 			}
 			if opens {
-				if n == maxNesting {
-					return nil
-				}
 				arrays, name = append(arrays, delim == '['), delim == '{'
 				continue
 			}

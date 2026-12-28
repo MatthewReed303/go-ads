@@ -250,7 +250,7 @@ func TestManifestCountedFirst(t *testing.T) {
 			t.Errorf("%s: %d bytes allocated for a manifest of %d: %v", name, n, len(text), err)
 		}
 	}
-	for _, text := range []string{`[[1]]`, strings.Repeat("[", maxNesting+2)} {
+	for _, text := range []string{`[[1]]`, strings.Repeat("[", 10_002)} {
 		if _, err := read(zipped(t, entry1{manifest, text})); !errors.Is(err, ErrArchive) {
 			t.Error(err)
 		}
