@@ -37,9 +37,9 @@ type SubscribeResult struct {
 // command and to answer with [adscodec.CodeServiceNotSupported]. Only
 // [WithSingleRequests] makes the client add the subscriptions one by one instead.
 //
-// A sample that arrives before the answer is dropped, as nothing tells whose it is. A
-// device that sends the first samples while it still adds other subscriptions can so lose
-// some. With notifications on change, read such a value once.
+// A sample that arrives before the answer waits for it. It is dropped when there are more
+// than 1 MiB of them, or when the connection had a notification with the same number before:
+// it can be a late one of that. Such a sample counts as unmatched in [Stats].
 func (d *Device) SumSubscribe(ctx context.Context, items []SubscribeItem) ([]SubscribeResult, error) {
 	const op = "sum subscribe"
 	if len(items) == 0 {

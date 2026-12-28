@@ -27,6 +27,7 @@ func TestVariant(t *testing.T) {
 		{Name: "POINTER TO ST_List", Type: "ST_List", DataType: 65, Size: 8, Flags: 1 << 23},
 		{Name: "PLIST", Type: "POINTER TO ST_List", DataType: 65, Size: 8},
 		{Name: "ARRAY [0..1] OF INT", Type: "INT", DataType: 2, Size: 4, GUID: GUID{2}, Dimensions: []Dimension{{Length: 2}}},
+		{Name: "ARRAY [0..1] OF T_Any", Type: "T_Any", DataType: 65, Size: 48, Dimensions: []Dimension{{Length: 2}}}, {Name: "T_Anys", Type: "ARRAY [0..1] OF T_Any", DataType: 65, Size: 48},
 		{Name: "ST_Huge", DataType: 65, Size: maxSize + 1, GUID: GUID{5}},
 		{Name: "ST_Flags", DataType: 65, Size: 20, GUID: GUID{6}, Members: []DataType{{Name: "a", Type: "ARRAY [0..19] OF BOOL", DataType: 33, Size: 20}}},
 		{Name: "ARRAY [0..19] OF BOOL", Type: "BOOL", DataType: 33, Size: 20, Dimensions: []Dimension{{Length: 20}}},
@@ -137,7 +138,7 @@ func TestVariant(t *testing.T) {
 	if v, err := types.WithUnknownStrings().DecodeVariant(texts); !errors.Is(err, ErrUnsupportedType) || v.Value != nil {
 		t.Errorf("an unknown encoding: %+v, %v", v, err)
 	}
-	for typ, want := range map[string]bool{"VariantType": true, "T_Any": true, "INT": false, "ST_Node": false, "nothing": false, "ARRAY [0..1] OF INT": false} {
+	for typ, want := range map[string]bool{"VariantType": true, "T_Any": true, "INT": false, "ST_Node": false, "nothing": false, "ARRAY [0..1] OF INT": false, "ARRAY [0..1] OF T_Any": false, "T_Anys": false} {
 		if types.IsVariant(typ) != want {
 			t.Error(typ)
 		}

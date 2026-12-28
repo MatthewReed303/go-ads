@@ -155,6 +155,9 @@ func TestReadMembersLimits(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if err := b.SetVariant("M.s.list", value); !errors.Is(err, server.ErrSymbol) {
+			t.Errorf("an array is no VARIANT: %v", err)
+		}
 		ctx, all := t.Context(), 1+1+n+n*50 // the structure, the array, the VARIANTs and what is in them
 		if v, err := client.ReadMembers(ctx, dial(t, b, client.WithLimits(client.Limits{TypeValues: all})), "M.s"); err != nil || !reflect.DeepEqual(v, map[string]any{"list": list}) {
 			t.Errorf("%+v, %v", v, err)
@@ -162,6 +165,9 @@ func TestReadMembersLimits(t *testing.T) {
 		d := dial(t, b, client.WithLimits(client.Limits{TypeValues: all - 1}))
 		if v, err := client.ReadVariant(ctx, d, "M.s.list[8]"); err != nil || !reflect.DeepEqual(v, value) {
 			t.Errorf("one alone: %+v, %v", v, err)
+		}
+		if _, err := client.ReadVariant(ctx, d, "M.s.list"); !errors.Is(err, adscodec.ErrMapping) {
+			t.Errorf("an array is no VARIANT: %v", err)
 		}
 		if _, err := client.ReadMembers(ctx, d, "M.s"); !errors.Is(err, client.ErrLimit) {
 			t.Errorf("all of them: %v", err)

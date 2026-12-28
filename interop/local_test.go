@@ -173,7 +173,7 @@ func testLogin(t *testing.T, net lan, f Fixture, raw []byte) {
 			if a := run(); !a.OK {
 				t.Errorf("after the login: %+v", a.Error)
 			}
-			log := docker(t, "logs", id)
+			log := logged(t, id, has("RouteAdded"))
 			if strings.Count(log, "RouteAdded") != 1 {
 				t.Errorf("the events of the server:\n%s", log)
 			}

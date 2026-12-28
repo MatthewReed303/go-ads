@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net"
 	"net/netip"
 	"time"
 
@@ -56,6 +57,7 @@ type config struct {
 	info           adscodec.DeviceInfo
 	limits         Limits
 	routes         map[route]bool
+	peers          map[ams.NetID]bool
 	anyClient      bool
 	tls            *secure.Server
 	handlerTimeout time.Duration
@@ -96,6 +98,26 @@ func WithRoute(client ams.NetID, from netip.Addr) Option {
 	return func(c *config) {
 		c.routes[route{client, from.Unmap()}] = true
 		c.ofHost = append(c.ofHost, "WithRoute")
+	}
+}
+
+// PeerConn is a connection of a transport without IP addresses, whose listener says which
+// AMS NetID is at the other end. [Server.Serve] takes it only for a NetID of [WithPeer].
+// Requests with another NetID end it.
+type PeerConn interface {
+	net.Conn
+	PeerNetID() ams.NetID
+}
+
+// WithPeer lets a client in on each [PeerConn], as package adsmqtt makes them. It lets nobody
+// in on TCP: that is [WithRoute]. How far the NetID can be trusted is up to the listener.
+func WithPeer(client ams.NetID) Option {
+	return func(c *config) {
+		if c.peers == nil {
+			c.peers = map[ams.NetID]bool{}
+		}
+		c.peers[client] = true
+		c.ofHost = append(c.ofHost, "WithPeer")
 	}
 }
 

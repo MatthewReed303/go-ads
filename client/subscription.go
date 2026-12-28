@@ -166,7 +166,9 @@ func (d *Device) subscribing(ctx context.Context, n int, send func(context.Conte
 func (d *Device) addTaken(ctx context.Context, n int, send func(context.Context) error) (kept, err error) {
 	ctx, g := d.hold(ctx)
 	made := d.c.holdPruning(g, d.addr)
+	expected := d.c.expect(d.addr)
 	err = noAnswer(send(ctx))
+	expected()
 	made(!errors.Is(err, ErrOutcomeUnknown))
 	if err != nil {
 		d.c.releaseSubscriptions(n)
@@ -253,26 +255,40 @@ func (c *Client) releaseSubscriptions(n int) {
 
 // subscribed starts subscriptions that the device confirmed with these handles,
 // all or none. The reader calls it before the next frame, which may have the
-// first sample.
+// first sample. Those that came before are the first ones.
 func (c *Client) subscribed(r *call, subs []*Subscription, handles []uint32) error {
+	came, err := c.confirmed(r, subs, handles)
+	for i, samples := range came {
+		for _, s := range samples {
+			subs[i].push(s)
+		}
+	}
+	return err
+}
+
+func (c *Client) confirmed(r *call, subs []*Subscription, handles []uint32) ([][]adscodec.Sample, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.err != nil {
-		return r.failed(c.err)
+		return nil, r.failed(c.err)
 	}
 	seen := make(map[uint32]bool, len(handles))
 	for _, handle := range handles {
 		if seen[handle] || c.subs[subKey{r.target, handle}] != nil {
-			return r.invalid(fmt.Errorf("notification handle %d is in use", handle))
+			return nil, r.invalid(fmt.Errorf("notification handle %d is in use", handle))
 		}
 		seen[handle] = true
 	}
+	came := make([][]adscodec.Sample, len(subs))
 	for i, s := range subs {
 		s.key, s.of = subKey{r.target, handles[i]}, r.of
 		c.subs[s.key] = s
+		if came[i] = c.takeLocked(s.key); len(c.early.used) < maxUsed {
+			c.early.used[s.key] = true
+		}
 		c.startLocked(false, s.run)
 	}
-	return nil
+	return came, nil
 }
 
 // push adds a sample; the reader calls it.

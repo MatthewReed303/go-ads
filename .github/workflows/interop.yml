@@ -3,7 +3,8 @@
 name: Interop
 run-name: "Interop (${{ github.event_name }}) on ${{ github.ref_name }}"
 
-# This module against the reference implementations of otfabric/ads-interop.
+# This module and adsmqtt against the reference implementations of
+# otfabric/ads-interop.
 on:
   schedule:
     - cron: "53 1 * * *"
@@ -33,3 +34,23 @@ jobs:
           go-version-file: go.mod
       # Without a login: the images have to be public.
       - run: make interop
+
+  mqtt:
+    name: ADS over MQTT (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: adsmqtt/go.mod
+      # Without a login: the images have to be public.
+      - run: make mqtt-interop

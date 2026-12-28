@@ -76,6 +76,9 @@ func (c *link) lose(reason error) {
 	if c.local != nil {
 		c.local.broken.Store(true)
 	}
+	if c.ctx.Err() != nil {
+		reason = ErrClosed // Close cancels first; what came here is what followed from it
+	}
 	c.close(reason)
 	_ = c.t.Close() // when it has ended already, and waits for the port
 }
@@ -963,7 +966,7 @@ func (s *Server) registerAt(ctx context.Context, nc net.Conn) (*Registration, er
 		return nil, err
 	}
 	s.nextConn++
-	return &Registration{s.linkLocked(s.nextConn, remoteAddr(nc), t, nil, l)}, nil
+	return &Registration{s.linkLocked(s.nextConn, remoteAddr(nc), t, nil, false, l)}, nil
 }
 
 func (s *Server) canRegisterLocked() error {

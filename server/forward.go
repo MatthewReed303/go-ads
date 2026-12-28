@@ -247,7 +247,7 @@ func (f *forwarding) permit(c *link, h ams.Header) (permission, adscodec.ReturnC
 		return p, adscodec.CodeTargetMachineNotFound, "it comes from where it would go to"
 	case !ok:
 		return p, adscodec.CodeTargetPortNotFound, "no rule for the port"
-	case p.secure && c.router == nil:
+	case p.secure && (c.router == nil || c.peer):
 		return p, adscodec.CodeAccessDenied, "not with Secure ADS"
 	}
 	return p, adscodec.CodeOK, ""

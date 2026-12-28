@@ -1,6 +1,6 @@
 name: Release
 
-run-name: Release (${{ inputs.bump }}) from ${{ github.ref_name }}
+run-name: Release ${{ inputs.module }} (${{ inputs.bump }}) from ${{ github.ref_name }}
 
 on:
   workflow_dispatch:
@@ -14,6 +14,17 @@ on:
           - minor
           - major
         default: patch
+      module:
+        description: >-
+          The module to release: go-ads (tags vX.Y.Z), or the nested module
+          adsmqtt (tags adsmqtt/vX.Y.Z, notes in adsmqtt/RELEASE.md), which
+          needs a go-ads release that is already tagged.
+        required: true
+        type: choice
+        options:
+          - go-ads
+          - adsmqtt
+        default: go-ads
 
 permissions:
   contents: write
@@ -23,6 +34,7 @@ jobs:
     uses: otfabric/.github/.github/workflows/go-package-release.yml@v3.10.0
     with:
       bump: ${{ inputs.bump }}
-      release-name-prefix: go-ads
+      module-dir: ${{ inputs.module == 'adsmqtt' && 'adsmqtt' || '.' }}
+      release-name-prefix: ${{ inputs.module == 'adsmqtt' && 'go-ads/adsmqtt' || 'go-ads' }}
       update-major-tag: false
     secrets: inherit

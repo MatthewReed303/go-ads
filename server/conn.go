@@ -24,7 +24,8 @@ type link struct {
 	h      *host
 	id     uint64
 	remote netip.AddrPort
-	router *ams.NetID // the only source of requests, with TLS; nil without
+	router *ams.NetID // the only source of requests, with TLS or a PeerConn; nil without
+	peer   bool       // it is a PeerConn
 	t      transport.Conn
 	ctx    context.Context // ends with the connection
 	cancel context.CancelFunc
@@ -324,7 +325,7 @@ func (c *link) request(h ams.Header) error {
 	if c.router != nil && h.Source.NetID != *c.router {
 		return fmt.Errorf("AMS NetID %s on the connection of %s", h.Source.NetID, *c.router)
 	}
-	if !c.h.allowed(h.Source.NetID, c.remote.Addr()) {
+	if !c.peer && !c.h.allowed(h.Source.NetID, c.remote.Addr()) {
 		return fmt.Errorf("no route for AMS NetID %s", h.Source.NetID)
 	}
 	if h.StateFlags&adscodec.FlagResponse != 0 || h.StateFlags&adscodec.FlagCommand == 0 {

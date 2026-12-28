@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: MIT
+
+package adsmqtt
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/otfabric/go-ads/ams"
+)
+
+// conn is a connection for the packages client and server. It carries frames of AMS/TCP, each
+// of which is one message at the broker.
+type conn struct {
+	s     *station
+	peer  ams.NetID // who is at the other end; zero for that of a client, which has many
+	close func()    // for the owner; it is called once
+
+	mu     sync.Mutex
+	frames [][]byte
+	rest   []byte
+	err    error         // set when it has ended
+	wake   chan struct{} // capacity 1: something changed for Read
+
+	done      chan struct{}
+	readUntil time.Time
+
+	writeMu    sync.Mutex
+	out        []byte             // of a frame that is not whole
+	spoken     map[ams.NetID]bool // to whom frames went, and true when one came back; mu guards it
+	writeUntil time.Time
+}
+
+func newConn(s *station, peer ams.NetID, end func()) *conn {
+	return &conn{s: s, peer: peer, close: end, spoken: map[ams.NetID]bool{}, wake: make(chan struct{}, 1), done: make(chan struct{})}
+}
+
+func tcpFrame(b []byte) []byte {
+	f := make([]byte, tcpHeaderLen, tcpHeaderLen+len(b))
+	binary.LittleEndian.PutUint32(f[2:], uint32(len(b)))
+	return append(f, b...)
+}
+
+// put gives a frame to the reader. It never waits. It returns false when there is no room.
+func (c *conn) put(frame []byte) bool {
+	n := int64(len(frame))
+	if c.s.queued.Add(n) > int64(c.s.cfg.Limits.Queue) {
+		c.s.queued.Add(-n)
+		return false
+	}
+	c.mu.Lock()
+	ended := c.err != nil
+	if !ended {
+		c.frames = append(c.frames, frame)
+	}
+	c.mu.Unlock()
+	if ended {
+		c.s.queued.Add(-n)
+		return true // nobody waits for it
+	}
+	c.signal()
+	return true
+}
+
+func (c *conn) signal() {
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Read implements [net.Conn], for one goroutine.
+func (c *conn) Read(p []byte) (int, error) {
+	for {
+		c.mu.Lock()
+		if len(c.rest) == 0 && len(c.frames) > 0 {
+			c.rest, c.frames[0] = c.frames[0], nil
+			c.frames = c.frames[1:]
+			c.s.queued.Add(-int64(len(c.rest)))
+		}
+		if len(c.rest) > 0 {
+			n := copy(p, c.rest)
+			c.rest = c.rest[n:]
+			c.mu.Unlock()
+			return n, nil
+		}
+		err, until := c.err, c.readUntil
+		c.mu.Unlock()
+		if err != nil {
+			return 0, err
+		}
+		if err := c.sleep(until); err != nil {
+			return 0, err
+		}
+	}
+}
+
+// sleep waits until something changes, or the deadline.
+func (c *conn) sleep(until time.Time) error {
+	var late <-chan time.Time
+	if !until.IsZero() {
+		t := time.NewTimer(time.Until(until))
+		defer t.Stop()
+		late = t.C
+	}
+	select {
+	case <-c.wake:
+	case <-c.done:
+	case <-late:
+		return os.ErrDeadlineExceeded
+	}
+	return nil
+}
+
+var errFrame = errors.New("ads over mqtt: not a frame of AMS/TCP")
+
+// Write implements [net.Conn]. It publishes each frame that p completes.
+func (c *conn) Write(p []byte) (int, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	c.out = append(c.out, p...)
+	for len(c.out) >= tcpHeaderLen {
+		n := binary.LittleEndian.Uint32(c.out[2:])
+		if c.out[0]|c.out[1] != 0 || n < ams.HeaderLen || uint64(n) > ams.HeaderLen+uint64(c.s.cfg.Limits.FrameData) {
+			c.out = nil
+			return 0, errFrame
+		}
+		whole := tcpHeaderLen + int(n)
+		if len(c.out) < whole {
+			break
+		}
+		// The library may keep the message for longer than this call takes.
+		frame, rest := c.out[tcpHeaderLen:whole:whole], append([]byte(nil), c.out[whole:]...)
+		c.out = rest
+		if n, err := c.send(frame, len(p)); err != nil {
+			return n, err
+		}
+	}
+	return len(p), nil
+}
+
+// send returns n with an error when the message may have left. The library does not tell:
+// one that it drops because the connection was just lost is a success to it. So only what was
+// never given to it is known not to have left.
+func (c *conn) send(frame []byte, n int) (int, error) {
+	m, to, err := c.s.messageFor(frame)
+	if err != nil {
+		return 0, err
+	}
+	c.mu.Lock()
+	err, until := c.err, c.writeUntil
+	if _, spoke := c.spoken[to]; !spoke {
+		c.spoken[to] = false
+	}
+	c.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	ctx := context.Background()
+	if !until.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, until)
+		defer cancel()
+	}
+	return n, c.s.publish(ctx, m)
+}
+
+// end closes the connection for a reason.
+func (c *conn) end(err error) {
+	c.mu.Lock()
+	first := c.err == nil
+	if first {
+		c.err = err
+		for _, f := range c.frames {
+			c.s.queued.Add(-int64(len(f)))
+		}
+		c.frames = nil
+		close(c.done)
+	}
+	c.mu.Unlock()
+	if first {
+		c.close()
+	}
+}
+
+// Close implements [net.Conn].
+func (c *conn) Close() error {
+	c.end(net.ErrClosed)
+	return nil
+}
+
+// gone is the end by the other side.
+func (c *conn) gone() { c.end(io.EOF) }
+
+// PeerNetID implements PeerConn of package server.
+func (c *conn) PeerNetID() ams.NetID { return c.peer }
+
+func (c *conn) LocalAddr() net.Addr  { return addr(c.s.cfg.Network + "/" + c.s.cfg.NetID.String()) }
+func (c *conn) RemoteAddr() net.Addr { return addr(c.s.cfg.Network + "/" + c.peer.String()) }
+
+func (c *conn) SetDeadline(t time.Time) error {
+	return errors.Join(c.SetReadDeadline(t), c.SetWriteDeadline(t))
+}
+
+func (c *conn) SetReadDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.readUntil = t
+	c.mu.Unlock()
+	c.signal()
+	return nil
+}
+
+func (c *conn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.writeUntil = t
+	c.mu.Unlock()
+	return nil
+}
+
+// addr is a place at the broker.
+type addr string
+
+func (addr) Network() string  { return "mqtt" }
+func (a addr) String() string { return string(a) }

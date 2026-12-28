@@ -38,15 +38,15 @@ var clients = []string{"beckhoff-dotnet", "adslib", "ads-rs", "ads-client"}
 // references are the clients of all implementations.
 var references = []string{"beckhoff-dotnet", "adslib", "ads-rs", "ads-client", "ads-async", "plc4x", "pyads"}
 
-// The images of ads-interop v0.11.0, from the manifest.json of its release.
+// The images of ads-interop v0.12.0, from the manifest.json of its release.
 var images = map[string]string{
-	"beckhoff-dotnet": "ghcr.io/otfabric/ads-interop-beckhoff-dotnet@sha256:5b257f77b7ef6eebfbe873c2bdfc89169a37d8abcfbe189a339df65e2c6bf079",
-	"adslib":          "ghcr.io/otfabric/ads-interop-adslib@sha256:6ada666bc9cd4b42a37c3b297a3fda3943de7990bb1347d51a0dd3c8c0b9af34",
-	"ads-rs":          "ghcr.io/otfabric/ads-interop-ads-rs@sha256:443fefe0f4b683b4aba7581b9d9c5ad64e2aa43f84f0b1be439e909fbdc8ebd9",
-	"ads-client":      "ghcr.io/otfabric/ads-interop-ads-client@sha256:08ec2b46d329d26b9f56dcf2b29bcada46c8d4630d7ed86118c90cb3972e4e04",
-	"ads-async":       "ghcr.io/otfabric/ads-interop-ads-async@sha256:a12580e7036b38d362d8d0e74d1d09a7fecca98b5ab81083feb311a1efc93681",
-	"plc4x":           "ghcr.io/otfabric/ads-interop-plc4x@sha256:0dd9efc6ed201b9f49fd211ab10858ea709976050ea42b4bc81c4774cc706384",
-	"pyads":           "ghcr.io/otfabric/ads-interop-pyads@sha256:06476ae9f52420a22b4698060d046c0664b6ddcee7fe53f5babb5bec7a8fa42a",
+	"beckhoff-dotnet": "ghcr.io/otfabric/ads-interop-beckhoff-dotnet@sha256:8649c147e5023b18e71a02116ce6eed9a235bce64f5e591b83aef318caf6e1cf",
+	"adslib":          "ghcr.io/otfabric/ads-interop-adslib@sha256:1408fc16c2d22095a6ac73815855282a3c7d51e507556144d8e23d0543e64abc",
+	"ads-rs":          "ghcr.io/otfabric/ads-interop-ads-rs@sha256:b472438ee2deb8c4f1409fb8a24ca3aff8b862f3e7bc886cff4486712c4bf830",
+	"ads-client":      "ghcr.io/otfabric/ads-interop-ads-client@sha256:42d096486063a43ec1634298e19fbadfc351fc4ac12eaf9150e13f0037756468",
+	"ads-async":       "ghcr.io/otfabric/ads-interop-ads-async@sha256:b8c5f8eb4422b21368f5ef96f242a0557c4952b19456b2f0e4dc930c33c774c5",
+	"plc4x":           "ghcr.io/otfabric/ads-interop-plc4x@sha256:db31af62911e63742508a4ef6a4419b8d027be106b02425145c763c29bc0fde7",
+	"pyads":           "ghcr.io/otfabric/ads-interop-pyads@sha256:222a47fd4c073b62cd1a5e8d3c2bd718c9658c7dcf078395493c808c5075b833",
 }
 
 // image returns the image of an adapter: the pinned one, unless
@@ -132,6 +132,24 @@ func eventually(t *testing.T, what string, ok func() bool) {
 			t.Fatal("timeout: ", what)
 		}
 	}
+}
+
+// logged returns the log of a container a moment after it is ok, or after 10 seconds. A client
+// can have its answer before Docker has the line that the server wrote about it. The moment is
+// for a line too many, so that a test can compare all lines.
+func logged(t *testing.T, id string, ok func(log string) bool) string {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if ok(docker(t, "logs", id)) || time.Now().After(deadline) {
+			time.Sleep(250 * time.Millisecond)
+			return docker(t, "logs", id)
+		}
+	}
+}
+
+// has is for logged: the log has this text.
+func has(text string) func(string) bool {
+	return func(log string) bool { return strings.Contains(log, text) }
 }
 
 // TestInterop has one subtest for each direction. The tests with the reference
@@ -302,7 +320,7 @@ func testUDP(t *testing.T, net lan, f Fixture, target ams.Addr, raw []byte) {
 					t.Errorf("add-route with a wrong password: %s, want %s", got, refusal)
 				}
 				// The server got the route as the client was told to send it.
-				if want := fmt.Sprintf(`route "me" to %s at "%s%d", user "Administrator", temporary false`, local, net.subnet, 60+i); !strings.Contains(docker(t, "logs", id), want) {
+				if want := fmt.Sprintf(`route "me" to %s at "%s%d", user "Administrator", temporary false`, local, net.subnet, 60+i); !has(want)(logged(t, id, has(want))) {
 					t.Errorf("the server did not log %s", want)
 				}
 			})
@@ -1151,10 +1169,12 @@ func testMethods(t *testing.T, net lan) {
 					t.Errorf("other arguments: %s, %+v", a.Result, a.Error)
 				}
 				// One event for each call: every client sent it once.
-				eventually(t, fmt.Sprintf("the server ran %d calls and refused one", n), func() bool {
-					log := docker(t, "logs", id)
+				all := func(log string) bool {
 					return strings.Count(log, "Kind:ChangeDone") == n && strings.Count(log, "Kind:ChangeRefused") == 1
-				})
+				}
+				if log := logged(t, id, all); !all(log) {
+					t.Errorf("the server did not run %d calls and refuse one:\n%s", n, log)
+				}
 			})
 		}
 	})

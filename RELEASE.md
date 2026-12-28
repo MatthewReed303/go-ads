@@ -4,7 +4,7 @@ Each release gets a section here before it is made. The Release workflow publish
 
 ## v0.23.0
 
-**Status:** draft
+**Date:** 2026-12-28
 **Previous release:** v0.22.1
 
 ### Added
@@ -13,7 +13,16 @@ Each release gets a section here before it is made. The Release workflow publish
 - **`client.ReadMembers`** reads a structure with a `VARIANT` in it, as the .NET client does: each has a name of its own. The limits of the client are for all of it together. `adscodec.Types.DecodeParts` is the conversion below it.
 - `server.SetVariant` also takes a member of a structure that is a `VARIANT`, as `Main.data.value`.
 - **`server.Router.Forward`** (experimental) lets several clients share one connection to a device on another machine, as [ADR 0015](docs/adr/0015-forwarding.md) describes it. A rule names the clients, the ports, and whether they may only observe or do everything. Handles belong to the client that got them, nothing is repeated, and a request whose outcome is not known gets no answer. A first sample that the device sends before the answer to its subscription waits for that answer. Read [SECURITY.md](SECURITY.md#forwarding) first. Tested with the clients and servers of ads-interop, plain and with Secure ADS. **Not with a TwinCAT device.**
+- **`server.WithPeer`** and `server.PeerConn` let a client in that has no IP address, by the NetID that its listener vouches for. The new module [adsmqtt](https://github.com/otfabric/go-ads/blob/v0.23.0/adsmqtt/README.md) for ADS over MQTT needs it, and has a version and release notes of its own. go-ads itself still has no dependencies.
+- **A sample that arrives before the answer to its subscription is no longer lost.** Beckhoff's .NET server over MQTT sends them in this order, and a subscription on change then never had its first value. The client keeps such samples, 1 MiB at most, until the answer tells whose they are. It keeps none with a number that the connection had before, because that can be a late one of another variable.
 - `adscodec.CodeHostUnreachable` (0x1B), and the events `DeviceConnected`, `DeviceLost`, `ForwardRefused` and `ChangeUnknown`.
+
+### Fixed
+
+- A server that ends right after it refused a connection still reports `ConnectionRefused`. The event could be lost.
+- `server.Registration.Err` returns `ErrClosed` after `Server.Close` also when the router has taken the port back in that moment. It could be an internal reason.
+- `adscodec.Types.IsVariant` is false for an array of `VARIANT`s: each element is one, and the array is not. Before, `server.SetVariant` accepted the array itself and gave it one value, and `client.ReadVariant` asked the device for that.
+- `Serve` takes a listener of any type. One that Go cannot compare, such as a structure with a function in it, made it panic.
 
 ---
 

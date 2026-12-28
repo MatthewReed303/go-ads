@@ -79,6 +79,7 @@ type Client struct {
 	late     map[uint32]expected // requests given up while nothing is answered yet
 
 	pruning *pruning // with [WithPruning]
+	early   early
 
 	generations map[ams.NetID]uint64 // of the devices that restarted
 
@@ -702,17 +703,23 @@ func (c *Client) frame(h ams.Header) error {
 		c.stats.compatibility.Add(1)
 	}
 	for s := range n.Samples() {
-		if sub := c.subscription(h.Source, s.Handle); sub != nil {
+		if sub := c.subscription(h.Source, s.Handle, &s); sub != nil {
 			sub.push(s)
 		}
 	}
 	return nil
 }
 
-func (c *Client) subscription(source ams.Addr, handle uint32) *Subscription {
+// subscription returns who gets the samples with this number, or nil. s is one of them that
+// can be kept.
+func (c *Client) subscription(source ams.Addr, handle uint32, s *adscodec.Sample) *Subscription {
 	key := subKey{source, handle}
 	c.mu.Lock()
 	sub := c.subs[key]
+	if sub == nil && s != nil && c.keepLocked(key, *s) {
+		c.mu.Unlock()
+		return nil
+	}
 	if sub == nil && c.pruning != nil {
 		c.pruneLocked(key)
 	}
@@ -739,7 +746,7 @@ func (c *Client) loseFrame(source ams.Addr) {
 			if n, _ := io.CopyN(io.Discard, c.conn, size); n < size {
 				return
 			}
-			if sub := c.subscription(source, handle); sub != nil {
+			if sub := c.subscription(source, handle, nil); sub != nil {
 				sub.lost1()
 			}
 		}

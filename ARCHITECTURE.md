@@ -21,6 +21,7 @@ go-ads/
 │   ├── pipe/             a network in memory, for tests
 │   ├── testcert/         certificates for tests
 │   └── leakcheck/        finds goroutines a test left behind
+├── adsmqtt/              a module of its own: connections and a listener over an MQTT broker
 ├── e2e/                  client against server on loopback TCP
 └── interop/              against other implementations (build tag)
 ```
@@ -64,6 +65,10 @@ A device can send the first sample of a subscription before the answer with its 
 It repeats nothing. A request that did not leave gets 0x1B. One that left and has no answer gets none. When the connection ends, all handles of all clients end with it, whatever the device keeps, and each subscription gets a sample without data.
 
 All of this is under the mutex of the router, and nothing waits for the network while it is held: a goroutine connects and reads, another one writes. A client that does not read loses its connection when its queue is full.
+
+## ADS over MQTT
+
+The nested module [adsmqtt](adsmqtt/README.md) ([ADR 0016](docs/adr/0016-ads-over-mqtt.md)) gives `client` a `net.Conn`, through `WithDialer`, and `server` a `net.Listener`. Both carry frames of AMS/TCP inside the process, and each frame is one message at the broker. So the core knows nothing of MQTT. The one thing it has for it is `server.PeerConn`: a connection without an IP address, whose listener says which NetID is there. The listener makes such a connection for each NetID that sends something. What waits to be read is limited for all of them together, and what does not fit is dropped and reported.
 
 ## Secure ADS
 

@@ -11,14 +11,14 @@
 - To clear and exchange the process image, and its watchdog (index groups 0xF040, 0xF050, 0xF060 and 0xF064). The constants are there, and the pages of Beckhoff do not say which data goes with them.
 - Earlier names of a type or a member (refactoring), which the entries of newer devices can have. They are read over.
 - **The server has no answers of its own for JSON** (0xF070 to 0xF074). `HandleRead` and `HandleChange` take these groups. Beckhoff documents requests and answers by example, and not the errors, nor how a time, an enumeration or a name that does not exist looks.
-- `SumSubscribe` and `SumUnsubscribe` send one command and nothing else: a device without it answers with an error, as TwinCAT 2 is reported to do, and the subscriptions are not made one by one unless the client has `WithSingleRequests`. A sample that arrives before the answer is dropped. No TwinCAT was asked.
+- `SumSubscribe` and `SumUnsubscribe` send one command and nothing else: a device without it answers with an error, as TwinCAT 2 is reported to do, and the subscriptions are not made one by one unless the client has `WithSingleRequests`. A sample that arrives before the answer waits for it, unless the connection had a notification with the same number before: then it is dropped. No TwinCAT was asked.
 - Notifications "in context" in the server: it refuses these modes. `Device.Subscribe` sends them, also with the number of a task (`adscodec.TransCyclicContext`), and no device was tested.
 - Removing a route over UDP, and route requests with an encrypted password ([docs/STANDARDS.md](docs/STANDARDS.md#discovery-and-routes)). Over ADS, `client.Device.RemoveRoute` removes a route.
 - In `server.Router`: the services on AMS port 1 are there only when the application gives them, with `ServeRouterInfo`.
 - In `connect.Dial`: a login with Secure ADS. It adds a route over UDP only, with the password in clear. For Secure ADS, call `client.RegisterSecure` first.
 - Files: a position in a file, text mode, directories (making and removing them), copy, status and hash. The numbers of the requests are published, and not their data. One project has some of them, in a form that does not agree with AdsLib: see [STANDARDS.md](docs/STANDARDS.md#services-of-the-system).
 - The network adapters of a device (index group 701), and its event logger (port 110).
-- ADS over MQTT. See [docs/ROADMAP.md](docs/ROADMAP.md).
+- For ADS over MQTT, in the module [adsmqtt](adsmqtt/README.md): pre-shared keys, several NetIDs at one station, and any proof of who sent a message. A device without a last will, as one with Beckhoff's .NET package, is lost without a word. Only when it starts again does the client know, and not if another station started in the 5 seconds before.
 - Of [Secure ADS](#secure-ads): pre-shared keys.
 
 ## Behaviour to know about

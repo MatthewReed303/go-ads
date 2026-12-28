@@ -13,6 +13,9 @@ linters:
     - misspell
     - nilerr        # returns nil when err != nil
     - errorlint     # errors.Is/As and %w
+  settings:
+    misspell:
+      ignore-rules: [mosquitto] # the name of an MQTT broker
   exclusions:
     rules:
       # Tests close resources in defers whose errors do not matter.

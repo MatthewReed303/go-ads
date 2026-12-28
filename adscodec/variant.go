@@ -37,14 +37,15 @@ type Variant struct {
 	Array bool
 }
 
-// IsVariant reports whether a type is a VARIANT, or another name of it.
+// IsVariant reports whether a type is a VARIANT, or another name of it. An array of them is
+// not one: each element is.
 func (t *Types) IsVariant(typ string) bool {
 	for range t.depthLimit() { // elementary types can stand for each other in a circle
 		if strings.EqualFold(typ, VariantType) {
 			return true
 		}
 		i, ok := t.find(typ)
-		if ok {
+		if ok = ok && len(t.list[i].Dimensions) == 0; ok {
 			typ, ok = t.under(i)
 		}
 		if !ok {

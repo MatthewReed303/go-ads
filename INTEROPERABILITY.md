@@ -2,7 +2,7 @@
 
 `make interop` tests this module against the reference implementations of [ads-interop](https://github.com/otfabric/ads-interop).
 
-**Evidence:** the Interop workflow runs on linux/amd64 and linux/arm64 for every pull request that changes code, and every night. It uses the images of ads-interop v0.11.0, pinned by digest in [interop/interop_test.go](interop/interop_test.go).
+**Evidence:** the Interop workflow runs on linux/amd64 and linux/arm64 for every pull request that changes code, and every night. It uses the images of ads-interop v0.12.0, pinned by digest in [interop/interop_test.go](interop/interop_test.go).
 
 | Implementation | Version |
 |---|---|
@@ -157,6 +157,25 @@ A router of `server` is between a client and a server that others wrote, or betw
 - The router of Beckhoff's .NET packages does not forward: with a route to each side, it answers 0x6 and does not connect to the device.
 - The .NET client and ads (Rust) ask for several subscriptions with handles that do not exist, and expect one return code for each. ads-client asks for a handle with room for the type of the symbol, which is then behind the handle.
 - Search and route requests over UDP are not forwarded, so these tests leave them out.
+
+## ADS over MQTT
+
+Experimental, in the module [adsmqtt](adsmqtt/README.md). `make mqtt-interop` runs the broker Mosquitto 2.1.4, Beckhoff's .NET packages 7.0.172, which are the last ones with AdsOverMqtt, and aioads 0.1.0. CI runs it on linux/amd64 and linux/arm64 for every pull request that changes code, with the images of ads-interop v0.12.0, pinned by digest.
+
+| | Result |
+|---|---|
+| Our client, .NET server | Works: information, state, types, all symbols of the fixture `baseline`, writes, a subscription on change with its first sample |
+| .NET client, our server | Works: the same, read and written by handle, a list of the symbols, cyclic subscriptions |
+| aioads, our server, at the same time as .NET | Works: the same without the information about the device, and sum reads. aioads reads a name of 20 bytes, and there are 16 |
+| A client whose NetID the server does not let in | Gets no answer |
+| A device that hangs during a write | "Outcome unknown" after the timeout. The write is done once, when the device goes on |
+| A device that is killed during a write and starts again | "Outcome unknown", and an old handle sends nothing. The session subscribes again, and the write is not repeated |
+| The broker starts again | Client and server connect again, with nothing sent twice. The .NET server does not come back by itself |
+| TLS, a login for each program, and the rights that the README has | Works between our client and server. A wrong authority, password or right gets no answer. A program that may write to a device can claim the NetID of another client: the device does what it asks, and it does not see the answer |
+
+The .NET packages answer on `ams` and leave no document at the broker. aioads listens on `ams/res` only and wants the document. So these two do not work with each other. go-ads works with both, because it reads both topics and answers on `ams/res`.
+
+Not tested: a TwinCAT router, another broker, and the references with TLS.
 
 ## Discovery and routes over UDP
 
