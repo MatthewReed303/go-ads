@@ -403,7 +403,7 @@ Parsing accepts the canonical text only: no leading zeros, signs or spaces. `Par
 | `Diff`, `Difference`, `Status` | Compares two snapshots without a device |
 | `TypeDifference` | The first thing in which two types differ, on every level |
 | `Snapshot.Validate`, `Plan`, `Plan.Problems` | Compares a snapshot with a device, and writes nothing |
-| `Snapshot.Restore`, `RestoreOptions`, `NoBackup` | Writes what differs, by handle. Every risk needs a consent of its own, also writing to addresses (`ByAddress`) |
+| `Snapshot.Restore`, `RestoreOptions`, `NoBackup` | Writes what differs, by handle. Every risk needs a consent of its own, also writing to addresses when the device has no handles (`ByAddress`) |
 | `Result`, `Write`, `Outcome`, `Verification`, `ProblemsError` | What happened to each variable. Only `Result.Complete` says that all of it is written and verified |
 | `ErrFile`, `ErrLimit`, `ErrNotFound`, `ErrNotRestorable`, `ErrOtherDevice`, `ErrState`, `ErrBackup`, `ErrOverlap` | See [ERRORS.md](ERRORS.md#snapshots) |
 | `MaxFile`, `MaxVariables`, `MaxTypes` | What a file can have |

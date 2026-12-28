@@ -2,7 +2,7 @@
 
 - Status: Accepted (maintainer, 2026-12-28, with eight amendments: the identity of a device, compatible types, variables that overlap, incomplete snapshots, consistency, the state before each command, verification, and the recovery file)
 - Date: 2026-12-28
-- Amended: 2026-12-28, after the review of the implementation (points 11, 13, 16a, 20, 22 and 25)
+- Amended: 2026-12-28, after the review of the implementation (points 11, 13, 16a, 20, 22 and 25), and once more after v0.22.0 (point 16a)
 
 ## Context
 
@@ -36,7 +36,7 @@ It needs no new bytes on the wire. A symbol says whether it is persistent (the f
 14. **An incomplete snapshot is not restored**, unless the caller leaves out what is missing in the same way.
 15. **A type is the same when its whole layout and meaning are**: the kind, size and data type; each member with its name, order, offset, size, type and flags; the bounds of each dimension; the names and values of an enumeration; the encoding of a text; the bounds of a subrange; and all of this for each type inside. A name alone, or a size, is not enough. A comment is no difference. A variable of another type is never converted.
 16. **Variables that overlap are written once.** Two names can be the same bytes: a structure and its member, the members of a union, or two variables at one address. Names and types show the first two, and the addresses that the device gives now show the third. When both are in the file, the larger one is written; when their bytes in the file contradict each other, nothing is written at all.
-16a. **A variable is written by a handle, which the device gave for its name**, and not by its index group and offset. An address does not say whose it is, and after an online change it can be that of another variable; a handle is refused. A device that gives no handles needs a consent of its own for addresses (`--allow-unverified-addresses`). Nothing falls back to them.
+16a. **A variable is written by a handle, which the device gave for its name**, and not by its index group and offset. An address does not say whose it is, and after an online change it can be that of another variable; a handle is refused. A device that gives no handles needs a consent of its own for addresses (`--allow-unverified-addresses`). That consent does not choose addresses, it allows them. Handles come first all the same. The addresses are used only when the device answers for every variable to be written that it does not have the service (0x701 or 0x702); a device without the sum command for it is asked for one handle after the other. After a refused access, a missing answer or any other error, and when it gives a handle for only some, nothing is written. This is decided once, before the first write, and the result says which it was.
 17. It writes only what differs. The list is shown, and `--yes` is needed.
 18. **It is for the device that the snapshot is from: the whole AMS address, NetID and port.** Another NetID or another port needs a consent of its own (`--other-device`): that is how a new controller gets its values, and how a wrong one, or the second PLC of the same one, is hit by mistake.
 19. The state of the PLC is shown. In Run, the program can change a value right after the write, or work with half of them. A restore in Run needs a consent of its own (`--while-running`). go-ads never stops or starts the PLC for it.

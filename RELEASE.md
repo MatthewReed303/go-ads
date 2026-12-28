@@ -2,6 +2,23 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.22.1
+
+**Date:** 2026-12-28
+**Previous release:** v0.22.0
+
+One correction to the restore of snapshots. No API change.
+
+### Fixed
+
+- **`snapshot.RestoreOptions.ByAddress` allows writes to addresses, and does not choose them.** In v0.22.0 it wrote to addresses also when the device has handles, which gave up the protection from an online change without need. Handles come first now. Addresses are used only when the device answers for every variable that it does not have the service for handles. After a refused access or any other error, nothing is written.
+- With a device that has handles but no sum command for them, `Restore` asks for one handle after the other. Before, it failed.
+- The `Detail` of a variable in the plan of the result says when it was reached by its address.
+
+A device without any handles also has no counter of online changes that the client can read, so it needs `UndetectedOnlineChange` too.
+
+---
+
 ## v0.22.0
 
 **Date:** 2026-12-28

@@ -264,7 +264,7 @@ func TestTakeShort(t *testing.T) {
 	if err := a.verify(t.Context(), writes); err != nil || writes[0].Verification != NotVerified || writes[0].Err == nil {
 		t.Errorf("%+v, %v", writes, err)
 	}
-	p := &Plan{types: a.types, symbols: a.at, Variables: []Difference{{Status: Differs, Old: a.data[0]}}}
+	p := &Plan{types: a.types, byAddress: true, symbols: a.at, Variables: []Difference{{Status: Differs, Old: a.data[0]}}}
 	if err := p.before(t.Context(), d, []int{0}, true); err != nil || len(p.Problems()) != 1 || p.Variables[0].Status != Missing {
 		t.Errorf("%+v, %v", p.Variables, err)
 	}

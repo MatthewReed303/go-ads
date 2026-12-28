@@ -306,7 +306,7 @@ func TestOrder(t *testing.T) {
 func TestSend(t *testing.T) {
 	leakcheck.Check(t)
 	const group = 0x7000
-	stopped := RestoreOptions{ByAddress: true}
+	stopped := RestoreOptions{}
 	codes := map[uint32]adscodec.ReturnCode{1: adscodec.CodeBusy, 2: adscodec.CodeSymbolVersionInvalid, 3: adscodec.CodeDeviceTimeout}
 	for name, tt := range map[string]struct {
 		o     []client.Option
@@ -336,7 +336,7 @@ func TestSend(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, p := &Result{}, &Plan{types: types}
+		r, p := &Result{}, &Plan{types: types, byAddress: true}
 		var order []int
 		for i, offset := range tt.items {
 			p.symbols = append(p.symbols, adscodec.Symbol{Group: group, Offset: offset, Size: uint32(tt.size)})
@@ -354,6 +354,23 @@ func TestSend(t *testing.T) {
 	}
 }
 
+// counter reports whether a request names a variable that tells about online changes: the client
+// reads these by their handles.
+func counter(b []byte) bool { return bytes.Contains(b, []byte("_AppInfo")) }
+
+// noHandles makes a request for the handle of a variable one for something that the device does
+// not have.
+func noHandles(b []byte) {
+	if asks(b, adscodec.GroupHandleByName) && !counter(b) {
+		binary.LittleEndian.PutUint32(b[32:], 0x7777)
+	}
+	if asks(b, adscodec.GroupSumReadWrite) {
+		for at := 48; at+16 <= len(b) && binary.LittleEndian.Uint32(b[at:]) == adscodec.GroupHandleByName; at += 16 {
+			binary.LittleEndian.PutUint32(b[at:], 0x7777)
+		}
+	}
+}
+
 const batch = 10 // items of a sum command in the tests below
 
 // steps restores 25 variables in three commands. before is called ahead of each write
@@ -363,6 +380,9 @@ func steps(t *testing.T, o RestoreOptions, before func(s *server.Server, n int) 
 	var s *server.Server
 	n := 0
 	s, d := connect(t, append(opts, client.WithLimits(client.Limits{SumItems: batch}), client.WithDialer(dialer(func(b []byte) error {
+		if o.ByAddress {
+			noHandles(b)
+		}
 		group := writing(b)
 		if group == 0 {
 			return nil
@@ -498,32 +518,140 @@ func testRestoreCut(t *testing.T, how error) {
 	}
 }
 
-// A device that gives no handles: nothing is written, unless the caller agrees to addresses.
+// The addresses are used only with the consent of the caller, and only when the device has no
+// handles at all.
 func TestRestoreNoHandle(t *testing.T) {
 	leakcheck.Check(t)
-	s, d := connect(t, client.WithDialer(dialer(func(b []byte) error {
-		if asks(b, adscodec.GroupSumReadWrite) && binary.LittleEndian.Uint32(b[48:]) == adscodec.GroupHandleByName {
-			binary.LittleEndian.PutUint32(b[48:], 0x7777) // the first of them
+	const handle, address = adscodec.GroupValueByHandle, adscodec.GroupData
+	first := func(group uint32) func(b []byte) { // the first of several handles
+		return func(b []byte) {
+			if asks(b, adscodec.GroupSumReadWrite) && binary.LittleEndian.Uint32(b[48:]) == adscodec.GroupHandleByName {
+				binary.LittleEndian.PutUint32(b[48:], group)
+			}
+		}
+	}
+	noSum := func(b []byte) {
+		if asks(b, adscodec.GroupSumReadWrite) {
+			binary.LittleEndian.PutUint32(b[32:], 0x7777)
+		}
+	}
+	one := client.WithSingleRequests()
+	for name, tt := range map[string]struct {
+		change          func(b []byte)
+		opts            []client.Option
+		without, agreed uint32 // the group of the writes, without consent and with it; 0 for none
+	}{
+		"handles":                   {func([]byte) {}, nil, handle, handle},
+		"none":                      {noHandles, nil, 0, address},
+		"none, single requests":     {noHandles, []client.Option{one}, 0, address},
+		"one of two is not given":   {first(0x7777), nil, 0, 0},
+		"no sum command for them":   {noSum, nil, handle, handle},
+		"no sum command and none":   {func(b []byte) { noSum(b); noHandles(b) }, nil, 0, address},
+		"refused":                   {first(0x7778), []client.Option{client.WithLimits(client.Limits{SumItems: 1})}, 0, 0},
+		"refused, no sum command":   {func(b []byte) { noSum(b); refused(b) }, nil, 0, 0},
+		"refused, single requests":  {refused, []client.Option{one}, 0, 0},
+		"in two parts, one without": {first(0x7777), []client.Option{client.WithLimits(client.Limits{SumItems: 2})}, 0, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, agreed := range []bool{false, true} {
+				want := tt.without
+				if agreed {
+					want = tt.agreed
+				}
+				var groups []uint32
+				s, d := connect(t, append([]client.Option{client.WithDialer(dialer(func(b []byte) error {
+					tt.change(b)
+					if g := writing(b); g != 0 {
+						groups = append(groups, g)
+					}
+					return nil
+				}))}, tt.opts...)...)
+				if err := s.HandleChange(0x7778, func(context.Context, server.Request) ([]byte, error) { return nil, adscodec.CodeInvalidAccess }); err != nil {
+					t.Fatal(err)
+				}
+				machine(t, s, 3)
+				saved := take(t, d, Options{})
+				for i := range 3 {
+					set(t, s, fmt.Sprintf("M.v%d", i), dint(7))
+				}
+				kept := 0
+				r, err := saved.Restore(t.Context(), d, RestoreOptions{ByAddress: agreed, Backup: func(context.Context, *Snapshot) error { kept++; return nil }})
+				if want == 0 {
+					problems, ok := errors.AsType[*ProblemsError](err)
+					if r != nil || !ok || problems.Problems[0].Status != NoHandle || kept != 0 || len(groups) != 0 {
+						t.Errorf("agreed %t: %+v, %v, wrote to %#x", agreed, r, err, groups)
+					}
+					holds(t, s, "M.v2", dint(7))
+					continue
+				}
+				if err != nil || !r.Complete() || len(r.Writes) != 3 || kept != 1 || len(groups) == 0 {
+					t.Fatalf("agreed %t: %+v, %v", agreed, r, err)
+				}
+				for _, g := range groups {
+					if (g == handle) != (want == handle) {
+						t.Errorf("agreed %t: a write to %#x", agreed, g)
+					}
+				}
+				for _, v := range r.Plan.Variables {
+					if (v.Detail != "") != (want == address) {
+						t.Errorf("agreed %t: %+v", agreed, v)
+					}
+				}
+				holds(t, s, "M.v0", dint(0))
+			}
+		})
+	}
+}
+
+// The client reads the counter of online changes by a handle, so a device without any needs both
+// consents.
+func TestRestoreNoHandleAtAll(t *testing.T) {
+	leakcheck.Check(t)
+	s, d := connect(t, client.WithSingleRequests(), client.WithDialer(dialer(func(b []byte) error {
+		if asks(b, adscodec.GroupHandleByName) {
+			binary.LittleEndian.PutUint32(b[32:], 0x7777)
 		}
 		return nil
 	})))
-	machine(t, s, 2)
+	machine(t, s, 1)
 	saved := take(t, d, Options{})
 	set(t, s, "M.v0", dint(7))
-	set(t, s, "M.v1", dint(8))
-	kept := 0
-	o := RestoreOptions{Backup: func(context.Context, *Snapshot) error { kept++; return nil }}
-	r, err := saved.Restore(t.Context(), d, o)
-	problems, ok := errors.AsType[*ProblemsError](err)
-	if r != nil || !ok || len(problems.Problems) != 1 || problems.Problems[0].Name != "M.v0" || problems.Problems[0].Status != NoHandle || kept != 0 {
+	o := RestoreOptions{Backup: NoBackup, ByAddress: true}
+	if r, err := saved.Restore(t.Context(), d, o); r != nil || !errors.Is(err, client.ErrNoOnlineChangeDetection) {
 		t.Errorf("%+v, %v", r, err)
 	}
-	holds(t, s, "M.v1", dint(8))
-	o.ByAddress = true
-	if r, err := saved.Restore(t.Context(), d, o); err != nil || !r.Complete() || len(r.Writes) != 2 || kept != 1 {
+	o.UndetectedOnlineChange = true
+	if r, err := saved.Restore(t.Context(), d, o); err != nil || !r.Complete() || len(r.Writes) != 1 {
 		t.Errorf("%+v, %v", r, err)
 	}
 	holds(t, s, "M.v0", dint(0))
+}
+
+// refused makes every request for a handle one that the device refuses to us.
+func refused(b []byte) {
+	if asks(b, adscodec.GroupHandleByName) && !counter(b) {
+		binary.LittleEndian.PutUint32(b[32:], 0x7778)
+	}
+}
+
+// Without an answer to the request for handles, nothing says that the device has none.
+func TestRestoreHandleNoAnswer(t *testing.T) {
+	leakcheck.Check(t)
+	s, d := connect(t, client.WithDialer(dialer(func(b []byte) error {
+		if asks(b, adscodec.GroupSumReadWrite) {
+			return errAnswerLost
+		}
+		if writing(b) != 0 {
+			t.Error("a write")
+		}
+		return nil
+	})))
+	machine(t, s, 1)
+	saved := take(t, d, Options{})
+	set(t, s, "M.v0", dint(7))
+	if r, err := saved.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup, ByAddress: true}); r != nil || err == nil || errors.Is(err, ErrNotRestorable) {
+		t.Errorf("%+v, %v", r, err)
+	}
 }
 
 // What a name opens has to be what the symbol table says.
@@ -578,7 +706,8 @@ func TestRestoreNotKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, byAddress := range []bool{false, true} {
-		a, err := p.open(t.Context(), d, []int{0}, byAddress)
+		p.byAddress = byAddress
+		a, err := p.open(t.Context(), d, []int{0})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -591,7 +720,7 @@ func TestRestoreNotKept(t *testing.T) {
 	}
 	// It cannot be read again.
 	p.symbols[0].Group = 0x7777
-	a, err := p.open(t.Context(), d, []int{0}, true)
+	a, err := p.open(t.Context(), d, []int{0})
 	if err != nil {
 		t.Fatal(err)
 	}

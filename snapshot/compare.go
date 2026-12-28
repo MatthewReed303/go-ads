@@ -214,7 +214,9 @@ const (
 type Difference struct {
 	Name   string
 	Status Status
-	Detail string // in words, when there is more to say
+	// Detail has in words what else there is to say. In the plan of a [Result], a variable that
+	// was read or written has one only when it was reached by its address.
+	Detail string
 	// Old and New are the bytes of both, when there are any.
 	Old, New []byte
 }
