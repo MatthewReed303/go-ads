@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -269,4 +270,44 @@ func signed(text string) []byte {
 	f.SHA256 = sum(packed.Bytes())
 	b, _ := json.Marshal(f)
 	return b
+}
+
+// allocated is how many bytes a call allocates.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// What a file has too many of is counted before anything is made of it.
+func TestFileCountedFirst(t *testing.T) {
+	many := func(n int) string { return strings.TrimSuffix(strings.Repeat("{},", n), ",") }
+	file := func(content string) string {
+		return string(signed(`{"format":"` + format + `","version":1,"content":` + content + `}`))
+	}
+	for name, tt := range map[string]struct {
+		content string
+		want    error
+	}{
+		"variables":                {`{"variables":[` + many(MaxVariables+1) + `]}`, ErrLimit},
+		"types":                    {`{"types":[` + many(MaxTypes+1) + `]}`, ErrLimit},
+		"members":                  {`{"types":[{"members":[{"members":[` + many(MaxTypes) + `]}]}]}`, ErrLimit},
+		"values of types":          {`{"types":[{"enum":[` + many(smallParts*MaxTypes) + `],"attributes":[` + many(smallParts) + `]}]}`, ErrLimit},
+		"attributes":               {`{"variables":[{"attributes":[` + many(smallParts*(MaxTypes+1)) + `]}]}`, ErrLimit},
+		"a value is not looked at": {`{"variables":[{"value":{"members":[` + many(MaxTypes+1) + `]}}]}`, ErrFile},
+		"no object":                {`[1,[2]]`, ErrFile},
+		"deep":                     {strings.Repeat("[", maxNesting+2) + strings.Repeat("]", maxNesting+2), ErrFile},
+	} {
+		text := file(tt.content)
+		var err error
+		n := allocated(func() { _, err = Read(strings.NewReader(text)) })
+		if !errors.Is(err, tt.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if most := uint64(64 * len(text)); tt.want == ErrLimit && n > most {
+			t.Errorf("%s: %d bytes allocated for a file of %d", name, n, len(text))
+		}
+	}
 }

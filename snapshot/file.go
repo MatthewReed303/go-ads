@@ -320,11 +320,88 @@ func (l limits) read(r io.Reader) (*Snapshot, error) {
 	if sum(compact(f.Content)) != f.SHA256 {
 		return nil, fmt.Errorf("%w: it was damaged or changed: SHA-256 differs", ErrFile)
 	}
+	if err := l.counted(f.Content); err != nil {
+		return nil, err
+	}
 	var c contentJSON
 	if err := strict(f.Content, &c); err != nil {
 		return nil, err
 	}
 	return c.snapshot(l)
+}
+
+// smallParts is how many enumeration values, attributes and dimensions a file can have for
+// each type or member that it may have.
+const smallParts = 16
+
+// counted refuses a content with more variables, types or members than the limits before
+// anything is made of them: each is small in the file and larger in memory.
+func (l limits) counted(content []byte) error {
+	variables, types, small := 0, 0, 0
+	return elements(content, func(keys []string) error {
+		if len(keys) == 0 {
+			return nil
+		}
+		switch last := keys[len(keys)-1]; {
+		case len(keys) == 1 && last == "variables":
+			variables++
+		case keys[0] == "types" && (len(keys) == 1 || last == "members"):
+			types++
+		case keys[0] == "types", len(keys) == 2 && keys[0] == "variables" && last == "attributes":
+			small++
+		}
+		if variables > l.variables || types > l.types || small/smallParts > l.types {
+			return fmt.Errorf("%w: more than %d variables, or than %d types and members, or than %d times as many values, attributes and dimensions of them",
+				ErrLimit, l.variables, l.types, smallParts)
+		}
+		return nil
+	})
+}
+
+// maxNesting is how deep the arrays and objects of a document can be: what encoding/json
+// takes.
+const maxNesting = 10_000
+
+// elements goes through the JSON in b before anything is made of it, and calls each for
+// every element of an array, with the names of the members that lead to the array. It
+// ends with the error of each. JSON that is not valid ends it without an error: the
+// decoder says what is wrong with it.
+func elements(b []byte, each func(keys []string) error) error {
+	d := json.NewDecoder(bytes.NewReader(b))
+	var arrays []bool // for what is open: whether it is an array
+	var keys []string
+	name := false // the next text is the name of a member
+	for {
+		t, err := d.Token()
+		if err != nil {
+			return nil
+		}
+		n := len(arrays)
+		delim, opens := t.(json.Delim)
+		switch {
+		case delim == '}' || delim == ']':
+			arrays, n = arrays[:n-1], n-1
+		case n > 0 && !arrays[n-1] && name:
+			keys, name = append(keys, t.(string)), false
+			continue
+		default: // a value begins
+			if n > 0 && arrays[n-1] {
+				if err := each(keys); err != nil {
+					return err
+				}
+			}
+			if opens {
+				if n == maxNesting {
+					return nil
+				}
+				arrays, name = append(arrays, delim == '['), delim == '{'
+				continue
+			}
+		}
+		if n > 0 && !arrays[n-1] { // the value of a member has ended
+			keys, name = keys[:len(keys)-1], true
+		}
+	}
 }
 
 func strict(b []byte, into any) error {

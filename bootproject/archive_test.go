@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -229,6 +230,29 @@ func TestVersionSize(t *testing.T) {
 		e := entry{FileEntry: adscodec.FileEntry{Size: size, Modified: day}}
 		if got := e.version(); got != (Version{size, day}) || fmt.Sprint(got.Size) != strconv.FormatUint(size, 10) {
 			t.Errorf("%d bytes: %+v", size, got)
+		}
+	}
+}
+
+// The files of a manifest are counted before anything is made of them.
+func TestManifestCountedFirst(t *testing.T) {
+	many := strings.TrimSuffix(strings.Repeat("{},", MaxFiles+1), ",")
+	for name, text := range map[string]string{
+		"files":       strings.Replace(index(), `"files":[`, `"files":[`+many+",", 1),
+		"directories": strings.Replace(index(), `"directories":[`, `"directories":[`+strings.ReplaceAll(many, "{}", `""`), 1),
+	} {
+		b := zipped(t, entry1{manifest, text}, entry1{folder + "a", "x"})
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := read(b)
+		runtime.ReadMemStats(&after)
+		if n := after.TotalAlloc - before.TotalAlloc; !errors.Is(err, ErrLimit) || n > uint64(64*len(text)) {
+			t.Errorf("%s: %d bytes allocated for a manifest of %d: %v", name, n, len(text), err)
+		}
+	}
+	for _, text := range []string{`[[1]]`, strings.Repeat("[", maxNesting+2)} {
+		if _, err := read(zipped(t, entry1{manifest, text})); !errors.Is(err, ErrArchive) {
+			t.Error(err)
 		}
 	}
 }
