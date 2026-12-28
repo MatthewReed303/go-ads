@@ -208,8 +208,8 @@ func fixture(t *testing.T, name string) (interop.Fixture, ams.Addr) {
 	return f, addr
 }
 
-// serve serves the fixture with package server until the test ends. It returns when requests
-// arrive: the broker drops one that comes before.
+// serve serves the fixture with package server until the test ends. It returns when the
+// device has subscribed: the broker drops a request that comes before.
 func (s site) serve(t *testing.T, f interop.Fixture, addr ams.Addr, cfg adsmqtt.Config, opts ...server.Option) *server.Server {
 	t.Helper()
 	v := f.DeviceVersion

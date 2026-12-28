@@ -89,11 +89,17 @@ type Event struct {
 type EventKind int
 
 // The kinds of events.
+//
+// Connected means that this station has completed its setup: it is connected to the broker,
+// which has acknowledged its subscriptions, and has sent its document if it publishes one. When
+// the broker refuses the documents of others, [Limited] says so before. Connected promises
+// nothing about a message: with QoS 0, one can still be lost. Nor does it say that a device at
+// the other end is there or does what it is asked. Only its answer does.
 const (
 	Dropped   EventKind = iota + 1 // a message, for the Reason
 	PeerGone                       // a station said that it is gone, or the broker lost it, or it seems to have started again
 	Limited                        // the broker allows less than wanted, for the Reason
-	Connected                      // to the broker, and what is sent to this station arrives from now on
+	Connected                      // this station is set up: see below
 	Lost                           // the connection to the broker, for the Reason
 )
 

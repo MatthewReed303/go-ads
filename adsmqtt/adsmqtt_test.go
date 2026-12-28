@@ -269,7 +269,7 @@ func TestClientGone(t *testing.T) {
 	}
 }
 
-// When a device says that it is connected, a request arrives.
+// A device says that it is connected when the broker has acknowledged its subscriptions.
 func TestConnectedIsReady(t *testing.T) {
 	b := startBroker(t)
 	ready := false

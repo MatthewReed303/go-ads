@@ -26,7 +26,7 @@ const (
 // that of the device, and the device lets in the clients of [server.WithPeer].
 //
 // A broker keeps no request for a device that is not there yet: the client gets no answer to
-// it. The event [Connected] says from when on requests arrive.
+// it. The event [Connected] says that this device has subscribed.
 //
 // The first connection to the broker has to succeed. When it is lost later, Serve connects
 // again. All clients start anew then: nothing is kept for them, and nothing is sent again.

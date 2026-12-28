@@ -14,6 +14,7 @@ ADS over MQTT for go-ads, client and server, as [ADR 0016](../docs/adr/0016-ads-
 - Clients and devices publish a document that says that they are there, and leave a last will.
 - When a device says that it goes, or its last will does, the connections of its clients end, and no handle from before is used again. A `client.Session` subscribes again.
 - **For a device without a last will this is a best effort.** Beckhoff's .NET server is one: it only says that it is online, when it has started again. That is not taken for a start in the 5 seconds after a station came, the client itself included. [The README](README.md#what-arrives) says what to do.
+- The event `Connected` says that a station has completed its setup and that the broker has acknowledged its subscriptions. It promises neither the delivery of a message nor that the other side is there.
 - Who published a message is not known. Read [who can be trusted](README.md#who-can-be-trusted) before you use it.
 
 Tested with Beckhoff's .NET packages 7.0.172 in both directions, with aioads 0.1.0 as a client, and with the broker Mosquitto 2.1.4: [INTEROPERABILITY.md](../INTEROPERABILITY.md#ads-over-mqtt). **Not tested with a TwinCAT device.**
