@@ -11,8 +11,10 @@ import (
 	"time"
 )
 
-// Check fails t when goroutines that package client, discovery or server started still
-// run at its end. Call it first, so that it runs after every other cleanup.
+// Check fails t when goroutines that a package of this module started still run at its
+// end: client, connect, discovery, server and the internal packages, the modules adsmqtt and
+// adsserial, and the MQTT library that adsmqtt uses. Call it first, so that it runs after
+// every other cleanup.
 func Check(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -32,9 +34,10 @@ func running() (left []string) {
 	b = b[:runtime.Stack(b, true)]
 	for g := range strings.SplitSeq(string(b), "\n\n") {
 		_, by, _ := strings.Cut(g, "created by ")
-		for _, p := range []string{"client", "connect", "discovery", "server"} {
-			if strings.HasPrefix(by, "github.com/otfabric/go-ads/"+p+".") {
+		for _, p := range []string{"client.", "connect.", "discovery.", "server.", "internal/", "adsmqtt.", "adsserial."} {
+			if strings.HasPrefix(by, "github.com/otfabric/go-ads/"+p) || strings.HasPrefix(by, "github.com/eclipse/paho.mqtt.golang") {
 				left = append(left, g)
+				break
 			}
 		}
 	}

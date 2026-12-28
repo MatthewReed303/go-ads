@@ -344,6 +344,9 @@ func TestNotifications(t *testing.T) {
 		if len(got) != n || b.Stats().Notifications != 8 {
 			t.Errorf("%d samples after unsubscribing, %+v", len(got)-n, b.Stats())
 		}
+		if c := b.Clients(); len(c) != 1 || c[0].Client != source || c[0].Subscriptions != 0 || c[0].Handles != 1 {
+			t.Errorf("the device keeps a subscription, or lost the handle: %+v", c)
+		}
 		sub := func(r client.SubscribeRequest) error {
 			_, err := d.Subscribe(ctx, r, func(client.Sample) {})
 			return err

@@ -44,6 +44,7 @@ func startBroker(t *testing.T) *broker { return startBrokerTLS(t, nil) }
 
 func startBrokerTLS(t *testing.T, cfg *tls.Config) *broker {
 	t.Helper()
+	leaks(t) // after the broker and everything else of the test has ended
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

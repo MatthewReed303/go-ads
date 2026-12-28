@@ -7,10 +7,12 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,26 +86,89 @@ func TestLoad(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	_ = clients[0].Close()
-	for i := range 8 {
-		d := clients[1+i%3].Device(plc)
-		if _, err := d.State(t.Context()); err != nil {
-			t.Error(err)
+	// The device has the last value of each, and nothing of one in the place of another.
+	all, err := s.Value("big")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 20 {
+		if want := bytes.Repeat([]byte{byte(i + 19)}, size); !bytes.Equal(all[i*size:(i+1)*size], want) {
+			t.Errorf("place %d of the device has %x..., want %x...", i, all[i*size:i*size+4], want[:4])
 		}
+	}
+	_ = clients[0].Close()
+	<-clients[0].Done()
+	eventually(t, "the end of the first client at the device", func() bool { return s.Stats().Connections == 3 })
+	const readers = 8
+	devices := make([]*client.Device, readers)
+	for i := range devices {
+		devices[i] = clients[1+i%3].Device(plc)
+		if st, err := devices[i].State(t.Context()); err != nil || st.ADS != adscodec.StateRun {
+			t.Error(st, err)
+		}
+	}
+	before := s.Stats().Requests
+	var answered, unknown atomic.Uint64
+	var reads [readers]atomic.Uint64
+	for i, d := range devices {
 		wg.Go(func() {
 			for {
 				if _, err := d.Read(t.Context(), server.SymbolGroup, 0, 10*size); err != nil {
-					if !errors.Is(err, client.ErrConnectionLost) || !errors.Is(err, client.ErrOutcomeUnknown) && !errors.Is(err, client.ErrNotSent) {
+					// One or the other, never both: it was sent, or it was not.
+					sent, not := errors.Is(err, client.ErrOutcomeUnknown), errors.Is(err, client.ErrNotSent)
+					if !errors.Is(err, client.ErrConnectionLost) || sent == not {
 						t.Error(err)
+					}
+					if sent {
+						unknown.Add(1)
 					}
 					return
 				}
+				answered.Add(1)
+				reads[i].Add(1)
 			}
 		})
 	}
-	time.Sleep(20 * time.Millisecond)
+	// Every reader is in its loop when the device closes.
+	eventually(t, "answers for every reader", func() bool {
+		for i := range reads {
+			if reads[i].Load() < 3 {
+				return false
+			}
+		}
+		return true
+	})
 	_ = s.Close()
 	wg.Wait()
+	<-s.Done()
+	// The device counted every request that was answered, and beyond those at most the ones
+	// whose outcome the clients call unknown: one that was not sent never arrived.
+	st := s.Stats()
+	if got, least, most := st.Requests-before, answered.Load(), answered.Load()+unknown.Load(); got < least || got > most {
+		t.Errorf("the device counted %d requests; %d were answered, and %d more may have arrived", got, least, most-least)
+	}
+	if st.Connections != 0 || st.Memory != 0 || st.Handlers != 0 || st.Malformed != 0 || st.Accepted != 4 || len(s.Clients()) != 0 {
+		t.Errorf("after Close: %+v, %+v", st, s.Clients())
+	}
+	for _, c := range clients[1:] {
+		<-c.Done()
+		if err := c.Err(); !errors.Is(err, client.ErrConnectionLost) {
+			t.Error(err)
+		}
+		if cs := c.Stats(); cs.Pending != 0 || cs.Memory != 0 || cs.Malformed != 0 {
+			t.Errorf("%+v", cs)
+		}
+	}
+}
+
+// eventually waits for something that takes real time, for at most 10 s.
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("waited in vain for " + what)
+		}
+	}
 }
 
 // Every client sees the changes of the others.
@@ -113,24 +178,36 @@ func TestNotifications(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := make([]chan struct{}, len(clients))
+	subs := make([]*client.Subscription, len(clients))
 	for i, c := range clients {
 		seen[i] = make(chan struct{})
 		h, err := c.Device(plc).Open(t.Context(), "Main.count")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := h.Subscribe(t.Context(), client.SubscribeRequest{Cycle: 10 * time.Millisecond}, func(s client.Sample) {
-			if s.Data[0] == 30 {
+		last := int32(-1)
+		if subs[i], err = h.Subscribe(t.Context(), client.SubscribeRequest{Cycle: 10 * time.Millisecond}, func(s client.Sample) {
+			v := int32(binary.LittleEndian.Uint32(s.Data))
+			if v <= last || v > 30 { // the writes come one after the other
+				t.Errorf("client %d got the value %d after %d", i, v, last)
+			}
+			if last = v; v == 30 {
 				close(seen[i])
 			}
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if list := s.Clients(); len(list) != 3 || list[0].Subscriptions != 1 || list[1].Handles != 1 || list[2].Subscriptions != 1 {
+		t.Errorf("%+v", list)
+	}
 	for n := range 31 {
 		if err := client.Write[any](t.Context(), clients[n%3].Device(plc), "Main.count", n); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if got, err := s.Value("Main.count"); err != nil || !bytes.Equal(got, []byte{30, 0, 0, 0}) {
+		t.Errorf("the device has %x after the writes, %v", got, err)
 	}
 	for i := range seen {
 		select {
@@ -139,10 +216,26 @@ func TestNotifications(t *testing.T) {
 			t.Errorf("client %d did not see the last value", i)
 		}
 	}
+	// The first client only removes its subscription, and stays.
+	if err := subs[0].Unsubscribe(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if list := s.Clients(); len(list) != 3 || list[0].Subscriptions+list[1].Subscriptions+list[2].Subscriptions != 2 || clients[0].Stats().Subscriptions != 0 {
+		t.Errorf("after Unsubscribe: %+v", list)
+	}
+	before := s.Stats().Requests
 	for _, c := range clients {
 		if err := c.Shutdown(t.Context()); err != nil {
 			t.Error(err)
 		}
+		if st := c.Stats(); st.Subscriptions != 0 || st.Pending != 0 || st.SamplesLost != 0 || st.Unmatched != 0 {
+			t.Errorf("%+v", st)
+		}
+	}
+	// Shutdown told the device about each subscription that was left, and the connections ended.
+	eventually(t, "the end of the clients at the device", func() bool { return s.Stats().Connections == 0 })
+	if st := s.Stats(); len(s.Clients()) != 0 || st.Requests != before+2 || st.Memory != 0 || st.Malformed != 0 {
+		t.Errorf("after Shutdown: %+v, %+v", s.Clients(), st)
 	}
 }
 
@@ -316,5 +409,11 @@ func TestOnlineChange(t *testing.T) {
 	}
 	if err := write(3); err != nil {
 		t.Error(err)
+	}
+	if b, err := s.Value("Main.s"); err != nil || !bytes.Equal(b, []byte{3, 0}) {
+		t.Errorf("the device has %x after the write with the new types, %v", b, err)
+	}
+	if list, st := s.Clients(), cs[0].Stats(); len(list) != 1 || list[0].Handles != 0 || st.Handles != 0 {
+		t.Errorf("handles are left: %+v, %+v", list, st)
 	}
 }

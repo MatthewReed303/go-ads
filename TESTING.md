@@ -60,6 +60,32 @@ The interoperability tests have a second program, which shares no code with the 
 
 The type tables in [adscodec/testdata/types](adscodec/testdata/types/README.md) were recorded from a TwinCAT 3.1.4026 runtime and from a TwinCAT CE 2.11 by another project, and from Beckhoff's .NET server. The README there gives source and licence.
 
+## Levels
+
+| Level | What runs | Where |
+|---|---|---|
+| Unit and codec tests | One package, with bytes or a scripted peer on the other side | next to the code, such as `adscodec`, `ams`, `tmc` and the `_internal_test.go` files |
+| Internal end-to-end tests, in memory | The client of this module against its server or router, on `internal/pipe` in a `testing/synctest` bubble | `server`, `client`, and the modules `adsmqtt` (with a broker in the test process, in real time) and `adsserial` (a line in memory) |
+| Internal end-to-end tests, on kernel sockets | The same on loopback TCP, UDP and a Unix socket, with bounded waits for conditions | `e2e`, `snapshot`, `bootproject`, `connect`, `discovery` |
+| Own-stack container tests | This module in a container against itself | none in this repository: it has no workflow for that, and the levels above run without a container |
+| Interoperability tests | Against independent implementations, in Docker | `interop`, and `make mqtt-interop`: see [Interoperability tests](#interoperability-tests) |
+| Recorded traffic | Replays of what devices and tools of Beckhoff sent | `testdata/captures`: see [Recorded traffic](#recorded-traffic) |
+
+Both ends of an internal end-to-end test are from this module, so it shows that they agree and what state each is in afterwards, and is no evidence of interoperability. These tests compare both sides: the bytes that the device has, what `Clients` and `Stats` of the server, the router, the client and the session say, the events, and the exact error. A write that fails is told to be not sent or of unknown outcome, and a handler that counts says whether that was true.
+
+The table names the test files of this kind for each way to connect and each transport.
+
+| Topology | TCP | Secure ADS | MQTT | Serial line |
+|---|---|---|---|---|
+| Client and server | `server/server_test.go`, `server/behaviour_test.go`, `server/cancel_test.go`, `server/release_test.go`, `server/typed_test.go`, `e2e/e2e_test.go` | `server/secure_test.go`, `server/transports_test.go`, `server/slow_test.go`, `e2e/sockets_test.go` | `adsmqtt/adsmqtt_test.go`, `adsmqtt/e2e_test.go` | `adsserial/adsserial_test.go`, `adsserial/table_test.go`, `adsserial/e2e_test.go` |
+| Router with devices and programs of its machine | `server/router_test.go`, `server/local_test.go`, `server/slow_test.go` | `server/topology_test.go` | `adsmqtt/e2e_test.go` | `adsserial/e2e_test.go` |
+| Several clients and devices at the same time | `server/topology_test.go` | `server/topology_test.go` | `adsmqtt/e2e_test.go`: one client and two devices, and several goroutines at one device | `adsserial/e2e_test.go`: one client and three devices; a line has one peer |
+| Router that forwards to another machine | `server/forward_test.go`, `server/cancel_test.go`, `server/slow_test.go`, `e2e/sockets_test.go` | `server/session_test.go`, `e2e/sockets_test.go` | `adsmqtt/e2e_test.go` | `adsserial/e2e_test.go` |
+| Registration at the router of the machine | `server/local_test.go`, `server/claim_test.go`, `e2e/sockets_test.go` on a Unix socket | does not apply: a program needs no TLS | does not apply | does not apply |
+| Session that connects again | `client/session_test.go`, `server/session_test.go`, `e2e/sockets_test.go` | `server/secure_test.go`, `server/session_test.go` | `adsmqtt/adsmqtt_test.go` | `adsserial/adsserial_test.go`, `adsserial/e2e_test.go` |
+
+`server/behaviour_test.go` is one table of cases that runs over TCP and both kinds of Secure ADS; `adsmqtt` and `adsserial` have a copy of it, and a test that fails when the copies differ.
+
 ## Recorded traffic
 
 [testdata/captures](testdata/captures/README.md) has 16 recordings with 5,495 AMS messages and 32 discovery datagrams, among them all of a Beckhoff CX1020. The README there says where they are from, what was changed, what each test compares, and which differences are expected. The tests replay them in memory, against the client and the server.

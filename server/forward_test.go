@@ -65,13 +65,25 @@ func forwarded(t *testing.T, opts []server.Option, f server.Forwarding, test fun
 }
 
 // atDevice is forwarded with a server of this package as the device.
-func atDevice(t *testing.T, f server.Forwarding, opts []server.Option, test func(t *testing.T, g gateway, d *server.Server)) {
+//
+// A function in through is called for each connection to the device, with what makes it.
+func atDevice(t *testing.T, f server.Forwarding, opts []server.Option, test func(t *testing.T, g gateway, d *server.Server), through ...func(ctx context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, error)) {
+	t.Helper()
+	atDeviceWith(t, nil, f, opts, test, through...)
+}
+
+// atDeviceWith is atDevice with options for the router.
+func atDeviceWith(t *testing.T, router []server.Option, f server.Forwarding, opts []server.Option, test func(t *testing.T, g gateway, d *server.Server), through ...func(ctx context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, error)) {
 	t.Helper()
 	ln := new(pipe.Listener)
 	f.Dial = func(ctx context.Context, n, a string) (net.Conn, error) {
-		return ln.Dialer("192.0.2.10:40000")(ctx, n, a)
+		dial := func(ctx context.Context) (net.Conn, error) { return ln.Dialer("192.0.2.10:40000")(ctx, n, a) }
+		if len(through) > 0 {
+			return through[0](ctx, dial)
+		}
+		return dial(ctx)
 	}
-	forwarded(t, nil, f, func(t *testing.T, g gateway) {
+	forwarded(t, router, f, func(t *testing.T, g gateway) {
 		*ln = *pipe.Listen(farIP + ":48898")
 		d, err := server.New(far, append([]server.Option{server.WithRoute(gatewayID, netip.MustParseAddr("192.0.2.10"))}, opts...)...)
 		if err != nil {
