@@ -895,7 +895,7 @@ func TestListMissingDirectory(t *testing.T) {
 			}
 		}
 		r.put(t, "full/b.bin", "x")
-		list := func(pattern string) (string, error, []string) {
+		list := func(pattern string) (string, []string, error) {
 			r.set(nil)
 			entries, err := f.List(ctx, pattern)
 			var names, sent []string
@@ -904,7 +904,7 @@ func TestListMissingDirectory(t *testing.T) {
 			}
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			return strings.Join(names, " "), err, append(sent, r.paths...)
+			return strings.Join(names, " "), append(sent, r.paths...), err
 		}
 		for _, c := range []struct {
 			pattern, want string
@@ -923,7 +923,7 @@ func TestListMissingDirectory(t *testing.T) {
 			{`/*.nothing`, "", false, "/*.nothing"},
 			{`*/x.*`, "", false, "*/x.*"},
 		} {
-			got, err, sent := list(c.pattern)
+			got, sent, err := list(c.pattern)
 			if got != c.want || errors.Is(err, adscodec.CodeNotFound) != c.missing || err != nil && !c.missing || strings.Join(sent, " ") != c.sent {
 				t.Errorf("%q: %q, %v, sent %q", c.pattern, got, err, sent)
 			}
