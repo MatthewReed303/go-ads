@@ -77,6 +77,8 @@ func TestArchiveRefused(t *testing.T) {
 		"backslash":         {archive(file(`Plc\x`, "")), ErrArchive},
 		"dot at the end":    {archive(file("Plc/x.", "")), ErrArchive},
 		"pattern":           {archive(file("*", "")), ErrArchive},
+		"device":            {archive(file("Plc/nul", "")), ErrArchive},
+		"short name":        {archive(file("Plc/PORT_8~1.APP", "")), ErrArchive},
 		"deep":              {archive(file(strings.Repeat("a/", maxDepth)+"x", "")), ErrArchive},
 		"twice":             {archive(file("a", ""), file("A", "")), ErrArchive},
 		"no directory":      {archive(file("Other/x", "")), ErrArchive},
@@ -253,6 +255,23 @@ func TestManifestCountedFirst(t *testing.T) {
 	for _, text := range []string{`[[1]]`, strings.Repeat("[", 10_002)} {
 		if _, err := read(zipped(t, entry1{manifest, text})); !errors.Is(err, ErrArchive) {
 			t.Error(err)
+		}
+	}
+}
+
+// Names that Windows takes for a device, or for the short name of another file, are in
+// no archive. What a device does with them is not documented.
+func TestPathsOfWindows(t *testing.T) {
+	for _, p := range []string{"CON", "con", "Prn", "AUX", "nul", "NUL.txt", "nul.tar.gz", "COM1", "com9.log", "LPT1", "lpt9", "aux .txt",
+		"Plc/CON/x", "Plc/x/lpt3.bin", "PROGRA~1", "port_8~1.app", "A~12.X", "~1", "Plc/REPORT~2.XML/x"} {
+		if err := checkPath(p); !errors.Is(err, adscodec.ErrValue) {
+			t.Errorf("%q: %v", p, err)
+		}
+	}
+	for _, p := range []string{"CONSOLE", "com", "COM0", "COM10", "LPT", "lpt0.txt", "nulls", "a.nul", "Plc/Port_851.app", "a~b", "a~", "a~1b",
+		"longname~1.txt", "a~1.long", "a~1.b.c", "x.y~1", "Port_851~1.autostart"} {
+		if err := checkPath(p); err != nil {
+			t.Errorf("%q: %v", p, err)
 		}
 	}
 }

@@ -112,6 +112,7 @@ func (s *Server) HandleSymbol(name, typ string, read, change Handler) error {
 	defer t.mu.Unlock()
 	if read == nil && change == nil {
 		delete(t.supplied, key)
+		t.implied, t.typeServed, _ = t.impliedTypes(t.types, t.typeUpload, t.entries) // fewer, so they fit
 		return nil
 	}
 	if name == "" || strings.ContainsAny(name, reserved) {
@@ -134,6 +135,11 @@ func (s *Server) HandleSymbol(name, typ string, read, change Handler) error {
 	if _, err := t.page.AppendSymbol(nil, e.Symbol); err != nil {
 		return fail(err.Error())
 	}
+	implied, served, err := t.impliedTypes(t.types, t.typeUpload, t.entries, typ)
+	if err != nil {
+		return fail(err.Error())
+	}
+	t.implied, t.typeServed = implied, served
 	v := &supplied{entry: e}
 	if read != nil {
 		v.read = func(ctx context.Context, r Request) ([]byte, error) {

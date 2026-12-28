@@ -360,11 +360,22 @@ func (q *apart) putBack(b []byte) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %d bytes in the answer to a sum, want %d or more", adscodec.ErrMalformed, len(b), n)
 	}
 	heads, data := b[:n], b[n:]
+	// The answer to 0xF083 has one of two forms (docs/STANDARDS.md). A device that sends only
+	// the bytes it announces gets no others put between them.
+	lengths := q.sum == adscodec.GroupSumReadEx
+	if lengths && int64(len(data)) != q.longest(func(i int) bool { return !q.left(i) })-int64(n) {
+		filled = false
+	}
 	var out, tail []byte
 	for i, s := range q.slots {
 		if q.left(i) {
 			out = binary.LittleEndian.AppendUint32(out, uint32(q.refused[i]))
-			out = append(out, make([]byte, head-4)...)
+			if filled && lengths {
+				// The length of its bytes, as for an item that failed in this server.
+				out = binary.LittleEndian.AppendUint32(out, s.read)
+			} else {
+				out = append(out, make([]byte, head-4)...)
+			}
 			if filled {
 				tail = append(tail, make([]byte, s.read)...)
 			}

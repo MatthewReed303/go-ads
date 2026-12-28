@@ -287,7 +287,10 @@ func TestWalkRefused(t *testing.T) {
 			}
 			n := 0
 			find := func(_ context.Context, q server.Request) ([]byte, error) {
-				if len(q.Data) > 1 || n == 2 { // below a directory, or at the end
+				if string(q.Data) == "a" { // the directory itself: asked for when nothing is in it
+					return adscodec.FileEntry{Handle: 2, Name: one, Attributes: adscodec.FileAttributes(true, false)}.Append(nil)
+				}
+				if len(q.Data) > 1 || n == 2 || q.Offset == 2 { // below a directory, or at the end
 					return nil, adscodec.CodeNotFound
 				}
 				n++

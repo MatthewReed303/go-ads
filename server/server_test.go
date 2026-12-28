@@ -219,7 +219,8 @@ func TestSymbolServices(t *testing.T) {
 		if got, err := d.Read(ctx, adscodec.GroupUploadInfo, 0, 8); err != nil || got[0] != 5 {
 			t.Error(got, err)
 		}
-		if got, err := d.Read(ctx, adscodec.GroupTypeUpload, 0, 9); err != nil || len(got) != 0 {
+		// The elementary types of the symbols: DINT, INT and STRING(9).
+		if got, err := d.Read(ctx, adscodec.GroupTypeUpload, 0, 200); err != nil || len(got) != 49+48+54 {
 			t.Error(got, err)
 		}
 		if got, err := d.Read(ctx, server.SymbolGroup, 1, 2); err != nil || !bytes.Equal(got, []byte{0, 0}) {

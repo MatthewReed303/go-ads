@@ -19,7 +19,7 @@ import (
 func TestTypes(t *testing.T) {
 	run(t, nil, func(t *testing.T, b *bench) {
 		d, ctx := dial(t, b), t.Context()
-		if types, err := d.Types(ctx); err != nil || len(types.List()) != 0 {
+		if types, err := d.Types(ctx); err != nil || len(types.List()) != 3 { // the elementary types of the symbols
 			t.Errorf("%+v, %v", types, err)
 		}
 		state := adscodec.DataType{Name: "E_State", Type: "INT", DataType: 2, Size: 2, Enum: []adscodec.EnumValue{{Name: "Off", Value: 0}, {Name: "On", Value: 1}}}
@@ -42,7 +42,7 @@ func TestTypes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if e, ok := types.Lookup("ST_Motor"); len(types.List()) != 3 || !ok || e.Members[0].Name != "state" || e.Flags != adscodec.TypeFlagDataType {
+		if e, ok := types.Lookup("ST_Motor"); len(types.List()) != 3+4 || !ok || e.Members[0].Name != "state" || e.Flags != adscodec.TypeFlagDataType {
 			t.Errorf("%+v", types.List())
 		}
 		if err := client.Write[any](ctx, types, "T.motors", []any{map[string]any{"state": "On", "speed": 1.5}, map[string]any{"state": 0, "speed": 0}}); err != nil {

@@ -48,7 +48,7 @@ func testTarget(t *testing.T, net lan) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			id := container(t, append([]string{"--network", net.name, "--ip", fmt.Sprint(net.subnet, 200+i), "-p", "127.0.0.1::8016", image("adslib"), "tls-target"}, c.args...)...)
+			id := container(t, append([]string{"--network", net.name, "--ip", fmt.Sprint(net.subnet, 200+i), "-p", "127.0.0.1::8016", image(clientOf(t, "adslib")), "tls-target"}, c.args...)...)
 			var ready struct{ Fingerprint string }
 			eventually(t, "the target is ready", func() bool { return json.Unmarshal([]byte(docker(t, "logs", id)), &ready) == nil })
 			f, err := secure.ParseFingerprint(ready.Fingerprint)

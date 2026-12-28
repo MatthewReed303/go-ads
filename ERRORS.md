@@ -87,6 +87,7 @@ So go by `Report.Target` here, and not by `client.ErrNotSent`: that is about the
 | `client.ErrFileChanged` | The size or the time of the file changed while it was read. What was written to the `io.Writer` can be a mixture of two states |
 | `client.ErrFileExists` | The new name exists, and `Overwrite` was not set |
 | `client.ErrDirectory` | The path is a directory |
+| an `adscodec.ReturnCode` that matches `adscodec.CodeNotFound`, from `List` | The directory of the pattern is not there. An empty directory, or a pattern without a match, is an empty list and no error |
 | `client.ErrSearchOpen` | A listing ended before its last entry. The device may keep it open: no request that ends it is known |
 | `client.ErrFileOpen` | Opening or closing a file was not confirmed, so the device may keep it open |
 
@@ -153,7 +154,9 @@ Only `ErrRouteMissing` makes `Dial` add the route of its options. With Secure AD
 | `server.ErrSymbol` | A symbol cannot be added, does not exist, or has another size |
 | `server.ErrType` | A type cannot be added; none of the call was |
 
-A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to the client. Any other error becomes `adscodec.CodeDeviceError`: its text stays in the server. The same holds for a `MethodHandler`. When what that returned does not fit the declaration, the client also gets `adscodec.CodeDeviceError`, and the event has the reason.
+A write to a symbol that is not `Writable` is answered with its `Symbol.Refusal`, and with `adscodec.CodeInvalidAccess` (0x704) when it has none. A refusal is a documented error of a device (0x701 to 0x73F): `AddSymbol` takes no other code. For a write that touches several symbols, the innermost one that refuses gives the code, a member before its structure.
+
+A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to the client: that is how a handler of `HandleChange`, `HandleSymbol` or `HandleMethod` chooses the code of a refusal. Any other error becomes `adscodec.CodeDeviceError`: its text stays in the server. The same holds for a `MethodHandler`. When what that returned does not fit the declaration, the client also gets `adscodec.CodeDeviceError`, and the event has the reason.
 
 ## Codecs
 

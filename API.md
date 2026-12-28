@@ -13,7 +13,7 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Device.Read`, `Device.Write`, `Device.ReadWrite` | Access by index group and offset |
 | `Device.SumRead`, `Device.SumWrite`, `Device.SumReadWrite` | Several of them in one command, with a result for each item |
 | `Device.SumSubscribe`, `Device.SumUnsubscribe`, `SubscribeItem`, `SubscribeResult` | Add and remove several subscriptions in one command (0xF085, 0xF086), with a result for each |
-| `Device.SumReadEx`, `Device.SumReadEx2` | Sum reads (0xF083, 0xF084) that tell how many bytes the device had for each item |
+| `Device.SumReadEx`, `Device.SumReadEx2` | Sum reads with a length for each item in the answer (0xF083, 0xF084). 0xF084 tells how many bytes the device had; with 0xF083 a device can give the length that was asked for, and both forms of its answer are read |
 | `Device.SumReadAll` | Any number of reads, in as many commands as they need. The values are then not from one moment |
 | `Device.SumWriteAll` | The same for writes that do not depend on each other. Some can be written when others are not, and the error says which |
 | `Device.Routes`, `Device.AddRoute`, `Device.RemoveRoute` | The route table of a TwinCAT device, through its system service (`adscodec.PortSystemService`) |
@@ -165,7 +165,9 @@ After an error, `FileReport.Target` says what is known about the file, and `File
 
 `AppendFile` changes the file itself. It reads the file afterwards, and checks its length and what was added, but not what was there before.
 
-`ReadFile` compares size and time before and after. That finds most changes, and does not make it a snapshot.
+`ReadFile` compares size and time before and after. That finds most changes, and does not make it a snapshot. A server that answers that it has no search (0x701 or 0x702 to index group 133) is read without the comparison, as with `ReadOptions.AllowGrowing`. Uploads, appends and deletes need the search.
+
+`List` leaves out `.` and `..`. A directory that is not there is an error that matches `adscodec.CodeNotFound`, and an empty one is an empty list: the device answers both in the same way, so `List` asks for the directory itself when nothing was listed.
 
 Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEntries`. [ADR 0009](docs/adr/0009-files-and-system-service.md) has the reasons.
 
@@ -201,13 +203,13 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `New`, `Server` | One ADS device |
 | `WithRoute`, `InsecureAllowAnyClient` | Who may connect; without either, nobody |
 | `PeerConn` (`PeerNetID`), `WithPeer` | The same for a transport without IP addresses, whose listener says who is at the other end, such as [adsmqtt](adsmqtt/README.md) or [adsserial](adsserial/README.md) |
-| `AddSymbol`, `Symbol`, `SymbolGroup`, `Value`, `SetValue` | Symbols, all in one index group; a client can write those with `Writable` only. One that is a part of another symbol has its bytes there |
+| `AddSymbol`, `Symbol`, `SymbolGroup`, `Value`, `SetValue` | Symbols, all in one index group; a client can write those with `Writable` only. A write to another one is answered with `Symbol.Refusal`, such as `adscodec.CodeAccessDenied`, and with `adscodec.CodeInvalidAccess` without one. One that is a part of another symbol has its bytes there |
 | `AddSymbols` | The symbols of a description, such as a `.tmc` file or the symbol table of another device: all, or none |
 | `AddArea`, `ValueAt`, `SetValueAt` | Memory and process image by address: `%M`, `%I`, `%Q` and the retain and data areas. Clients reach the bits too |
 | `HandleSymbol` | A symbol whose value the application gives, without bytes in the memory: a property, or the element of an oversampling array that stands for all samples |
 | `SetVariant`, `Variant` | The value of a symbol that is a `VARIANT`, also of a member of a structure |
 | `SetPointer` | Makes a pointer or a reference point to a symbol or a part of one. A client reaches it as `Main.p^`, and what a reference stands for by the name of the reference |
-| `AddTypes` | Describe the types of symbols, before the symbols are added: a type that would change what an existing symbol says is refused. Clients can then convert structures, and reach a part such as `Main.motors[1].speed` by name |
+| `AddTypes` | Describe the types of symbols, before the symbols are added: a type that would change what an existing symbol says is refused. Clients can then convert structures, and reach a part such as `Main.motors[1].speed` by name. The type table has an entry for each elementary type that a symbol or a type names too, which the server makes; one of the application with that name takes its place. A symbol that is an array has the data type ID of its elements |
 | `HandleRead`, `HandleChange`, `HandleControl`, `Handler`, `Request` | Application code for index groups and for WriteControl |
 | `Publish` | The value that clients subscribed to an address in such an index group get |
 | `HandleMethod`, `MethodHandler`, `Call`, `Result` | Application code for a method of a symbol whose type lists it |
@@ -311,7 +313,7 @@ The data of the ADS commands. It does no I/O.
 | `ParseHandle`, `AppendHandle` | Handles of symbols and notifications |
 | `HandleInfo`, `CodePage.ParseHandleInfo`, `CodePage.AppendHandleInfo` | A handle with the size and the type of its symbol |
 | `ParseCounted`, `AppendCounted` | Data with its length in front, as in the answer to a Read |
-| `ReturnCode`, `SplitResult`, `AppendResult` | The return code at the start of every answer; a `ReturnCode` is an `error` |
+| `ReturnCode`, `SplitResult`, `AppendResult` | The return code at the start of every answer; a `ReturnCode` is an `error`. `ReturnCode.Documented` reports whether Beckhoff has published the code |
 | `DeviceInfo`, `ParseDeviceInfo`, `DeviceState`, `ParseDeviceState`, `State` | Answers |
 | `ParseNotification`, `Notification`, `Notification.Samples`, `AppendNotification`, `NotificationOverhead`, `Sample` | Notification streams, decoded one sample at a time |
 | `NotificationLength`, `NotificationLengthError`, `NotificationLengthError.Short` | A stream length that does not fit |

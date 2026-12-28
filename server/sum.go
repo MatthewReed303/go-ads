@@ -152,12 +152,14 @@ func (c *conn) sum(ctx context.Context, group uint32, head int, h ams.Header, it
 		if head > 0 {
 			binary.LittleEndian.PutUint32(b[n*head:], uint32(code))
 		}
-		if head == 8 {
-			binary.LittleEndian.PutUint32(b[n*head+4:], count32(len(b)-start))
-		}
 		if group == adscodec.GroupSumRead || group == adscodec.GroupSumReadEx {
 			// As many bytes as asked for, zeros if need be.
 			b = append(b, make([]byte, start+int(i.ReadLength)-len(b))...)
+		}
+		if head == 8 {
+			// Of the bytes in the answer: for 0xF083 the length asked for, also when the
+			// item failed, so the lengths lead to the same bytes as the request does.
+			binary.LittleEndian.PutUint32(b[n*head+4:], count32(len(b)-start))
 		}
 	}
 	return adscodec.CodeOK, b

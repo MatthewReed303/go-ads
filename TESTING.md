@@ -22,6 +22,7 @@ No test needs hardware.
 Two variables change what a test does when something is missing:
 
 - `INTEROP_REQUIRED`: when it is set, the interoperability tests fail without Docker or without the images. When it is not set, they are skipped. `make interop` and `make mqtt-interop` set it.
+- `ADS_INTEROP_ADAPTERS`: a list of adapters, separated by commas, in place of the references of `make interop` and `make mqtt-interop`. A test that needs one that is not in the list is skipped and says which; that is a choice, and no missing prerequisite, so `INTEROP_REQUIRED` does not make it fail. The adapter `otfabric` is this module in a container (`ads-interop-otfabric`). It has no pinned image: `ADS_INTEROP_OTFABRIC_IMAGE` has to name one, and a run fails without. It serves in place of Beckhoff's .NET image when that is not in the list. **A run of this module against `otfabric` compares the stack with itself. It is internal evidence, and no interoperability with an independent implementation.** The entries of `differences` are for the references; what `otfabric` does otherwise is in `own/go-ads/*.tsv` of ads-interop.
 - `ADS_CAPTURES`: the directory with the recordings that are not in the repository. `make captures-extended` fetches them and sets it. Only the tests with the build tag `captures` read it, and they fail without the recordings.
 
 When a fuzz target fails, Go writes the input to `testdata/fuzz/<target>` in the directory of the package. Commit that file: every later `go test` runs it. The Nightly workflow keeps such inputs as the artifact `fuzz-failures`.

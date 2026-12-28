@@ -48,12 +48,62 @@ var images = map[string]string{
 	mosquitto: "eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4",
 }
 
-// image returns the pinned image, unless ADS_INTEROP_<NAME>_IMAGE names another.
+// chosen is what ADS_INTEROP_ADAPTERS selects in place of the two references. With the
+// adapter otfabric, which is this module in a container, a run compares the stack with
+// itself: that is internal evidence, and no interoperability with another implementation.
+// The rules are those of package interop of the root module, which this module has from
+// a release: its copy here goes when that release has them.
+var chosen, chosenErr = selection(os.Getenv(adaptersVariable))
+
+const (
+	adaptersVariable = "ADS_INTEROP_ADAPTERS"
+	own              = "otfabric" // no pinned image: ADS_INTEROP_OTFABRIC_IMAGE only
+)
+
+// selection reads the list. Without one it is both references.
+func selection(value string) ([]string, error) {
+	if strings.TrimSpace(value) == "" {
+		return []string{dotnet, aioads}, nil
+	}
+	var names []string
+	for name := range strings.SplitSeq(value, ",") {
+		name = strings.TrimSpace(name)
+		if !slices.Contains([]string{dotnet, aioads, own}, name) || slices.Contains(names, name) {
+			return nil, fmt.Errorf("%s: %q is twice in %q, or none of %s, %s and %s", adaptersVariable, name, value, dotnet, aioads, own)
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+// image returns the pinned image, unless ADS_INTEROP_<NAME>_IMAGE names another. The
+// adapter otfabric has that one only, and require fails without it.
 func image(name string) string {
 	if v := os.Getenv("ADS_INTEROP_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_IMAGE"); v != "" {
 		return v
 	}
 	return images[name]
+}
+
+// serverOf returns the adapter that serves: the adapter otfabric in place of the .NET one
+// when that is what was selected. The test is skipped when the selection has neither.
+func serverOf(t testing.TB) string {
+	t.Helper()
+	for _, name := range []string{dotnet, own} {
+		if slices.Contains(chosen, name) {
+			return name
+		}
+	}
+	t.Skipf("needs the adapter %s, and %s is %s", dotnet, adaptersVariable, strings.Join(chosen, ","))
+	return ""
+}
+
+// anyOf returns an adapter for what each of them has: the .NET one when it was selected.
+func anyOf() string {
+	if slices.Contains(chosen, dotnet) {
+		return dotnet
+	}
+	return chosen[0]
 }
 
 func docker(t testing.TB, args ...string) string {
@@ -72,7 +122,13 @@ func docker(t testing.TB, args ...string) string {
 // otherwise.
 func require(t *testing.T) {
 	t.Helper()
-	for name := range images {
+	if chosenErr != nil {
+		t.Fatal(chosenErr)
+	}
+	for _, name := range append(slices.Clone(chosen), mosquitto) {
+		if image(name) == "" { // a selection without its image is a mistake, and no missing prerequisite
+			t.Fatalf("no image for the adapter %s: set ADS_INTEROP_OTFABRIC_IMAGE", name)
+		}
 		if exec.Command("docker", "image", "inspect", image(name)).Run() == nil {
 			continue
 		}
@@ -190,14 +246,14 @@ func (s site) config(id ams.NetID) adsmqtt.Config {
 // reference starts the server of Beckhoff's .NET packages.
 func (s site) reference(t *testing.T, fixture string) string {
 	t.Helper()
-	id := container(t, "--network", s.network, image(dotnet), "server", "--fixture", fixture, "--mqtt", "broker:"+s.port, "--mqtt-network", line)
+	id := container(t, "--network", s.network, image(serverOf(t)), "server", "--fixture", fixture, "--mqtt", "broker:"+s.port, "--mqtt-network", line)
 	eventually(t, "the server is healthy", func() bool { return docker(t, "inspect", "-f", "{{.State.Health.Status}}", id) == "healthy" })
 	return id
 }
 
 func fixture(t *testing.T, name string) (interop.Fixture, ams.Addr) {
 	t.Helper()
-	f, err := interop.ParseFixture([]byte(docker(t, "run", "--rm", image(dotnet), "print-fixture", name)))
+	f, err := interop.ParseFixture([]byte(docker(t, "run", "--rm", image(anyOf()), "print-fixture", name)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,10 +431,17 @@ type answer struct {
 func testServer(t *testing.T) {
 	s := newSite(t, plain, "1883", "", nil)
 	f, addr := fixture(t, "baseline")
-	ids := map[string]ams.NetID{dotnet: {192, 0, 2, 41, 1, 1}, aioads: {192, 0, 2, 42, 1, 1}}
+	ids := map[string]ams.NetID{dotnet: {192, 0, 2, 41, 1, 1}, aioads: {192, 0, 2, 42, 1, 1}, own: {192, 0, 2, 44, 1, 1}}
+	opts := []server.Option{server.WithCompatibility(server.DotNetAddNotification)}
+	for name, id := range ids {
+		if !slices.Contains(chosen, name) {
+			delete(ids, name)
+			continue
+		}
+		opts = append(opts, server.WithPeer(id)) // a NetID without WithPeer gets no answer
+	}
 	cfg := s.config(addr.NetID)
-	// A NetID without WithPeer gets no answer.
-	s.serve(t, f, addr, cfg, server.WithPeer(ids[dotnet]), server.WithPeer(ids[aioads]), server.WithCompatibility(server.DotNetAddNotification))
+	s.serve(t, f, addr, cfg, opts...)
 	// Not in parallel with what follows, which ends with the server.
 	t.Run("clients", func(t *testing.T) {
 		for name, id := range ids {
@@ -386,7 +449,7 @@ func testServer(t *testing.T) {
 		}
 		t.Run("stranger", func(t *testing.T) {
 			t.Parallel()
-			if a := s.run(t, dotnet, ams.NetID{192, 0, 2, 43, 1, 1}, addr, "state", "--timeout-ms", "1500"); a.OK {
+			if a := s.run(t, anyOf(), ams.NetID{192, 0, 2, 43, 1, 1}, addr, "state", "--timeout-ms", "1500"); a.OK {
 				t.Errorf("a client without a route: %s", a.Result)
 			}
 		})
