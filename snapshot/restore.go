@@ -40,8 +40,9 @@ type Plan struct {
 	// New is what the device has now.
 	Variables []Difference
 
-	symbols []adscodec.Symbol // of the device; for those that are the same or differ
-	types   *client.Types
+	symbols   []adscodec.Symbol // of the device; for those that are the same or differ
+	types     *client.Types
+	byAddress bool // the device has no handles, and the caller allows addresses
 }
 
 // Problems returns the variables that stop a restore. The caller can leave each of them out.
@@ -220,11 +221,14 @@ type RestoreOptions struct {
 	// UndetectedOnlineChange allows a device that does not tell about online changes. After one
 	// that nothing reports, a value can end up in another variable.
 	UndetectedOnlineChange bool
-	// ByAddress writes to the index groups and offsets of the variables, for a device that
-	// gives no handles. Without it, each variable is opened by its name and written by its
-	// handle, which a device refuses when the variable is gone. An address does not say whose
-	// it is: after an online change between the last check and the write, it can be that of
-	// another variable.
+	// ByAddress allows writes to the index groups and offsets of the variables with a device
+	// that has no handles. It does not choose them: each variable is opened by its name and
+	// written by its handle, which a device refuses when the variable is gone. Only when the
+	// device answers for every variable that it does not have that service (0x701 or 0x702),
+	// the addresses are used. After any other error, such as a refused access or no answer,
+	// nothing is written. An address does not say whose it is: after an online change between
+	// the last check and the write, it can be that of another variable. The Detail of such a
+	// variable in [Result].Plan says that it was reached by its address.
 	ByAddress bool
 }
 
@@ -280,7 +284,8 @@ func (r *Result) Complete() bool {
 // out, or when the caller did not agree to something that [RestoreOptions] names.
 //
 // It is not atomic. The variables are written by their handles with one request after the
-// other: sum commands, or one for each variable with [client.WithSingleRequests]. Before each
+// other: sum commands, or one for each variable with [client.WithSingleRequests]; see
+// [RestoreOptions].ByAddress for a device without handles. Before each
 // the state of the PLC and the revision of the program are read. When one of them
 // changed, nothing more is sent. The device can still change between that and the write.
 // Nothing is sent twice: after a write without a valid answer, the restore ends.
@@ -466,7 +471,7 @@ func (s *Snapshot) write(ctx context.Context, d *client.Device, p *Plan, o Resto
 
 // send writes the variables of list with one request, and reads them again.
 func (p *Plan) send(ctx context.Context, d *client.Device, o RestoreOptions, list []int, writes []Write) error {
-	a, err := p.open(ctx, d, list, o.ByAddress)
+	a, err := p.open(ctx, d, list)
 	if err != nil {
 		return err
 	}
@@ -497,7 +502,7 @@ func (p *Plan) send(ctx context.Context, d *client.Device, o RestoreOptions, lis
 }
 
 // access is how a restore reaches some variables: by handles, or by their addresses when the
-// caller agreed to that.
+// device has none and the caller agreed to that.
 type access struct {
 	d     *client.Device
 	types *client.Types
@@ -508,18 +513,23 @@ type access struct {
 
 // open opens the variables of list. With an error, none is open. An [*client.ItemsError] says
 // which could not be opened.
-func (p *Plan) open(ctx context.Context, d *client.Device, list []int, byAddress bool) (*access, error) {
+func (p *Plan) open(ctx context.Context, d *client.Device, list []int) (*access, error) {
 	a := &access{d: d, types: p.types}
 	names := make([]string, len(list))
 	for i, v := range list {
 		a.at, a.data = append(a.at, p.symbols[v]), append(a.data, p.Variables[v].Old)
 		names[i] = p.symbols[v].Name
 	}
-	if byAddress {
+	if p.byAddress {
 		return a, nil
 	}
 	var err error
-	if a.open, err = client.OpenMany[any](ctx, p.types, names); err != nil {
+	a.open, err = client.OpenMany[any](ctx, p.types, names)
+	if _, some := errors.AsType[*client.ItemsError](err); !some && lacksHandles(err) {
+		// The device does not have that sum command, and maybe handles all the same.
+		a.open, err = openEach(ctx, p.types, names)
+	}
+	if err != nil {
 		a.close(ctx)
 		return nil, err
 	}
@@ -535,6 +545,31 @@ func (p *Plan) open(ctx context.Context, d *client.Device, list []int, byAddress
 		return nil, err
 	}
 	return a, nil
+}
+
+// openEach is [client.OpenMany] with requests for one variable each.
+func openEach(ctx context.Context, types *client.Types, names []string) ([]*client.Variable[any], error) {
+	out, errs, failed := make([]*client.Variable[any], len(names)), make([]error, len(names)), false
+	for i, name := range names {
+		out[i], errs[i] = client.Open[any](ctx, types, name)
+		if errs[i] == nil {
+			continue
+		}
+		if failed = true; !lacksHandles(errs[i]) {
+			break // it is not a device without handles, so do not ask for the others
+		}
+	}
+	if failed {
+		return out, &client.ItemsError{Errors: errs}
+	}
+	return out, nil
+}
+
+// lacksHandles reports whether err is the answer of a device that does not have the service
+// that gives handles. A refused access is not: the device can have it and refuse it to us.
+func lacksHandles(err error) bool {
+	code, ok := errors.AsType[adscodec.ReturnCode](err)
+	return ok && errors.Is(err, client.ErrNoHandle) && (code == adscodec.CodeServiceNotSupported || code == adscodec.CodeInvalidIndexGroup)
 }
 
 // close releases the handles. What it returns changes nothing about the restore: a device
@@ -588,8 +623,9 @@ func (a *access) write(ctx context.Context) ([]adscodec.SumResult, error) {
 
 // before looks at the variables that will be written in the way in which they will be: each
 // has to open, and what it has then is what the caller gets to keep. What fails here stops
-// the restore before its first write.
-func (p *Plan) before(ctx context.Context, d *client.Device, order []int, byAddress bool) error {
+// the restore before its first write. With addresses, it takes these when the device has
+// handles for none of the variables.
+func (p *Plan) before(ctx context.Context, d *client.Device, order []int, addresses bool) error {
 	sizes := make([]adscodec.ReadRequest, len(order))
 	for i, v := range order {
 		sizes[i].Length = p.symbols[v].Size
@@ -598,34 +634,54 @@ func (p *Plan) before(ctx context.Context, d *client.Device, order []int, byAddr
 	if err != nil {
 		return err
 	}
-	for _, n := range parts {
-		if err := p.look(ctx, d, order[:n], byAddress); err != nil {
-			return err
+	look := func() (none bool, err error) {
+		none = true
+		rest := order
+		for _, n := range parts {
+			lacks, err := p.look(ctx, d, rest[:n])
+			if err != nil {
+				return false, err
+			}
+			none, rest = none && lacks, rest[n:]
 		}
-		order = order[n:]
+		return none, nil
 	}
-	return nil
+	none, err := look()
+	if err != nil || !none || !addresses {
+		return err
+	}
+	p.byAddress = true
+	_, err = look()
+	return err
 }
 
-func (p *Plan) look(ctx context.Context, d *client.Device, list []int, byAddress bool) error {
-	a, err := p.open(ctx, d, list, byAddress)
+// look returns true when the device has no handle for any variable of list, because it does
+// not have that service.
+func (p *Plan) look(ctx context.Context, d *client.Device, list []int) (bool, error) {
+	a, err := p.open(ctx, d, list)
 	if some, ok := errors.AsType[*client.ItemsError](err); ok {
+		none := true
 		for i, err := range some.Errors {
+			none = none && lacksHandles(err)
 			if x := &p.Variables[list[i]]; err != nil {
 				x.Status, x.Detail = NoHandle, err.Error()
 			}
 		}
-		return nil
+		return none, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer a.close(ctx)
 	now, err := a.read(ctx)
 	for i, y := range now {
-		p.Variables[list[i]].compare(y)
+		x := &p.Variables[list[i]]
+		if x.Detail = ""; p.byAddress {
+			x.Detail = "by its address: the device has no handles"
+		}
+		x.compare(y)
 	}
-	return err
+	return false, err
 }
 
 // settle sets the outcome that an error stands for.
