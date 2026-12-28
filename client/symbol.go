@@ -165,22 +165,28 @@ func (d *Device) ReadByName(ctx context.Context, name string, length int) ([]byt
 //
 // Not every device has the command: this index group is not published.
 func (d *Device) Type(ctx context.Context, name string) (adscodec.DataType, error) {
+	t, _, err := d.typeEntry(ctx, name)
+	return t, err
+}
+
+// typeEntry is Type that also says how many bytes the entry has.
+func (d *Device) typeEntry(ctx context.Context, name string) (adscodec.DataType, int, error) {
 	request, err := d.nameData(ctx, name)
 	if err != nil {
-		return adscodec.DataType{}, err
+		return adscodec.DataType{}, 0, err
 	}
 	b, err := d.ReadWrite(ctx, adscodec.GroupTypeByName, 0, d.room(maxTypeEntry), request)
 	if err != nil {
-		return adscodec.DataType{}, fmt.Errorf("type %q: %w", name, err)
+		return adscodec.DataType{}, 0, fmt.Errorf("type %q: %w", name, err)
 	}
 	t, err := parseText(ctx, d, b, func(page adscodec.CodePage) (adscodec.DataType, error) {
 		t, _, err := page.ParseDataType(b)
 		return t, err
 	})
 	if err != nil {
-		return t, fmt.Errorf("type %q: %w", name, err)
+		return t, 0, fmt.Errorf("type %q: %w", name, err)
 	}
-	return t, nil
+	return t, len(b), nil
 }
 
 // nameData encodes the name of a symbol or a type with its terminator.

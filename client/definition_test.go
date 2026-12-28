@@ -4,6 +4,7 @@ package client
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/otfabric/go-ads/adscodec"
@@ -232,6 +233,8 @@ func TestDefinitionFails(t *testing.T) {
 		"no revision at the end":    {at(2, 0), nil, adscodec.CodeBusy},
 		"another program meanwhile": {at(2, 2), nil, ErrProgramChanged},
 		"too many types":            {deep, []Option{WithLimits(Limits{Types: 1})}, ErrLimit},
+		"too many bytes":            {deep, []Option{WithLimits(Limits{FrameData: 170})}, ErrLimit},
+		"bytes that fit":            {deep, []Option{WithLimits(Limits{FrameData: 400})}, nil},
 		"no table either":           {typed{types: deep.types, noSingle: adscodec.CodeServiceNotSupported, noTable: true}, nil, adscodec.CodeServiceNotSupported},
 		"busy":                      {typed{types: deep.types, noSingle: adscodec.CodeBusy}, nil, adscodec.CodeBusy},
 		"malformed":                 {typed{raw: []byte{1, 2, 3}}, nil, ErrInvalidAnswer},
@@ -239,6 +242,10 @@ func TestDefinitionFails(t *testing.T) {
 		if _, err := defined(t, c.p, structured, c.opts...); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	// Each entry fits a frame, and both together do not.
+	if _, err := defined(t, deep, structured, WithLimits(Limits{FrameData: 170})); err == nil || !strings.Contains(err.Error(), "its types have more than 170 bytes") {
+		t.Error(err)
 	}
 	// To ask again would give the same, so a subscription that had one ends.
 	run(t, nil, func(t *testing.T, c *Client, d *device) {
