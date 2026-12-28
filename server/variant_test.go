@@ -4,6 +4,7 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -138,7 +139,7 @@ func TestVariantInStructure(t *testing.T) {
 			adscodec.DataType{Name: "ST_Holds", DataType: 65, Size: 32, Members: []adscodec.DataType{
 				{Name: "n", Type: "INT", DataType: 2, Size: 2}, {Name: "v", Type: adscodec.VariantType, DataType: 65, Offset: 8, Size: 24}}})
 		text := adscodec.Variant{Type: "STRING(3)", Value: "abc"}
-		if err = errors.Join(err, b.AddSymbol(server.Symbol{Name: "M.holds", Type: "ST_Holds", Writable: true}), b.AddSymbol(server.Symbol{Name: "M.fixed", Type: "ST_Holds"}),
+		if err = errors.Join(err, b.AddSymbol(server.Symbol{Name: "M.holds", Type: "ST_Holds", Writable: true}), b.AddSymbol(server.Symbol{Name: "M.fixed", Type: "ST_Holds"}), b.AddSymbol(server.Symbol{Name: "M.empty", Type: "ST_Holds"}),
 			b.SetVariant("M.holds.v", text), b.SetVariant("M.fixed.v", text)); err != nil {
 			t.Fatal(err)
 		}
@@ -150,6 +151,29 @@ func TestVariantInStructure(t *testing.T) {
 		ctx, d := t.Context(), dial(t, b)
 		if v, err := client.ReadVariant(ctx, d, "M.holds.v"); err != nil || !reflect.DeepEqual(v, text) {
 			t.Errorf("%+v, %v", v, err)
+		}
+		if _, err := client.Read[any](ctx, d, "M.holds"); !errors.Is(err, adscodec.ErrUnsupportedType) {
+			t.Errorf("Read: %v", err)
+		}
+		if v, err := client.ReadMembers(ctx, d, "M.holds"); err != nil || !reflect.DeepEqual(v, map[string]any{"n": int64(0), "v": text}) {
+			t.Errorf("%+v, %v", v, err)
+		}
+		if _, err := client.ReadMembers(ctx, d, "M.empty"); !errors.Is(err, adscodec.CodeSymbolNotFound) {
+			t.Errorf("a VARIANT without a value: %v", err)
+		}
+		if _, err := client.ReadMembers(ctx, d, "M.none"); !errors.Is(err, adscodec.CodeSymbolNotFound) {
+			t.Errorf("no symbol: %v", err)
+		}
+		for _, from := range []*client.Device{d, dial(t, b)} { // the types are known, or not
+			if _, err := client.ReadMembers(ended(ctx), from, "M.holds"); !errors.Is(err, context.Canceled) {
+				t.Errorf("an ended context: %v", err)
+			}
+		}
+		if err := b.HandleSymbol("M.busy", "ST_Holds", func(context.Context, server.Request) ([]byte, error) { return nil, adscodec.CodeBusy }, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.ReadMembers(ctx, dial(t, b), "M.busy"); !errors.Is(err, adscodec.CodeBusy) {
+			t.Errorf("the bytes cannot be read: %v", err)
 		}
 		other := adscodec.Variant{Type: "STRING(5)", Value: "other"}
 		if err := client.WriteVariant(ctx, d, "M.holds.v", other); err != nil {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 )
 
@@ -327,6 +328,9 @@ type conversion struct {
 	bytes int // bytes it may still decode
 	// anyNumber takes numbers outside a subrange: to try a type with zeros.
 	anyNumber bool
+	// variant, when there is one, gives the value of a VARIANT, which has the name path.
+	variant func(name string) (Variant, error)
+	path    string
 }
 
 func (t *Types) conversion() *conversion {
@@ -395,15 +399,28 @@ func (t *Types) DecodeSymbol(s Symbol, b []byte) (any, error) {
 	return t.decode(s.Type, s.encoding(), b)
 }
 
+// DecodeParts is [Types.DecodeSymbol] for a value with a VARIANT in it, which has no value in
+// the bytes b. It calls variant for each one, with the name that the device knows it by, such
+// as "Main.data.list[2]", and puts what that returns in its place. It ends at the first error.
+func (t *Types) DecodeParts(s Symbol, b []byte, variant func(name string) (Variant, error)) (any, error) {
+	c := t.conversion()
+	c.variant, c.path = variant, s.Name
+	return t.decodeWith(c, s.Type, s.encoding(), b)
+}
+
 func (s *Symbol) encoding() encoding {
 	return encodingOf(s.Attributes, s.Flags&SymbolFlagAttributes != 0)
 }
 
 func (t *Types) decode(typ string, enc encoding, b []byte) (any, error) {
+	return t.decodeWith(t.conversion(), typ, enc, b)
+}
+
+func (t *Types) decodeWith(c *conversion, typ string, enc encoding, b []byte) (any, error) {
 	if r := t.resolve(typ); r.entry < 0 && !r.elementary && (!r.pointer || len(b) != 4 && len(b) != 8) {
 		return nil, unsupported("%q", typ)
 	}
-	return t.conversion().decode(typ, 0, enc, b)
+	return c.decode(typ, 0, enc, b)
 }
 
 // decode converts a value. enc is what the declarations around it say about a
@@ -430,6 +447,9 @@ func (c *conversion) decode(typ string, id uint32, enc encoding, b []byte) (any,
 	}
 	e := &c.list[r.entry]
 	if err := variantEntry(e); err != nil {
+		if c.variant != nil {
+			return c.variant(c.path)
+		}
 		return nil, err
 	}
 	if uint64(e.Size) != uint64(len(b)) {
@@ -520,16 +540,23 @@ func (c *conversion) decodeArray(typ string, id uint32, enc encoding, dimensions
 	if n == 0 {
 		return []any{}, nil
 	}
-	var level func(dimensions []Dimension) ([]any, error)
-	level = func(dimensions []Dimension) ([]any, error) {
+	whole := c.path
+	defer func() { c.path = whole }()
+	var level func(index string, dimensions []Dimension) ([]any, error)
+	level = func(index string, dimensions []Dimension) ([]any, error) {
 		// There are at most as many as bytes, and as parts that may follow.
 		out := make([]any, 0, min(uint64(dimensions[0].Length), uint64(max(c.left, 0))))
 		for i := range dimensions[0].Length {
 			var v any
 			var err error
+			at := ""
+			if c.variant != nil { // else nobody needs the name
+				at = index + strconv.FormatInt(int64(dimensions[0].Lower)+int64(i), 10)
+				c.path = whole + "[" + at + "]"
+			}
 			if len(dimensions) > 1 {
 				if err = c.count(); err == nil {
-					v, err = level(dimensions[1:])
+					v, err = level(at+",", dimensions[1:])
 				}
 			} else {
 				v, err = c.decode(typ, id, enc, b[:each])
@@ -542,7 +569,7 @@ func (c *conversion) decodeArray(typ string, id uint32, enc encoding, dimensions
 		}
 		return out, nil
 	}
-	return level(dimensions)
+	return level("", dimensions)
 }
 
 // arrayMember tells whether a member is an array whose type names only the
@@ -590,8 +617,13 @@ func (c *conversion) decodeStruct(index int, b []byte) (any, error) {
 		return nil, err
 	}
 	out := make(map[string]any, len(e.Members))
+	whole := c.path
+	defer func() { c.path = whole }()
 	for i := range e.Members {
 		m := &e.Members[i]
+		if c.variant != nil {
+			c.path = whole + "." + m.Name
+		}
 		// decode counts the others.
 		if !m.inline() || m.Flags&TypeFlagBitValues != 0 || c.arrayMember(m) {
 			if err := c.count(); err != nil {

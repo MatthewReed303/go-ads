@@ -6,7 +6,7 @@
 - Method calls with pointers, references and interfaces, except a pointer to bytes whose length an input in front of it gives (`TcRpcLengthIs`): that is a `[]byte` as an input or an output. The same holds for a type that the table does not describe down to its elementary types, or that has a flag that is not known to be harmless, such as a copy mask. Such a method is refused when it is opened. No callable method of a TwinCAT device was seen yet, so this may refuse more than it has to.
 - Method calls in a sum command.
 - Bit fields of more than one bit: no source for their layout was found. A value with one is refused.
-- A `VARIANT` in a value: in a structure, or in another `VARIANT`. The bytes there are not those that a device gives for the variable. Read it by its own name, such as `Main.data.value`: that of a member works too.
+- A `VARIANT` in a value: in a structure, or in another `VARIANT`. The bytes there are not those that a device gives for the variable. Read it by its own name, such as `Main.data.value`: that of a member works too. `client.ReadMembers` does that for all of a structure.
 - Subscriptions to a `VARIANT`, a property or an element that stands for all samples: such a symbol has no address. The server refuses them.
 - To clear and exchange the process image, and its watchdog (index groups 0xF040, 0xF050, 0xF060 and 0xF064). The constants are there, and the pages of Beckhoff do not say which data goes with them.
 - Earlier names of a type or a member (refactoring), which the entries of newer devices can have. They are read over.

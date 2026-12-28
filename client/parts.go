@@ -47,6 +47,37 @@ func WriteMembers(ctx context.Context, from Source, name string, value any) erro
 	return WriteMany(ctx, types, names, values)
 }
 
+// ReadMembers reads a variable with everything in it, also where [Read] refuses because there
+// is a VARIANT in it: that is an [adscodec.Variant] in the result. The rest is as [Read] gives
+// it for any.
+//
+// It is not one moment: each VARIANT takes a request of its own, after that for the bytes of
+// the variable, and the program goes on in between. When the program was changed, it fails.
+func ReadMembers(ctx context.Context, from Source, name string) (any, error) {
+	types, _, err := from.typesOf(ctx, true)
+	if err != nil {
+		return nil, fmt.Errorf("symbol %q: before it is opened: %w", name, err)
+	}
+	b, err := types.d.bind(ctx, types, name)
+	if err != nil {
+		return nil, err
+	}
+	defer b.release(ctx)
+	data, err := b.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s := b.declared
+	s.Name = name
+	v, err := b.table.DecodeParts(s, data, func(part string) (adscodec.Variant, error) {
+		return ReadVariant(ctx, types, part)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("symbol %q: %w", name, limit(err))
+	}
+	return v, nil
+}
+
 // WritePointer writes the address in a variable that is a pointer, a PVOID or an interface.
 // Every other function here refuses that: a wrong address stops the PLC, or makes it change
 // memory of anything else. Only the PLC program knows the right ones, and an online change

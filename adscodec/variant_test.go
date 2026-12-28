@@ -219,3 +219,37 @@ func FuzzDecodeVariant(f *testing.F) {
 		}
 	})
 }
+
+// A VARIANT inside a value is asked for by its name, which has each index and member.
+func TestDecodeParts(t *testing.T) {
+	small := DataType{Name: "ST_Small", DataType: 65, Size: 26, Members: []DataType{{Name: "v", Type: VariantType, DataType: 65, Size: 24}, {Name: "n", Type: "INT", DataType: 2, Offset: 24, Size: 2}}}
+	grid := DataType{Name: "ARRAY [0..1,-1..0] OF ST_Small", Type: "ST_Small", DataType: 65, Size: 4 * 26, Dimensions: []Dimension{{Lower: 0, Length: 2}, {Lower: -1, Length: 2}}}
+	types, err := NewTypes([]DataType{{Name: VariantType, DataType: 65, Size: 24}, small, grid,
+		{Name: "ST_Big", DataType: 65, Size: 4*26 + 24, Members: []DataType{{Name: "grid", Type: grid.Name, DataType: 65, Size: 4 * 26}, {Name: "last", Type: VariantType, DataType: 65, Offset: 4 * 26, Size: 24}}}}, TypeLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, b := Symbol{Name: "M.big", Type: "ST_Big"}, make([]byte, 4*26+24)
+	b[24], b[3*26+24] = 1, 4
+	var names []string
+	v, err := types.DecodeParts(s, b, func(name string) (Variant, error) {
+		names = append(names, name)
+		return Variant{Type: "INT", Value: int64(len(names))}, nil
+	})
+	at := func(v, n int64) any {
+		return map[string]any{"v": Variant{Type: "INT", Value: v}, "n": n}
+	}
+	want := map[string]any{"grid": []any{[]any{at(1, 1), at(2, 0)}, []any{at(3, 0), at(4, 4)}}, "last": Variant{Type: "INT", Value: int64(5)}}
+	if err != nil || !reflect.DeepEqual(v, want) {
+		t.Errorf("%v, %v", v, err)
+	}
+	if want := []string{"M.big.grid[0,-1].v", "M.big.grid[0,0].v", "M.big.grid[1,-1].v", "M.big.grid[1,0].v", "M.big.last"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("%q", names)
+	}
+	if _, err := types.DecodeParts(s, b, func(string) (Variant, error) { return Variant{}, ErrMalformed }); !errors.Is(err, ErrMalformed) {
+		t.Error(err)
+	}
+	if _, err := types.DecodeSymbol(s, b); !errors.Is(err, ErrUnsupportedType) {
+		t.Error(err)
+	}
+}
