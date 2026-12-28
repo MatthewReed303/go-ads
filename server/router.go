@@ -28,8 +28,9 @@ var ErrDevice = errors.New("ads: device")
 //
 // Programs on this machine can register at it, see [Router.ServeLocal].
 //
-// It is not a complete AMS router. It forwards nothing to other machines, and has no
-// device on port 1.
+// Devices on other machines are reached only by a rule, see [Router.Forward].
+//
+// It is not a complete AMS router: it has no device on port 1.
 type Router struct{ *host }
 
 // NewRouter returns a router without devices. It takes [WithRoute],
@@ -68,6 +69,8 @@ func (r *Router) Add(s *Server) error {
 		return fail("a program is registered with this address")
 	case r.devices[s.addr] != nil:
 		return fail("the router has a device with this address")
+	case r.forwards[s.addr.NetID] != nil:
+		return fail("the router forwards to this NetID")
 	}
 	if err := s.join(r.cfg.limits.FrameData); err != nil {
 		return fail("%v", err)

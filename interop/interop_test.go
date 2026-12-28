@@ -139,13 +139,13 @@ func eventually(t *testing.T, what string, ok func() bool) {
 // address. Every reference client has its own server and runs in parallel.
 func TestInterop(t *testing.T) {
 	require(t)
-	testAll(t, lan{network(t, "10.214.0."), "10.214.0.", nil})
+	testAll(t, lan{name: network(t, "10.214.0."), subnet: "10.214.0."})
 }
 
 // TestInteropSecure is TestInterop with Secure ADS, as far as the references have it.
 func TestInteropSecure(t *testing.T) {
 	require(t)
-	net := lan{network(t, "10.215.0."), "10.215.0.", nil}
+	net := lan{name: network(t, "10.215.0."), subnet: "10.215.0."}
 	t.Run("shared CA", func(t *testing.T) {
 		net.tls = newIdentities(t, net.subnet, false)
 		testAll(t, net)
@@ -160,6 +160,30 @@ func TestInteropSecure(t *testing.T) {
 	})
 	t.Run("refusals", func(t *testing.T) { testRefusals(t, net) })
 	t.Run("without", testWithout)
+}
+
+// TestInteropForwarded has a router of package server in between: the reference clients reach
+// package server through it, and package client the reference servers. It proves that both
+// ends accept what the router makes, and not that TwinCAT forwards in the same way.
+func TestInteropForwarded(t *testing.T) {
+	require(t)
+	f, raw := fixture(t, "baseline")
+	target, err := f.Addr()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := lan{name: network(t, "10.216.0."), subnet: "10.216.0.", forwarded: true, raw: raw}
+	secured := lan{name: network(t, "10.217.0."), subnet: "10.217.0.", forwarded: true, raw: raw}
+	secured.tls = newIdentities(t, secured.subnet, false)
+	t.Run("all", func(t *testing.T) { // before the networks go
+		for name, net := range map[string]lan{"plain": plain, "secure": secured} {
+			t.Run(name+" client", func(t *testing.T) { t.Parallel(); testClient(t, net, f, target) })
+			t.Run(name+" server", func(t *testing.T) { t.Parallel(); testServer(t, net, f, raw) })
+			t.Run(name+" types", func(t *testing.T) { t.Parallel(); testTypes(t, net) })
+			t.Run(name+" files", func(t *testing.T) { t.Parallel(); testFiles(t, net, f, target, raw) })
+		}
+		t.Run("plain sum", func(t *testing.T) { t.Parallel(); testSum(t, plain, f, target) })
+	})
 }
 
 func testAll(t *testing.T, net lan) {
@@ -521,6 +545,9 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 		testSnapshot(ctx, t, d, map[string]any{"Main.dint1": 5, "Main.string1": "changed", "Main.array1": []any{1, 2, 3, 4, 5}, "Main.lreal1": 0.25})
 	})
 	t.Run("notifications/strict", func(t *testing.T) {
+		if net.forwarded {
+			t.Skip("the router makes the length of a notification what is published")
+		}
 		if c, got := watch(t); len(got) != 0 || c.Stats().Compatibility != 0 || c.Err() != nil {
 			t.Errorf("%d samples, %+v, %v", len(got), c.Stats(), c.Err())
 		}
@@ -706,7 +733,10 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 		}
 		// This server keeps the subscriptions of the connections before. Their samples
 		// arrive on the new one, and are dropped.
-		eventually(t, "a sample of an old subscription", func() bool { return c.Stats().Unmatched > 0 })
+		// A router in between has ended them.
+		if !net.forwarded {
+			eventually(t, "a sample of an old subscription", func() bool { return c.Stats().Unmatched > 0 })
+		}
 		back(3)
 		if st := s.Stats(); st.Connections < 4 || st.Subscriptions != 2 || st.Total.Requests <= c.Stats().Requests {
 			t.Errorf("%+v", st)
@@ -719,7 +749,7 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 		}
 	})
 	t.Run("notifications/compatible", func(t *testing.T) {
-		if c, _ := watch(t, client.WithCompatibility(client.DotNetNotificationLength)); c.Stats().Compatibility < 2 || c.Stats().Malformed != 0 {
+		if c, _ := watch(t, client.WithCompatibility(client.DotNetNotificationLength)); c.Stats().Compatibility < 2 && !net.forwarded || c.Stats().Malformed != 0 {
 			t.Errorf("%+v", c.Stats())
 		}
 	})
@@ -837,14 +867,18 @@ func testSum(t *testing.T, net lan, f Fixture, target ams.Addr) {
 		unknown := handle
 		unknown.Data = []byte("NOPE")
 		got, err = d.SumReadWrite(ctx, []adscodec.ReadWriteRequest{handle, unknown, {Group: 1, ReadLength: 2, Data: []byte{0}}, handle})
-		if err != nil || len(got) != 4 || !bytes.Equal(got[0].Data, []byte{77, 0, 0, 0}) || got[1].Code != adscodec.CodeSymbolNotFound || got[2].Code != adscodec.CodeInvalidIndexGroup || !bytes.Equal(got[3].Data, got[0].Data) {
+		first, second := []byte{77, 0, 0, 0}, []byte{77, 0, 0, 0}
+		if net.forwarded { // a router in between gives its own numbers, and each once
+			first, second = []byte{1, 0, 0, 0}, []byte{2, 0, 0, 0}
+		}
+		if err != nil || len(got) != 4 || !bytes.Equal(got[0].Data, first) || got[1].Code != adscodec.CodeSymbolNotFound || got[2].Code != adscodec.CodeInvalidIndexGroup || !bytes.Equal(got[3].Data, second) {
 			t.Errorf("sum read-write: %v, %v", got, err)
 		}
 		// What SumWriteHandles sends, but for the name: this server wants it without
 		// a terminator, and has no entry for the symbol. It takes the handle to
 		// release from the index offset, which is not where Beckhoff has it.
 		number := binary.LittleEndian.Uint32(got[0].Data)
-		wrote, err := d.SumWrite(ctx, []adscodec.WriteRequest{{Group: adscodec.GroupValueByHandle, Offset: number, Data: []byte{6, 7, 8, 9}}, {Group: adscodec.GroupValueByHandle, Offset: number + 1, Data: []byte{0}}, {Group: adscodec.GroupValueByHandle, Offset: number, Data: []byte{5}}})
+		wrote, err := d.SumWrite(ctx, []adscodec.WriteRequest{{Group: adscodec.GroupValueByHandle, Offset: number, Data: []byte{6, 7, 8, 9}}, {Group: adscodec.GroupValueByHandle, Offset: number + 2, Data: []byte{0}}, {Group: adscodec.GroupValueByHandle, Offset: number, Data: []byte{5}}})
 		if err != nil || len(wrote) != 3 || wrote[0].Err() != nil || wrote[1].Code != adscodec.CodeSymbolNotFound || wrote[2].Err() != nil {
 			t.Errorf("sum write by handle: %v, %v", wrote, err)
 		}
@@ -1178,18 +1212,19 @@ func testServer(t *testing.T, net lan, f Fixture, raw []byte) {
 	args := serverArgs(t, net, raw)
 	netID := func(i int) string { return fmt.Sprintf("192.0.2.%d.1.1", 40+i) }
 	clients := net.only(clients, secureClients)
+	var routes []string
 	for i := range clients {
-		args = append(args, "-route", fmt.Sprintf("%s=%s%d", netID(i), net.subnet, 40+i))
+		routes = append(routes, "-route", fmt.Sprintf("%s=%s%d", netID(i), net.subnet, 40+i))
 	}
 	for i, adapter := range clients {
 		t.Run(adapter, func(t *testing.T) {
 			t.Parallel()
 			host := fmt.Sprintf("%s%d", net.subnet, 20+i)
-			args := append([]string{"--ip", host}, args...)
+			flags := slices.Clone(routes)
 			if adapter == "beckhoff-dotnet" {
-				args = append(args, "-dotnet")
+				flags = append(flags, "-dotnet")
 			}
-			id := container(t, args...)
+			id, _ := net.play(t, host, fmt.Sprint(net.subnet, 100+i), args, flags...)
 			can := map[string]bool{}
 			for _, o := range capabilitiesOf(t, adapter).Client {
 				can[o] = true

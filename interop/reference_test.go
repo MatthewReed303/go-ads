@@ -512,17 +512,16 @@ func testTypesServer(t *testing.T, net lan, f Fixture, raw []byte, target ams.Ad
 						t.Parallel()
 						n := i*parts + part
 						address, local := fmt.Sprintf("%s%d", net.subnet, 190+n), fmt.Sprintf("192.0.2.%d.1.1", 220+n)
-						flags := append([]string{"--ip", address, "-p", "127.0.0.1::" + net.port()}, args...)
-						flags = append(flags, "-udp", ":48899", "-route", fmt.Sprintf("%s=%s%d", local, net.subnet, 220+n), "-route", host.String()+"="+net.subnet+"1")
+						flags := []string{"-udp", ":48899", "-route", fmt.Sprintf("%s=%s%d", local, net.subnet, 220+n), "-route", host.String() + "=" + net.subnet + "1"}
 						if adapter == "beckhoff-dotnet" {
 							flags = append(flags, "-dotnet")
 						}
-						id := container(t, flags...)
+						id, front := net.play(t, address, fmt.Sprint(net.subnet, 161+n), args, flags...)
 						eventually(t, "the server runs", func() bool { return docker(t, "inspect", "-f", "{{.State.Running}}", id) == "true" })
 						// Docker accepts connections before the server listens, and ends them:
 						// with TLS connect fails then, and without it the first request.
 						eventually(t, "the server answers", func() bool {
-							c, err := connect(t, net, id, host)
+							c, err := connect(t, net, front, host)
 							if err != nil {
 								return false
 							}
@@ -530,9 +529,9 @@ func testTypesServer(t *testing.T, net lan, f Fixture, raw []byte, target ams.Ad
 							_, err = c.Device(target).State(t.Context())
 							return err == nil
 						})
-						d, p := dial(t, net, id, host).Device(target), newPeer(t, net, adapter, 220+n, local, address, f)
+						d, p := dial(t, net, front, host).Device(target), newPeer(t, net, adapter, 220+n, local, address, f)
 						if part == 0 {
-							testOperations(t, r, p, can, d, f)
+							testOperations(t, r, p, can, d, f, !net.forwarded) // UDP is never forwarded
 						}
 						testValues(t, r, p, can, d, f, part)
 					})
@@ -632,7 +631,7 @@ func testValues(t *testing.T, r *report, p peer, can capabilities, d *client.Dev
 func limitName(i int) string { return "Types." + limits[i].symbol }
 
 // testOperations uses the operations of a client that have no values.
-func testOperations(t *testing.T, r *report, p peer, can capabilities, d *client.Device, f Fixture) {
+func testOperations(t *testing.T, r *report, p peer, can capabilities, d *client.Device, f Fixture, udp bool) {
 	e, err := d.Symbol(t.Context(), "Types.int")
 	if err != nil {
 		t.Fatal(err)
@@ -715,7 +714,11 @@ func testOperations(t *testing.T, r *report, p peer, can capabilities, d *client
 	}
 	testBatches(t, r, p, d)
 	testMany(t, r, p, d)
-	if slices.Contains(can.Client, "identify") {
+	if !udp {
+		r.mu.Lock()
+		r.seen["add-route-refused"] = true // it cannot run
+		r.mu.Unlock()
+	} else if slices.Contains(can.Client, "identify") {
 		if a := p.run(t, "identify"); !a.OK || !strings.Contains(string(a.Result), fmt.Sprintf("%q", f.NetID)) {
 			t.Errorf("identify: %s", a)
 		}

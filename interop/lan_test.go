@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/otfabric/go-ads/client"
@@ -23,6 +25,10 @@ import (
 type lan struct {
 	name, subnet string
 	tls          *identities // nil without TLS
+	// forwarded puts a router of package server between the client and the server of the
+	// tests: raw is the fixture of the server.
+	forwarded bool
+	raw       []byte
 }
 
 // identities are the certificates of a test. Those of the reference clients and of
@@ -103,9 +109,67 @@ func (n lan) serve(t *testing.T, ip, adapter string, args ...string) string {
 	if n.tls != nil {
 		args = append(args, "--tls-cert", "/tls/server.pem", "--tls-ca", "/tls/ca.pem")
 	}
+	if n.forwarded {
+		more, rest := []string{"-p", "127.0.0.1::" + n.port()}, []string{"--route", forwarderID + "=" + ip}
+		for i := 0; i < len(args); i++ {
+			if args[i] == "--route" { // those of the clients are for the router now
+				more = append(more, "-route", args[i+1])
+				i++
+			} else {
+				rest = append(rest, args[i])
+			}
+		}
+		host, err := strconv.Atoi(strings.TrimPrefix(ip, n.subnet))
+		if err != nil {
+			t.Fatal(err)
+		}
+		behind := fmt.Sprint(n.subnet, 140+host)
+		healthy(t, container(t, slices.Concat(n.at(behind), []string{image(adapter), "server"}, rest)...))
+		return n.forwarder(t, serverArgs(t, n, n.raw), ip, behind, more...)
+	}
 	id := container(t, slices.Concat(n.at(ip), []string{"-p", "127.0.0.1::" + n.port(), image(adapter), "server"}, args)...)
 	healthy(t, id)
 	return id
+}
+
+// forwarderID is the NetID that the router between has at the server.
+const forwarderID = "192.0.2.99.1.1"
+
+// forwarder starts a router that forwards to the server at the address to. more has first
+// what docker gets, and then the routes.
+func (n lan) forwarder(t *testing.T, args []string, ip, to string, more ...string) string {
+	t.Helper()
+	i := slices.Index(more, "-route")
+	args = slices.Concat([]string{"--ip", ip}, more[:i], args, more[i:], []string{"-forward", to, "-source", forwarderID})
+	if n.tls != nil {
+		args = append(args, "-tls-client", "/tls/client.pem")
+	}
+	id := container(t, args...)
+	// Docker accepts connections before the router does, and ends them.
+	eventually(t, "the router listens", func() bool { return strings.Contains(docker(t, "logs", id), "listening") })
+	return id
+}
+
+// play starts the test server at an address: args are those of serverArgs, with the flags of
+// docker before and those of the server behind. With a router in between, the server has the
+// other address, and front is that router.
+func (n lan) play(t *testing.T, ip, behind string, args []string, more ...string) (id, front string) {
+	t.Helper()
+	if !n.forwarded {
+		id = container(t, slices.Concat([]string{"--ip", ip, "-p", "127.0.0.1::" + n.port()}, args, more)...)
+		return id, id
+	}
+	var routes, rest []string
+	for i := 0; i < len(more); i++ {
+		if more[i] == "-route" {
+			routes = append(routes, more[i], more[i+1])
+			i++
+		} else {
+			rest = append(rest, more[i])
+		}
+	}
+	id = container(t, slices.Concat([]string{"--ip", behind}, args, rest, []string{"-route", forwarderID + "=" + ip})...)
+	return id, n.forwarder(t, serverArgs(t, n, n.raw), ip, behind, append([]string{"-p", "127.0.0.1::" + n.port()}, routes...)...)
 }
 
 // clientFlags are those of a reference client.

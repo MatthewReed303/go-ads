@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: MIT
+
+package server
+
+import (
+	"context"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/ams"
+)
+
+var (
+	farNet = ams.NetID{198, 51, 100, 5, 1, 1}
+	nearID = ams.Addr{NetID: ams.NetID{192, 0, 2, 20, 1, 1}, Port: 33000}
+)
+
+// still is a forwarding whose connection does nothing: the test looks at its queue.
+func still(t *testing.T, opts ...Option) (*forwarding, *link) {
+	t.Helper()
+	r, l, _ := testRouter(t, opts...)
+	err := r.Forward(Forwarding{Target: farNet, Address: "198.51.100.5", Source: ams.NetID{1}, Rules: []ForwardRule{{Clients: []ams.NetID{nearID.NetID}, Ports: []uint16{851}, Access: Full}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := r.forwards[farNet]
+	f.trunk = &trunk{f: f, wake: make(chan struct{}, 1), waiting: map[uint32]*asked{}, load: map[*link]int{}}
+	f.trunk.ctx, f.trunk.cancel = context.WithCancel(t.Context())
+	return f, l
+}
+
+// ask queues a request of a client.
+func (f *forwarding) ask(t *testing.T, l *link, from ams.Addr, cmd uint16, data []byte) adscodec.ReturnCode {
+	t.Helper()
+	h := ams.Header{Source: from, Target: ams.Addr{NetID: farNet, Port: 851}, Command: cmd, StateFlags: adscodec.FlagCommand, Length: uint32(len(data))}
+	b := append(h.Append(nil), data...)
+	q, err := takeApart(h, b[ams.HeaderLen:], 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.h.reserve(int64(len(b))) {
+		t.Fatal("no memory")
+	}
+	f.h.mu.Lock()
+	defer f.h.mu.Unlock()
+	code := f.admitLocked(party{link: l}, h, q, b, int64(len(b)))
+	if code != adscodec.CodeOK {
+		f.h.memory.Add(-int64(len(b)))
+	}
+	return code
+}
+
+// sent takes the frames out of the queue, as if they had left.
+func (f *forwarding) sent() (all []queued) {
+	for {
+		q, ok := f.trunk.nextFrame()
+		if !ok {
+			return all
+		}
+		f.h.memory.Add(-q.reserved)
+		all = append(all, q)
+	}
+}
+
+// reply is an answer of the device to a frame.
+func (f *forwarding) reply(t *testing.T, q queued, data []byte) bool {
+	t.Helper()
+	h, err := ams.ParseHeader(q.b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Source, h.Target, h.StateFlags, h.Length = h.Target, h.Source, adscodec.FlagCommand|adscodec.FlagResponse, uint32(len(data))
+	b := append(h.Append(nil), data...)
+	f.h.mu.Lock()
+	defer f.h.mu.Unlock()
+	return f.trunk.answerLocked(f.ports[h.Target.Port], h, b, 0)
+}
+
+func (f *forwarding) leave(l *link) {
+	f.h.mu.Lock()
+	defer f.h.mu.Unlock()
+	f.h.endGuestsLocked(func(g *guest) bool { return g.link == l })
+}
+
+func openRequest() []byte {
+	b, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupHandleByName, ReadLength: 4, Data: []byte("x\x00")}.Append(nil)
+	return b
+}
+
+func handleAnswer(h uint32) []byte {
+	return append([]byte{0, 0, 0, 0, 4, 0, 0, 0}, adscodec.AppendHandle(nil, h)...)
+}
+
+// Each index group has a place in the list of what Observe permits, or here: a new one makes
+// somebody decide.
+func TestObserveKnowsEveryGroup(t *testing.T) {
+	refused := strings.Fields(`GroupJSON GroupJSONGet GroupJSONSet GroupJSONDelete GroupJSONLength GroupProperty
+		GroupInputClear GroupOutputClear GroupImageExchange GroupImageWatchdog
+		GroupProductVersion GroupStartProgram GroupTime GroupHostName GroupSharedCores
+		GroupIODevices GroupEtherCATState GroupEtherCATSlaveCount GroupEtherCATAddresses GroupEtherCATSlaveStates GroupEtherCATFrames
+		GroupEtherCATIdentity GroupEtherCATErrorCounters GroupCoE GroupCoEList GroupSoE GroupEtherCATCommand GroupEtherCATClocks
+		GroupFileOpen GroupFileClose GroupFileRead GroupFileWrite GroupFileDelete GroupFileRename GroupFileFind GroupSystemState GroupTargetDescription
+		GroupLicenseSystem GroupLicenses GroupLicenseName GroupLicenseOrder GroupLog GroupRealtime GroupTask
+		GroupAddRoute GroupRemoveRoute GroupListRoutes GroupRouterSystem GroupRouterPorts GroupRouterHardware GroupRegistry GroupRegistryDelete`)
+	special := []string{"GroupReleaseHandle", "GroupDataBit0"} // a write, and the first of eight
+	files, err := filepath.Glob("../adscodec/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := parser.ParseFile(token.NewFileSet(), "parts.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	permitted := map[string]bool{}
+	ast.Inspect(own, func(n ast.Node) bool {
+		if v, ok := n.(*ast.ValueSpec); ok && len(v.Names) == 1 && strings.HasPrefix(v.Names[0].Name, "observed") {
+			ast.Inspect(v, func(n ast.Node) bool {
+				if s, ok := n.(*ast.SelectorExpr); ok {
+					permitted[s.Sel.Name] = true
+				}
+				return true
+			})
+		}
+		return true
+	})
+	found := 0
+	for _, name := range files {
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			v, ok := n.(*ast.ValueSpec)
+			if !ok {
+				return true
+			}
+			for _, name := range v.Names {
+				if !strings.HasPrefix(name.Name, "Group") || strings.HasPrefix(name.Name, "GroupSum") {
+					continue
+				}
+				found++
+				if no := slices.Contains(refused, name.Name); no == (permitted[name.Name] || slices.Contains(special, name.Name)) {
+					t.Errorf("%s: decide whether Observe permits it", name.Name)
+				}
+			}
+			return true
+		})
+	}
+	if found < 70 || len(permitted) < 20 {
+		t.Error("the test found only", found, len(permitted))
+	}
+}
+
+// A port where the device may still have something comes after all others.
+func TestSourcePorts(t *testing.T) {
+	f, l := still(t)
+	if c := f.ask(t, l, nearID, adscodec.CmdReadState, nil); c != 0 {
+		t.Fatal(c)
+	}
+	first := f.guests[guestKey{l, nearID}].port
+	f.sent()
+	f.leave(l)
+	if len(f.guests) != 0 || f.ports[first] == nil {
+		t.Error("the port is free before the device has answered")
+	}
+	f.h.mu.Lock()
+	f.trunk.pruneLocked(time.Now().Add(2 * waitingAge))
+	f.h.mu.Unlock()
+	if f.ports[first] != nil || !f.unsure[first] {
+		t.Error("the port is not marked")
+	}
+	seen := map[uint16]bool{}
+	for range firstChosenPort {
+		port, fresh := f.freePort()
+		if fresh == (port == first) || seen[port] {
+			t.Fatal(port, fresh)
+		}
+		seen[port] = true
+		f.ports[port] = &guest{}
+	}
+	if port, _ := f.freePort(); port != 0 {
+		t.Error(port, "was given twice")
+	}
+	if c := f.ask(t, l, nearID, adscodec.CmdReadState, nil); c != adscodec.CodeNoMemory {
+		t.Error(c)
+	}
+}
+
+func TestForwardNoRoom(t *testing.T) {
+	f, l := still(t, WithLimits(Limits{Memory: 4096}))
+	if c := f.ask(t, l, nearID, adscodec.CmdReadWrite, openRequest()); c != 0 {
+		t.Fatal(c)
+	}
+	big, _ := adscodec.WriteRequest{Group: 1, Data: make([]byte, 1000)}.Append(nil)
+	if c := f.ask(t, l, nearID, adscodec.CmdWrite, big); c != adscodec.CodeBusy {
+		t.Error("the queue has its share of the memory:", c)
+	}
+	if !f.reply(t, f.sent()[0], handleAnswer(7)) {
+		t.Fatal("no answer")
+	}
+	g := f.guests[guestKey{l, nearID}]
+	// Without memory, a handle stays at the device, and an answer is not delivered.
+	f.h.memory.Add(4096)
+	f.h.mu.Lock()
+	l.deliverLocked(outFrame{b: make([]byte, 10)}, party{link: l})
+	f.h.mu.Unlock()
+	if f.h.stats.unrouted.Load() != 1 {
+		t.Error("not counted")
+	}
+	f.h.memory.Add(-4096)
+	// An answer that gets longer, for a part that the device did not have.
+	sum, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupSumRead, Offset: 2, ReadLength: 16, Data: adscodec.AppendSumReadRequest(nil, []adscodec.ReadRequest{{Group: 1, Length: 4}, {Group: adscodec.GroupValueByHandle, Offset: 99, Length: 4}})}.Append(nil)
+	if c := f.ask(t, l, nearID, adscodec.CmdReadWrite, sum); c != 0 {
+		t.Fatal(c)
+	}
+	q := f.sent()
+	f.h.memory.Add(4096)
+	if f.reply(t, q[0], append([]byte{0, 0, 0, 0, 8}, make([]byte, 11)...)) {
+		t.Error("an answer without memory for it")
+	}
+	f.leave(l)
+	f.h.memory.Add(-4096)
+	if len(f.sent()) != 0 || !f.unsure[g.port] {
+		t.Error("the port of a client whose handle stayed is not marked")
+	}
+	f.number = 1<<32 - 1000
+	if c := f.ask(t, l, nearID, adscodec.CmdReadWrite, openRequest()); c != adscodec.CodeNoMoreHandles {
+		t.Error("the numbers are used up:", c)
+	}
+	if c := f.ask(t, l, nearID, adscodec.CmdReadState, nil); c != 0 {
+		t.Error(c)
+	}
+	f.guests[guestKey{l, nearID}].left = true
+	if c := f.ask(t, l, nearID, adscodec.CmdReadState, nil); c != adscodec.CodeBusy {
+		t.Error("the address of somebody who is just leaving:", c)
+	}
+	f.guests[guestKey{l, nearID}].left = false
+	bits := func(group uint32) bool {
+		return (&apart{parts: []part{{command: adscodec.CmdRead, group: group}}}).observes(nil)
+	}
+	if !bits(adscodec.GroupDataBit0) || !bits(adscodec.GroupDataBit0+7) || bits(adscodec.GroupDataBit0+8) || bits(adscodec.GroupDataBit0-1) {
+		t.Error("the bits of the data")
+	}
+	delete(f.h.forwards, farNet)
+	if c := f.ask(t, l, nearID, adscodec.CmdReadState, nil); c != adscodec.CodeHostUnreachable {
+		t.Error("after StopForwarding:", c)
+	}
+}
+
+// The answers of a device in an order that nobody expects.
+func TestForwardStrangeAnswers(t *testing.T) {
+	f, l := still(t)
+	for range 2 {
+		if c := f.ask(t, l, nearID, adscodec.CmdAddNotification, make([]byte, 40)); c != 0 {
+			t.Fatal(c)
+		}
+	}
+	add := f.sent()
+	answer := append([]byte{0, 0, 0, 0}, adscodec.AppendHandle(nil, 9)...)
+	if !f.reply(t, add[0], answer) || !f.reply(t, add[1], answer) { // the same handle twice
+		t.Fatal("no answer")
+	}
+	g := f.guests[guestKey{l, nearID}]
+	if len(g.held) != 1 || g.count[aSubscription] != 1 || f.held[2] == nil {
+		t.Error(g.held, g.count)
+	}
+	if f.reply(t, add[0], answer) {
+		t.Error("a second answer")
+	}
+	// Two requests that delete it are on their way.
+	for range 2 {
+		if c := f.ask(t, l, nearID, adscodec.CmdDeleteNotification, adscodec.AppendHandle(nil, 2)); c != 0 {
+			t.Fatal(c)
+		}
+	}
+	for _, q := range f.sent() {
+		if !f.reply(t, q, []byte{0, 0, 0, 0}) {
+			t.Error("no answer")
+		}
+	}
+	if len(g.held) != 0 || g.count[aSubscription] != 0 {
+		t.Error(g.held, g.count)
+	}
+	// An answer without a code, and one for a handle that is too short.
+	for _, data := range [][]byte{{1}, {0, 0, 0, 0, 2, 0, 0, 0, 1, 1}, {0, 0, 0, 0, 9, 0, 0, 0}} {
+		f.ask(t, l, nearID, adscodec.CmdReadWrite, openRequest())
+		if f.reply(t, f.sent()[0], data) || g.count[aSymbol] != 0 || g.waiting != 0 {
+			t.Error(data, "was passed on")
+		}
+	}
+	for _, group := range []uint32{adscodec.GroupSumWrite, adscodec.GroupSumAddNotification} {
+		size := map[uint32]int{adscodec.GroupSumWrite: 12, adscodec.GroupSumAddNotification: 40}[group]
+		b, _ := adscodec.ReadWriteRequest{Group: group, Offset: 1, ReadLength: 8, Data: make([]byte, size)}.Append(nil)
+		f.ask(t, l, nearID, adscodec.CmdReadWrite, b)
+		if f.reply(t, f.sent()[0], []byte{0, 0, 0, 0, 1, 0, 0, 0, 1}) || g.count[aSubscription] != 0 || g.adding != 0 {
+			t.Errorf("%#x was passed on", group)
+		}
+	}
+}
+
+// ended is a connection at its end.
+type ended struct{ err error }
+
+func (e ended) Next() (ams.Header, error) { return ams.Header{}, e.err }
+func (e ended) Body() ([]byte, error)     { return nil, e.err }
+func (e ended) Read([]byte) (int, error)  { return 0, e.err }
+func (e ended) Write([]byte) (int, error) { return 0, e.err }
+func (e ended) Close() error              { return nil }
+
+type whole struct{ ended }
+
+func (whole) Body() ([]byte, error) { return []byte{}, nil }
+
+func TestTrunkEnds(t *testing.T) {
+	f, l := still(t)
+	tr := f.trunk
+	gone := errors.New("gone")
+	tr.conn = ended{gone}
+	if err := tr.frame(ams.Header{Length: 4}); !errors.Is(err, gone) {
+		t.Error(err)
+	}
+	// Nothing of this left the machine: the client gets to know that.
+	if c := f.ask(t, l, nearID, adscodec.CmdWriteControl, make([]byte, 8)); c != 0 {
+		t.Fatal(c)
+	}
+	tr.write()
+	if b, ok := l.queue.next(); !ok {
+		t.Error("no answer")
+	} else if h, _ := ams.ParseHeader(b.b); h.ErrorCode != uint32(adscodec.CodeHostUnreachable) {
+		t.Errorf("%+v", h)
+	} else {
+		f.h.memory.Add(-b.reserved)
+	}
+	tr.end(gone) // again
+	tr.conn = whole{}
+	if err := tr.frame(ams.Header{}); err != nil || f.h.memory.Load() != 0 {
+		t.Error(err, f.h.memory.Load())
+	}
+}
