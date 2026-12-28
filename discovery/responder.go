@@ -24,6 +24,14 @@ type Info struct {
 	NetID   ams.NetID
 	Name    string // of the computer, ASCII
 	Version Version
+
+	// These are not in the answer when they are empty.
+	FQDN        string // full host name, ASCII
+	Description string // ASCII
+	// Fingerprint is that of the certificate for Secure ADS: the SHA-256 in hex, without
+	// colons, as package secure prints it. It is a hint for people and not a proof: anybody
+	// can answer a datagram.
+	Fingerprint string
 }
 
 // RouteRequest is what a [RouteHandler] gets. Nothing in it is proven, and the
@@ -69,6 +77,19 @@ func NewResponder(i Info, h RouteHandler) (*Responder, error) {
 	}
 	r := &Responder{source: ams.Addr{NetID: i.NetID, Port: adscodec.PortSystemService}, handler: h, conns: map[net.PacketConn]struct{}{}}
 	r.answer = []adscodec.ServiceTag{name, {ID: adscodec.TagVersion, Data: binary.LittleEndian.AppendUint16([]byte{i.Version.Major, i.Version.Minor}, i.Version.Build)}}
+	for _, v := range []struct {
+		id   adscodec.TagID
+		text string
+	}{{adscodec.TagFQDN, i.FQDN}, {adscodec.TagDescription, i.Description}, {adscodec.TagFingerprint, i.Fingerprint}} {
+		if v.text == "" {
+			continue
+		}
+		t, err := adscodec.TextTag(v.id, v.text)
+		if err != nil || len(v.text) > 255 {
+			return nil, fmt.Errorf("ads: %w: tag %d: %q is not ASCII, or longer than 255 bytes", adscodec.ErrValue, v.id, v.text)
+		}
+		r.answer = append(r.answer, t)
+	}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	return r, nil
 }

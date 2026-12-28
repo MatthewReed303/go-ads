@@ -294,6 +294,64 @@ func (s *Server) ServeLicenses(l LicenseService) error {
 	)
 }
 
+// RouteService is what clients see of the route table of a device, at AMS port
+// [adscodec.PortSystemService]. See [RealtimeService] for functions that are nil.
+//
+// It is the table of the application. It does not change who may send requests to this
+// server: that is [WithRoute]. Without Add and Remove, clients can only look.
+type RouteService struct {
+	List func(context.Context) ([]adscodec.RouteEntry, error)
+	// Add gets a route that a client wants to add, with a name and an address.
+	Add func(context.Context, adscodec.RouteEntry) error
+	// Remove gets the name of a route. For one that is not there, return
+	// [adscodec.CodeNotFound].
+	Remove func(ctx context.Context, name string) error
+}
+
+// ServeRoutes gives clients the route table of a device, or takes it away with a zero v.
+func (s *Server) ServeRoutes(v RouteService) error {
+	var list, add, remove Handler
+	if v.List != nil {
+		list = func(ctx context.Context, r Request) ([]byte, error) {
+			all, err := v.List(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if uint64(r.Offset) >= uint64(len(all)) {
+				return nil, adscodec.CodeNoMoreHandles // the end of the list
+			}
+			b, err := all[r.Offset].Append(nil)
+			if err != nil {
+				return nil, err
+			}
+			return fixed(r, b)
+		}
+	}
+	if v.Add != nil {
+		add = func(ctx context.Context, r Request) ([]byte, error) {
+			e, err := adscodec.ParseRouteEntry(r.Data)
+			if r.Command != adscodec.CmdWrite || err != nil || e.Name == "" || e.Address == "" {
+				return nil, adscodec.CodeInvalidData
+			}
+			return nil, v.Add(ctx, e)
+		}
+	}
+	if v.Remove != nil {
+		remove = func(ctx context.Context, r Request) ([]byte, error) {
+			name, err := adscodec.ParseRouteName(r.Data)
+			if r.Command != adscodec.CmdWrite || err != nil {
+				return nil, adscodec.CodeInvalidData
+			}
+			return nil, v.Remove(ctx, name)
+		}
+	}
+	return s.serve("routes",
+		service{adscodec.GroupListRoutes, list, nil, nil},
+		service{adscodec.GroupAddRoute, nil, offsets(map[uint32]Handler{0: add}), nil},
+		service{adscodec.GroupRemoveRoute, nil, offsets(map[uint32]Handler{0: remove}), nil},
+	)
+}
+
 // ProgramStart is what a client asks for with [ComputerService].StartProgram.
 type ProgramStart struct {
 	adscodec.ProgramStart

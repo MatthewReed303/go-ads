@@ -5,6 +5,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"reflect"
@@ -184,6 +185,123 @@ func TestSumReadAll(t *testing.T) {
 		}()
 		if got, err := dev.SumReadAll(ctx, lengths(1, 1, 1, 1, 1, 1)); got != nil || !errors.Is(err, adscodec.CodeBusy) {
 			t.Error(got, err)
+		}
+	})
+}
+
+// TestSumWriteAll has a device that answers some of the commands. want are the errors of the
+// items, and nothing may be sent after the command that ended it.
+func TestSumWriteAll(t *testing.T) {
+	const ok, access, changed = adscodec.CodeOK, adscodec.CodeInvalidAccess, adscodec.CodeSymbolVersionInvalid
+	items := make([]adscodec.WriteRequest, 5)
+	for i := range items {
+		items[i] = adscodec.WriteRequest{Group: 1, Offset: uint32(i), Data: []byte{byte(i)}}
+	}
+	type answers [][]adscodec.ReturnCode // of the items of each command; one code for the command when there is one; none: no answer
+	for name, s := range map[string]struct {
+		items   int
+		answers answers
+		results int
+		want    []error // nil: no ItemsError
+		all     error   // for all
+	}{
+		"nothing":            {0, nil, 0, nil, nil},
+		"three commands":     {5, answers{{ok, access}, {ok, ok}, {ok, ok}}, 5, nil, nil},
+		"the last changed":   {3, answers{{ok, ok}, {changed, changed}}, 3, nil, nil},
+		"changed":            {5, answers{{ok, changed}}, 2, []error{nil, changed, ErrSkipped, ErrSkipped, ErrSkipped}, nil},
+		"refused as a whole": {5, answers{{ok, access}, {adscodec.CodeBusy}}, 2, []error{nil, access, adscodec.CodeBusy, adscodec.CodeBusy, ErrSkipped}, nil},
+		"no answer":          {5, answers{{ok, ok}, {}}, 2, []error{nil, nil, ErrOutcomeUnknown, ErrOutcomeUnknown, ErrSkipped}, nil},
+		"a router's no":      {5, answers{{adscodec.CodeDeviceTimeout}}, 0, []error{ErrOutcomeUnknown, ErrOutcomeUnknown, ErrSkipped, ErrSkipped, ErrSkipped}, nil},
+		"one command":        {2, answers{{}}, 0, nil, ErrOutcomeUnknown},
+	} {
+		run(t, []Option{WithLimits(Limits{SumItems: 2})}, func(t *testing.T, c *Client, d *device) {
+			served := make(chan struct{})
+			go func() {
+				defer close(served)
+				for at := 0; len(s.answers) > 0; s.answers = s.answers[1:] {
+					h, b := d.next()
+					n := min(2, s.items-at)
+					r, err := adscodec.ParseReadWriteRequest(b)
+					if err != nil || r.Group != adscodec.GroupSumWrite || r.Offset != uint32(n) {
+						t.Errorf("%s: %+v, %v", name, r, err)
+						return
+					}
+					sent, err := adscodec.ParseSumWriteRequest(r.Data, uint32(n))
+					if err != nil || sent[0].Offset != uint32(at) {
+						t.Errorf("%s: %+v, %v", name, sent, err)
+					}
+					at += n
+					switch codes := s.answers[0]; {
+					case len(codes) == 1 && n == 2:
+						d.send(answerTo(h), codeOnly(codes[0]))
+					case len(codes) > 0:
+						var b []byte
+						for _, c := range codes[:n] {
+							b = binary.LittleEndian.AppendUint32(b, uint32(c))
+						}
+						d.send(answerTo(h), counted(b...))
+					}
+				}
+			}()
+			got, err := c.Device(plcAddr).SumWriteAll(t.Context(), items[:s.items])
+			<-served
+			synctest.Wait()
+			if len(got) != s.results {
+				t.Errorf("%s: %d results, want %d", name, len(got), s.results)
+			}
+			some, isItems := errors.AsType[*ItemsError](err)
+			switch {
+			case s.want == nil:
+				if isItems || !errors.Is(err, s.all) {
+					t.Errorf("%s: %v", name, err)
+				}
+			case !isItems || len(some.Errors) != len(s.want):
+				t.Errorf("%s: %v", name, err)
+			default:
+				for i, e := range some.Errors {
+					if !errors.Is(e, s.want[i]) || errors.Is(e, ErrSkipped) && errors.Is(e, ErrOutcomeUnknown) {
+						t.Errorf("%s, item %d: %v, want %v", name, i, e, s.want[i])
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSumWriteAllLimits(t *testing.T) {
+	run(t, []Option{WithLimits(Limits{FrameData: 100})}, func(t *testing.T, c *Client, d *device) {
+		dev := c.Device(plcAddr)
+		_, err := dev.SumWriteAll(t.Context(), []adscodec.WriteRequest{{Data: make([]byte, 72)}, {Data: make([]byte, 73)}})
+		if !errors.Is(err, ErrLimit) || !errors.Is(err, ErrNotSent) || !strings.Contains(err.Error(), "item 1") || c.Stats().Requests != 0 {
+			t.Error(err)
+		}
+		_ = c.Close()
+		_, err = dev.SumWriteAll(t.Context(), make([]adscodec.WriteRequest, 20))
+		if _, items := errors.AsType[*ItemsError](err); items || !errors.Is(err, ErrNotSent) {
+			t.Error(err)
+		}
+	})
+}
+
+// TestSumWriteAllSingle sends each item alone; the third gets no answer.
+func TestSumWriteAllSingle(t *testing.T) {
+	run(t, []Option{WithLimits(Limits{SumItems: 2}), WithSingleRequests()}, func(t *testing.T, c *Client, d *device) {
+		go func() {
+			for _, code := range []adscodec.ReturnCode{0, adscodec.CodeInvalidAccess} {
+				h, _ := d.next()
+				d.send(answerTo(h), codeOnly(code))
+			}
+			d.next()
+		}()
+		got, err := c.Device(plcAddr).SumWriteAll(t.Context(), make([]adscodec.WriteRequest, 5))
+		some, ok := errors.AsType[*ItemsError](err)
+		if !ok || len(got) != 2 {
+			t.Fatal(got, err)
+		}
+		for i, want := range []error{nil, adscodec.CodeInvalidAccess, ErrOutcomeUnknown, ErrSkipped, ErrSkipped} {
+			if !errors.Is(some.Errors[i], want) {
+				t.Errorf("item %d: %v, want %v", i, some.Errors[i], want)
+			}
 		}
 	})
 }

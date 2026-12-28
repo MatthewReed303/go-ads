@@ -385,7 +385,8 @@ func TestResponderIgnoresAndRefuses(t *testing.T) {
 			t.Errorf("%+v, %v", m, err)
 		}
 	}
-	for _, i := range []Info{{Name: "a"}, {NetID: info.NetID, Name: "\u00e9"}, {NetID: info.NetID, Name: strings.Repeat("a", 256)}} {
+	for _, i := range []Info{{Name: "a"}, {NetID: info.NetID, Name: "\u00e9"}, {NetID: info.NetID, Name: strings.Repeat("a", 256)},
+		{NetID: info.NetID, FQDN: "\u00e9"}, {NetID: info.NetID, Description: strings.Repeat("a", 256)}, {NetID: info.NetID, Fingerprint: "a\x00b"}} {
 		if _, err := NewResponder(i, nil); !errors.Is(err, adscodec.ErrValue) {
 			t.Error(err)
 		}
@@ -486,6 +487,16 @@ func TestIdentifyNames(t *testing.T) {
 		return [][]byte{reply(m, tag(adscodec.TagHost, "BOX\x00"), tag(adscodec.TagDescription, "line 1\x00"), tag(adscodec.TagFQDN, "box.example\x00"))}
 	})
 	if d, err := Identify(t.Context(), address); err != nil || d.Name != "BOX" || d.Description != "line 1" || d.FQDN != "box.example" {
+		t.Errorf("%+v, %v", d, err)
+	}
+}
+
+// TestResponderSaysMore has a device with everything that an answer can say.
+func TestResponderSaysMore(t *testing.T) {
+	i := info
+	i.FQDN, i.Description, i.Fingerprint = "box.example", "line 3", strings.Repeat("3e", 32)
+	d, err := Identify(t.Context(), respond(t, i, nil))
+	if err != nil || d.Name != i.Name || d.FQDN != i.FQDN || d.Description != i.Description || d.Fingerprint != i.Fingerprint {
 		t.Errorf("%+v, %v", d, err)
 	}
 }

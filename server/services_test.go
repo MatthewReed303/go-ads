@@ -667,3 +667,68 @@ func TestMailbox(t *testing.T) {
 		code(t, "a ReadWrite", err, adscodec.CodeServiceNotSupported)
 	})
 }
+
+func TestServeRoutes(t *testing.T) {
+	system(t, []uint16{10000}, func(t *testing.T, on map[uint16]*server.Server, c *client.Client, _ *routed) {
+		ctx, d := t.Context(), at(c, 10000)
+		table := []adscodec.RouteEntry{{Name: "first", NetID: clientID, Address: "192.0.2.20", Transport: 1, Flags: adscodec.RouteFlagTemporary, Timeout: 5}}
+		full := server.RouteService{
+			List: func(context.Context) ([]adscodec.RouteEntry, error) { return table, nil },
+			Add: func(_ context.Context, r adscodec.RouteEntry) error {
+				if r.Name == "no" {
+					return adscodec.CodeInvalidAccess
+				}
+				table = append(table, r)
+				return nil
+			},
+			Remove: func(_ context.Context, name string) error {
+				i := slices.IndexFunc(table, func(r adscodec.RouteEntry) bool { return r.Name == name })
+				if i < 0 {
+					return adscodec.CodeNotFound
+				}
+				table = slices.Delete(table, i, i+1)
+				return nil
+			},
+		}
+		works(t, "serve", on[10000].ServeRoutes(full))
+		second := adscodec.RouteEntry{Name: "second", NetID: plc.NetID, Address: "plc.example", Transport: 1}
+		works(t, "add", d.AddRoute(ctx, second))
+		got, err := d.Routes(ctx)
+		gives(t, "two routes", got, err, []adscodec.RouteEntry{{Name: "first", NetID: clientID, Address: "192.0.2.20", Transport: 1, Flags: adscodec.RouteFlagTemporary, Timeout: 5}, second})
+		works(t, "remove", d.RemoveRoute(ctx, "first"))
+		got, err = d.Routes(ctx)
+		gives(t, "one route", got, err, []adscodec.RouteEntry{second})
+		code(t, "remove again", d.RemoveRoute(ctx, "first"), adscodec.CodeNotFound)
+		code(t, "refused", d.AddRoute(ctx, adscodec.RouteEntry{Name: "no", Address: "a"}), adscodec.CodeInvalidAccess)
+		_, err = d.Read(ctx, adscodec.GroupListRoutes, 0, 20)
+		code(t, "too short to read", err, adscodec.CodeInvalidSize)
+		nameless, err := adscodec.RouteEntry{Address: "a"}.Append(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code(t, "no name", d.Write(ctx, adscodec.GroupAddRoute, 0, nameless), adscodec.CodeInvalidData)
+		code(t, "no route", d.Write(ctx, adscodec.GroupAddRoute, 0, []byte{1}), adscodec.CodeInvalidData)
+		code(t, "remove nothing", d.Write(ctx, adscodec.GroupRemoveRoute, 0, []byte{0}), adscodec.CodeInvalidData)
+		_, err = d.ReadWrite(ctx, adscodec.GroupRemoveRoute, 0, 4, []byte("second\x00"))
+		code(t, "no write", err, adscodec.CodeInvalidData)
+
+		table = []adscodec.RouteEntry{{Name: "Ä"}}
+		_, err = d.Routes(ctx)
+		code(t, "a name that cannot be sent", err, adscodec.CodeDeviceError)
+		full.List = func(context.Context) ([]adscodec.RouteEntry, error) { return nil, adscodec.CodeBusy }
+		works(t, "serve", on[10000].ServeRoutes(full))
+		_, err = d.Routes(ctx)
+		code(t, "busy", err, adscodec.CodeBusy)
+
+		// Without the functions that change it, the table can only be read.
+		works(t, "serve", on[10000].ServeRoutes(server.RouteService{List: yields([]adscodec.RouteEntry(nil))}))
+		got, err = d.Routes(ctx)
+		gives(t, "no routes", got, err, nil)
+		if err := d.AddRoute(ctx, second); err == nil {
+			t.Error("added")
+		}
+		works(t, "serve", on[10000].ServeRoutes(server.RouteService{}))
+		_, err = d.Routes(ctx)
+		code(t, "gone", err, adscodec.CodeInvalidIndexGroup)
+	})
+}

@@ -164,3 +164,20 @@ func TestRouteFlagNames(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestRouteName(t *testing.T) {
+	b, err := AppendRouteName(nil, "CX-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range [][]byte{b, b[:5], append(b, "rest"...)} {
+		if name, err := ParseRouteName(data); err != nil || name != "CX-01" {
+			t.Errorf("%q: %q, %v", data, name, err)
+		}
+	}
+	for _, data := range [][]byte{nil, {0}, {0, 'a'}} {
+		if name, err := ParseRouteName(data); !errors.Is(err, ErrMalformed) {
+			t.Errorf("%q: %q, %v", data, name, err)
+		}
+	}
+}
