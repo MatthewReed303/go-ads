@@ -1204,3 +1204,94 @@ func TestSessionSubscribesOnceOnAConnection(t *testing.T) {
 		})
 	})
 }
+
+// A handler that does not return keeps its connection. The session does not make one
+// after the other beside them without end.
+func TestSessionUnfinishedConnections(t *testing.T) {
+	session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+		release := make(chan struct{})
+		var running atomic.Int32
+		for range client.MaxUnfinished {
+			c, err := s.WaitClient(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := running.Load()
+			if _, err := c.Device(plcAddr).Subscribe(t.Context(), client.SubscribeRequest{Group: server.SymbolGroup, Length: 2}, func(client.Sample) {
+				running.Add(1)
+				<-release
+			}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Second)
+			if running.Load() != before+1 {
+				t.Fatal("the handler does not run")
+			}
+			p.cut(nil)
+			time.Sleep(time.Second)
+		}
+		time.Sleep(10 * time.Minute)
+		made := len(p.attempts())
+		if made != client.MaxUnfinished {
+			t.Errorf("%d connections, while %d of them wait for a handler", made, client.MaxUnfinished)
+		}
+		if st := s.Stats(); st.Unfinished != client.MaxUnfinished || st.Connections != client.MaxUnfinished {
+			t.Errorf("%+v", st)
+		}
+		if _, err := s.Client(); !errors.Is(err, client.ErrConnectionLost) || !errors.Is(err, client.ErrNotSent) || !strings.Contains(err.Error(), "have not ended") {
+			t.Error(err)
+		}
+		close(release)
+		c, err := s.WaitClient(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Device(plcAddr).State(t.Context()); err != nil {
+			t.Error(err)
+		}
+		if st := s.Stats(); st.Unfinished != 0 || st.Connections != client.MaxUnfinished+1 {
+			t.Errorf("%+v", st)
+		}
+	})
+}
+
+// The state of a session can be read and waited for.
+func TestSessionStatus(t *testing.T) {
+	session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+		first := s.Status()
+		if first.State != client.SessionConnected || first.Err != nil || first.Connections != 1 || first.State.String() != "connected" {
+			t.Errorf("%+v", first)
+		}
+		p.cut(errRefused)
+		select {
+		case <-first.Changed:
+		case <-time.After(time.Minute):
+			t.Fatal("nothing changed when the connection was lost")
+		}
+		time.Sleep(5 * time.Second)
+		lost := s.Status()
+		if lost.State != client.SessionReconnecting || !errors.Is(lost.Err, client.ErrConnectionLost) || !errors.Is(lost.Err, errRefused) || lost.Connections != 1 || lost.State.String() != "reconnecting" {
+			t.Errorf("%+v", lost)
+		}
+		p.set(nil, false)
+		for st := lost; st.State != client.SessionConnected; st = s.Status() {
+			select {
+			case <-st.Changed:
+			case <-time.After(10 * time.Minute):
+				t.Fatal("nothing changed when the connection was made again")
+			}
+		}
+		if again := s.Status(); again.Err != nil || again.Connections != 2 {
+			t.Errorf("%+v", again)
+		}
+		again := s.Status()
+		_ = s.Close()
+		<-again.Changed
+		if closed := s.Status(); closed.State != client.SessionClosed || !errors.Is(closed.Err, client.ErrClosed) || closed.State.String() != "closed" {
+			t.Errorf("%+v", closed)
+		}
+		if client.SessionState(9).String() != "SessionState(9)" {
+			t.Error(client.SessionState(9))
+		}
+	})
+}

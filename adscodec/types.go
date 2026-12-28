@@ -972,10 +972,14 @@ func (c *conversion) covered(index, size int) error {
 }
 
 // EnumName returns the name of a value of an enumeration, or of an alias of
-// one. v is any integer. Of several names for a value, it returns the first in
-// the table.
+// one. v is any integer, also of a Go type that is defined as one, such as the
+// field of a structure that was read with a Go type. Of several names for a
+// value, it returns the first in the table.
 func (t *Types) EnumName(typ string, v any) (string, bool) {
 	neg, abs, ok := toInteger(v)
+	if !ok {
+		neg, abs, ok = toInteger(plainInteger(v))
+	}
 	for range 1 + t.depthLimit() {
 		i, found := t.composed(typ)
 		if !ok || !found {
@@ -990,6 +994,19 @@ func (t *Types) EnumName(typ string, v any) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// plainInteger returns the value of a Go type that is defined as an integer, as that
+// integer, and nil for anything else.
+func plainInteger(v any) any {
+	r := reflect.ValueOf(v)
+	switch {
+	case r.CanInt():
+		return r.Int()
+	case r.CanUint():
+		return r.Uint()
+	}
+	return nil
 }
 
 func (t *Types) depthLimit() int {

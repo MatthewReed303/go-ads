@@ -94,11 +94,20 @@ type SessionStats struct {
 	Connections    uint64 `json:"connections"`    // made, the first included
 	FailedAttempts uint64 `json:"failedAttempts"` // to connect again
 	Subscriptions  int    `json:"subscriptions"`  // of [Session.Subscribe], now
+	// Unfinished is how many connections before this one have not ended: a handler of
+	// theirs still runs. With [MaxUnfinished] of them the session does not connect again.
+	Unfinished int `json:"unfinished"`
 
 	// Total adds up the [Stats] of every connection, also of those that were short.
 	// Pending, Subscriptions, Handles and Memory are what is in use now.
 	Total Stats `json:"total"`
 }
+
+// MaxUnfinished is how many connections that were lost can wait for their handlers at a
+// time. A handler that does not return keeps its [Client], with what that one holds. A
+// session with that many does not connect again until one of them has ended:
+// [Session.Client] fails with [ErrConnectionLost] and says so.
+const MaxUnfinished = 4
 
 // DialSession connects as [Dial] does. When that fails it returns the error and
 // tries nothing again. ctx limits this first connection only; each later attempt
@@ -141,6 +150,10 @@ func (s *Session) run(c *Client) {
 		for c = nil; c == nil; {
 			if !s.set(nil, err) || sleep(s.ctx, b.wait()) != nil {
 				return
+			}
+			if s.unfinished() >= MaxUnfinished {
+				err = fmt.Errorf("%w: %d connections before have not ended, as handlers of theirs do not return", ErrConnectionLost, MaxUnfinished)
+				continue
 			}
 			if c, err = s.dial(); err != nil {
 				s.mu.Lock()
@@ -225,6 +238,13 @@ func (s *Session) set(c *Client, err error) bool {
 	return !s.ending
 }
 
+// unfinished returns how many clients have not ended.
+func (s *Session) unfinished() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.clients)
+}
+
 func (s *Session) goroutineEnded() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -238,6 +258,10 @@ func (s *Session) goroutineEnded() {
 func (s *Session) now() (*Client, <-chan struct{}, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.nowLocked()
+}
+
+func (s *Session) nowLocked() (*Client, <-chan struct{}, error) {
 	if s.ending {
 		return nil, s.changed, ErrClosed
 	}
@@ -248,6 +272,58 @@ func (s *Session) now() (*Client, <-chan struct{}, error) {
 		return nil, s.changed, err
 	}
 	return s.client, s.changed, nil
+}
+
+// SessionState says whether a [Session] has a connection.
+type SessionState int
+
+// The states of a session.
+const (
+	SessionConnected    SessionState = iota + 1 // there is a connection
+	SessionReconnecting                         // there is none, and the session tries to make one
+	SessionClosed                               // Close or Shutdown was called
+)
+
+func (s SessionState) String() string {
+	switch s {
+	case SessionConnected:
+		return "connected"
+	case SessionReconnecting:
+		return "reconnecting"
+	case SessionClosed:
+		return "closed"
+	}
+	return fmt.Sprintf("SessionState(%d)", int(s))
+}
+
+// SessionStatus is the state of a [Session] at one moment.
+type SessionStatus struct {
+	State SessionState
+	// Err is why there is no connection: [ErrConnectionLost] with the reason, or
+	// [ErrClosed]. It is nil with a connection.
+	Err error
+	// Connections is how many were made until now, the first included.
+	Connections uint64
+	// Changed is closed when the state is another one, or the connection: after a
+	// connection that was lost and made again in between, too.
+	Changed <-chan struct{}
+}
+
+// Status returns the state of now, and a channel to wait for the next one. It never
+// waits. Being connected says that the router took the connection, and nothing about a
+// device behind it.
+func (s *Session) Status() SessionStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, changed, err := s.nowLocked()
+	st := SessionStatus{State: SessionConnected, Err: err, Connections: s.stats.Connections, Changed: changed}
+	switch {
+	case s.ending:
+		st.State = SessionClosed
+	case err != nil:
+		st.State = SessionReconnecting
+	}
+	return st
 }
 
 // Client returns the client of the connection of now. Without a connection it fails
@@ -295,6 +371,9 @@ func (s *Session) Stats() SessionStats {
 	defer s.mu.Unlock()
 	stats := s.stats
 	for _, c := range s.clients {
+		if c != s.client {
+			stats.Unfinished++
+		}
 		now := c.Stats()
 		stats.Total.addCounters(now)
 		stats.Total.addGauges(now, c.Err() == nil)

@@ -80,6 +80,8 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Session.Client`, `Session.WaitClient` | The client of now, or `ErrNotSent` at once; or wait for one |
 | `Session.Subscribe`, `SessionSubscription`, `Update`, `Gap` | A subscription to a symbol by name that comes back, and says when samples may be missing |
 | `Session.Shutdown`, `Close`, `Done`, `Wait`, `Stats`, `SessionStats` | Its lifecycle, and its counters over all connections |
+| `Session.Status`, `SessionStatus`, `SessionState`, `SessionConnected`, `SessionReconnecting`, `SessionClosed` | Whether there is a connection, why not, how many were made, and a channel that is closed at the next change: also after a connection that was lost and made again in between |
+| `MaxUnfinished` | How many lost connections can wait for handlers that do not return. With that many the session does not connect again until one has ended, and `SessionStats.Unfinished` counts them |
 | `SessionSubscription.Stats`, `SessionSubscriptionStats` | What a subscription got and lost over all connections, how often it waits for the next connection because nobody knows what the device did (`Unknown`), and how often a request to make it again had no answer in time (`Unanswered`) |
 | `SessionSubscription.State`, `SubscriptionState` | Where it is now: `SubscriptionActive`, `SubscriptionInterrupted`, `SubscriptionUnanswered` (a request to make it again has no answer yet, and nothing is sent again), `SubscriptionUnknown` (it waits for the next connection), `SubscriptionEnded` |
 

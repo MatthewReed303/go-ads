@@ -621,12 +621,16 @@ func (c *Client) transmit(r *call) error {
 		return nil
 	}
 	defer c.written(r)
+	// Counted before it leaves: its answer can come before Write has returned.
+	c.stats.requests.Add(1)
 	n, err := c.conn.Write(r.frame)
 	if err != nil {
+		if n == 0 {
+			c.stats.requests.Add(^uint64(0)) // nothing of it has left
+		}
 		r.started.Store(n > 0)
 		return err
 	}
-	c.stats.requests.Add(1)
 	if r.oneWay { // an answer to it is not expected, and tells nothing
 		if c.forget(r) {
 			r.result <- result{}

@@ -8,7 +8,7 @@ Nothing is logged or reported unless the application asks for it.
 
 | Client | Meaning |
 |---|---|
-| `requests`, `answers`, `notifications` | Traffic |
+| `requests`, `answers`, `notifications` | Traffic. A request counts when it is given to the connection, so it is counted when its call returns |
 | `samplesLost` | Samples dropped by full notification queues or the memory limit |
 | `malformed` | Frames that were dropped or ended the connection |
 | `unmatched` | Late answers, and samples nobody waits for |
@@ -72,7 +72,7 @@ It needs no rights. It is tested with TCP and with TLS. With MQTT and a serial l
 |---|---|---|
 | Info | `ads client: connected` | |
 | Info | `ads client: disconnected` | `reason` |
-| Warn | `ads client: dropped: <kind>` | `reason`, `suppressed`: how many of this kind were not logged. At most one of a kind each second |
+| Warn | `ads client: dropped` | `kind` (`malformed`, `unmatched`), `reason`, `suppressed`: how many of this kind were not logged. At most one of a kind each second |
 | Warn | `ads client: not released on the device` | `reason`: a handle or subscription that may still exist on the device |
 
 ## Log records of the server

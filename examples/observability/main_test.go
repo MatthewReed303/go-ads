@@ -26,7 +26,7 @@ batch 1001
 `
 
 const wantLog = `level=INFO msg="ads client: connected" plant="line 1" router=127.0.0.1:48898 local=192.0.2.20.1.1:33000
-level=WARN msg="ads client: dropped: unmatched" plant="line 1" router=127.0.0.1:48898 local=192.0.2.20.1.1:33000 reason="answer without a request"
+level=WARN msg="ads client: dropped" plant="line 1" router=127.0.0.1:48898 local=192.0.2.20.1.1:33000 kind=unmatched reason="answer without a request"
 level=INFO msg="ads client: disconnected" plant="line 1" router=127.0.0.1:48898 local=192.0.2.20.1.1:33000 reason="ads: client closed"
 `
 
