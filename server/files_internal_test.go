@@ -188,7 +188,8 @@ func TestFileErrors(t *testing.T) {
 func TestFileHandleNumbers(t *testing.T) {
 	f := newFakeStore(t)
 	f.c.lastFile.Store(lastFileHandle - firstFileHandle - 1)
-	f.conns[f.c] = &fileHandles{searches: map[uint32]*search{firstFileHandle: {}}}
+	f.links[f.c.link] = &fileCount{searches: 1}
+	f.conns[f.c] = &fileHandles{searches: map[uint32]*search{firstFileHandle: {}}, of: f.links[f.c.link]}
 	for _, want := range []uint32{lastFileHandle, firstFileHandle + 1} {
 		if h, ok := addHandle(f.served, f.c, searchesOf, 9, &search{}); !ok || h != want {
 			t.Errorf("%#x, want %#x", h, want)
