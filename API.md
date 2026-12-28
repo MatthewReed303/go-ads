@@ -17,6 +17,7 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Device.SumReadAll` | Any number of reads, in as many commands as they need. The values are then not from one moment |
 | `Device.SumWriteAll` | The same for writes that do not depend on each other. Some can be written when others are not, and the error says which |
 | `Device.Routes`, `Device.AddRoute`, `Device.RemoveRoute` | The route table of a TwinCAT device, through its system service (`adscodec.PortSystemService`) |
+| `Device.SwitchRoute` | Enables or disables a route over MQTT of a device, for good or until its restart |
 | `Device.Symbols`, `Device.Symbol` | The symbol table, or one entry |
 | `Device.ReadAddress`, `Device.WriteAddress` | The bytes at an address of the PLC, such as `%MW10`, `%IX0.3` or `%QD4`, without a symbol. A bit is one byte, 0 or 1 |
 | `Device.AreaSize` | How many bytes an area of the memory or of the process image has |
@@ -233,6 +234,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `Server.ServeRoutes`, `RouteService` | The route table over ADS, as functions of yours. It says nothing about who may connect: `WithRoute` does |
 | `Server.ServeRegistry`, `Registry`, `NewRegistry`, `RegistryOptions`, `Registry.SetValue`, `Registry.Keys`, `Registry.Values`, `Registry.DeleteKey` | A registry in memory, with limits. Clients can write and delete only when the options say so |
 | `Server.ServeRealtime`, `RealtimeService`, `Server.ServeTask`, `TaskService` | The real-time system and a task |
+| `Server.ServeSystemState` | The state of the system service, with the index of its starts |
 | `Server.ServeRouterInfo`, `RouterInfo` | The state of a router. It says nothing of the `Router` by itself |
 | `Server.ServeLicenses`, `LicenseService`, `Product` | Licences |
 | `Server.ServeLog`, `LogService`, `LogLine`, `Server.Log` | A logger: messages for the clients that subscribed, and the lines that clients write |
@@ -316,7 +318,8 @@ The data of the ADS commands. It does no I/O.
 | `ServiceMessage`, `ServiceMessage.Append`, `ServiceMessage.Tag`, `ParseServiceMessage`, `ServiceMessageLen`, `ServiceIdentify`, `ServiceAddRoute`, `ServiceAnswer` | The datagrams of the system service |
 | `ServiceTag`, `ServiceTag.Text`, `TextTag`, `TagID`, `OSVersion`, `ParseOSVersion` | Their tags; the IDs are the `Tag` constants |
 | `RouteEntry`, `RouteEntry.Append`, `ParseRouteEntry`, `AppendRouteName`, `ParseRouteName`, `RouteTransportTCP`, `RouteFlags`, `RouteFlags.Names`, `RouteFlagTemporary`, `RouteFlagUnidirectional`, `RouteFlagVirtual` | An entry of the route table |
-| `GroupAddRoute`, `GroupRemoveRoute`, `GroupListRoutes`, `PortSystemService` | Where the route table is |
+| `GroupAddRoute`, `GroupRemoveRoute`, `GroupListRoutes`, `GroupSwitchRoute`, `PortSystemService` | Where the route table is |
+| `RouteSwitch`, `MQTTRoute`, `AppendRouteSwitch` | What `Device.SwitchRoute` sends |
 | `GroupFileOpen`, `GroupFileClose`, `GroupFileRead`, `GroupFileWrite`, `GroupFileDelete`, `GroupFileRename`, `GroupFileFind` | Index groups of files |
 | `FileMode`, `FileMode.WithRoot`, `FileMode.Root`, `FileModeRead`, `FileModeWrite`, `FileModeAppend`, `FileModePlus`, `FileModeBinary`, `FileModeText`, `FileModeEnsureDir`, `FileModeEnableDir`, `FileModeOverwrite` | The index offset of a request for a file |
 | `FileRoot`, `FileRootGeneric`, `FileRootBoot`, `CheckFilePath`, `MaxFilePath` | Where a path starts, and which paths can be sent |
@@ -425,3 +428,34 @@ if err == nil && !r.Complete() {
 ```
 
 **The backup is the duty of the caller.** `Restore` hands over the values that it is about to replace, and does not look at what becomes of them. Write them to a disk and read them back before the function returns.
+
+## Package `bootproject`
+
+**Experimental.** Keeps the boot directory of a device in a ZIP with a manifest and checksums, compares such archives with each other and with a device, and puts them back. [ADR 0017](docs/adr/0017-boot-project-archives.md) has the rules and the reasons.
+
+| Identifier | Purpose |
+|---|---|
+| `Backup`, `Options` | Reads all files of the boot directory, without those of `Except`. Writes nothing |
+| `Archive`, `Taken`, `Device`, `File` | What was read, where and when. `Complete` reports whether every file has its content and none changed meanwhile |
+| `Archive.Write`, `Read` | The file. `Read` checks all of it, and writes nothing to a disk |
+| `Diff`, `Difference`, `Version`, `Status` | Compares two archives by content, without a device |
+| `Archive.Validate`, `Plan`, `Plan.Problems` | Compares an archive with a device, and writes nothing |
+| `Archive.Restore`, `RestoreOptions`, `NoBackup` | Writes what differs or is missing. Every risk needs a consent of its own |
+| `Result`, `Write`, `Outcome`, `ProblemsError` | What happened to each file. Only `Result.Complete` says that all of it is written and was read back |
+| `ErrArchive`, `ErrLimit`, `ErrNotFound`, `ErrNotRestorable`, `ErrOtherDevice`, `ErrState`, `ErrBackup`, `ErrChanged` | See [ERRORS.md](ERRORS.md#boot-projects) |
+| `MaxBytes`, `MaxFiles` | What an archive can have. All of it is kept in memory |
+
+```go
+system := c.SystemService(netID)
+a, err := bootproject.Backup(ctx, system, bootproject.Options{})
+err = a.Write(file)
+
+r, err := a.Restore(ctx, system, bootproject.RestoreOptions{
+	Backup: func(ctx context.Context, before *bootproject.Archive) error { return keep(before) }, // yours: there is no undo
+})
+if err != nil && r != nil {
+	// The directory has files of two projects: see r.Writes. Do not start TwinCAT.
+}
+```
+
+**A restore replaces the program that the machine runs after its next start.** It never starts or stops TwinCAT, deletes nothing, and stops before the first change when the device does not have a directory that the archive has files for.

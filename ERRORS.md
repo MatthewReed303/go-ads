@@ -184,3 +184,18 @@ A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to t
 `Snapshot.Restore` returns no result as long as nothing was written. With a result, it says what happened to each variable, also when there is an error.
 
 `*adscodec.NotificationLengthError` reports a stream length that does not fit the frame. When it is 4 too small, the error of the client names the option that accepts it.
+
+## Boot projects
+
+| Error | Returned when |
+|---|---|
+| `bootproject.ErrArchive` | The file is no archive, was damaged or changed, contradicts itself, or has a path that no boot directory can have |
+| `bootproject.ErrLimit` | There are more files or bytes than the package takes |
+| `bootproject.ErrNotFound` | A file to leave out is not there |
+| `bootproject.ErrNotRestorable` | Some files cannot be restored, and were not left out. `*bootproject.ProblemsError` has each with its reason, such as `NoDirectory` |
+| `bootproject.ErrOtherDevice` | The archive is of another NetID |
+| `bootproject.ErrState` | TwinCAT is not in Config, does not tell about its starts, or changed its state or started again meanwhile |
+| `bootproject.ErrBackup` | There is no function for the files that are replaced, they could not be read, or the function failed |
+| `bootproject.ErrChanged` | Something else changed a file during the restore |
+
+`Archive.Restore` returns no result as long as nothing was sent that changes the device. With a result, it says what happened to each file.

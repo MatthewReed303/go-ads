@@ -177,7 +177,30 @@ const (
 	GroupAddRoute    uint32 = 801 // Write: a [RouteEntry]
 	GroupRemoveRoute uint32 = 802 // Write: the name of the route, with a zero byte
 	GroupListRoutes  uint32 = 803 // Read: the entry with the number in the index offset
+	GroupSwitchRoute uint32 = 808 // Write: a route over MQTT, see [MQTTRoute]; the index offset is a [RouteSwitch]
 )
+
+// RouteSwitch is what happens to a route over MQTT.
+type RouteSwitch uint32
+
+// Beckhoff calls them ADS_ROUTE_DISABLE, ADS_ROUTE_ENABLE, ADS_ROUTE_DISABLE_TMP and
+// ADS_ROUTE_ENABLE_TMP. The last two hold until TwinCAT starts again.
+const (
+	RouteDisable          RouteSwitch = 1
+	RouteEnable           RouteSwitch = 2
+	RouteDisableTemporary RouteSwitch = 3
+	RouteEnableTemporary  RouteSwitch = 4
+)
+
+// MQTTRoute returns the text that stands for a route over MQTT: "MQTT:broker.example:Line1"
+// for the address of a broker and its topic, or "MQTT:MyBroker" for the name that the route
+// has in the configuration of the device, with no topic.
+func MQTTRoute(address, topic string) string {
+	if topic == "" {
+		return "MQTT:" + address
+	}
+	return "MQTT:" + address + ":" + topic
+}
 
 // PortSystemService is the AMS port of the system service.
 const PortSystemService uint16 = 10000
@@ -268,6 +291,17 @@ func ParseRouteName(b []byte) (string, error) {
 		return "", malformed("route name of %d bytes", len(b))
 	}
 	return name, nil
+}
+
+// AppendRouteSwitch appends the data of a [GroupSwitchRoute] request to b: the text as it is.
+// Beckhoff does not say whether a zero byte follows. aioads sends none, and its author had
+// that work with a device.
+func AppendRouteSwitch(b []byte, route string) ([]byte, error) {
+	t, err := serviceText(route)
+	if err != nil {
+		return nil, fmt.Errorf("route: %w", err)
+	}
+	return append(b, t[:len(t)-1]...), nil
 }
 
 // AppendRouteName appends the data of a [GroupRemoveRoute] request to b.

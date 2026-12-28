@@ -75,16 +75,24 @@ func TestChangeRoutes(t *testing.T) {
 		entry, _ := wire.Append(nil)
 		for _, code := range []adscodec.ReturnCode{adscodec.CodeOK, adscodec.CodeAccessDenied} {
 			for _, s := range []struct {
-				group uint32
-				data  []byte
-				do    func() error
+				group  uint32
+				offset uint32
+				data   []byte
+				do     func() error
 			}{
-				{801, entry, func() error { return dev.AddRoute(ctx, r) }},
-				{802, []byte("one\x00"), func() error { return dev.RemoveRoute(ctx, "one") }},
+				{801, 0, entry, func() error { return dev.AddRoute(ctx, r) }},
+				{802, 0, []byte("one\x00"), func() error { return dev.RemoveRoute(ctx, "one") }},
+				// The texts and offsets are those of Beckhoff's page on switching such routes.
+				{808, 1, []byte("MQTT:myMessageBrokerAddress:VirtualAmsNetwork1"), func() error {
+					return dev.SwitchRoute(ctx, adscodec.MQTTRoute("myMessageBrokerAddress", "VirtualAmsNetwork1"), adscodec.RouteDisable)
+				}},
+				{808, 4, []byte("MQTT:MyBroker"), func() error {
+					return dev.SwitchRoute(ctx, adscodec.MQTTRoute("MyBroker", ""), adscodec.RouteEnableTemporary)
+				}},
 			} {
 				go func() {
 					h, b := d.next()
-					if w, err := adscodec.ParseWriteRequest(b); err != nil || h.Command != adscodec.CmdWrite || w.Group != s.group || w.Offset != 0 || !bytes.Equal(w.Data, s.data) {
+					if w, err := adscodec.ParseWriteRequest(b); err != nil || h.Command != adscodec.CmdWrite || w.Group != s.group || w.Offset != s.offset || !bytes.Equal(w.Data, s.data) {
 						t.Errorf("%+v, %v", w, err)
 					}
 					d.send(answerTo(h), adscodec.AppendResult(nil, code))
@@ -98,6 +106,7 @@ func TestChangeRoutes(t *testing.T) {
 		for _, err := range []error{
 			dev.AddRoute(ctx, adscodec.RouteEntry{Name: "a"}), dev.AddRoute(ctx, adscodec.RouteEntry{Address: "a"}),
 			dev.AddRoute(ctx, adscodec.RouteEntry{Name: "\u00e9", Address: "a"}), dev.RemoveRoute(ctx, ""), dev.RemoveRoute(ctx, "a\x00"),
+			dev.SwitchRoute(ctx, "", 1), dev.SwitchRoute(ctx, "MQTT:a", 0), dev.SwitchRoute(ctx, "MQTT:a", 5), dev.SwitchRoute(ctx, "MQTT:\u00e9", 1),
 		} {
 			if !errors.Is(err, ErrNotSent) || !errors.Is(err, adscodec.ErrValue) {
 				t.Error(err)

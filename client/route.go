@@ -81,3 +81,23 @@ func (d *Device) RemoveRoute(ctx context.Context, name string) error {
 	}
 	return nil
 }
+
+// SwitchRoute enables or disables a route over MQTT that a TwinCAT device has in its
+// configuration, for good or until TwinCAT starts again. [adscodec.MQTTRoute] makes the text
+// for route. d must be the system service, as for [Device.Routes].
+//
+// A client that disables the route that it uses itself loses the device, and may get no answer:
+// the error is then [ErrOutcomeUnknown].
+func (d *Device) SwitchRoute(ctx context.Context, route string, to adscodec.RouteSwitch) error {
+	if route == "" || to < adscodec.RouteDisable || to > adscodec.RouteEnableTemporary {
+		return fmt.Errorf("switch route: %w: %w: no route, or an unknown switch %d", ErrNotSent, adscodec.ErrValue, to)
+	}
+	b, err := adscodec.AppendRouteSwitch(nil, route)
+	if err != nil {
+		return fmt.Errorf("switch route: %w: %w", ErrNotSent, err)
+	}
+	if err := d.Write(ctx, adscodec.GroupSwitchRoute, uint32(to), b); err != nil {
+		return fmt.Errorf("switch route: %w", err)
+	}
+	return nil
+}

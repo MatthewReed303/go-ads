@@ -193,6 +193,14 @@ func (s *Server) ServeTask(t TaskService) error {
 	}), offsets(map[uint32]Handler{adscodec.OffsetTaskExceeded: written(t.ResetExceeded, 4)}), nil})
 }
 
+// ServeSystemState gives clients the state of the system service of a device, at AMS port
+// [adscodec.PortSystemService], or takes it away with nil. get is called for each request.
+// Clients see from its RestartIndex that TwinCAT started again, and end what they had: see
+// [adscodec.SystemState.RestartedSince].
+func (s *Server) ServeSystemState(get func(context.Context) (adscodec.SystemState, error)) error {
+	return s.serve("system state", service{adscodec.GroupSystemState, offsets(map[uint32]Handler{0: reading(get, func(v adscodec.SystemState) []byte { return v.Append(nil) })}), nil, nil})
+}
+
 // RouterInfo is what clients see of the router of a device, at AMS port
 // [adscodec.PortRouter]. It says nothing of the [Router] by itself. See
 // [RealtimeService] for functions that are nil.
@@ -306,6 +314,9 @@ type RouteService struct {
 	// Remove gets the name of a route. For one that is not there, return
 	// [adscodec.CodeNotFound].
 	Remove func(ctx context.Context, name string) error
+	// Switch gets a route over MQTT that a client wants to enable or disable, in the form of
+	// [adscodec.MQTTRoute]. For one that is not there, return [adscodec.CodeNotFound].
+	Switch func(ctx context.Context, route string, to adscodec.RouteSwitch) error
 }
 
 // ServeRoutes gives clients the route table of a device, or takes it away with a zero v.
@@ -345,10 +356,25 @@ func (s *Server) ServeRoutes(v RouteService) error {
 			return nil, v.Remove(ctx, name)
 		}
 	}
+	var switches map[uint32]Handler
+	if v.Switch != nil {
+		one := func(ctx context.Context, r Request) ([]byte, error) {
+			route, err := adscodec.ParseRouteName(r.Data) // with or without a zero byte
+			if r.Command != adscodec.CmdWrite || err != nil {
+				return nil, adscodec.CodeInvalidData
+			}
+			return nil, v.Switch(ctx, route, adscodec.RouteSwitch(r.Offset))
+		}
+		switches = map[uint32]Handler{}
+		for to := adscodec.RouteDisable; to <= adscodec.RouteEnableTemporary; to++ {
+			switches[uint32(to)] = one
+		}
+	}
 	return s.serve("routes",
 		service{adscodec.GroupListRoutes, list, nil, nil},
 		service{adscodec.GroupAddRoute, nil, offsets(map[uint32]Handler{0: add}), nil},
 		service{adscodec.GroupRemoveRoute, nil, offsets(map[uint32]Handler{0: remove}), nil},
+		service{adscodec.GroupSwitchRoute, nil, offsets(switches), nil},
 	)
 }
 

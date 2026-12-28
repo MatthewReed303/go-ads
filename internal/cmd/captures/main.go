@@ -595,7 +595,7 @@ func tshark(name string, _ *capture.File) ([]byte, error) {
 }
 
 // image has ads-async 0.3.1, from ads-interop v0.7.0.
-const image = "ghcr.io/otfabric/ads-interop-ads-async@sha256:4d164cf8ee2b81e8cb88dda2d3b43c65e503652620138f8d1e52831d9b783911"
+const image = "ghcr.io/otfabric/ads-interop-ads-async@sha256:dc27fcec1c55642582304822b80169396ef6a344e7ac57b3170f6853677b1f52"
 
 //go:embed decode.py
 var decode string

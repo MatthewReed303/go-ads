@@ -24,7 +24,7 @@ func testServices(t *testing.T, net lan, raw []byte, target ams.Addr) {
 	const system, router, license, realtime, io, master = adscodec.PortSystemService, adscodec.PortRouter, adscodec.PortLicense, adscodec.PortRealtime, adscodec.PortIO, adscodec.PortEtherCATMaster
 	host, local, own := net.subnet+"124", "192.0.2.135.1.1", ams.NetID{192, 0, 2, 35, 1, 1}
 	args := slices.Concat([]string{"--ip", host, "--tmpfs", "/data:mode=1777", "-p", "127.0.0.1::" + net.port()}, serverArgs(t, net, raw),
-		[]string{"-files", "/data", "-route", local + "=" + net.subnet + "135", "-route", "192.0.2.136.1.1=" + net.subnet + "136", "-route", own.String() + "=" + net.subnet + "1"})
+		[]string{"-files", "/data", "-route", local + "=" + net.subnet + "135", "-route", "192.0.2.138.1.1=" + net.subnet + "138", "-route", "192.0.2.136.1.1=" + net.subnet + "136", "-route", own.String() + "=" + net.subnet + "1"})
 	id := container(t, append(args, "-services")...)
 	bus := target.NetID
 	bus[4]++
@@ -136,6 +136,8 @@ func testServices(t *testing.T, net lan, raw []byte, target ams.Addr) {
 	if net.tls != nil {
 		return // ads-async has no Secure ADS
 	}
+	testRoutes(t, net, host, target.NetID, changed)
+
 	// The messages are numbered, so that one that is lost or comes twice is seen.
 	q := newPeer(t, net, "ads-async", 136, "192.0.2.136.1.1", host, Fixture{NetID: target.NetID.String(), Port: adscodec.PortLog})
 	var log struct {
@@ -157,6 +159,22 @@ func testServices(t *testing.T, net lan, raw []byte, target ams.Addr) {
 			t.Errorf("%+v", m)
 		}
 	}
+}
+
+// testRoutes has aioads disable and enable routes over MQTT: each of the four switches, a route
+// by its broker and topic, and one by its name.
+func testRoutes(t *testing.T, net lan, host string, id ams.NetID, changed func(...string)) {
+	p := newPeer(t, net, "aioads", 138, "192.0.2.138.1.1", host, Fixture{NetID: id.String(), Port: adscodec.PortSystemService})
+	for to, route := range []string{"MQTT:broker.example:Line1", "MQTT:broker.example:Line1", "MQTT:MyBroker", "MQTT:MyBroker"} {
+		if a := p.run(t, "switch-route", "--route", route, "--switch", fmt.Sprint(to+1)); !a.OK {
+			t.Errorf("switch %d of %s: %s", to+1, route, a)
+		}
+		changed(fmt.Sprintf("route %q to %d", route, to+1))
+	}
+	if a := p.run(t, "switch-route", "--route", "MQTT:Unknown", "--switch", "1"); a.String() != fmt.Sprint("ads-error ", int(adscodec.CodeNotFound)) {
+		t.Errorf("an unknown route: %s", a)
+	}
+	changed()
 }
 
 // testNoServices shows that a server has none of them by itself.

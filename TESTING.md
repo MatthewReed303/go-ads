@@ -31,6 +31,8 @@ The files in [tmc/testdata](tmc/testdata/README.md) are `.tmc` files of public p
 
 `TestRestoreCut` of `snapshot` ends the connection at each request of a restore in turn, once before the device has it, and once after the device carried it out, so that only the answer is lost. It compares what the result says of each variable with what the device then has. `FuzzRead` checks that a file that is accepted is written the same again.
 
+The test of the same name in `bootproject` does this for each request of a restore of files, and also looks for files that nobody named.
+
 `internal/transaction/model` has model-based tests, a pattern for other protocols with states. They test the model in Go, not a PLC:
 
 - A sequence of steps is a string of bytes, one byte for each step and its argument. Steps are requests, repeated and lost messages, late answers, cycles, online changes, crashes, restarts and changes of the generation.
@@ -58,7 +60,7 @@ To add a recording: check its terms, take out what is personal or secret, and ad
 
 ## Interoperability tests
 
-`make interop` uses the published images of ads-interop v0.12.0, pinned by digest in `interop/interop_test.go`. A reference client that answers otherwise than expected needs an entry in `differences` in `interop/reference_test.go`. An entry names every case it is for and the whole outcome, for a write with all bytes of the device that changed. Each of those cases has to run and to differ in that way: a case that passes, does not run, or differs in another way fails the test. These variables name other images, for example the `:dev` images that the Makefile of ads-interop builds (target `images`): `ADS_INTEROP_BECKHOFF_DOTNET_IMAGE`, `ADS_INTEROP_ADSLIB_IMAGE`, `ADS_INTEROP_ADS_RS_IMAGE`, `ADS_INTEROP_ADS_CLIENT_IMAGE`, `ADS_INTEROP_ADS_ASYNC_IMAGE`, `ADS_INTEROP_PLC4X_IMAGE`, `ADS_INTEROP_PYADS_IMAGE`. The tests use the Docker network 10.214.0.0/24.
+`make interop` uses the published images of ads-interop v0.13.0, pinned by digest in `interop/interop_test.go`. A reference client that answers otherwise than expected needs an entry in `differences` in `interop/reference_test.go`. An entry names every case it is for and the whole outcome, for a write with all bytes of the device that changed. Each of those cases has to run and to differ in that way: a case that passes, does not run, or differs in another way fails the test. These variables name other images, for example the `:dev` images that the Makefile of ads-interop builds (target `images`): `ADS_INTEROP_BECKHOFF_DOTNET_IMAGE`, `ADS_INTEROP_ADSLIB_IMAGE`, `ADS_INTEROP_ADS_RS_IMAGE`, `ADS_INTEROP_ADS_CLIENT_IMAGE`, `ADS_INTEROP_ADS_ASYNC_IMAGE`, `ADS_INTEROP_PLC4X_IMAGE`, `ADS_INTEROP_PYADS_IMAGE`. The tests use the Docker network 10.214.0.0/24.
 
 `make mqtt-interop` does the same for the module `adsmqtt`, with a broker: [INTEROPERABILITY.md](INTEROPERABILITY.md#ads-over-mqtt). It uses the images `ads-interop-beckhoff-dotnet-mqtt` and `ads-interop-aioads` of the same release. `make mqtt` has the tests without Docker, against a broker in the test process.
 

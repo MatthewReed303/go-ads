@@ -406,6 +406,8 @@ var differences = []struct {
 	{"pyads", each("negative grid outer inners", "first last"), `protocol-error`, "the library does not convert the type"},
 	{"pyads", each("negative grid outer inners", "write"), `protocol-error, nothing changed`, "the library does not convert the type"},
 	{"pyads", []string{"add-route-refused"}, `protocol-error`, "knows another layout of a refusal"},
+	{"aioads", []string{"info", "second device"}, `protocol-error`, "reads 20 bytes for the name of a device, which has 16"},
+	{"aioads", []string{"state"}, `protocol-error`, "knows the device state 0 only"},
 }
 
 // report collects what a reference client answered.

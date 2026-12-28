@@ -109,7 +109,7 @@ func TestObserveKnowsEveryGroup(t *testing.T) {
 		GroupEtherCATIdentity GroupEtherCATErrorCounters GroupCoE GroupCoEList GroupSoE GroupEtherCATCommand GroupEtherCATClocks
 		GroupFileOpen GroupFileClose GroupFileRead GroupFileWrite GroupFileDelete GroupFileRename GroupFileFind GroupSystemState GroupTargetDescription
 		GroupLicenseSystem GroupLicenses GroupLicenseName GroupLicenseOrder GroupLog GroupRealtime GroupTask
-		GroupAddRoute GroupRemoveRoute GroupListRoutes GroupRouterSystem GroupRouterPorts GroupRouterHardware GroupRegistry GroupRegistryDelete`)
+		GroupAddRoute GroupRemoveRoute GroupListRoutes GroupSwitchRoute GroupRouterSystem GroupRouterPorts GroupRouterHardware GroupRegistry GroupRegistryDelete`)
 	special := []string{"GroupReleaseHandle", "GroupDataBit0"} // a write, and the first of eight
 	files, err := filepath.Glob("../adscodec/*.go")
 	if err != nil {

@@ -3,6 +3,7 @@
 package server
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -32,6 +33,11 @@ type Symbol struct {
 	Writable bool
 	// Persistent tells clients that the value outlives a restart. The server only says so.
 	Persistent bool
+	// Flags are what else clients are told: the task context of [adscodec.SymbolFlagsContext],
+	// [adscodec.SymbolFlagStatic] and [adscodec.SymbolFlagInitOnReset]. Others are refused,
+	// because they follow from the type and the fields above. A client can subscribe "in the
+	// context" of that number.
+	Flags uint32
 	// Attributes of the declaration, such as TcEncoding. Clients read them with the
 	// symbol; the server does nothing with them.
 	Attributes []adscodec.Attribute
@@ -150,7 +156,7 @@ func (s *Server) AddSymbols(list []adscodec.Symbol, writable bool) error {
 	all := make([]Symbol, len(list))
 	for i, v := range list {
 		all[i] = Symbol{Name: v.Name, Type: v.Type, Comment: v.Comment, Size: int(v.Size), Attributes: v.Attributes,
-			Writable: writable && v.Flags&adscodec.SymbolFlagReadOnly == 0, Persistent: v.Flags&adscodec.SymbolFlagPersistent != 0}
+			Writable: writable && v.Flags&adscodec.SymbolFlagReadOnly == 0, Persistent: v.Flags&adscodec.SymbolFlagPersistent != 0, Flags: v.Flags & toldFlags}
 	}
 	if err := t.addLocked(all); err != nil {
 		return err
@@ -178,6 +184,10 @@ func (t *table) entry(sym Symbol) (entry, error) {
 	if sym.Data != nil && len(sym.Data) != size {
 		return entry{}, fmt.Errorf("%d bytes of data, want %d", len(sym.Data), size)
 	}
+	if sym.Flags&^toldFlags != 0 {
+		return entry{}, fmt.Errorf("the flags %#x are not for the application", sym.Flags&^toldFlags)
+	}
+	flags |= sym.Flags
 	if !sym.Writable {
 		flags |= adscodec.SymbolFlagReadOnly
 	}
@@ -185,6 +195,27 @@ func (t *table) entry(sym Symbol) (entry, error) {
 		flags |= adscodec.SymbolFlagPersistent
 	}
 	return entry{Symbol: adscodec.Symbol{Name: sym.Name, Type: sym.Type, Comment: sym.Comment, Group: SymbolGroup, Size: uint32(size), DataType: id, Flags: flags, Attributes: slices.Clone(sym.Attributes)}, writable: sym.Writable, whole: -1}, nil
+}
+
+const (
+	// toldFlags are those of [Symbol].Flags.
+	toldFlags = adscodec.SymbolFlagsContext | adscodec.SymbolFlagStatic | adscodec.SymbolFlagInitOnReset
+	// declaredFlags do not come from the type.
+	declaredFlags = toldFlags | adscodec.SymbolFlagReadOnly | adscodec.SymbolFlagPersistent
+)
+
+// contextOf returns the task context of the symbol with the bytes at r, or 0.
+func (t *table) contextOf(r region) int {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	i, found := slices.BinarySearchFunc(t.owners, r.offset, func(i int, at uint32) int { return cmp.Compare(t.entries[i].Offset, at) })
+	if !found {
+		i--
+	}
+	if r.area != 0 || i < 0 {
+		return 0
+	}
+	return t.entries[t.owners[i]].Context()
 }
 
 // describe returns what a symbol says about its type. Clients that do not read
@@ -213,7 +244,7 @@ func (t *table) symbolsHoldLocked() error {
 		if err != nil {
 			size = int(e.Size) // the table does not describe the type
 		}
-		if uint64(size) != uint64(e.Size) || id != e.DataType || flags|e.inherited != e.Flags&^(adscodec.SymbolFlagReadOnly|adscodec.SymbolFlagPersistent) {
+		if uint64(size) != uint64(e.Size) || id != e.DataType || flags|e.inherited != e.Flags&^declaredFlags|e.inherited {
 			return fmt.Errorf("it changes the type %s of the symbol %s: add types before their symbols", e.Type, e.Name)
 		}
 	}
