@@ -151,7 +151,12 @@ func (c *conn) newSubscription(r adscodec.AddNotificationRequest) (*subscription
 	}
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
-	if c.subs == nil || c.left() || !take(&c.link.subs, c.h.cfg.limits.Subscriptions) { // nil: the client ended, or the device left the router
+	if c.subs == nil || c.left() { // nil: the client ended; or the device left the router
+		c.h.memory.Add(-sub.reserved)
+		return nil, adscodec.CodeNoMoreHandles
+	}
+	if !take(&c.link.subs, c.h.cfg.limits.Subscriptions) {
+		c.h.limitReached(CauseSubscriptionLimit, c.link)
 		c.h.memory.Add(-sub.reserved)
 		return nil, adscodec.CodeNoMoreHandles
 	}
@@ -286,6 +291,14 @@ func (c *conn) unsubscribe(handle uint32) adscodec.ReturnCode {
 // leaves its router.
 func (c *conn) notify() {
 	defer c.end()
+	// The values that it samples are of the application, which changes them and the
+	// symbols while this runs. A panic ends this connection, not the process.
+	defer func() {
+		if recover() != nil {
+			c.h.panicked("notifications")
+			c.lose(errPanic)
+		}
+	}()
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for {

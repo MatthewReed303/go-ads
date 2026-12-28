@@ -213,6 +213,10 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `HandleMethod`, `MethodHandler`, `Call`, `Result` | Application code for a method of a symbol whose type lists it |
 | `SetState`, `State` | The ADS state |
 | `ListenAndServe`, `Serve`, `Close`, `Done`, `Wait` | Lifecycle; `DefaultAddress` is on loopback |
+| `Shutdown` | Takes no new connection and no new request, lets the requests that run have their answers until its context ends, and then closes. `Close` stays immediate. Both can be called more than once, and together |
+| `WithAuthorizer`, `Authorizer`, `AccessRequest`, `Operation`, `Identity`, `WithAuthorizerTimeout` | A function of the application that can refuse a request before the server acts on it, by its class (`OperationRead`, `OperationWrite`, `OperationControl`, `OperationSubscribe`, `OperationFile`, `OperationMethod`, `OperationRoute`) and by who sent it. `Identity` says what the source is worth: `IdentityClaimed` on plain ADS, `IdentityVerified` with Secure ADS, `IdentityTransport`, `IdentityLocal`. It only restricts, and a call that fails refuses. See [SECURITY.md](SECURITY.md#access-decisions) |
+| `WithLogger` | A `*slog.Logger` for a server or a router. See [OBSERVABILITY.md](OBSERVABILITY.md#log-records-of-the-server) |
+| `WithFirstFrameTimeout` | Closes a connection that sends nothing in this time. The default is no limit |
 | `Server.Register`, `Registration` | **Experimental.** Serves at the AMS router of this machine, under a port of it |
 | `Router.ServeLocal` | **Experimental.** Is such a router for the programs of this machine, on a Unix socket or a loopback address |
 | `Clients`, `ReleaseClient`, `ClientInfo` | Who holds what: handles, subscriptions and files belong to an AMS address on a connection. Ends what one of them has |
@@ -220,12 +224,12 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `Router.Add`, `Remove`, `Devices` | Its devices, each a `Server` with an address of its own |
 | `Router.Forward`, `StopForwarding`, `Forwarding`, `ForwardRule`, `Access`, `Observe`, `Full` | **Experimental.** Lets named clients reach a device on another machine, over one connection. See [ARCHITECTURE.md](ARCHITECTURE.md#forwarding) and [SECURITY.md](SECURITY.md#forwarding) |
 | `WithTLS`, `DefaultSecureAddress` | **Experimental.** Secure ADS, on loopback without another address. See [Package `secure`](#package-secure) |
-| `Stats`, `WithEvents`, `Event`, `EventKind` | See [OBSERVABILITY.md](OBSERVABILITY.md) |
+| `Stats`, `WithEvents`, `Event`, `EventKind`, `Cause` | See [OBSERVABILITY.md](OBSERVABILITY.md). `Cause` says why a connection ended or something was refused, as a value to compare: `CauseNoRoute`, `CauseLogin`, `CauseCertificate`, `CauseAuthorizer`, `CauseConnectionLimit` and the others |
 | `WithInfo`, `WithLimits`, `WithHandlerTimeout`, `WithFrameTimeout`, `WithMinCycle` | Options (`Option`, `Limits`) |
 | `WithUTF8Strings`, `WithUTF8Names` | Say that every `STRING` is UTF-8; write names and comments in UTF-8 |
 | `WithCompatibility`, `Compatibility`, `DotNetAddNotification` | Accept a known deviation |
 | `Server.ServeFiles`, `OpenFiles`, `Files`, `FileOptions` | **Experimental.** Gives clients the files of a directory. Reading, `Write` and `Delete` are separate permissions, and there are limits. Those for open files and listings are for a connection, all its source addresses together. A new call of `ServeFiles` closes what clients have open. `Files.Close` ends it |
-| `ErrClosed`, `ErrDevice`, `ErrForwarding`, `ErrSymbol`, `ErrType`, `ErrRegistry`, `ErrPortRefused`, `ErrRouterStopped` | See [ERRORS.md](ERRORS.md) |
+| `ErrClosed`, `ErrDevice`, `ErrForwarding`, `ErrSymbol`, `ErrType`, `ErrRegistry`, `ErrPortRefused`, `ErrRouterStopped`, `ErrDecisionFailed`, `ErrDecisionTimedOut`, `ErrDecisionEnded`, `ErrDecisionBusy` | See [ERRORS.md](ERRORS.md) |
 
 ### Services of the system, in the server
 
@@ -257,7 +261,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `Server`, `Peer` | For `server.WithTLS`: the own certificate and NetID, and in `Peers` the routers that may connect, each a NetID with fingerprints or a name. `TLS13Only` and `AllowLegacyCommonName` are those of `Client` |
 | `NewLogin`, `Login`, `LoginRequest`, `Server.Login` | A user and a password for `client.RegisterSecure`, and the function that decides about them, with `Login.Is`, `Login.User` and `Login.Password`. A `Login` never shows what it has |
 | `Fingerprint`, `FingerprintOf`, `ParseFingerprint` | The SHA-256 of a certificate |
-| `Connection` | What `Client.Secure` returns: the NetID and name that the router gave, the fingerprint of its certificate, and the version and cipher suite of TLS |
+| `Connection` | What `Client.Secure` returns, and what an event and an `AccessRequest` of a server have: the NetID and name that the peer gave, the fingerprint of its certificate, the version and cipher suite of TLS, and from the certificate `Name` (the verified name, with a CA), `CommonName`, `SerialNumber` and `NotAfter`. It never has the certificate, a key or a login |
 | `Refusal`, `ErrConfig`, `ErrUntrusted`, `ErrNoCommonTLS`, `ErrMalformed`, `ErrRefused` | See [ERRORS.md](ERRORS.md#secure-ads) |
 
 ## Package `discovery`
@@ -294,6 +298,7 @@ The data of the ADS commands. It does no I/O.
 
 | Identifier | Purpose |
 |---|---|
+| `CommandName` | The name of an ADS command, such as "ReadWrite", for a log line or a label |
 | `CmdReadDeviceInfo`, `CmdRead`, `CmdWrite`, `CmdReadState`, `CmdWriteControl`, `CmdAddNotification`, `CmdDeleteNotification`, `CmdNotification`, `CmdReadWrite` | Command IDs |
 | `FlagResponse`, `FlagCommand` | State flags of the AMS header |
 | `GroupHandleByName`, `GroupValueByName`, `GroupValueByHandle`, `GroupReleaseHandle`, `GroupInfoByName`, `GroupSymbolVersion`, `GroupDeviceState`, `GroupInfoByNameEx`, `GroupSymbolUpload`, `GroupUploadInfo`, `GroupTypeUpload`, `GroupTypeByName`, `GroupUploadInfo2` | Index groups of the symbol services |

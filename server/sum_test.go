@@ -224,7 +224,7 @@ func TestSumHandlers(t *testing.T) {
 			t.Error("a command without a handler needs no slot:", got, err)
 		}
 		close(gate)
-		if k := b.settled()[before:]; !slices.Equal(k, []string{"ChangeDone", "ChangeRefused(0x719)", "ChangeRefused(0x708)", "ChangeDone"}) {
+		if k := b.settled()[before:]; !slices.Equal(k, []string{"ChangeDone", "ChangeRefused(0x719)", "LimitReached", "ChangeRefused(0x708)", "ChangeDone"}) {
 			t.Error(k)
 		}
 		if v, _ := b.Value("Main.rw"); !bytes.Equal(v, []byte{3, 0}) {

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/netip"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/internal/transport"
+	"github.com/otfabric/go-ads/secure"
 )
 
 // link is one connection. read answers its requests one after the other, and
@@ -26,13 +28,16 @@ type link struct {
 	remote netip.AddrPort
 	router *ams.NetID // the only source of requests, with TLS or a PeerConn; nil without
 	peer   bool       // it is a PeerConn
-	t      transport.Conn
-	frame  int             // bytes of data in a frame at most
-	ctx    context.Context // ends with the connection
-	cancel context.CancelFunc
-	once   sync.Once
-	out    chan outFrame
-	queue  queue
+	// How the server knows who is at the other end, and with Secure ADS who that is.
+	identity Identity
+	secure   secure.Connection
+	t        transport.Conn
+	frame    int             // bytes of data in a frame at most
+	ctx      context.Context // ends with the connection
+	cancel   context.CancelFunc
+	once     sync.Once
+	out      chan outFrame
+	queue    queue
 
 	conns         map[owner]*conn // h.mu guards it; nil when the connection has ended
 	handles, subs atomic.Int32    // of all clients and devices, for the limits
@@ -40,7 +45,13 @@ type link struct {
 	held          atomic.Int64    // memory of the samples in all batches
 	ended         int             // subscriptions that its clients had at devices on other machines; h.mu guards it
 	local         *local          // of a program on this machine, or to its router; nil without
-	uses          uses            // what its clients with a route have at programs; h.mu guards it
+	// For Shutdown: the reader has a request, handlers of this connection hold a slot,
+	// and frames wait to be sent.
+	reading          atomic.Bool
+	inflight, unsent atomic.Int32
+	uses             uses // what its clients with a route have at programs; h.mu guards it
+
+	first *time.Timer // of the first frame, until it came; only read uses it
 
 	// The numbers of the last symbol and notification handle. They go on when a
 	// device leaves and another one comes, so what a client kept from the first
@@ -93,6 +104,7 @@ type outFrame struct {
 	of           ender           // for whom it is, or nil: dropped when that has ended
 	starts       []*subscription // of which this is the answer
 	slot         *slot           // of the handler that this is the answer for
+	counted      bool            // in unsent of its connection
 }
 
 // ender is a client or a program, which can end before its connection.
@@ -118,6 +130,14 @@ func (s *slot) release() {
 func (c *link) drop(f outFrame) {
 	c.h.memory.Add(-f.reserved)
 	c.freeSlot(f)
+	c.sent(f)
+}
+
+// sent notes that a frame has left the connection, or will not.
+func (c *link) sent(f outFrame) {
+	if f.counted {
+		c.unsent.Add(-1)
+	}
 }
 
 func (c *link) freeSlot(f outFrame) {
@@ -146,7 +166,9 @@ func (c *link) close(reason error) {
 		for _, d := range conns {
 			d.releaseFiles()
 		}
-		c.h.event(Event{Kind: ConnectionClosed, ConnID: c.id, Remote: c.remote, Reason: reason.Error()})
+		cause := causeOf(reason)
+		c.h.event(Event{Kind: ConnectionClosed, ConnID: c.id, Remote: c.remote, Identity: c.identity, Cause: cause, Reason: reason.Error()})
+		c.h.log(slogInfo, "connection closed", slog.Uint64("conn", c.id), slog.String("remote", c.remote.String()), slog.String("cause", cause.String()))
 	})
 }
 
@@ -184,6 +206,7 @@ func (c *link) transmit(f outFrame) {
 		_, err = c.t.Write(c.fit(f.b))
 	}
 	c.h.memory.Add(-f.reserved)
+	c.sent(f)
 	if err != nil {
 		c.lose(fmt.Errorf("send: %w", err)) // ctx has ended: write releases what is queued
 		return
@@ -229,6 +252,8 @@ func (c *link) drain() {
 
 // send queues a frame and waits for room.
 func (c *link) send(f outFrame) {
+	f.counted = true
+	c.unsent.Add(1)
 	select {
 	case c.out <- f:
 		if c.ctx.Err() != nil {
@@ -317,10 +342,32 @@ func (c *link) read() {
 	if c.local != nil && c.local.over != nil {
 		defer close(c.local.over)
 	}
+	// What a client sends must not end the process, whatever the application changed
+	// meanwhile: a panic ends this connection alone.
+	defer func() {
+		if r := recover(); r != nil {
+			c.h.panicked("connection")
+			c.lose(errPanic)
+		}
+	}()
+	if wait := c.h.cfg.firstFrame; wait > 0 && c.local == nil && !c.peer {
+		first := time.AfterFunc(wait, func() {
+			c.h.stats.firstFrame.Add(1)
+			c.lose(errFirstFrame)
+		})
+		defer first.Stop()
+		c.first = first
+	}
 	for {
 		h, err := c.t.Next()
+		if c.first != nil { // too late, and the connection is being closed for it
+			c.first.Stop()
+			c.first = nil
+		}
 		if err == nil {
+			c.reading.Store(true)
 			err = c.request(h)
+			c.reading.Store(false)
 		}
 		if err != nil {
 			if errors.Is(err, transport.ErrFraming) {
@@ -343,10 +390,10 @@ func (c *link) request(h ams.Header) error {
 		return c.localFrame(h)
 	}
 	if c.router != nil && h.Source.NetID != *c.router {
-		return fmt.Errorf("AMS NetID %s on the connection of %s", h.Source.NetID, *c.router)
+		return caused{CauseForeignSource, fmt.Errorf("AMS NetID %s on the connection of %s", h.Source.NetID, *c.router)}
 	}
 	if !c.peer && !c.h.allowed(h.Source.NetID, c.remote.Addr()) {
-		return fmt.Errorf("no route for AMS NetID %s", h.Source.NetID)
+		return caused{CauseNoRoute, fmt.Errorf("no route for AMS NetID %s", h.Source.NetID)}
 	}
 	if h.StateFlags&adscodec.FlagResponse != 0 || h.StateFlags&adscodec.FlagCommand == 0 {
 		c.h.stats.malformed.Add(1)
@@ -359,6 +406,10 @@ func (c *link) request(h ams.Header) error {
 // program that sent it, or nil.
 func (c *link) route(h ams.Header, from *program) error {
 	c.h.stats.requests.Add(1)
+	if c.h.stopping.Load() { // Shutdown waits for what was begun, and begins nothing
+		c.refuseFrame(h, adscodec.CodeTargetPortNotFound)
+		return nil
+	}
 	if p := c.h.program(h.Target); p != nil {
 		return c.forward(h, from, p)
 	}
@@ -382,6 +433,15 @@ func (c *link) route(h ams.Header, from *program) error {
 	if err != nil {
 		c.h.memory.Add(-reserved)
 		return err
+	}
+	if q, ok := d.classify(h, body); ok {
+		if code, ok := c.allows(q); !ok {
+			if h.Command != adscodec.CmdNotification { // it has no answer
+				d.answer(h, code, nil)
+			}
+			c.h.memory.Add(-reserved)
+			return nil
+		}
 	}
 	if d.command(h, body) { // a handler has the body now
 		return nil
@@ -412,6 +472,9 @@ func (c *link) device(addr, client ams.Addr) (*conn, adscodec.ReturnCode) {
 	d := c.conns[owner{s, client}]
 	if d == nil {
 		if c.conns == nil || !c.h.roomLocked(c) { // nil: the connection has ended
+			if c.conns != nil {
+				c.h.limitReached(CauseClientLimit, c)
+			}
 			return nil, adscodec.CodeNoMemory
 		}
 		d = newConn(c, s, client)
@@ -841,7 +904,11 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 	}
 	c.handleMu.Lock()
 	defer c.handleMu.Unlock()
-	if c.handles == nil || !take(&c.link.handles, c.h.cfg.limits.Handles) { // nil: the device left the router
+	if c.handles == nil { // the device left the router
+		return failed(adscodec.CodeNoMoreHandles), true
+	}
+	if !take(&c.link.handles, c.h.cfg.limits.Handles) {
+		c.h.limitReached(CauseHandleLimit, c.link)
 		return failed(adscodec.CodeNoMoreHandles), true
 	}
 	handle := unused(&c.lastHandle, c.handles)
@@ -894,7 +961,7 @@ func (c *conn) handleHolding(h ams.Header, held *int64, fn Handler, none adscode
 		c.answer(h, none, nil)
 		return false
 	}
-	r.ConnID, r.Remote, r.Source, r.Command = c.id, c.remote, h.Source, h.Command
+	r.ConnID, r.Remote, r.Source, r.Identity, r.Command = c.id, c.remote, h.Source, c.identity, h.Command
 	return c.run(h, r.ReadLength, held, event, func(ctx context.Context) (adscodec.ReturnCode, []byte) {
 		out, err := fn(ctx, r)
 		if h.Command != adscodec.CmdRead && h.Command != adscodec.CmdReadWrite {
@@ -915,6 +982,7 @@ func (c *conn) run(h ams.Header, limit int, held *int64, event func(adscodec.Ret
 	case s.handlers <- struct{}{}:
 	default:
 		s.stats.busy.Add(1)
+		s.limitReached(CauseHandlerLimit, c.link)
 		event(adscodec.CodeBusy, "")
 		if h.Command != adscodec.CmdNotification { // it has no answer
 			c.answer(h, adscodec.CodeBusy, nil)
@@ -922,7 +990,10 @@ func (c *conn) run(h ams.Header, limit int, held *int64, event func(adscodec.Ret
 		return false
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
-	place := &slot{free: func() { <-s.handlers }}
+	place := &slot{free: func() {
+		<-s.handlers
+		c.inflight.Add(-1)
+	}}
 	place.holders.Store(2)
 	var answered atomic.Bool
 	// finish answers once, and reports whether it did. It cancels the handler
@@ -961,6 +1032,7 @@ func (c *conn) run(h ams.Header, limit int, held *int64, event func(adscodec.Ret
 		<-s.handlers
 		return false
 	}
+	c.inflight.Add(1) // under the lock: Shutdown sees the request, or it has not begun
 	c.busy++
 	s.goLocked(true, func() { // the time limit of the wait
 		timer := time.NewTimer(c.s.cfg.handlerTimeout)
@@ -979,7 +1051,9 @@ func (c *conn) run(h ams.Header, limit int, held *int64, event func(adscodec.Ret
 			*held = 0
 		}
 		defer func() {
-			_ = recover()   // code is still CodeDeviceError
+			if recover() != nil { // code is still CodeDeviceError
+				s.panicked("handler")
+			}
 			place.release() // before the client can see the answer
 			if !finish(code, data, give) {
 				s.stats.late.Add(1)

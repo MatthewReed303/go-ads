@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: MIT
+
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/otfabric/go-ads/internal/events"
+	"github.com/otfabric/go-ads/internal/transport"
+	"github.com/otfabric/go-ads/secure"
+)
+
+// Cause is why a server refused or ended something, as one of a closed set: the Reason
+// of an [Event] is a text for people, and can change.
+type Cause int
+
+// The causes.
+const (
+	CauseNone              Cause = iota
+	CauseClosed                  // the server closed, or is shutting down
+	CauseConnectionLimit         // [Limits].Connections
+	CauseHandshakeLimit          // [Limits].Handshakes
+	CauseNoRoute                 // no route for the address or the NetID, or no permission for a peer
+	CauseHandshake               // TLS or the identification after it failed, or took too long
+	CauseCertificate             // the certificate of the peer, or its name, is not trusted
+	CauseLogin                   // a login was refused: by the application, for too many failures, or because the server takes none
+	CauseFirstFrame              // nothing came in the time of [WithFirstFrameTimeout]
+	CauseMalformed               // a frame broke the framing
+	CauseForeignSource           // a request had another source NetID than the connection may have
+	CauseTransport               // the connection failed, or the peer ended it
+	CauseAuthorizer              // the [Authorizer] refused
+	CauseAuthorizerFailed        // it panicked, ended its goroutine, took too long, or none was free
+	CauseHandlerLimit            // [Limits].Handlers
+	CauseMemoryLimit             // [Limits].Memory
+	CauseClientLimit             // [Limits].Clients
+	CauseHandleLimit             // [Limits].Handles
+	CauseSubscriptionLimit       // [Limits].Subscriptions
+	CauseRouteLimit              // the routes that logins can add
+	CauseApplication             // a call of the application: [Server.ReleaseClient], [Router.Remove] and the like
+	causes
+)
+
+var causeNames = [causes]string{"none", "closed", "connection limit", "handshake limit", "no route", "handshake", "certificate", "login", "first frame", "malformed", "foreign source",
+	"transport", "authorizer", "authorizer failed", "handler limit", "memory limit", "client limit", "handle limit", "subscription limit", "route limit", "application"}
+
+// String returns the name of the cause.
+func (c Cause) String() string {
+	if c < 0 || c >= causes {
+		return fmt.Sprintf("Cause(%d)", int(c))
+	}
+	return causeNames[c]
+}
+
+// The classes of events, each with room of its own in the queue.
+const (
+	classChange  = iota // what admitted clients do: any number of them
+	classRefused        // connections that were refused: any stranger can make them
+	classSecurity
+	classes
+)
+
+// eventRoom is how many events of each class wait for the function of [WithEvents].
+var eventRoom = [classes]int{classChange: 512, classRefused: 128, classSecurity: 384}
+
+// maxRefusedEvents is how many refused connections are reported in a second.
+const maxRefusedEvents = 32
+
+func (k EventKind) class() int {
+	switch k {
+	case ChangeDone, ChangeRefused, ChangeUnknown:
+		return classChange
+	case ConnectionRefused:
+		return classRefused
+	}
+	return classSecurity
+}
+
+// WithLogger sets where a server or a router logs: its start and end, connections, and
+// the failures that no caller gets, such as a function of the application that panics.
+// The default is to log nothing. OBSERVABILITY.md lists the records. None has a value, a
+// name of a symbol, a user, a password, a key or a frame, and none has a text that a peer
+// chose.
+//
+// The logger is called on a goroutine of its own, through a queue of 256 records. When it
+// is slow, records are dropped and counted in [Stats].LogDropped; it delays nothing.
+func WithLogger(l *slog.Logger) Option {
+	return func(c *config) { c.logger, c.ofHost = l, append(c.ofHost, "WithLogger") }
+}
+
+// record is a log record made of values that the server owns.
+type record struct {
+	level slog.Level
+	msg   string
+	attrs []slog.Attr
+}
+
+const (
+	slogInfo  = slog.LevelInfo
+	slogWarn  = slog.LevelWarn
+	slogError = slog.LevelError
+)
+
+func (h *host) log(level slog.Level, msg string, attrs ...slog.Attr) {
+	if h.logs != nil {
+		h.logs.Put(record{level, "ads server: " + msg, attrs})
+	}
+}
+
+// limited reports whether a record or event of a kind may pass now, and how many did not.
+func (h *host) limited(kind string) (bool, uint64) {
+	h.limitMu.Lock()
+	defer h.limitMu.Unlock()
+	return h.limit.Allow(kind, time.Now())
+}
+
+// warn logs something that can come often: at most once a second for each message and
+// cause, with the number of those that were left out.
+func (h *host) warn(level slog.Level, msg string, cause Cause, c *link, attrs ...slog.Attr) {
+	if h.logs == nil {
+		return
+	}
+	ok, suppressed := h.limited(msg + cause.String())
+	if !ok {
+		return
+	}
+	if cause != CauseNone {
+		attrs = append(attrs, slog.String("cause", cause.String()))
+	}
+	if c != nil {
+		attrs = append(attrs, slog.Uint64("conn", c.id), slog.String("remote", c.remote.String()))
+	}
+	if suppressed > 0 {
+		attrs = append(attrs, slog.Uint64("suppressed", suppressed))
+	}
+	h.log(level, msg, attrs...)
+}
+
+// panicked counts a function of the application that panicked, and logs it. The value
+// of the panic is not logged: it is of the application, and can hold anything.
+func (h *host) panicked(callback string) {
+	h.stats.panics.Add(1)
+	h.warn(slogError, "callback panicked", CauseNone, nil, slog.String("callback", callback))
+}
+
+// limitReached reports a limit that refused something, at most once a second for each.
+func (h *host) limitReached(cause Cause, c *link) {
+	h.stats.limits.Add(1)
+	if h.events == nil && h.logs == nil {
+		return
+	}
+	ok, suppressed := h.limited("limit " + cause.String())
+	if !ok {
+		return
+	}
+	e := Event{Kind: LimitReached, Cause: cause, Reason: cause.String(), Suppressed: suppressed}
+	attrs := []slog.Attr{slog.String("cause", cause.String())}
+	if c != nil {
+		e.ConnID, e.Remote, e.Identity = c.id, c.remote, c.identity
+		attrs = append(attrs, slog.Uint64("conn", c.id), slog.String("remote", c.remote.String()))
+	}
+	if suppressed > 0 {
+		attrs = append(attrs, slog.Uint64("suppressed", suppressed))
+	}
+	h.event(e)
+	h.log(slogWarn, "limit reached", attrs...)
+}
+
+// causeOf says why a connection ended or was refused.
+func causeOf(err error) Cause {
+	var refusal secure.Refusal
+	var known caused
+	switch {
+	case err == nil:
+		return CauseNone
+	case errors.As(err, &known):
+		return known.cause
+	case errors.Is(err, ErrClosed):
+		return CauseClosed
+	case errors.Is(err, errFirstFrame):
+		return CauseFirstFrame
+	case errors.Is(err, errNoRoute):
+		return CauseNoRoute
+	case errors.Is(err, errRouteLimit):
+		return CauseRouteLimit
+	case errors.As(err, &refusal) && refusal == secure.RefusedLogin:
+		return CauseLogin
+	case errors.As(err, &refusal) && (refusal == secure.RefusedCertificate || refusal == secure.RefusedName), errors.Is(err, secure.ErrUntrusted):
+		return CauseCertificate
+	case errors.Is(err, secure.ErrRefused), errors.Is(err, secure.ErrMalformed), errors.Is(err, secure.ErrNoCommonTLS):
+		return CauseHandshake
+	case errors.Is(err, transport.ErrFraming):
+		return CauseMalformed
+	}
+	return CauseTransport
+}
+
+var (
+	errFirstFrame = errors.New("no frame came in time")
+	errNoRoute    = errors.New("no route")
+	errRouteLimit = errors.New("too many routes from logins")
+	errPanic      = errors.New("the server failed on a request")
+)
+
+// caused is an error with the cause that it stands for.
+type caused struct {
+	cause Cause
+	error
+}
+
+func (c caused) Unwrap() error { return c.error }
+
+func (r record) write(l *slog.Logger) { l.LogAttrs(context.Background(), r.level, r.msg, r.attrs...) }
+
+// newQueues starts the goroutines of the event function and the logger. h.mu is not
+// needed: nothing else runs yet.
+func (h *host) newQueues() {
+	if h.cfg.events != nil {
+		h.running++
+		h.observers++
+		h.events = events.NewShared(eventRoom[:], h.cfg.events, h.goroutineEnded)
+	}
+	if l := h.cfg.logger; l != nil {
+		h.running++
+		h.observers++
+		h.logs = events.New(256, func(r record) { r.write(l) }, h.goroutineEnded)
+	}
+}

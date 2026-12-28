@@ -148,5 +148,11 @@ func (c *Conn) within(ctx context.Context, limit time.Duration, fn func(context.
 
 func (c *Conn) about(i info) secure.Connection {
 	s := c.tls.ConnectionState()
-	return secure.Connection{Router: i.netID, Hostname: i.name, Fingerprint: secure.FingerprintOf(s.PeerCertificates[0]), Version: s.Version, CipherSuite: s.CipherSuite}
+	cert := s.PeerCertificates[0]
+	about := secure.Connection{Router: i.netID, Hostname: i.name, Fingerprint: secure.FingerprintOf(cert), Version: s.Version, CipherSuite: s.CipherSuite,
+		CommonName: cert.Subject.CommonName, NotAfter: cert.NotAfter}
+	if cert.SerialNumber != nil {
+		about.SerialNumber = cert.SerialNumber.Text(16)
+	}
+	return about
 }

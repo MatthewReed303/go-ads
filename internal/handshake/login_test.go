@@ -39,7 +39,7 @@ func login(t *testing.T, c *Client, s *Server, l secure.Login) (about secure.Con
 	a, b := tcp(t)
 	done := make(chan end)
 	go func() {
-		conn, about, err := s.Accept(t.Context(), b, 5*time.Second, func(id ams.NetID, login bool) bool { return login && id == plc })
+		conn, about, err := s.Accept(t.Context(), b, 5*time.Second, may(func(id ams.NetID, login bool) bool { return login && id == plc }))
 		done <- end{conn, about, err}
 	}()
 	about, o, err = c.Login(t.Context(), a, 5*time.Second, plc, l)
@@ -68,7 +68,7 @@ func TestLogin(t *testing.T) {
 		a, b := tcp(t)
 		done := make(chan error)
 		go func() {
-			_, _, err := s.Accept(t.Context(), b, 5*time.Second, func(ams.NetID, bool) bool { return true })
+			_, _, err := s.Accept(t.Context(), b, 5*time.Second, may(func(ams.NetID, bool) bool { return true }))
 			done <- err
 		}()
 		_, _, err := c.Connect(t.Context(), a, 5*time.Second, plc)
@@ -93,8 +93,8 @@ func TestLogin(t *testing.T) {
 	if err, other := connect(); err != nil || other != nil {
 		t.Errorf("after the login: %v, %v", err, other)
 	}
-	if _, _, _, err := login(t, c, s, user); err != nil || len(s.peers[plc].Fingerprints) != 1 { // once more
-		t.Errorf("%v, %+v", err, s.peers)
+	if _, _, _, err := login(t, c, s, user); err != nil || len(s.learned[plc]) != 1 { // once more
+		t.Errorf("%v, %+v", err, s.learned)
 	}
 	if len(asked) != 3 || asked[1].NetID != plc || asked[1].Fingerprint != own.Fingerprint() || !asked[1].Remote.IsLoopback() || asked[1].Hostname != "client" {
 		t.Errorf("%d requests", len(asked))
@@ -117,11 +117,11 @@ func TestLogin(t *testing.T) {
 	a, b := tcp(t)
 	refused := make(chan error)
 	go func() {
-		_, _, err := s.Accept(t.Context(), b, 5*time.Second, func(ams.NetID, bool) bool { return false })
+		_, _, err := s.Accept(t.Context(), b, 5*time.Second, may(func(ams.NetID, bool) bool { return false }))
 		refused <- err
 	}()
 	_, o, err = c.Login(t.Context(), a, 5*time.Second, router, user)
-	if serverErr := <-refused; !errors.Is(err, secure.ErrRefused) || o != Unknown || !errors.Is(serverErr, secure.ErrRefused) || len(s.peers) != 1 {
+	if serverErr := <-refused; !errors.Is(err, secure.ErrRefused) || o != Unknown || !errors.Is(serverErr, secure.ErrRefused) || len(s.learned) != 1 {
 		t.Errorf("no route: %v, %v, %v", o, err, serverErr)
 	}
 }
@@ -252,7 +252,7 @@ func TestLoginRequests(t *testing.T) {
 			_, _ = client.Write(c.b)
 			_, _ = readInfo(client, true, nil)
 		}()
-		if _, _, err := s.Accept(t.Context(), b, 5*time.Second, func(ams.NetID, bool) bool { return true }); !errors.Is(err, c.want) {
+		if _, _, err := s.Accept(t.Context(), b, 5*time.Second, may(func(ams.NetID, bool) bool { return true })); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v", name, err)
 		} else {
 			secretIn(t, name, err.Error())
@@ -305,11 +305,47 @@ func TestLoginFailures(t *testing.T) {
 		}
 	})
 	// The server does not ask when there were too many.
-	s := &Server{login: func(context.Context, secure.LoginRequest) bool { return false }}
+	s := &Server{login: func(context.Context, secure.LoginRequest) bool { return false }, logins: make(chan struct{}, MaxLogins)}
 	for i := range 6 {
 		err := s.enter(t.Context(), info{flags: flagAddRemote, netID: plc}, user, secure.Fingerprint{}, &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1)})
 		if !errors.Is(err, secure.RefusedLogin) || strings.Contains(err.Error(), "too many") != (i == 5) {
 			t.Errorf("attempt %d: %v", i, err)
 		}
+	}
+}
+
+// The certificates that logins add for a NetID are limited: the one used longest ago goes.
+func TestLearnedCertificates(t *testing.T) {
+	s := &Server{learned: map[ams.NetID][]secure.Fingerprint{}}
+	id := ams.NetID{1, 2, 3, 4, 1, 1}
+	for i := range MaxLearned + 3 {
+		s.trust(id, secure.Fingerprint{byte(i + 1)})
+	}
+	s.trust(id, secure.Fingerprint{5}) // used again: it is the newest now
+	l := s.learned[id]
+	if len(l) != MaxLearned || l[0] != (secure.Fingerprint{5}) || l[1] != (secure.Fingerprint{MaxLearned + 3}) || l[MaxLearned-1] != (secure.Fingerprint{4}) {
+		t.Error(l)
+	}
+	s.trust(ams.NetID{9}, secure.Fingerprint{1})
+	if s.Forget(id); len(s.learned) != 1 {
+		t.Error(s.learned)
+	}
+}
+
+// The login function is not called by a server that has closed, and one that panics refuses.
+func TestLoginFunctionIsolated(t *testing.T) {
+	calls, panics := 0, 0
+	s := &Server{logins: make(chan struct{}, MaxLogins), login: func(context.Context, secure.LoginRequest) bool { calls++; panic("login") }}
+	s.Go, s.Panicked = func(func()) bool { return false }, func() { panics++ }
+	if why := s.ask(t.Context(), secure.LoginRequest{}); why != "the server closed" || calls != 0 || len(s.logins) != 0 {
+		t.Error(why, calls)
+	}
+	s.Go = nil
+	if why := s.ask(t.Context(), secure.LoginRequest{}); why != "the application refused it" || calls != 1 || panics != 1 || len(s.logins) != 0 {
+		t.Error(why, calls, panics)
+	}
+	s.Panicked = nil
+	if why := s.ask(t.Context(), secure.LoginRequest{}); why != "the application refused it" {
+		t.Error(why)
 	}
 }

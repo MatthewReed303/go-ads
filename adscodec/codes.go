@@ -17,6 +17,17 @@ const (
 	CmdReadWrite          uint16 = 9
 )
 
+// CommandName returns the name of an ADS command as Beckhoff writes it, such as
+// "ReadWrite", or "Command(n)" for a number that is none.
+func CommandName(command uint16) string {
+	names := [...]string{CmdReadDeviceInfo: "ReadDeviceInfo", CmdRead: "Read", CmdWrite: "Write", CmdReadState: "ReadState", CmdWriteControl: "WriteControl",
+		CmdAddNotification: "AddNotification", CmdDeleteNotification: "DeleteNotification", CmdNotification: "Notification", CmdReadWrite: "ReadWrite"}
+	if command == 0 || int(command) >= len(names) {
+		return fmt.Sprintf("Command(%d)", command)
+	}
+	return names[command]
+}
+
 // State flags of the AMS header.
 const (
 	FlagResponse uint16 = 0x0001

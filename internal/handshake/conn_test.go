@@ -41,7 +41,7 @@ func joined(t *testing.T, keys io.Writer) (client, server *Conn, raw net.Conn) {
 	t.Cleanup(func() { _, _ = raw.Close(), b.Close() })
 	done := make(chan end)
 	go func() {
-		conn, about, err := s.Accept(t.Context(), b, 5*time.Second, func(ams.NetID, bool) bool { return true })
+		conn, about, err := s.Accept(t.Context(), b, 5*time.Second, may(func(ams.NetID, bool) bool { return true }))
 		done <- end{conn, about, err}
 	}()
 	client, _, err = c.Connect(t.Context(), raw, 5*time.Second, plc)
@@ -239,4 +239,14 @@ func TestNewKeyWhenIdle(t *testing.T) {
 		}
 		send("later")
 	})
+}
+
+// may makes what Accept asks out of a yes or no.
+func may(ok func(ams.NetID, bool) bool) func(ams.NetID, bool) error {
+	return func(id ams.NetID, login bool) error {
+		if !ok(id, login) {
+			return errors.New("no route")
+		}
+		return nil
+	}
 }

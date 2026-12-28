@@ -5,7 +5,27 @@ package server
 import (
 	"context"
 	"net"
+	"net/netip"
+
+	"github.com/otfabric/go-ads/ams"
 )
+
+// MaxLearned is how many routes logins can add.
+const MaxLearned = maxLearned
+
+// Learn adds a route as a login does, and reports whether there was room. With connected,
+// the handshake that got it has no connection yet, as long as the test likes.
+func (s *Server) Learn(id ams.NetID, ip netip.Addr, connected bool) bool {
+	r := route{id, ip}
+	ok := s.learn(r)
+	if ok && connected {
+		s.settled(r)
+	}
+	return ok
+}
+
+// Allowed reports whether a NetID has a route from an address.
+func (s *Server) Allowed(id ams.NetID, ip netip.Addr) bool { return s.allowed(id, ip) }
 
 // FileOwners returns how many clients the server remembers for their files.
 func (s *Server) FileOwners() int {
