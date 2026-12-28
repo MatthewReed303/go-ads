@@ -20,8 +20,15 @@ import (
 // of that in every type inside. Comments make no difference. What a table does not describe
 // is another type: nobody knows whether it is the same.
 func TypeDifference(a *adscodec.Types, x adscodec.Symbol, b *adscodec.Types, y adscodec.Symbol) string {
+	detail, _ := difference(a, x, b, y)
+	return detail
+}
+
+// difference also says whether the types are not different, but unknown.
+func difference(a *adscodec.Types, x adscodec.Symbol, b *adscodec.Types, y adscodec.Symbol) (detail string, unknown bool) {
 	c := comparison{a: a, b: b, seen: map[string]bool{}}
-	return c.item(x.Name, item(x), item(y))
+	detail = c.item(x.Name, item(x), item(y))
+	return detail, c.unknown
 }
 
 // item returns a symbol as the member that it could be.
@@ -36,6 +43,8 @@ func item(s adscodec.Symbol) adscodec.DataType {
 type comparison struct {
 	a, b *adscodec.Types
 	seen map[string]bool // types that were compared, or are being compared
+	// unknown is set when the difference is that nobody describes a type.
+	unknown bool
 }
 
 // announced are the flags of a type that say nothing about a value, or that are compared
@@ -109,6 +118,7 @@ func (c *comparison) named(at, name string) string {
 	case inA != inB && !elementary(name):
 		return fmt.Sprintf("%s: only one of the devices describes the type %s", at, name)
 	case !inA && !elementary(name):
+		c.unknown = true
 		return fmt.Sprintf("%s: no device describes the type %s", at, name)
 	}
 	return ""
@@ -117,7 +127,7 @@ func (c *comparison) named(at, name string) string {
 // elementary reports whether a type needs no description. Some devices have an entry for it.
 func elementary(name string) bool {
 	_, err := adscodec.SizeOf(name)
-	return err == nil
+	return err == nil || strings.EqualFold(name, "BIT")
 }
 
 func quoted(s string) string {
@@ -187,6 +197,7 @@ const (
 	Differs     Status = "differs"
 	Missing     Status = "missing" // the other side does not have it
 	TypeChanged Status = "type changed"
+	TypeUnknown Status = "type unknown" // neither side describes it
 	ReadOnly    Status = "read-only"
 	NoValue     Status = "not in the snapshot" // it is listed there as missing
 	Extra       Status = "only there"          // the snapshot does not have it
@@ -223,7 +234,10 @@ func Diff(old, now *Snapshot) []Difference {
 		case n.Missing != "":
 			d.Status, d.Detail = Missing, n.Missing
 		default:
-			if d.Detail = TypeDifference(old.Types, v.Symbol, now.Types, n.Symbol); d.Detail != "" {
+			unknown := false
+			if d.Detail, unknown = difference(old.Types, v.Symbol, now.Types, n.Symbol); unknown {
+				d.Status = TypeUnknown
+			} else if d.Detail != "" {
 				d.Status = TypeChanged
 			} else if !bytes.Equal(v.Data, n.Data) {
 				d.Status = Differs

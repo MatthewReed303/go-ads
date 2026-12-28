@@ -47,7 +47,7 @@ func (d *Device) SumRead(ctx context.Context, items []adscodec.ReadRequest) ([]a
 // When a command fails, there are no results. An item too long for any command
 // gives [ErrLimit] before the first one is sent.
 func (d *Device) SumReadAll(ctx context.Context, items []adscodec.ReadRequest) ([]adscodec.SumResult, error) {
-	parts, err := d.parts("sum read", len(items), func(i int) (uint64, uint64) { return 12, 4 + uint64(items[i].Length) })
+	parts, err := d.SumReadParts(items)
 	if err != nil {
 		return nil, err
 	}
@@ -60,6 +60,18 @@ func (d *Device) SumReadAll(ctx context.Context, items []adscodec.ReadRequest) (
 		results, items = append(results, part...), items[n:]
 	}
 	return results, nil
+}
+
+// SumReadParts returns how many of the items [Device.SumReadAll] puts in each command, in
+// their order. It sends nothing. It is for a caller that has something to do between two of
+// them, and sends each with [Device.SumRead].
+func (d *Device) SumReadParts(items []adscodec.ReadRequest) ([]int, error) {
+	return d.parts("sum read", len(items), func(i int) (uint64, uint64) { return 12, 4 + uint64(items[i].Length) })
+}
+
+// SumWriteParts is [Device.SumReadParts] for [Device.SumWriteAll] and [Device.SumWrite].
+func (d *Device) SumWriteParts(items []adscodec.WriteRequest) ([]int, error) {
+	return d.parts("sum write", len(items), func(i int) (uint64, uint64) { return 12 + uint64(len(items[i].Data)), 4 })
 }
 
 // parts returns how many of n items each command has within [Limits], in their order. size
@@ -163,7 +175,7 @@ func (d *Device) SumWrite(ctx context.Context, items []adscodec.WriteRequest) ([
 // is sent.
 func (d *Device) SumWriteAll(ctx context.Context, items []adscodec.WriteRequest) ([]adscodec.SumResult, error) {
 	const op = "sum write"
-	parts, err := d.parts(op, len(items), func(i int) (uint64, uint64) { return 12 + uint64(len(items[i].Data)), 4 })
+	parts, err := d.SumWriteParts(items)
 	if err != nil {
 		return nil, err
 	}

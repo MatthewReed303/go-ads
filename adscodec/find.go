@@ -89,8 +89,59 @@ func (f *finder) part(s Symbol, item DataType, name string, at []int) bool {
 	return true
 }
 
+// Children returns the direct parts of a symbol: the members of a structure or the elements
+// of an array, with the name, type, size and address that the table says. There are none
+// for a type that is not described, and for an address. A member without bytes in the
+// structure, such as a property, is not there.
+//
+// A bit has an address of its own, see [Address.Bit], and the flag SymbolFlagBitValue. The
+// size is zero for a part that cannot be accessed on its own: a bit in an index group without
+// such addresses, several bits, or a member that the table has behind the end.
+func (t *Types) Children(s Symbol) iter.Seq[Symbol] {
+	return func(yield func(Symbol) bool) {
+		typ, ok := t.Composed(DataType{Type: s.Type})
+		if !ok {
+			return
+		}
+		f := finder{Types: t}
+		if len(typ.Dimensions) > 0 {
+			f.each(s, typ, func(e Symbol, _ DataType, _ string) bool { return yield(e) })
+			return
+		}
+		s.Attributes = nil
+		for _, m := range typ.Members {
+			if m.inline() && !yield(f.child(s, &typ, m)) {
+				return
+			}
+		}
+	}
+}
+
+func (f *finder) child(s Symbol, typ *DataType, m DataType) Symbol {
+	if m.Flags&TypeFlagBitValues == 0 {
+		if inside(typ, &m, int(typ.Size)) != nil {
+			m.Offset, m.Size = 0, 0
+		}
+		return f.in(s, m, "."+m.Name)
+	}
+	at, _, err := bit(typ, &m, int(typ.Size))
+	n := int(m.Offset % 8)
+	m.Offset, m.Size = at, 0
+	out := f.in(s, m, "."+m.Name)
+	out.Flags |= SymbolFlagBitValue
+	if a, ok := (Address{Group: out.Group, Offset: out.Offset}).Bit(n); ok && err == nil {
+		out.Group, out.Offset, out.Size = a.Group, a.Offset, 1
+	}
+	return out
+}
+
 // elements looks at every element. name has no index yet.
 func (f *finder) elements(s Symbol, typ DataType, name string, at []int) bool {
+	return f.each(s, typ, func(e Symbol, item DataType, of string) bool { return f.part(e, item, name+of, at) })
+}
+
+// each visits the elements of an array until visit returns false. of is the index.
+func (f *finder) each(s Symbol, typ DataType, visit func(e Symbol, item DataType, of string) bool) bool {
 	count, each, err := elements(typ.Dimensions, int(typ.Size))
 	if err != nil {
 		return true
@@ -105,7 +156,7 @@ func (f *finder) elements(s Symbol, typ DataType, name string, at []int) bool {
 		}
 		of := "[" + strings.Join(index, ",") + "]"
 		item.Offset = uint32(i * each)
-		if !f.part(f.in(s, item, of), item, name+of, at) {
+		if !visit(f.in(s, item, of), item, of) {
 			return false
 		}
 	}

@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: MIT
+
+package snapshot
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"iter"
+	"strings"
+	"time"
+
+	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/client"
+)
+
+// Options says what [Take] takes.
+type Options struct {
+	// Patterns name the variables, as [adscodec.Types.Find] has them. Without any, it is
+	// every persistent variable.
+	Patterns []string
+	// Except are patterns of variables to leave out. They are in the snapshot without a
+	// value, so it is not complete. One that matches a part leaves out that part only.
+	Except []string
+	// By names the program that takes the snapshot, for the file.
+	By string
+	// ReadTwice reads everything a second time, and compares. What differs is in
+	// [Taken].Changing. That says which values changed, and not that the others belong
+	// together.
+	ReadTwice bool
+}
+
+// typePersistent is the flag of a persistent member of a structure. The enumeration of
+// ads-client names it; see docs/STANDARDS.md.
+const typePersistent = 1 << 8
+
+// Take reads variables of a device. It writes nothing.
+//
+// The values are not from one moment: they are read with one sum command after the other,
+// and nobody has published that a PLC answers even one of them in one cycle. The program
+// must not change while they are read: then the error matches [client.ErrStaleTypes].
+//
+// A variable that cannot be read is in the snapshot with the reason and without a value, and
+// so are addresses, which mean nothing after a restart: see [Snapshot.Complete].
+func Take(ctx context.Context, d *client.Device, o Options) (*Snapshot, error) {
+	types, err := d.Types(ctx)
+	if err != nil {
+		return nil, err
+	}
+	info, err := d.Info(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list, err := d.Symbols(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p := picker{ctx: ctx, types: types.Table(), except: map[string]bool{}, inside: map[string]bool{}, persists: map[string]bool{}, addresses: map[string]bool{}}
+	variables, err := p.pick(list, o)
+	if err != nil {
+		return nil, err
+	}
+	s := &Snapshot{
+		Device: Device{Address: d.Addr(), Name: info.Name, Version: fmt.Sprintf("%d.%d.%d", info.Major, info.Minor, info.Build)}, Program: program(types.Revision()),
+		Variables: variables, Taken: Taken{By: o.By, Begin: time.Now().UTC()},
+	}
+	if s.Types, err = p.used(variables); err != nil {
+		return nil, err
+	}
+	if s.Taken.Commands, err = read(ctx, d, s.Variables); err != nil {
+		return nil, err
+	}
+	if o.ReadTwice {
+		if err := s.again(ctx, d); err != nil {
+			return nil, err
+		}
+	}
+	s.Taken.End = time.Now().UTC()
+	if err := types.Check(ctx); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func program(r client.Revision) Program {
+	p := Program{SymbolVersion: r.SymbolVersion}
+	if r.HasOnlineChanges {
+		p.OnlineChanges = &r.OnlineChanges
+	}
+	if r.HasTimestamp {
+		p.Compiled = &r.Timestamp
+	}
+	return p
+}
+
+// again reads the variables a second time.
+func (s *Snapshot) again(ctx context.Context, d *client.Device) error {
+	second := make([]Variable, len(s.Variables))
+	for i, v := range s.Variables {
+		second[i] = Variable{Symbol: v.Symbol, Missing: v.Missing}
+	}
+	n, err := read(ctx, d, second)
+	if err != nil {
+		return err
+	}
+	s.Taken.Commands += n
+	for i, v := range second {
+		if !bytes.Equal(v.Data, s.Variables[i].Data) {
+			s.Taken.Changing = append(s.Taken.Changing, v.Symbol.Name)
+		}
+	}
+	return nil
+}
+
+// read fills in the values of the variables that are not missing, and returns the number of
+// sum commands.
+func read(ctx context.Context, d *client.Device, list []Variable) (int, error) {
+	var items []adscodec.ReadRequest
+	var of []int
+	for i, v := range list {
+		if v.Missing == "" {
+			items = append(items, adscodec.ReadRequest{Group: v.Symbol.Group, Offset: v.Symbol.Offset, Length: v.Symbol.Size})
+			of = append(of, i)
+		}
+	}
+	parts, err := d.SumReadParts(items)
+	if err != nil {
+		return 0, err
+	}
+	for _, n := range parts {
+		results, err := d.SumRead(ctx, items[:n])
+		if err != nil {
+			return 0, err
+		}
+		for i, r := range results {
+			v := &list[of[i]]
+			if err := r.Err(); err != nil {
+				v.Missing = "the device refused it: " + err.Error()
+				continue
+			}
+			v.Data = r.Data
+		}
+		items, of = items[n:], of[n:]
+	}
+	return len(parts), nil
+}
+
+// picker finds the variables of a snapshot.
+type picker struct {
+	ctx    context.Context
+	types  *adscodec.Types
+	except map[string]bool // names in lower case
+	inside map[string]bool // of except, all that has one of them inside
+	// persists and addresses remember, for the name of a type, whether there is a persistent
+	// member or an address anywhere in it.
+	persists, addresses map[string]bool
+	out                 []Variable
+	looked              int
+}
+
+func (p *picker) pick(symbols []adscodec.Symbol, o Options) ([]Variable, error) {
+	var chosen []adscodec.Symbol
+	for _, pattern := range o.Patterns {
+		found := false
+		for s, err := range p.types.Find(symbols, pattern) {
+			if err != nil {
+				return nil, fmt.Errorf("find %q: %w", pattern, err)
+			}
+			if found = true; len(chosen) >= MaxVariables {
+				return nil, fmt.Errorf("%w: more than %d variables", ErrLimit, MaxVariables)
+			}
+			chosen = append(chosen, s)
+		}
+		if !found {
+			return nil, fmt.Errorf("%w: %q", ErrNotFound, pattern)
+		}
+	}
+	if len(o.Patterns) == 0 {
+		for _, s := range symbols {
+			var err error
+			if chosen, err = p.persistent(chosen, s); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, pattern := range o.Except {
+		found := false
+		for s, err := range p.types.Find(symbols, pattern) {
+			if err != nil {
+				return nil, fmt.Errorf("find %q: %w", pattern, err)
+			}
+			found = true
+			name := strings.ToLower(s.Name)
+			p.except[name] = true
+			for whole := range wholes(name) {
+				p.inside[whole] = true
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("%w: %q", ErrNotFound, pattern)
+		}
+	}
+	names := make(map[string]bool, len(chosen))
+	for _, s := range chosen {
+		names[strings.ToLower(s.Name)] = true
+	}
+	done := make(map[string]bool, len(chosen))
+	for _, s := range chosen {
+		name := strings.ToLower(s.Name)
+		if done[name] || within(names, name) {
+			continue // it is there twice, or its bytes are in another one
+		}
+		done[name] = true
+		if err := p.add(s); err != nil {
+			return nil, err
+		}
+	}
+	return p.out, nil
+}
+
+// wholes returns what a name is a part of, the longest first: "a.b" and "a" for "a.b[1]".
+func wholes(name string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for {
+			i := strings.LastIndexAny(name, ".[")
+			if i <= 0 || !yield(name[:i]) {
+				return
+			}
+			name = name[:i]
+		}
+	}
+}
+
+// within reports whether a name is a part of one of the names.
+func within(names map[string]bool, name string) bool {
+	for whole := range wholes(name) {
+		if names[whole] {
+			return true
+		}
+	}
+	return false
+}
+
+// look counts what was looked at: an array of structures can have very many parts.
+func (p *picker) look() error {
+	if p.looked++; p.looked > maxLooked {
+		return fmt.Errorf("%w: more than %d variables, members and elements to look at", ErrLimit, maxLooked)
+	}
+	if p.looked%1024 == 0 {
+		return p.ctx.Err()
+	}
+	return nil
+}
+
+// persistent appends a symbol, or the persistent parts of one that is not.
+func (p *picker) persistent(chosen []adscodec.Symbol, s adscodec.Symbol) ([]adscodec.Symbol, error) {
+	if s.Flags&adscodec.SymbolFlagPersistent != 0 {
+		if len(chosen) >= MaxVariables {
+			return nil, fmt.Errorf("%w: more than %d variables", ErrLimit, MaxVariables)
+		}
+		return append(chosen, s), nil
+	}
+	typ, ok := p.types.Composed(adscodec.DataType{Type: s.Type})
+	if !ok || !p.has(p.persists, s.Type, persists) {
+		return chosen, nil
+	}
+	flags := map[string]uint32{}
+	for _, m := range typ.Members {
+		flags[strings.ToLower(m.Name)] = m.Flags
+	}
+	var err error
+	for part := range p.types.Children(s) {
+		if err = p.look(); err != nil {
+			break
+		}
+		if name := part.Name[len(s.Name):]; name[0] == '.' && flags[strings.ToLower(name[1:])]&typePersistent != 0 {
+			part.Flags |= adscodec.SymbolFlagPersistent
+		}
+		if chosen, err = p.persistent(chosen, part); err != nil {
+			break
+		}
+	}
+	return chosen, err
+}
+
+func persists(_ *adscodec.Types, m adscodec.DataType) bool { return m.Flags&typePersistent != 0 }
+
+// address reports whether a value is an address.
+func address(types *adscodec.Types, m adscodec.DataType) bool {
+	if types.AddressFlags(m) != 0 {
+		return true
+	}
+	name := m.Type
+	for range maxDepth { // aliases
+		upper := strings.ToUpper(strings.TrimSpace(name))
+		if strings.HasPrefix(upper, "POINTER TO ") || strings.HasPrefix(upper, "REFERENCE TO ") || upper == "PVOID" || strings.HasSuffix(upper, ".PVOID") {
+			return true
+		}
+		e, ok := types.Lookup(name)
+		if !ok || len(e.Dimensions)+len(e.Members) > 0 {
+			return false
+		}
+		name = e.Type
+	}
+	return false
+}
+
+// has reports whether is holds for a member anywhere in a type. No table has a type that
+// contains itself, so it ends.
+func (p *picker) has(known map[string]bool, name string, is func(*adscodec.Types, adscodec.DataType) bool) bool {
+	key := strings.ToLower(name)
+	found, ok := known[key]
+	if ok {
+		return found
+	}
+	if typ, ok := p.types.Composed(adscodec.DataType{Type: name}); ok {
+		if len(typ.Dimensions) > 0 {
+			element := adscodec.DataType{Type: typ.Type, Flags: typ.Flags}
+			found = is(p.types, element) || p.has(known, typ.Type, is)
+		}
+		for _, m := range typ.Members {
+			found = found || is(p.types, m) || p.has(known, m.Type, is)
+		}
+	}
+	known[key] = found
+	return found
+}
+
+// add adds a symbol as one variable, or its parts when some of them cannot be taken.
+func (p *picker) add(s adscodec.Symbol) error {
+	if err := p.look(); err != nil {
+		return err
+	}
+	name := strings.ToLower(s.Name)
+	v := Variable{Symbol: s}
+	switch {
+	case p.except[name] || within(p.except, name):
+		v.Missing = "left out"
+	case s.Flags&(adscodec.SymbolFlagReference|adscodec.SymbolFlagInterfacePointer|adscodec.SymbolFlagMethodDeref) != 0 ||
+		address(p.types, adscodec.DataType{Type: s.Type}):
+		v.Missing = "an address, which means nothing after a restart"
+	case s.Size == 0:
+		v.Missing = "it has no bytes that can be read on their own"
+	case p.inside[name] || p.has(p.addresses, s.Type, address):
+		parts := 0
+		for part := range p.types.Children(s) {
+			if err := p.add(part); err != nil {
+				return err
+			}
+			parts++
+		}
+		if parts > 0 {
+			return nil
+		}
+		v.Missing = "its type is not described"
+	}
+	if len(p.out) >= MaxVariables {
+		return fmt.Errorf("%w: more than %d variables", ErrLimit, MaxVariables)
+	}
+	p.out = append(p.out, v)
+	return nil
+}
+
+// used returns a table with the types of the variables, and with all that these are made of.
+func (p *picker) used(list []Variable) (*adscodec.Types, error) {
+	var out []adscodec.DataType
+	seen := map[string]bool{}
+	var use func(name string)
+	use = func(name string) {
+		if key := strings.ToLower(name); name != "" && !seen[key] {
+			seen[key] = true
+			t, ok := p.types.Lookup(name)
+			if !ok {
+				return
+			}
+			t.Methods, t.GUID, t.Targets, t.Comment = nil, adscodec.GUID{}, nil, ""
+			out = append(out, t)
+			use(t.Type)
+			for _, m := range t.Members {
+				use(m.Type)
+			}
+		}
+	}
+	for _, v := range list {
+		use(v.Symbol.Type)
+	}
+	types, err := adscodec.NewTypes(out, adscodec.TypeLimits{Depth: maxDepth, Bytes: maxBytes})
+	if err != nil {
+		return nil, fmt.Errorf("snapshot: the types of the device: %w", err)
+	}
+	switch p.types.StringEncoding() {
+	case "UTF-8":
+		return types.WithUTF8Strings(), nil
+	case "":
+		return types.WithUnknownStrings(), nil
+	}
+	return types, nil
+}

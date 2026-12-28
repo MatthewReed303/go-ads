@@ -30,7 +30,7 @@ It needs no new bytes on the wire. A symbol says whether it is persistent (the f
 
 ### A restore
 
-12. `validate` compares each variable with the device and writes nothing. It says `same`, `differs`, `missing`, `type changed`, `read-only`, `not in the snapshot` or `left out`.
+12. `validate` compares each variable with the device and writes nothing. It says `same`, `differs`, `missing`, `type changed`, `type unknown`, `read-only`, `not in the snapshot` or `left out`.
 13. A restore does the same first, for **all** variables, and stops before the first byte when one of them cannot be restored. The caller can leave such variables out, each by its name or pattern. There is no flag for all of them at once.
 14. **An incomplete snapshot is not restored**, unless the caller leaves out what is missing in the same way.
 15. **A type is the same when its whole layout and meaning are**: the kind, size and data type; each member with its name, order, offset, size, type and flags; the bounds of each dimension; the names and values of an enumeration; the encoding of a text; the bounds of a subrange; and all of this for each type inside. A name alone, or a size, is not enough. A comment is no difference. A variable of another type is never converted.

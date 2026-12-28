@@ -80,7 +80,7 @@ func TestFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(got.Variables, s.Variables) || !reflect.DeepEqual(got.Types.List(), s.Types.List()) ||
-		got.Taken != s.Taken || got.Device != s.Device || !reflect.DeepEqual(got.Program, s.Program) || got.Complete() {
+		!reflect.DeepEqual(got.Taken, s.Taken) || got.Device != s.Device || !reflect.DeepEqual(got.Program, s.Program) || got.Complete() {
 		t.Errorf("%+v\nwant %+v", got, s)
 	}
 	if again := written(t, got); !bytes.Equal(again, b) {

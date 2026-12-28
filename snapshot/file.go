@@ -30,6 +30,8 @@ import (
 var (
 	// ErrFile reports a file that is no snapshot, is damaged, or contradicts itself.
 	ErrFile = errors.New("snapshot: invalid file")
+	// ErrNotFound reports a pattern that no variable of the device has.
+	ErrNotFound = errors.New("snapshot: no such variable")
 	// ErrLimit reports a file that is larger than this package reads or writes.
 	ErrLimit = errors.New("snapshot: over the limit")
 )
@@ -40,6 +42,7 @@ const (
 	MaxVariables = 200_000
 	MaxTypes     = 100_000 // with the members of each
 	maxName      = 4096
+	maxLooked    = 5_000_000 // parts of the variables of a device
 	maxDepth     = 64
 	maxBytes     = 64 << 20 // of all values
 )
@@ -65,6 +68,7 @@ type Taken struct {
 	By         string    // the program, such as "adsctl v0.18.0"
 	Begin, End time.Time // before the first command and after the last one
 	Commands   int       // sum commands. Even with one, the values need not belong together
+	Changing   []string  // the variables that had another value when they were read again
 }
 
 // Device is where the values are from.
@@ -117,6 +121,7 @@ type (
 		Begin    time.Time `json:"begin"`
 		End      time.Time `json:"end"`
 		Commands int       `json:"commands"`
+		Changing []string  `json:"changing,omitempty"`
 	}
 	deviceJSON struct {
 		Address string `json:"address"`
@@ -190,7 +195,7 @@ func sum(b []byte) string {
 func (s *Snapshot) content() (contentJSON, error) {
 	c := contentJSON{
 		Complete: s.Complete(), Program: s.Program, Strings: s.Types.StringEncoding(),
-		Taken:  takenJSON{s.Taken.By, s.Taken.Begin, s.Taken.End, s.Taken.Commands},
+		Taken:  takenJSON{s.Taken.By, s.Taken.Begin, s.Taken.End, s.Taken.Commands, s.Taken.Changing},
 		Device: deviceJSON{s.Device.Address.String(), s.Device.Name, s.Device.Version},
 	}
 	for _, t := range s.Types.List() {
