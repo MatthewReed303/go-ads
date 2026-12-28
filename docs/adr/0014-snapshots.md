@@ -1,6 +1,6 @@
 # ADR 0014: Snapshots of persistent variables
 
-- Status: Proposed
+- Status: Accepted (maintainer, 2026-12-28)
 - Date: 2026-12-28
 
 ## Context
