@@ -1,6 +1,6 @@
 # ADR 0020: The traffic of a running client
 
-- Status: Proposed. The maintainer asked for it with the acceptance of ADR 0019, and gave the requirements in points 1, 2, 4, 6, 7, 9 and 11
+- Status: Accepted (maintainer, 2026-12-28). The maintainer asked for it with the acceptance of ADR 0019, and gave the requirements in points 1, 2, 4, 6, 7, 9 and 11
 - Date: 2026-12-28
 
 ## Context

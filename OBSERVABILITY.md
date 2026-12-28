@@ -4,7 +4,7 @@ Nothing is logged or reported unless the application asks for it.
 
 ## Counters
 
-`Stats` of a client, a server and a router returns a snapshot with JSON names. It has no labels; the application adds its own.
+`Stats` of a client, a server and a router returns a snapshot with JSON names. It has no labels; the application adds its own. There is no metrics hook: an application that wants metrics reads `Stats` at its own rate.
 
 | Client | Meaning |
 |---|---|
@@ -48,7 +48,7 @@ for _, t := range r.Recording().Traffic() {
 _, err = r.WriteTo(file) // for Wireshark, with the values in it
 ```
 
-It works with TLS, MQTT and a serial line, and needs no rights. The report has names, addresses, sizes, times and errors. **Only the file has the values that were read and written, also those that TLS protected.** Neither has a login. The file says that it is reconstructed: it is no recording of a network, and its times are those in the program, with the network, TLS and the transport in them. `Quality.Dropped` counts the frames that are gone, and `Quality.Complete` tells whether anything is missing. The [ADR](docs/adr/0020-live-tracing.md) says what the times mean.
+It needs no rights. It is tested with TCP and with TLS. With MQTT and a serial line it was tried once by hand and has no test in the repository: see the [ADR](docs/adr/0020-live-tracing.md). The report has names, addresses, sizes, times and errors. **Only the file has the values that were read and written, also those that TLS protected.** Neither has a login. The file says that it is reconstructed: it is no recording of a network, and its times are those in the program, with the network, TLS and the transport in them. `Quality.Dropped` counts the frames that are gone, and `Quality.Complete` tells whether anything is missing. The [ADR](docs/adr/0020-live-tracing.md) says what the times mean.
 
 ## Log records of the client
 

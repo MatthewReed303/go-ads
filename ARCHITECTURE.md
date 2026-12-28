@@ -12,6 +12,7 @@ go-ads/
 ├── bootproject/          the boot directory of a device in a ZIP: taken, compared, restored
 ├── capture/              a recording of ADS traffic explained: exchanges, names, times, errors
 ├── discovery/            UDP: finds devices, adds routes; the responder for both
+├── connect/              a device by its address alone: discovery, route, connection
 ├── internal/
 │   ├── transport/        frames on a connection: limits and time limits
 │   ├── handshake/        Secure ADS: TLS, the certificates, and who each side is
@@ -20,6 +21,8 @@ go-ads/
 │   │   ├── model/        the rules of the program, without a wire format
 │   │   ├── contract/     its methods and structures on the wire, version 0
 │   │   └── reference/    a function block for `server` that follows the model
+│   ├── capture/          reads the recorded traffic of testdata/captures, for tests
+│   ├── cmd/captures/     the tool that fetches, generates and verifies those recordings
 │   ├── pipe/             a network in memory, for tests
 │   ├── testcert/         certificates for tests
 │   └── leakcheck/        finds goroutines a test left behind
@@ -27,6 +30,7 @@ go-ads/
 ├── adsserial/            a module of its own: connections and a listener over a serial line
 ├── e2e/                  client against server on loopback TCP
 └── interop/              against other implementations (build tag)
+    └── testserver/       the server that the reference clients are run against
 ```
 
 `client`, `server` and `discovery` do not import each other. `connect` uses `client` and `discovery`, and `snapshot` and `bootproject` use `client`. `capture` uses none of them: it reads a file, or what `client` gives to its recorder. The decisions behind this are in [docs/adr/](docs/adr/README.md).

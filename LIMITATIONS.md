@@ -178,3 +178,11 @@
 - `SumOpen` as a whole was tested only against the server of this module. No reference server has both sum commands and entries of symbols: against ads-rs, handles, the write by handle and its errors were tested one by one.
 - Method calls were tested with Beckhoff's .NET packages in both directions, and with ads-client against the server here. What a device answers to a wrong input length, or to a call after an online change, is not known.
 - Certification: none.
+
+### Platforms
+
+- The tests run on Linux, amd64 and arm64, in CI. The interoperability tests run on both too.
+- The root module is compiled, and not run, for linux/arm (32 bit), darwin/arm64 and windows/amd64 (`make cross`). The nested modules `adsmqtt` and `adsserial` are not part of that.
+- On Windows nothing was run. That includes the code of `server.Files` that is only for Windows.
+- The tests of `adsserial` with a pseudo-terminal exist for Linux and macOS only. A real serial port was not used on any system.
+- No time is guaranteed. The cycle of a notification, a time limit and a response time in a report depend on the scheduler of Go, the garbage collector, the operating system and the network. go-ads is no real-time software, and the times in its tests are virtual ones.

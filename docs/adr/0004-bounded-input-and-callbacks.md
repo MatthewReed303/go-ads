@@ -1,6 +1,6 @@
 # ADR 0004: Limits on input, and callbacks outside protocol workers
 
-- Status: Accepted (maintainer, 2026-12-24)
+- Status: Accepted (maintainer, 2026-12-24). The metrics hook of point 5 became counters that the caller reads with `Stats`: see [OBSERVABILITY.md](../../OBSERVABILITY.md)
 - Date: 2026-12-24, amended the same day after review
 
 ## Context

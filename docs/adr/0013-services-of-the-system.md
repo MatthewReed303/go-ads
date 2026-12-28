@@ -1,6 +1,6 @@
 # ADR 0013: Services of the system, and which of them can stop a machine
 
-- Status: Accepted (maintainer, 2026-12-27, with four amendments: what decides maturity, state-changing operations, the slaves of EtherCAT, and the server). Replaces point 3 of [ADR 0009](0009-files-and-system-service.md)
+- Status: Accepted (maintainer, 2026-12-27, with four amendments: what decides maturity, state-changing operations, the slaves of EtherCAT, and the server). Replaces point 3 of [ADR 0009](0009-files-and-system-service.md). The `Task.Load` of point 19 is the function `client.LoadOf` in the code
 - Date: 2026-12-27
 
 ## Context

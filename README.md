@@ -8,9 +8,9 @@
 [![Code Coverage](https://codecov.io/gh/otfabric/go-ads/graph/badge.svg)](https://codecov.io/gh/otfabric/go-ads)
 [![Latest Release](https://img.shields.io/github/v/release/otfabric/go-ads?label=release)](https://github.com/otfabric/go-ads/releases)
 
-A Go implementation of ADS (Automation Device Specification) and AMS, the protocol of Beckhoff TwinCAT devices. No cgo, no dependencies outside the standard library, except in the separate module for MQTT.
+A Go implementation of ADS (Automation Device Specification) and AMS, the protocol of Beckhoff TwinCAT devices. No cgo, no dependencies outside the standard library, except in the separate modules `adsmqtt` and `adsserial`.
 
-**Status: v0, the API may change.** The client and the server work over TCP. They are tested against seven other implementations, Beckhoff's own among them, but not against a TwinCAT runtime or a real device: see [INTEROPERABILITY.md](INTEROPERABILITY.md). [LIMITATIONS.md](LIMITATIONS.md) lists what is missing.
+**Status: v0, the API may change.** The client and the server work over TCP. They are tested against eight other implementations, Beckhoff's own among them, but not against a TwinCAT runtime or a real device: see [INTEROPERABILITY.md](INTEROPERABILITY.md). [LIMITATIONS.md](LIMITATIONS.md) lists what is missing.
 
 - `client`: a session that reconnects and can notice a restart of the device, a program on a local router (experimental), device information and state, reads and writes by address or symbol name, several of them in one command, symbol table, structures, unions and arrays, notifications, the route table, calls of PLC methods (experimental), files of the device (experimental), and the services of the system such as the registry, load, logger, licences and EtherCAT (experimental)
 - `discovery`: finds devices over UDP and adds routes to them
@@ -112,7 +112,7 @@ result, err := plc.CallMethod(ctx, types, "Main.pump", "Start", map[string]any{"
 | [INTEROPERABILITY.md](INTEROPERABILITY.md) | What was tested against which implementation |
 | [docs/FEATURE-STATUS.md](docs/FEATURE-STATUS.md) | Every feature and its evidence |
 | [LIMITATIONS.md](LIMITATIONS.md) | What is missing or unverified |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Planned releases, and when each is done |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | What each release delivered, the current work, and what comes next |
 | [docs/TRANSACTIONS.md](docs/TRANSACTIONS.md) | Transactions applied by the PLC program: in development, internal and not supported |
 | [docs/GAP-ANALYSIS.md](docs/GAP-ANALYSIS.md) | What other implementations have and this one lacks |
 | [docs/OPPORTUNITIES.md](docs/OPPORTUNITIES.md) | What to do better than the others, ranked |
@@ -122,6 +122,7 @@ result, err := plc.CallMethod(ctx, types, "Main.pump", "Start", map[string]any{"
 | [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute |
 | [SECURITY.md](SECURITY.md) | Reporting a vulnerability |
 | [RELEASE.md](RELEASE.md) | Release notes |
+| [docs/upgrading.md](docs/upgrading.md) | What to change in your code for each release that broke something |
 
 ## License
 

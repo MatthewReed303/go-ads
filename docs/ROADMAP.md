@@ -2,7 +2,7 @@
 
 go-ads is to be the reference for ADS in the open: everything that any other implementation can do, in client and server, with evidence, and easier to use than any of them.
 
-Planned, not promised. The numbers show the order. [GAP-ANALYSIS.md](GAP-ANALYSIS.md) has the content of each gap (G, T), and [OPPORTUNITIES.md](OPPORTUNITIES.md) why some work comes early that closes no gap (O).
+Planned, not promised. The first part says what is released, the second what is worked on now, and the third what comes after it. [GAP-ANALYSIS.md](GAP-ANALYSIS.md) has the content of each gap (G, T), and [OPPORTUNITIES.md](OPPORTUNITIES.md) why some work comes early that closes no gap (O).
 
 ## Every release
 
@@ -17,124 +17,70 @@ A release is ready when all of this holds. The lists below only add to it.
 
 adsctl follows each release of the library with the commands for it. ads-interop comes before, when a release needs a new operation or fixture.
 
-## Before v1.0.0
+## Released
 
-The API may still change in each of these, where that makes it simpler.
+What each release since the third edition of the gap analysis delivered. [RELEASE.md](../RELEASE.md) has the notes, also of the releases before v0.16.0, and [upgrading.md](upgrading.md) what to change in your code. The evidence for each feature is in [FEATURE-STATUS.md](FEATURE-STATUS.md). None of it was tested with a TwinCAT device.
 
-### v0.16.0: texts and states
+| Release | Date | Status | What it delivered |
+|---|---|---|---|
+| v0.16.0 | 2026-12-27 | Released | Texts and states: `STRING` in UTF-8 and names in the code page of the device (G25), the state of a device by notification (G26), a text for each return code (G41), tests T7 and T8. T9 followed with ads-interop v0.9.0 |
+| v0.17.0, v0.17.1 | 2026-12-27 | Released | Values as Go types (G43, O1), many names in one call, members, ranges and decoded subscriptions (G44), search by pattern (G39), handle with size and type (G32). [ADR 0011](adr/0011-values-as-go-types.md) |
+| v0.18.0 | 2026-12-27 | Released | Routes and connections: a program on a local router (G17, G27), a login with Secure ADS (G13), restarts noticed (G28, O6), connect by address (G31, O3), host details (G30). [ADR 0012](adr/0012-routes-and-connections.md). No independent server accepts a login, so the client side of G13 has own tests only |
+| v0.19.0, v0.19.1 | 2026-12-27 | Released | Symbols, types, calls, sums and notifications: G7, G22, G33 to G38, G40, G54, T5. What section 3 of the gap analysis names stays open |
+| v0.20.0 | 2026-12-28 | Released | Services of the system, client and server: G45 to G51, G15, T10. [ADR 0013](adr/0013-services-of-the-system.md) |
+| v0.21.0 | 2026-12-28 | Released | What the server lacked (G53): symbols from a `.tmc` file or the table of another device, routes over ADS, subscriptions to addresses of the application. `Device.SumWriteAll` |
+| v0.22.0, v0.22.1 | 2026-12-28 | Released | Snapshots of persistent variables (W1, O15): package `snapshot`. [ADR 0014](adr/0014-snapshots.md) |
+| v0.23.0 | 2026-12-28 | Released | The union: a router that forwards to other machines ([ADR 0015](adr/0015-forwarding.md), O12), pointers, references and a `VARIANT` in a structure, and `server.WithPeer` for the module `adsmqtt` v0.1.0 (G14, O10, [ADR 0016](adr/0016-ads-over-mqtt.md)). The audit of the union has no record: see [section 8](GAP-ANALYSIS.md#8-the-audit-of-the-union) of the gap analysis |
+| v0.24.0 | 2026-12-28 | Released | Archives of the boot project (W2, O16): package `bootproject`, [ADR 0017](adr/0017-boot-project-archives.md). The task context of a symbol, `Server.ServeSystemState`, routes over MQTT switched, and aioads in the interoperability tests |
+| v0.25.0 | 2026-12-28 | Released | Axes of the NC (G24, [ADR 0018](adr/0018-nc-axes.md)), `Server.ServeJSON`, and frames as short as a connection needs, for the module `adsserial` v0.1.0 (G16) |
+| v0.26.0 | 2026-12-28 | Released | A recording explained (W4, O17, P1): package `capture`, [ADR 0019](adr/0019-analysis-of-captures.md) |
+| v0.27.0 | 2026-12-28 | Released | The traffic of a running client (W5, O18, P1): `capture.Recorder` and `client.WithRecorder`, [ADR 0020](adr/0020-live-tracing.md) |
 
-| | |
-|---|---|
-| Deliverables | G25 with names in the code page of the device, G26, G41, T7, T8 |
-| Done when | Text is never written in an encoding that is not known, nor in one of an earlier program. `€` in a name arrives in both directions with .NET. A subscriber sees Run, Stop and Run. Every code in Beckhoff's list has a text |
-| After it | T9: the .NET adapter of ads-interop asks for the encoding before it loads symbols. Done with ads-interop v0.9.0: `STRING` in UTF-8 is tested with .NET |
+With v0.23.0 to v0.25.0 go-ads has the union of the references as far as public evidence allows. The [generated comparison](https://github.com/otfabric/ads-interop/blob/main/docs/FUNCTIONALITY.md#against-all-references-together) of ads-interop has the current numbers. **No gap that can be implemented is open.** Those that wait for protocol evidence, and those left out on purpose, remain in the gap inventory of the [gap analysis](GAP-ANALYSIS.md). They are not unfinished release commitments, and are no condition for a release.
 
-### v0.17.0: values as Go types, and access to symbols
+## Now: a hardening round
 
-| | |
-|---|---|
-| Deliverables | G43: values and structures of the PLC as Go types, checked against the type table before the first use. G44: many names in one call, members, ranges, decoded subscriptions. G32, G39 without tables in parts: that waits for a second source of the offset, see section 3 of the gap analysis |
-| Needs | v0.16.0. An ADR for the mapping first |
-| Done when | The structures of all fixtures are read and written as Go structs with .NET. A struct that does not fit is refused by name, size and type of the member before a byte is sent. 1000 names are read with one call. A decode into a struct allocates less than one into a map, shown by a benchmark |
+Before the next feature, the maintainer asked for a hardening round. It covers the documentation, static analysis (SAST), a security review, end-to-end tests, examples, the engineering policy, and the container with our own stack for ads-interop. It adds no feature and changes no priority below. What it finds is repaired first, and comes out in ordinary releases.
 
-### v0.18.0: routes and connections
+## Next
 
-Done, but for what needs an independent server that accepts a login: none is known.
+**After parity**, the maintainer set this order on 2026-12-28:
 
-| | |
-|---|---|
-| Deliverables | G17, G27, G13, G28, G30, G31 |
-| Needs | ads-interop: programs that register with the .NET router, over TCP and a socket, and a login over TLS |
-| Done when | A program here and one of .NET run on the same router, in both roles. A login with AdsLib and .NET adds a route, and a wrong password does not. A session notices a restart that left the TCP connection open. A connection to a server without a route succeeds with one call when the caller agreed, and changes nothing when not |
+| | | Status |
+|---|---|---|
+| P1 | Analysis of recordings, and live tracing: W4 and W5 | Done in v0.26.0 and v0.27.0 |
+| | The hardening round above | Current work |
+| P2 | Digital twins, and simulation from a project: O4 | Next. A server from a `.tmc` file exists since v0.21.0. Open: values that change, methods, errors and restarts on demand, and a container |
+| P3 | Benchmarks for speed and scale, against the other implementations: O13 | Open |
+| P4 | Diagnostics in production, metrics and observability: O9 | Open. Counters, events and the recorder are there. No metrics hook and no module for OpenTelemetry |
+| P5 | Guides, and examples from real systems: O8 | Open. Examples are a part of the hardening round |
 
-O3 and O6 are the same code seen from the user, and come with it.
-
-### v0.19.0: symbols, types, calls, sums and notifications complete
-
-Done, but for what section 3 of the gap analysis names.
-
-| | |
-|---|---|
-| Deliverables | G7, G22, G33 to G38, G40, G54, T5 |
-| Needs | v0.17.0 for how values look. ads-interop: fixtures with a property, bits, a union, `VARIANT`, a method with an array |
-| Done when | The comparison lists nothing of the client as lacking or in part in these categories, but for section 2 and 3 of the gap analysis. 1000 subscriptions are made and removed with ten requests or fewer each. A device without sums is read only when the caller asked for single requests, and a write whose outcome is unknown is sent once |
-
-### v0.20.0: services of the system
+Open beside these, in no fixed order: O2, Go code from a `.tmc` file. O7, a recording replayed as a server. O5, groups of values. None of them exists in the code.
 
 | | |
 |---|---|
-| Deliverables | G45 to G52, G15, T10: system, files, EtherCAT and diagnosis, with a client and a server side |
-| Needs | ads-interop: AdsLib and ads-async as clients for them |
-| Done when | AdsLib reads the registry, licences, load, I/O devices and EtherCAT slaves from the server here. The recorded requests to these services are answered byte for byte where the content is the same. The comparison lists nothing of the client as lacking but for ADS over MQTT, and section 2 and 3 of the gap analysis |
+| Done when | Generated code compiles and is the same each time, for every `.tmc` file in the tests. Every client in ads-interop reads and subscribes to symbols of a server that was made from a `.tmc` file. A recording gives the same result in each of 100 replays. Each guide is code that CI runs |
 
-### v0.21.0: what the server lacked
+### The workflows of engineering tools
 
-| | |
-|---|---|
-| Deliverables | G53: symbols from a description, routes, subscriptions to addresses of the application. Writes over several sums |
-| Needs | Nothing |
-| Done when | Two independent clients list, read and write the symbols of a server made from a file of TwinCAT |
+[Section 6](GAP-ANALYSIS.md#6-workflows-of-engineering-tools) of the gap analysis has their content. In the library:
 
-### v0.22.0: snapshots
-
-| | |
-|---|---|
-| Deliverables | W1 of the workflows below: package `snapshot`, by [ADR 0014](adr/0014-snapshots.md) |
-| Needs | Nothing |
-| Done when | Persistent variables are saved, compared and restored, also at an independent server. A restore that is cut off at any request says what was written and what is unknown |
-
-### v0.23.0: the union
-
-| | |
-|---|---|
-| Deliverables | A router that passes frames on to other machines, with an ADR about who may use it (G17). G14, **ADS over MQTT**, as a Go module of its own, so that the core has no dependency. An audit of the union |
-| Needs | ads-interop: Beckhoff's broker, server and client for MQTT, and a recording of what they send. Then an ADR |
-| Done when | ADS over MQTT works with Beckhoff's pair and aioads, in each direction. The audit has read the sources of all references again, in their newest version, and the comparison lists only what sections 2 and 3 of the gap analysis name, for client and server |
-
-This is the release where go-ads has the union. Neither the server nor MQTT is left out of that claim.
-
-### Next to it and after it: ahead of the others
-
-What no reference has. It can start earlier where it shares code with a gap, and holds up none.
-
-**The workflows of engineering tools come first** ([section 6](GAP-ANALYSIS.md#6-workflows-of-engineering-tools) of the gap analysis), in this order:
-
-| | |
-|---|---|
-| 1 | W1: `adsctl snapshot save`, `inspect`, `diff`, `validate` and `restore`, for persistent variables |
-| 2 | W2: `adsctl project backup`, `inspect`, `diff`, `validate` and `restore`, for the boot project |
-| 3 | W3: what adsctl still lacks of adstool. Most of it comes before, with the commands for v0.20.0 |
-| 4 | W4: `adsctl capture inspect`, `summary` and `stats`, for a pcap. Shares its reader with O7 |
-| 5 | W5: `adsctl trace`, for one's own traffic |
-| 6 | W6: sequences of commands |
-| Needs | An ADR for the format of a snapshot and of an archive, and for what a restore does when the device has another program |
-| Done when | A snapshot of the fixtures is saved, compared and restored, also at an independent server. A restore that is cut off at any step says what was written and what is unknown. A file from another program is refused before a byte is sent |
+| | | Status |
+|---|---|---|
+| W1 | Persistent variables: save, inspect, compare, validate and restore | Done in v0.22.0 |
+| W2 | Boot project: back up, inspect, compare, validate and restore | Done in v0.24.0 |
+| W3 | What adsctl still lacked of adstool | The library has the services since v0.20.0. The rest is work in adsctl |
+| W4 | A recording explained | Done in v0.26.0 |
+| W5 | A trace of one's own traffic | Done in v0.27.0 |
+| W6 | Sequences of commands | Open. Any Go program or shell script does it today |
 
 W7, the traffic inside a router, stays open until something public says how a router hands it out.
-
-**After parity**, the maintainer set this order on 2026-12-28. No gap that can be implemented is open. Those that wait for evidence, and those left out on purpose, stay in the [gap analysis](GAP-ANALYSIS.md) and are no condition for a release.
-
-| | |
-|---|---|
-| P1 | Analysis of recordings, and live tracing: W4 and W5 |
-| P2 | Digital twins, and simulation from a project: O4 |
-| P3 | Benchmarks for speed and scale, against the other implementations: O13 |
-| P4 | Diagnostics in production, metrics and observability: O9 |
-| P5 | Guides, and examples from real systems: O8 |
-
-Then:
-
-| | |
-|---|---|
-| Deliverables | O2: Go code from a `.tmc` file. O4: a server from such a file, with values that change, methods, errors and restarts on demand, as a container. O7: recording and replay. O5: groups of values. O9: measurements, in a module of its own. O8: guides for those who come from pyads, AdsLib and .NET. O13: published benchmarks |
-| Needs | v0.23.0 |
-| Done when | Generated code compiles and is the same each time, for every `.tmc` file in the tests. Every client in ads-interop reads and subscribes to symbols of a server that was made from a `.tmc` file. A recording gives the same result in each of 100 replays. Each guide is code that CI runs |
 
 ### v1.0.0: the API as it stays
 
 | Condition | Measured by |
 |---|---|
-| go-ads has the union of the references | The audit of v0.23.0, repeated |
+| go-ads has the union of the references | The audit that was planned for v0.23.0, done and recorded: the sources of all references read again in their newest version, with the date and the versions |
 | The API is the one to keep | Every exported name was read once, and what is there twice is gone. At least one release before in which nothing had to change |
 | It is confirmed by others | Every feature that at least one reference has in the other role is tested with one |
 | It holds for long | A run of eight hours with 100 connections, forced losses and 10,000 subscriptions ends with the goroutines, memory and handles that it had after the first ten minutes |
@@ -153,11 +99,11 @@ Until v1.0.0 they keep the mark "experimental", because their API may still chan
 
 ## References to add
 
-tcads-rs, aioads and kevinherron/beckhoff-secure-ads, each with an adapter in ads-interop and its results in the matrix. aioads comes with v0.23.0.
+tcads-rs and kevinherron/beckhoff-secure-ads, each with an adapter in ads-interop and its results in the matrix. aioads and Beckhoff's pair for MQTT, which were named here before, are in: they run in the tests of this repository since v0.24.0 and `adsmqtt` v0.1.0.
 
 ## After v1.0.0
 
-Persistent data (G24), on demand. A gateway to MQTT and OPC UA, and plugins for Telegraf or Redpanda Connect (O11).
+Persistent data (G24), when its request is known. A gateway to MQTT and OPC UA, and plugins for Telegraf or Redpanda Connect (O11).
 
 ## Evidence
 

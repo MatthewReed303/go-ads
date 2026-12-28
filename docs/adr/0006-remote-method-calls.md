@@ -1,6 +1,6 @@
 # ADR 0006: Remote method calls
 
-- Status: Accepted (maintainer, 2026-12-25), with the amendments of the review. Decisions 1, 6, 12 and 13 were made more precise after the review of the implementation
+- Status: Accepted (maintainer, 2026-12-25), with the amendments of the review. Decisions 1, 6, 12 and 13 were made more precise after the review of the implementation. The names `OpenTyped` and `TypedHandle` in decisions 1 and 9 follow [ADR 0011](0011-values-as-go-types.md): they are `client.Open[T]` and `Variable[T]` now
 - Date: 2026-12-25
 - Amended 2026-12-27: decision 6 now lets arrays, `VAR_IN_OUT`, and pointers to bytes with a length through. The evidence that it asked for was found, see there
 
