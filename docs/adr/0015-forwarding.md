@@ -1,6 +1,6 @@
 # ADR 0015: A router that forwards to other machines
 
-- Status: Proposed
+- Status: Accepted, with four amendments of the maintainer: what a lost connection leaves behind (12, 17), one hop only (19), what Observe promises (6, 7), and outcomes (14 to 16)
 - Date: 2026-12-28
 
 ## Context
@@ -34,10 +34,10 @@ How a TwinCAT router passes a frame on to a third machine, and whose address the
 
 4. **Nothing is forwarded without a rule, and there is no rule for "everything".** A rule names the NetID of the target and how to reach it, the ports at it, the clients that may use it, and what they may do. No wildcard, no default route, and no target learned from a search or from traffic.
 5. A client is first checked against the routes of the router, as today: NetID and IP address, or its certificate. A route alone opens no target.
-6. What a rule allows is one of two:
-   - **Observe**: ReadState, ReadDeviceInfo, notifications, Read and those ReadWrite groups that are known to change nothing: a handle by name, symbol information, and sum reads whose every part would be allowed alone. It is a list of what passes. Everything else is refused, an unknown group too.
+6. What a rule allows is one of two sets of operations:
+   - **Observe**: ReadState, ReadDeviceInfo, notifications, Read and those ReadWrite groups that are known to change nothing: a handle by name, symbol information, and sum reads whose every part would be allowed alone. It is a list of permitted operations. Everything else is refused, an unknown group too.
    - **Full**: all commands.
-7. **Observe is no proof that nothing changes.** What a Read does at an index group is up to the device (ADR 0002). The groups of symbols, handles and process images pass; for others the rule has to name the group.
+7. **Observe is a restricted set of operations, and no guarantee that the target stays as it is.** Handles and notifications take up room there, and what a Read does at an index group is up to the device (ADR 0002). The groups of symbols, handles and process images pass; for others the rule has to name the group.
 8. Port 10000 has the files, the registry and the start of processes. A rule has to name it like any other port, and the documentation says what it opens.
 9. A target without a rule for this client gets 0x7, the same as a target that does not exist, so that a client cannot find out what is behind the gateway. A port that the rule does not name gets 0x6, and a refused command 0x723.
 10. A rule can demand that the client came over Secure ADS. The connection to the device can use Secure ADS on its own account. In between, the gateway sees everything in the clear: it is not end-to-end security.
@@ -45,26 +45,27 @@ How a TwinCAT router passes a frame on to a third machine, and whose address the
 ### What clients cannot do to each other
 
 11. A symbol handle belongs to the client that got it. The gateway remembers which, and refuses to read, write or release that of another with 0x723, also inside a sum. A transaction handle of one client means nothing for another in the same way.
-12. When a client goes, the gateway deletes its notifications and releases its handles at the device. A source port is given to another client only after that, and not before the device has answered or its connection has ended. Otherwise a late sample could reach the wrong program.
+12. When a client goes, the gateway deletes its notifications and releases its handles at the device. A source port is given to another client only when the device has answered all of that. When an answer is missing, or the connection ended before, the port stays out of use for as long as the gateway runs. Otherwise a late sample, or a handle that is still valid, could reach the wrong program. When no port is left, new clients are refused.
 13. Limits hold for each client and for each device: requests in flight, bytes that wait, handles and notifications. A client that reads slowly loses its own connection and delays no other.
 
 ### When something is lost
 
-14. **The gateway repeats nothing.** This holds for reads as well (ADR 0002).
-15. A request that was not sent, because the device is not connected, gets 0x1B. That is the only time the gateway says that nothing happened.
-16. A request that was sent and has no answer gets none from the gateway either. Every return code would say more than it knows. A client notices after its timeout, and one built on go-ads then reports "outcome unknown".
-17. When the connection to a device is lost, all handles and notifications there are gone. Subscribers get a notification without data, which is how a device says that a subscription ended. An old handle gets 0x710, "symbol not found", until the client asks for the name again. The gateway does not restore them: only the client knows what it wants from a program that may have changed.
+14. **The gateway repeats nothing, and connects again only for a new request.** This holds for reads as well (ADR 0002). The three outcomes that a client of go-ads knows stay what they are: not sent, unknown, and acknowledged by the device.
+15. A request that was not sent, because the device is not connected, gets 0x1B. That, and the refusals of points 9 and 11, are the only times the gateway says that nothing happened.
+16. A request of which a part may have been sent, and that has no answer, gets none from the gateway either. Every return code would say more than it knows. A client notices after its timeout, and one built on go-ads then reports "outcome unknown".
+17. **When the connection to a device is lost, the gateway does not know what the device keeps.** Whether it releases handles and notifications is not specified, and they can outlive the connection. So the gateway does not claim that they are gone. It ends its own mapping, at one moment for all clients of that device: from then on no handle of before leads anywhere, also if the device would still take it. The clients get other source ports on the next connection, and a sample for an old one is dropped and counted. The numbers of handles that clients see are made by the gateway and never given twice, so that an old number cannot mean a new variable. Subscribers get a notification without data, which is how a device says that a subscription ended. An old handle gets 0x710, "symbol not found", until the client asks for the name again. The gateway does not restore them: only the client knows what it wants from a program that may have changed.
 18. A device that restarts while its connection stays is not hidden. Its codes pass through unchanged.
 
 ### Loops
 
-19. The header has no count of hops, so the gateway cannot see how far a frame has come. Rules name every target, so there is a loop only if somebody configures one. A frame is never sent back to the router that it came from, which ends a loop between two gateways. A ring of three would go on until the limits of point 13 stop it. The documentation says so.
+19. **One hop: from a client through one gateway to the device.** Chains of gateways and other topologies are not supported. A rule for the NetID of the gateway itself, or of a device in its process, is refused. So is every frame from a NetID that is the target of a rule or answers at the address of one: that is another gateway or a device, and no client. This ends a loop between two gateways at the first frame.
+20. The header has no count of hops, so a gateway cannot see in general that a client is a gateway too. A ring of three that somebody configures would go on until the limits of point 13 stop it. The documentation says so.
 
 ### Shape
 
-20. `Router.Forward(Rule) error` and `Router.StopForwarding(target)`, experimental. `adsctl serve --config` takes the same rules.
-21. UDP is not forwarded: neither the search nor a request for a route. Credentials for a device never pass through the gateway.
-22. Events say who was refused, and why, and who sent something that changes a device: client, target, command, index group and offset, return code. Never a value.
+21. `Router.Forward(Rule) error` and `Router.StopForwarding(target)`, experimental. `adsctl serve --config` takes the same rules.
+22. UDP is not forwarded: neither the search nor a request for a route. Credentials for a device never pass through the gateway.
+23. Events say who was refused, and why, and who sent something that changes a device: client, target, command, index group and offset, return code. Never a value.
 
 ## Consequences
 
@@ -78,8 +79,9 @@ How a TwinCAT router passes a frame on to a third machine, and whose address the
 
 - Rules: every command and every group of the list, allowed and refused, alone and as a part of a sum. An unknown group. A test that fails when a new index group is added to `adscodec` and has no entry.
 - Isolation: two clients that guess each other's handles. A client that goes with subscriptions, and the next one with its port. A slow client next to a fast one.
+- Handles and subscriptions that the device keeps after the connection: a server that does not release them. No old handle, port or sample reaches another client, and none works again after the gateway has connected anew.
 - Losses: a write in flight when the device goes arrives at most once and is never answered by the gateway.
-- Loops: two gateways that name each other, and a ring of three that hits its limits.
+- One hop: two gateways that name each other, a rule for the own NetID, and a ring of three that hits its limits.
 - Interoperability: the clients of AdsLib, ads-rs, ads-client, pyads, PLC4X and .NET through the gateway, to the servers of go-ads, .NET and ads-async. In between is always our code, so this proves that both ends accept it. It does not prove that TwinCAT forwards the same way.
 - If the router of the .NET package forwards between two routes, its frames are recorded and compared with point 1. A difference is written down here.
 

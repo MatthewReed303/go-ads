@@ -1,6 +1,6 @@
 # ADR 0016: ADS over MQTT
 
-- Status: Proposed
+- Status: Accepted, with four amendments of the maintainer: who is trusted for the source address (6 to 9), what the delivery promises (4, 5, 13), interoperability with losses (Tests), and no dependency for others (18)
 - Date: 2026-12-28
 
 ## Context
@@ -50,12 +50,20 @@ So the sources differ about the response: the manual has `/ams/res`, and aioads 
 1. One MQTT message is one AMS frame without the AMS/TCP header. A message that is shorter than a header, or whose length field does not fit exactly, is dropped and counted.
 2. We subscribe to our own `/ams/#`, and take requests, responses and notifications from `/ams` and `/ams/res` alike. The state flags of the header say what a frame is, not its topic. Other topics below `/ams` are ignored.
 3. We send as the manual says: requests and notifications to `/ams` of the receiver, and responses to `/ams/res` of the one who asked. aioads needs this. That the .NET client takes an answer there is a condition of the release, tested and not assumed.
-4. Quality of service 0, not retained, as observed. A higher one could deliver a write twice (1), or after its caller has given up (1 and 2). A retained request would run again at each start of its device. A message that arrives with the retained flag on `/ams` is dropped, and that is an event.
+4. Quality of service 0, not retained, as observed. A higher one could deliver a write twice (1), or after its caller has given up (1 and 2). A retained request would run again at each start of its device. A message that arrives with the retained flag on `/ams` is dropped, and that is an event. **This makes a second execution less likely, and does not rule it out.** A broker, a bridge between brokers or a third party can deliver a frame twice, and a receiver cannot tell. Nothing here is called "exactly once".
 5. For the same reason the MQTT session is a clean one: a broker must not keep commands for a device that is away and deliver them later.
 
 ### Who sent it
 
-6. **A broker does not say who published a message.** The source in the AMS header is a claim, and with it goes the check that a route has over TCP: a NetID together with an IP address. This is the largest difference to the other transports.
+6. **A broker does not say who published a message.** The source in the AMS header is a claim, and with it goes the check that a route has over TCP: a NetID together with an IP address. This is the largest difference to the other transports. **A login at the broker, and the rights to its topics, authenticate a connection to the broker. They do not authenticate the AMS source address.** The trust boundary is therefore the broker with its rules, and everyone who may publish to the topic of a device:
+
+   | Who | What the receiver knows |
+   |---|---|
+   | The broker | With TLS, that it is the right one. It can read, change, drop and invent every frame |
+   | Another client of the broker | Nothing, unless the rules of the broker let only one login publish to a topic. A rule for topics limits **where** somebody sends, and not **as whom** |
+   | The AMS source address | A claim of the one who published |
+
+   These lines are in SECURITY.md and in the documentation of the module.
 7. A client matches a response by target, source and invoke ID, as over TCP. That finds mistakes. It does not protect against someone on the same network name who guesses.
 8. A server on MQTT takes the NetIDs that may use it, and refuses all others. There is no default that takes everyone. The documentation says that this is protection only if the broker binds each login to its topics, and shows the rules for Mosquitto. For `+/ams/#`, which Beckhoff's example allows to everyone, it says what that means: every device can speak in the name of every other.
 9. `Unidirectional` is what a client is anyway: it answers no request.
@@ -65,7 +73,7 @@ So the sources differ about the response: the manual has `/ams/res`, and aioads 
 10. TLS with the certificate authority of the caller, and a client certificate if there is one. The name is always checked: the setting `IgnoreCn` is not offered. Without TLS, the caller has to say so by name, because the login would go in the clear.
 11. A pre-shared key is not supported. `crypto/tls` has none, and we write no cryptography of our own. It is listed as a limitation.
 12. The login never appears in an error, an event or a log.
-13. When the connection to the broker is lost, the ADS connection ends, with "outcome unknown" for what was sent. The MQTT library must not connect again by itself, and must not queue. `client.Session` does that, with all its rules (ADR 0008).
+13. When the connection to the broker is lost, the ADS connection ends, with "outcome unknown" for what was sent. The outcomes are those of the core: not sent, unknown, and acknowledged. A frame that was handed to the broker is not "sent and received": without the answer of the device it is unknown. The MQTT library must not connect again by itself, and must not queue. `client.Session` does that, with all its rules (ADR 0008).
 14. That the broker is there says nothing about the device. A client learns that a device is gone from its document, if it publishes one, or from a timeout. A request to a device that has published nothing is sent, because the document is optional in practice.
 
 ### Search
@@ -85,14 +93,15 @@ So the sources differ about the response: the manual has `/ams/res`, and aioads 
 
 ## Consequences
 
-- An application without MQTT downloads no MQTT library.
+- An application without MQTT downloads no MQTT library, and its `go.sum` has none. A check in CI keeps the go.mod of the core free of it.
 - A write can be lost without anybody noticing before the timeout. "Outcome unknown" is more frequent here than over TCP.
 - Security depends on the rules of the broker, which this module cannot see. It can only say so.
 - What we claim is interoperability with Beckhoff's .NET package and aioads. Whether TwinCAT answers on `/ams` or `/ams/res` does not matter to us, because of point 2.
 
 ## Tests
 
-- ads-interop gets a broker, Beckhoff's server and client, and aioads. Our client against the .NET server, our server against the .NET client and aioads. All values, sums, notifications and errors that these support.
+- ads-interop gets a broker, Beckhoff's server and client, and aioads. Our client against the .NET server, our server against the .NET client and aioads. All values, sums, notifications and errors that these support. What one of them does not support is listed, and never counted as passed.
+- The same pairs with losses: the broker stops and starts again, a peer is cut off in the middle of a request and of a subscription, and a `client.Session` opens again. No write is repeated, every one without an answer is "outcome unknown", and values arrive again after the session is new.
 - The recording of the measurement above, with the names removed, as a test of the decoder.
 - A broker in the test process that loses, repeats and reorders messages, sends retained ones and ends in the middle of a write. A write arrives at most once from us.
 - A second publisher that answers with a wrong source, a wrong invoke ID, or before the device.

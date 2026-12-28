@@ -30,8 +30,8 @@ Of the 161 features that the seven references have together in a client, go-ads 
 
 | Feature | Role | Now | What is lacking | Waits for |
 |---|---|---|---|---|
-| `transport.own-router` | client | missing | Several clients that share one connection to a device through a router | [ADR 0015](adr/0015-forwarding.md) |
-| `transport.own-router` | server | part | Forwarding to other machines | ADR 0015 |
+| `transport.own-router` | client | missing | Several clients that share one connection to a device through a router | Work: [ADR 0015](adr/0015-forwarding.md) is accepted |
+| `transport.own-router` | server | part | Forwarding to other machines | Work: ADR 0015 |
 | `transport.secure-ads` | client | part | A pre-shared key, and a login. No TwinCAT router was seen | `crypto/tls` has no pre-shared key |
 | `transport.secure-ads` | server | part | A pre-shared key | The same |
 | `discovery.nat-route` | client | missing | The values of the flags | Evidence |
