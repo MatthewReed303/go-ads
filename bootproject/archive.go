@@ -146,8 +146,38 @@ func checkPath(p string) error {
 		if s == "" || strings.HasSuffix(s, ".") || strings.HasSuffix(s, " ") {
 			return fmt.Errorf("%w: %q as a part of a path", adscodec.ErrValue, s)
 		}
+		if deviceName(s) || shortName(s) {
+			return fmt.Errorf("%w: %q is a device or a short name for Windows", adscodec.ErrValue, s)
+		}
 	}
 	return nil
+}
+
+// deviceName reports whether Windows takes a part of a path for a device and not for a
+// file: CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9, in any case, and also with an
+// extension. What a TwinCAT device does with such a path is not documented, so no
+// archive has one: this is a precaution.
+func deviceName(s string) bool {
+	base, _, _ := strings.Cut(s, ".")
+	base = strings.ToUpper(strings.TrimRight(base, " "))
+	switch base {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	return len(base) == 4 && (base[:3] == "COM" || base[:3] == "LPT") && base[3] >= '1' && base[3] <= '9'
+}
+
+// shortName reports whether a part of a path has the form of the short name that
+// Windows gives a file beside its own, such as PROGRA~1 or REPORT~2.XML: at most eight
+// characters that end in a tilde and digits, and an extension of at most three. Such a
+// name can be another file than the archive means. This is a precaution as well.
+func shortName(s string) bool {
+	base, ext, _ := strings.Cut(s, ".")
+	i := strings.LastIndexByte(base, '~')
+	if i < 0 || len(base) > 8 || len(ext) > 3 || strings.Contains(ext, ".") || i == len(base)-1 {
+		return false
+	}
+	return strings.Trim(base[i+1:], "0123456789") == ""
 }
 
 // fold makes the paths equal that are one file for Windows. Paths are ASCII.
