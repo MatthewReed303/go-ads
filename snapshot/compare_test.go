@@ -79,6 +79,7 @@ func TestTypeDifference(t *testing.T) {
 		{y, y, text, text, false}, {y, y.WithUTF8Strings(), text, text, true}, {y, y.WithUnknownStrings(), text, text, true},
 		{y, y.WithUTF8Strings(), utf8, utf8, false}, {y, y, text, utf8, true},
 		{y, y, adscodec.Symbol{Type: "INT (0..5)", Size: 2, DataType: 2}, adscodec.Symbol{Type: "INT (0..6)", Size: 2, DataType: 2}, true},
+		{y, y, adscodec.Symbol{Type: "INT (0..5)", Size: 2, DataType: 2}, adscodec.Symbol{Type: "INT (0..5)", Size: 2, DataType: 2}, false},
 		{nil, y, adscodec.Symbol{Type: "INT", Size: 2, DataType: 2}, adscodec.Symbol{Type: "INT", Size: 2, DataType: 2}, false},
 	} {
 		if got := TypeDifference(tt.a, tt.x, tt.b, tt.y); (got != "") != tt.differ {

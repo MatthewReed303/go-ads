@@ -55,17 +55,14 @@ func Take(ctx context.Context, d *client.Device, o Options) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := picker{ctx: ctx, types: types.Table(), except: map[string]bool{}, inside: map[string]bool{}, persists: map[string]bool{}, parts: map[string]bool{}}
-	variables, err := p.pick(list, o)
+	p := newPicker(ctx, types.Table())
+	variables, table, err := p.pick(list, o)
 	if err != nil {
 		return nil, err
 	}
 	s := &Snapshot{
 		Device: device(d, info), Program: program(types.Revision()),
-		Variables: variables, Taken: Taken{By: o.By, Begin: time.Now().UTC()},
-	}
-	if s.Types, err = used(p.types, variables); err != nil {
-		return nil, err
+		Types: table, Variables: variables, Taken: Taken{By: o.By, Begin: time.Now().UTC()},
 	}
 	if s.Taken.Commands, err = read(ctx, d, s.Variables); err != nil {
 		return nil, err
@@ -158,28 +155,32 @@ type picker struct {
 	looked          int
 }
 
-func (p *picker) pick(symbols []adscodec.Symbol, o Options) ([]Variable, error) {
+func newPicker(ctx context.Context, types *adscodec.Types) *picker {
+	return &picker{ctx: ctx, types: types, except: map[string]bool{}, inside: map[string]bool{}, persists: map[string]bool{}, parts: map[string]bool{}}
+}
+
+func (p *picker) pick(symbols []adscodec.Symbol, o Options) ([]Variable, *adscodec.Types, error) {
 	var chosen []adscodec.Symbol
 	for _, pattern := range o.Patterns {
 		found := false
 		for s, err := range p.types.Find(symbols, pattern) {
 			if err != nil {
-				return nil, fmt.Errorf("find %q: %w", pattern, err)
+				return nil, nil, fmt.Errorf("find %q: %w", pattern, err)
 			}
 			if found = true; len(chosen) >= MaxVariables {
-				return nil, fmt.Errorf("%w: more than %d variables", ErrLimit, MaxVariables)
+				return nil, nil, fmt.Errorf("%w: more than %d variables", ErrLimit, MaxVariables)
 			}
 			chosen = append(chosen, s)
 		}
 		if !found {
-			return nil, fmt.Errorf("%w: %q", ErrNotFound, pattern)
+			return nil, nil, fmt.Errorf("%w: %q", ErrNotFound, pattern)
 		}
 	}
 	if len(o.Patterns) == 0 {
 		for _, s := range symbols {
 			var err error
 			if chosen, err = p.persistent(chosen, s); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
@@ -187,7 +188,7 @@ func (p *picker) pick(symbols []adscodec.Symbol, o Options) ([]Variable, error) 
 		found := false
 		for s, err := range p.types.Find(symbols, pattern) {
 			if err != nil {
-				return nil, fmt.Errorf("find %q: %w", pattern, err)
+				return nil, nil, fmt.Errorf("find %q: %w", pattern, err)
 			}
 			found = true
 			name := strings.ToLower(s.Name)
@@ -197,7 +198,7 @@ func (p *picker) pick(symbols []adscodec.Symbol, o Options) ([]Variable, error) 
 			}
 		}
 		if !found {
-			return nil, fmt.Errorf("%w: %q", ErrNotFound, pattern)
+			return nil, nil, fmt.Errorf("%w: %q", ErrNotFound, pattern)
 		}
 	}
 	names := make(map[string]bool, len(chosen))
@@ -212,10 +213,11 @@ func (p *picker) pick(symbols []adscodec.Symbol, o Options) ([]Variable, error) 
 		}
 		done[name] = true
 		if err := p.add(s); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return p.out, nil
+	types, err := used(p.types, p.out)
+	return p.out, types, err
 }
 
 // wholes returns what a name is a part of, the longest first: "a.b" and "a" for "a.b[1]".
@@ -289,7 +291,7 @@ func address(types *adscodec.Types, m adscodec.DataType) bool {
 		return true
 	}
 	name := m.Type
-	for range maxDepth { // aliases
+	for range maxDepth { // aliases, and a type that stands for itself
 		upper := strings.ToUpper(strings.TrimSpace(name))
 		if strings.HasPrefix(upper, "POINTER TO ") || strings.HasPrefix(upper, "REFERENCE TO ") || upper == "PVOID" || strings.HasSuffix(upper, ".PVOID") {
 			return true

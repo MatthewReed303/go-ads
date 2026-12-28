@@ -11,6 +11,7 @@ import (
 	"io"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/otfabric/go-ads/adscodec"
@@ -24,6 +25,9 @@ func machine(t *testing.T, s *server.Server, count int) {
 	t.Helper()
 	s.SetState(adscodec.DeviceState{ADS: adscodec.StateStop})
 	if err := s.AddSymbol(server.Symbol{Name: "TwinCAT_SystemInfoVarList._AppInfo.OnlineChangeCnt", Type: "UDINT"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddSymbol(server.Symbol{Name: "TwinCAT_SystemInfoVarList._AppInfo.AppTimestamp", Type: "DT", Data: dint(77)}); err != nil {
 		t.Fatal(err)
 	}
 	for i := range count {
@@ -64,6 +68,9 @@ func TestRestore(t *testing.T) {
 	saved := take(t, d, Options{})
 	set(t, s, "M.v0", dint(7))
 	set(t, s, "M.v2", dint(9))
+	if saved.Program.Compiled == nil || *saved.Program.Compiled != 77 || *saved.Program.OnlineChanges != 0 {
+		t.Errorf("%+v", saved.Program)
+	}
 	var kept *Snapshot
 	r, err := saved.Restore(t.Context(), d, RestoreOptions{Backup: func(_ context.Context, b *Snapshot) error {
 		kept = b
@@ -121,6 +128,9 @@ func TestRestoreRefused(t *testing.T) {
 	missing.Variables = slices.Clone(saved.Variables)
 	missing.Variables[1] = Variable{Symbol: saved.Variables[1].Symbol, Missing: "refused"}
 	try("incomplete", &missing, yes, ErrNotRestorable)
+	if _, err := missing.Restore(t.Context(), d, yes); err == nil || !strings.HasSuffix(err.Error(), "1 of them, such as M.v1: not in the snapshot refused") {
+		t.Error(err)
+	}
 	try("a pattern without a variable", saved, RestoreOptions{Backup: NoBackup, Except: []string{"M.x"}}, ErrNotFound)
 	s.SetState(adscodec.DeviceState{ADS: adscodec.StateRun})
 	try("Run", saved, yes, ErrState)
@@ -165,17 +175,21 @@ func TestValidate(t *testing.T) {
 		saved = take(t, d, Options{Except: []string{"Main.any", "Main.mixed"}})
 	})
 	saved.Variables = append(saved.Variables, Variable{Symbol: adscodec.Symbol{Name: "Main.gone.x", Type: "INT", Size: 2, DataType: 2}, Data: []byte{1, 0}},
+		// By hand: a function block as a whole, with the hidden bytes in front of its member.
+		Variable{Symbol: adscodec.Symbol{Name: "Main.block", Type: "FB_Kept", Size: 8, DataType: 65}, Data: make([]byte, 8)},
 		Variable{Symbol: adscodec.Symbol{Name: "Main.axis.nothing", Type: "INT", Size: 2, DataType: 2}, Data: []byte{1, 0}})
 
+	block := adscodec.DataType{Name: "FB_Kept", DataType: 65, Size: 8, Members: []adscodec.DataType{{Name: "hours", Type: "DINT", DataType: 3, Offset: 4, Size: 4, Flags: typePersistent}}}
+	saved.Types = table(t, slices.Concat(slices.DeleteFunc(saved.Types.List(), func(e adscodec.DataType) bool { return e.Name == block.Name }), []adscodec.DataType{block})...)
 	s, d := connect(t)
 	list := axisTypes()
 	list[1].Dimensions[0].Lower = 0
-	list = append(list, adscodec.DataType{Name: "FB_Kept", DataType: 65, Size: 8, Members: []adscodec.DataType{{Name: "hours", Type: "DINT", DataType: 3, Offset: 4, Size: 4, Flags: typePersistent}}},
+	list = append(list, block,
 		adscodec.DataType{Name: "ARRAY [1..2] OF FB_Kept", Type: "FB_Kept", DataType: 65, Size: 16, Dimensions: []adscodec.Dimension{{Lower: 1, Length: 2}}})
 	if err := s.AddTypes(list...); err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []server.Symbol{{Name: "Main.axis", Type: "ST_Axis", Writable: true}, {Name: "Main.count", Type: "DINT", Writable: true}, {Name: "Main.fixed", Type: "INT", Data: []byte{3, 0}}, {Name: "Main.kept", Type: "ARRAY [1..2] OF FB_Kept", Writable: true}} {
+	for _, v := range []server.Symbol{{Name: "Main.axis", Type: "ST_Axis", Writable: true}, {Name: "Main.count", Type: "DINT", Writable: true}, {Name: "Main.block", Type: "FB_Kept", Writable: true}, {Name: "Main.fixed", Type: "INT", Data: []byte{3, 0}}, {Name: "Main.kept", Type: "ARRAY [1..2] OF FB_Kept", Writable: true}} {
 		if err := s.AddSymbol(v); err != nil {
 			t.Fatal(err)
 		}
@@ -185,12 +199,16 @@ func TestValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]Status{"Main.axis.mode": Same, "Main.axis.limits": TypeChanged, "Main.axis.name": Same, "Main.axis.wait": LeftOut, "Main.axis.raw": TypeUnknown,
-		"Main.count": Differs, "Main.fixed": ReadOnly, "Main.any": NoValue, "Main.mixed": NoValue, "Main.kept[1].hours": Same, "Main.kept[2].hours": Same, "Main.gone.x": Missing, "Main.axis.nothing": Missing}
-	if got := statuses(p); !reflect.DeepEqual(got, want) || len(p.Problems()) != 7 {
+		"Main.count": Differs, "Main.fixed": ReadOnly, "Main.any": NoValue, "Main.mixed": NoValue, "Main.kept[1].hours": Same, "Main.kept[2].hours": Same, "Main.block": TypeUnknown, "Main.gone.x": Missing, "Main.axis.nothing": Missing}
+	if got := statuses(p); !reflect.DeepEqual(got, want) || len(p.Problems()) != 8 {
 		t.Errorf("%v\nwant %v", got, want)
 	}
 	if p.State.ADS != adscodec.StateRun {
 		t.Error(p.State)
+	}
+	x := Difference{Name: "M.x", Old: []byte{1}}
+	if x.compare(Variable{Missing: "refused"}); x.Status != Missing || x.Detail != "refused" {
+		t.Errorf("%+v", x)
 	}
 }
 
@@ -280,6 +298,56 @@ func TestOrder(t *testing.T) {
 	} {
 		if got, err := (&Snapshot{}).order(tt.plan, &Result{}); !reflect.DeepEqual(got, tt.order) || !errors.Is(err, tt.err) {
 			t.Errorf("%s: %v, %v", name, got, err)
+		}
+	}
+}
+
+// What the answers of the device say about each write.
+func TestSend(t *testing.T) {
+	leakcheck.Check(t)
+	const group = 0x7000
+	codes := map[uint32]adscodec.ReturnCode{1: adscodec.CodeBusy, 2: adscodec.CodeSymbolVersionInvalid, 3: adscodec.CodeDeviceTimeout}
+	for name, tt := range map[string]struct {
+		o     []client.Option
+		items []uint32 // offsets: those of codes, or another one that is written
+		size  int
+		want  []Outcome
+		err   error
+	}{
+		"refused":        {nil, []uint32{9, 1, 9}, 1, []Outcome{Written, Refused, Written}, nil},
+		"changed":        {nil, []uint32{9, 2, 9}, 1, []Outcome{Written, Refused, Written}, client.ErrStaleTypes},
+		"changed, more":  {[]client.Option{client.WithLimits(client.Limits{SumItems: 2})}, []uint32{9, 2, 9}, 1, []Outcome{Written, Refused, NotSent}, client.ErrStaleTypes},
+		"one by one":     {[]client.Option{client.WithSingleRequests()}, []uint32{9, 1, 2, 9}, 1, []Outcome{Written, Refused, Refused, NotSent}, adscodec.CodeSymbolVersionInvalid},
+		"no answer":      {[]client.Option{client.WithSingleRequests()}, []uint32{9, 3, 9}, 1, []Outcome{Written, OutcomeUnknown, NotSent}, client.ErrOutcomeUnknown},
+		"larger than it": {[]client.Option{client.WithLimits(client.Limits{FrameData: 1 << 16})}, []uint32{9}, 1 << 16, []Outcome{NotSent}, client.ErrLimit},
+	} {
+		s, d := connect(t, tt.o...)
+		machine(t, s, 0)
+		if err := s.HandleChange(group, func(_ context.Context, r server.Request) ([]byte, error) {
+			if c := codes[r.Offset]; c != 0 {
+				return nil, c
+			}
+			return nil, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		types, err := d.Types(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &Result{}
+		var items []adscodec.WriteRequest
+		for _, offset := range tt.items {
+			items = append(items, adscodec.WriteRequest{Group: group, Offset: offset, Data: make([]byte, tt.size)})
+			r.Writes = append(r.Writes, Write{Outcome: NotSent})
+		}
+		err = r.send(t.Context(), d, &Plan{types: types}, RestoreOptions{}, items)
+		var got []Outcome
+		for _, w := range r.Writes {
+			got = append(got, w.Outcome)
+		}
+		if !reflect.DeepEqual(got, tt.want) || !errors.Is(err, tt.err) {
+			t.Errorf("%s: %v, %v; want %v", name, got, err, tt.want)
 		}
 	}
 }

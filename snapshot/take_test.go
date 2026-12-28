@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -250,5 +251,74 @@ func TestTakeCut(t *testing.T) {
 		if got != nil {
 			t.Error("a snapshot and an error")
 		}
+	}
+}
+
+// What the picker does with tables that are larger or stranger than those of a device here.
+func TestPicker(t *testing.T) {
+	array := func(typ string, size, n uint32) adscodec.DataType {
+		return adscodec.DataType{Name: "T_Many", Type: typ, DataType: 65, Size: size * n, Dimensions: []adscodec.Dimension{{Length: n}}}
+	}
+	member := func(name, typ string, offset, size, flags uint32) adscodec.DataType {
+		return adscodec.DataType{Name: name, Type: typ, DataType: 65, Offset: offset, Size: size, Flags: flags}
+	}
+	const many = MaxVariables + 1
+	kept := adscodec.DataType{Name: "T_Kept", DataType: 65, Size: 1, Members: []adscodec.DataType{member("a", "BYTE", 0, 1, typePersistent)}}
+	pointer := adscodec.DataType{Name: "T_Pointer", DataType: 65, Size: 4, Members: []adscodec.DataType{member("p", "POINTER TO INT", 0, 4, 0)}}
+	property := adscodec.DataType{Name: "T_Property", DataType: 65, Size: 4, Members: []adscodec.DataType{member("p", "INT", 0, 2, adscodec.TypeFlagProperty)}}
+	reference := adscodec.DataType{Name: "T_Reference", Type: "UDINT", DataType: 19, Size: 4, Flags: 1 << 2}
+	itself := adscodec.DataType{Name: "T_Itself", Type: "T_Itself", DataType: 65, Size: 4}
+	deep := []adscodec.DataType{{Name: "T0", Type: "INT", DataType: 2, Size: 2}}
+	for i := range maxDepth + 5 {
+		deep = append(deep, adscodec.DataType{Name: fmt.Sprintf("T%d", i+1), Type: fmt.Sprintf("T%d", i), DataType: 65, Size: 2})
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	one := []string{"M.x"}
+	for name, tt := range map[string]struct {
+		ctx    context.Context
+		types  []adscodec.DataType
+		limits adscodec.TypeLimits
+		typ    string
+		o      Options
+		looked int
+		want   error
+		names  map[string]string
+	}{
+		"persistent parts":     {types: []adscodec.DataType{kept, array("T_Kept", 1, many)}, typ: "T_Many", want: ErrLimit},
+		"elements":             {types: []adscodec.DataType{array("BYTE", 1, many)}, typ: "T_Many", o: Options{Patterns: []string{"M.x[*]"}}, want: ErrLimit},
+		"addresses":            {types: []adscodec.DataType{pointer, array("T_Pointer", 4, many)}, typ: "T_Many", o: Options{Patterns: one}, want: ErrLimit},
+		"looking for parts":    {types: []adscodec.DataType{kept, array("T_Kept", 1, 9)}, typ: "T_Many", looked: maxLooked - 5, want: ErrLimit},
+		"looking at addresses": {types: []adscodec.DataType{pointer, array("T_Pointer", 4, 9)}, typ: "T_Many", o: Options{Patterns: one}, looked: maxLooked - 5, want: ErrLimit},
+		"canceled":             {ctx: canceled, types: []adscodec.DataType{pointer, array("T_Pointer", 4, 9)}, typ: "T_Many", o: Options{Patterns: one}, looked: 1020, want: context.Canceled},
+		"pattern":              {types: []adscodec.DataType{array("BYTE", 1, 9)}, limits: adscodec.TypeLimits{Values: 5}, typ: "T_Many", o: Options{Patterns: []string{"M.x[8]"}}, want: adscodec.ErrTypeLimit},
+		"exception":            {types: []adscodec.DataType{array("BYTE", 1, 9)}, limits: adscodec.TypeLimits{Values: 5}, typ: "T_Many", o: Options{Patterns: one, Except: []string{"M.x[8]"}}, want: adscodec.ErrTypeLimit},
+		"deep":                 {types: deep, limits: adscodec.TypeLimits{Depth: 200}, typ: deep[len(deep)-1].Name, o: Options{Patterns: one}, want: adscodec.ErrTypeLimit},
+		"no parts":             {types: []adscodec.DataType{property}, typ: "T_Property", o: Options{Patterns: one}, names: map[string]string{"M.x": "its type is not described"}},
+		"flag of the type":     {types: []adscodec.DataType{reference}, typ: "T_Reference", o: Options{Patterns: one}, names: map[string]string{"M.x": isAddress}},
+		"itself":               {types: []adscodec.DataType{itself}, typ: "T_Itself", o: Options{Patterns: one}, names: map[string]string{"M.x": ""}},
+	} {
+		types, err := adscodec.NewTypes(tt.types, tt.limits)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if tt.ctx == nil {
+			tt.ctx = t.Context()
+		}
+		p := newPicker(tt.ctx, types)
+		p.looked = tt.looked
+		size := tt.types[len(tt.types)-1].Size
+		list, _, err := p.pick([]adscodec.Symbol{{Name: "M.x", Type: tt.typ, Size: size, DataType: 65, Group: adscodec.GroupMemory}}, tt.o)
+		if !errors.Is(err, tt.want) || tt.names != nil && !reflect.DeepEqual(names(&Snapshot{Variables: list}), tt.names) {
+			t.Errorf("%s: %d variables, %v", name, len(list), err)
+		}
+	}
+	for _, types := range []*adscodec.Types{table(t).WithUTF8Strings(), table(t).WithUnknownStrings()} {
+		if got, err := used(types, nil); err != nil || got.StringEncoding() != types.StringEncoding() {
+			t.Error(got, err)
+		}
+	}
+	if n, err := read(t.Context(), new(client.Client).Device(plc), []Variable{{Symbol: adscodec.Symbol{Size: 1 << 31}}}); n != 0 || !errors.Is(err, client.ErrLimit) {
+		t.Error(n, err)
 	}
 }

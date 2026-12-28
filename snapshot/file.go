@@ -165,20 +165,12 @@ type (
 
 // Write writes the snapshot as JSON. It refuses one that Read would not take.
 func (s *Snapshot) Write(w io.Writer) error {
-	content, err := s.content()
-	if err != nil {
-		return err
+	b, err := json.Marshal(s.content())
+	if err == nil {
+		b, err = json.MarshalIndent(fileJSON{Format: format, Version: version, SHA256: sum(b), Content: b}, "", " ")
 	}
-	b, err := json.Marshal(content)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrFile, err)
-	}
-	b, err = json.MarshalIndent(fileJSON{Format: format, Version: version, SHA256: sum(b), Content: b}, "", " ")
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrFile, err)
-	}
-	if len(b) >= MaxFile {
-		return fmt.Errorf("%w: %d bytes", ErrLimit, len(b))
 	}
 	if _, err := Read(bytes.NewReader(b)); err != nil {
 		return err
@@ -192,7 +184,7 @@ func sum(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-func (s *Snapshot) content() (contentJSON, error) {
+func (s *Snapshot) content() contentJSON {
 	c := contentJSON{
 		Complete: s.Complete(), Program: s.Program, Strings: s.Types.StringEncoding(),
 		Taken:  takenJSON{s.Taken.By, s.Taken.Begin, s.Taken.End, s.Taken.Commands, s.Taken.Changing},
@@ -206,14 +198,11 @@ func (s *Snapshot) content() (contentJSON, error) {
 		out := variableJSON{Name: y.Name, Type: y.Type, Group: y.Group, Offset: y.Offset, Size: y.Size, DataType: y.DataType,
 			Flags: y.Flags &^ undescribed, Attributes: toAttributes(y.Attributes), Hex: hex.EncodeToString(v.Data), Missing: v.Missing}
 		if v.Missing == "" {
-			var err error
-			if out.Value, err = valueJSON(s.Types, y, v.Data); err != nil {
-				return c, err
-			}
+			out.Value = valueJSON(s.Types, y, v.Data)
 		}
 		c.Variables = append(c.Variables, out)
 	}
-	return c, nil
+	return c
 }
 
 // These flags announce what the file does not have: it says nothing about a value.
@@ -250,15 +239,20 @@ func toType(t adscodec.DataType) typeJSON {
 }
 
 // valueJSON returns the value for people, and nil when no type describes the bytes.
-func valueJSON(types *adscodec.Types, s adscodec.Symbol, b []byte) (json.RawMessage, error) {
-	if v, err := types.DecodeSymbol(s, b); err == nil {
-		out, err := json.Marshal(plain(v))
-		if err != nil {
-			return nil, fmt.Errorf("%w: %s: %w", ErrFile, s.Name, err)
-		}
-		return out, nil
+func valueJSON(types *adscodec.Types, s adscodec.Symbol, b []byte) json.RawMessage {
+	v, err := types.DecodeSymbol(s, b)
+	if err != nil {
+		return nil
 	}
-	return nil, nil
+	out, _ := json.Marshal(plain(v)) // nil for a value that JSON has no form for
+	return out
+}
+
+// compact returns JSON without white space, and nil for what is none.
+func compact(b json.RawMessage) []byte {
+	var out bytes.Buffer
+	_ = json.Compact(&out, b) // it writes nothing then
+	return out.Bytes()
 }
 
 // plain returns a value that JSON has a form for.
@@ -295,12 +289,18 @@ func plain(v any) any {
 // Read reads a snapshot, and checks that it is whole and does not contradict itself. The
 // file can be from anybody: nothing in it proves who made it.
 func Read(r io.Reader) (*Snapshot, error) {
-	b, err := io.ReadAll(io.LimitReader(r, MaxFile+1))
+	return limits{MaxFile, MaxVariables, MaxTypes, maxBytes}.read(r)
+}
+
+type limits struct{ file, variables, types, bytes int }
+
+func (l limits) read(r io.Reader) (*Snapshot, error) {
+	b, err := io.ReadAll(io.LimitReader(r, int64(l.file)+1))
 	if err != nil {
 		return nil, fmt.Errorf("snapshot: %w", err)
 	}
-	if len(b) > MaxFile {
-		return nil, fmt.Errorf("%w: more than %d bytes", ErrLimit, MaxFile)
+	if len(b) > l.file {
+		return nil, fmt.Errorf("%w: more than %d bytes", ErrLimit, l.file)
 	}
 	var f fileJSON
 	if err := strict(b, &f); err != nil {
@@ -312,18 +312,14 @@ func Read(r io.Reader) (*Snapshot, error) {
 	if f.Version != version {
 		return nil, fmt.Errorf("%w: version %d, and this program reads %d", ErrFile, f.Version, version)
 	}
-	var packed bytes.Buffer
-	if err := json.Compact(&packed, f.Content); err != nil {
-		return nil, fmt.Errorf("%w: no content", ErrFile)
-	}
-	if sum(packed.Bytes()) != f.SHA256 {
+	if sum(compact(f.Content)) != f.SHA256 {
 		return nil, fmt.Errorf("%w: it was damaged or changed: SHA-256 differs", ErrFile)
 	}
 	var c contentJSON
 	if err := strict(f.Content, &c); err != nil {
 		return nil, err
 	}
-	return c.snapshot()
+	return c.snapshot(l)
 }
 
 func strict(b []byte, into any) error {
@@ -338,16 +334,16 @@ func strict(b []byte, into any) error {
 	return nil
 }
 
-func (c contentJSON) snapshot() (*Snapshot, error) {
+func (c contentJSON) snapshot(l limits) (*Snapshot, error) {
 	addr, err := ams.ParseAddr(c.Device.Address)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrFile, err)
 	}
-	if len(c.Variables) > MaxVariables {
-		return nil, fmt.Errorf("%w: more than %d variables", ErrLimit, MaxVariables)
+	if len(c.Variables) > l.variables {
+		return nil, fmt.Errorf("%w: more than %d variables", ErrLimit, l.variables)
 	}
 	s := &Snapshot{Taken: Taken(c.Taken), Device: Device{addr, c.Device.Name, c.Device.Version}, Program: c.Program}
-	left := MaxTypes
+	left := l.types
 	list := make([]adscodec.DataType, 0, len(c.Types))
 	for _, t := range c.Types {
 		entry, err := t.entry(&left, 0)
@@ -379,8 +375,8 @@ func (c contentJSON) snapshot() (*Snapshot, error) {
 		if err != nil {
 			return nil, err
 		}
-		if total += len(out.Data); total > maxBytes {
-			return nil, fmt.Errorf("%w: more than %d bytes of values", ErrLimit, maxBytes)
+		if total += len(out.Data); total > l.bytes {
+			return nil, fmt.Errorf("%w: more than %d bytes of values", ErrLimit, l.bytes)
 		}
 		s.Variables = append(s.Variables, out)
 	}
@@ -447,17 +443,7 @@ func (v variableJSON) variable(types *adscodec.Types) (Variable, error) {
 	if out.Data = b; uint64(len(b)) != uint64(v.Size) || len(b) == 0 {
 		return out, fmt.Errorf("%w: %s has %d bytes, and a size of %d", ErrFile, v.Name, len(b), v.Size)
 	}
-	value, err := valueJSON(types, out.Symbol, b)
-	if err != nil {
-		return out, err
-	}
-	var packed bytes.Buffer
-	if v.Value != nil {
-		if err := json.Compact(&packed, v.Value); err != nil {
-			return out, fmt.Errorf("%w: %s: %w", ErrFile, v.Name, err)
-		}
-	}
-	if !bytes.Equal(packed.Bytes(), value) {
+	if !bytes.Equal(compact(v.Value), valueJSON(types, out.Symbol, b)) {
 		return out, fmt.Errorf("%w: the value of %s is not that of its bytes", ErrFile, v.Name)
 	}
 	return out, nil

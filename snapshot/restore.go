@@ -111,23 +111,28 @@ func (s *Snapshot) Validate(ctx context.Context, d *client.Device, except []stri
 		return nil, err
 	}
 	for i := range now {
-		x, y := &p.Variables[i], now[i]
-		switch {
-		case x.Status != "":
-		case y.Missing != "":
-			x.Status, x.Detail = Missing, y.Missing
-		case bytes.Equal(x.Old, y.Data):
-			x.New, x.Status = y.Data, Same
-		case y.Symbol.Flags&adscodec.SymbolFlagReadOnly != 0:
-			x.New, x.Status = y.Data, ReadOnly
-		default:
-			x.New, x.Status = y.Data, Differs
+		if x := &p.Variables[i]; x.Status == "" {
+			x.compare(now[i])
 		}
 	}
 	if p.State, err = d.State(ctx); err != nil {
 		return nil, err
 	}
 	return p, types.Check(ctx)
+}
+
+// compare compares the value of a variable whose type is the same.
+func (x *Difference) compare(now Variable) {
+	switch x.New = now.Data; {
+	case now.Missing != "":
+		x.Status, x.Detail = Missing, now.Missing
+	case bytes.Equal(x.Old, now.Data):
+		x.Status = Same
+	case now.Symbol.Flags&adscodec.SymbolFlagReadOnly != 0:
+		x.Status = ReadOnly
+	default:
+		x.Status = Differs
+	}
 }
 
 func device(d *client.Device, info adscodec.DeviceInfo) Device {
@@ -300,10 +305,10 @@ func (s *Snapshot) Restore(ctx context.Context, d *client.Device, o RestoreOptio
 		return r.unlessFailed(err)
 	}
 	before, err := s.before(p, order)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		err = o.Backup(ctx, before)
 	}
-	if err := o.Backup(ctx, before); err != nil {
+	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrBackup, err)
 	}
 	return r, s.write(ctx, d, p, o, order, r)

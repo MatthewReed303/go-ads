@@ -151,12 +151,20 @@ func TestFileRefused(t *testing.T) {
 		"no name":         {string(change(t, func(c map[string]any) { variable(c, 1)["name"] = "" })), ErrFile},
 		"enum":            {string(change(t, func(c map[string]any) { typ(c, 0)["enum"].([]any)[0].(map[string]any)["value"] = 1.5 })), ErrFile},
 		"types":           {string(change(t, func(c map[string]any) { typ(c, 1)["name"] = "E_Mode" })), ErrFile},
-		"long name":       {string(change(t, func(c map[string]any) { typ(c, 1)["name"] = strings.Repeat("x", maxName+1) })), ErrLimit},
+		"type in itself": {string(change(t, func(c map[string]any) {
+			typ(c, 2)["members"].([]any)[0].(map[string]any)["type"] = "ST_Axis"
+		})), ErrFile},
+		"long name": {string(change(t, func(c map[string]any) { typ(c, 1)["name"] = strings.Repeat("x", maxName+1) })), ErrLimit},
 		"long member": {string(change(t, func(c map[string]any) {
 			typ(c, 2)["members"].([]any)[0].(map[string]any)["name"] = strings.Repeat("x", maxName+1)
 		})), ErrLimit},
 	} {
 		if s, err := Read(strings.NewReader(tt.file)); s != nil || !errors.Is(err, tt.want) {
+			t.Errorf("%s: %v, %v", name, s, err)
+		}
+	}
+	for name, l := range map[string]limits{"file": {10, 99, 99, 9999}, "variables": {1 << 20, 3, 99, 9999}, "types": {1 << 20, 99, 5, 9999}, "bytes": {1 << 20, 99, 99, 41}} {
+		if s, err := l.read(strings.NewReader(good)); s != nil || !errors.Is(err, ErrLimit) {
 			t.Errorf("%s: %v, %v", name, s, err)
 		}
 	}
@@ -170,6 +178,11 @@ func TestWriteRefused(t *testing.T) {
 	s := example(t)
 	s.Variables[0].Data = nil
 	var b bytes.Buffer
+	if err := s.Write(&b); !errors.Is(err, ErrFile) || b.Len() > 0 {
+		t.Errorf("%v, %d bytes", err, b.Len())
+	}
+	s = example(t)
+	s.Taken.Begin = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) // JSON has no form for it
 	if err := s.Write(&b); !errors.Is(err, ErrFile) || b.Len() > 0 {
 		t.Errorf("%v, %d bytes", err, b.Len())
 	}
