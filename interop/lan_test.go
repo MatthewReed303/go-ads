@@ -44,8 +44,8 @@ type identities struct {
 
 // The adapters that have Secure ADS. testWithout checks that the others say they have not.
 var (
-	secureClients = []string{"beckhoff-dotnet", "adslib"}
-	secureServers = []string{"beckhoff-dotnet"}
+	secureClients = chosen.Of([]string{stand, "adslib"}, true)
+	secureServers = chosen.Of([]string{stand}, true)
 )
 
 func newIdentities(t *testing.T, subnet string, pins bool) *identities {
@@ -79,12 +79,18 @@ func newIdentities(t *testing.T, subnet string, pins bool) *identities {
 	return i
 }
 
-// only returns those of the adapters that can take part.
-func (n lan) only(adapters, able []string) []string {
-	if n.tls == nil {
-		return adapters
+// only returns those of the adapters that can take part, and were selected. The test is
+// skipped when the selection leaves none.
+func (n lan) only(t testing.TB, adapters, able []string) []string {
+	t.Helper()
+	selected := chosen.Of(adapters, false)
+	if len(selected) == 0 && chosen.Set() {
+		t.Skipf("needs one of the adapters %s, and %s is %s", strings.Join(adapters, ", "), AdaptersVariable, chosen)
 	}
-	return slices.DeleteFunc(slices.Clone(adapters), func(a string) bool { return !slices.Contains(able, a) })
+	if n.tls == nil {
+		return selected
+	}
+	return slices.DeleteFunc(selected, func(a string) bool { return !slices.Contains(able, a) })
 }
 
 func (n lan) port() string {
@@ -106,6 +112,7 @@ func (n lan) at(ip string) []string {
 // serve starts a reference server, and returns its container.
 func (n lan) serve(t *testing.T, ip, adapter string, args ...string) string {
 	t.Helper()
+	adapter = serverOf(t, adapter)
 	if n.tls != nil {
 		args = append(args, "--tls-cert", "/tls/server.pem", "--tls-ca", "/tls/ca.pem")
 	}

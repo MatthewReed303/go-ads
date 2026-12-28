@@ -310,6 +310,7 @@ type peer struct {
 
 func newPeer(t *testing.T, net lan, adapter string, ip int, local, host string, f Fixture) peer {
 	t.Helper()
+	clientOf(t, adapter)
 	p := peer{tls: net.clientFlags(), target: []string{"--host", host, "--target-netid", f.NetID, "--target-port", fmt.Sprint(f.Port), "--local-netid", local}}
 	if err := json.Unmarshal([]byte(docker(t, "inspect", "-f", "{{json .Config.Entrypoint}}", image(adapter))), &p.command); err != nil {
 		t.Fatal(err)
@@ -364,9 +365,6 @@ var differences = []struct {
 	cases        []string
 	outcome, why string
 }{
-	{"beckhoff-dotnet", []string{"lword first"}, `\{"value":"AAAAAAAAAAA="\}`, "gives an LWORD as bytes when the type table has no entry for it, as here"},
-	{"beckhoff-dotnet", []string{"lword last"}, `\{"value":"//////////8="\}`, "gives an LWORD as bytes when the type table has no entry for it, as here"},
-	{"beckhoff-dotnet", []string{"lword write"}, `protocol-error, nothing changed`, "the same, with a NullReferenceException"},
 	{"beckhoff-dotnet", []string{"sum notify"}, `unsupported`, "the package subscribes to handles only"},
 	{"adslib", []string{"sint write"}, `\{\}, stored 31`, "SymbolAccess::Write has no case for a SINT: it writes the text 127, cut to one byte, and reports success"},
 	{"adslib", []string{"lint write"}, `\{\}, stored 3932323333373230`, "the same for a LINT: the text 92233720"},
@@ -400,7 +398,9 @@ var differences = []struct {
 	{"plc4x", []string{"sum read", "sum write"}, `protocol-error`, "gives no ADS error when an item fails"},
 	{"pyads", []string{"string write"}, `ads-error 1797, nothing changed`, "sends a STRING as UTF-8, which is too long"},
 	{"pyads", []string{"string last"}, `protocol-error`, "reads a STRING as UTF-8, and this one is not"},
-	{"pyads", each("negative grid outer inners", "first last"), `protocol-error`, "the library does not convert the type"},
+	{"pyads", each("outer inners", "first last"), `protocol-error`, "the library does not convert the type"},
+	{"pyads", []string{"grid first"}, `\{"value":\[1,2,3,4,5,6\]\}`, "gives an array with two dimensions as one list"},
+	{"pyads", []string{"grid last"}, `\{"value":\[6,5,4,3,2,-1\]\}`, "the same"},
 	{"pyads", each("negative grid outer inners", "write"), `protocol-error, nothing changed`, "the library does not convert the type"},
 	{"pyads", []string{"add-route-refused"}, `protocol-error`, "knows another layout of a refusal"},
 	{"aioads", []string{"info", "second device"}, `protocol-error`, "reads 20 bytes for the name of a device, which has 16"},
@@ -500,7 +500,7 @@ func TestDifferences(t *testing.T) {
 func testTypesServer(t *testing.T, net lan, f Fixture, raw []byte, target ams.Addr) {
 	args := serverArgs(t, net, raw)
 	host := ams.NetID{192, 0, 2, 35, 1, 1}
-	for i, adapter := range net.only(references, secureClients) {
+	for i, adapter := range net.only(t, references, secureClients) {
 		t.Run(adapter, func(t *testing.T) {
 			t.Parallel()
 			r := &report{adapter: adapter, seen: map[string]bool{}}

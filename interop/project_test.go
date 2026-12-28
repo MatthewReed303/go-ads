@@ -37,7 +37,7 @@ func testProject(t *testing.T, net lan) {
 	if len(want) < 30 {
 		t.Fatalf("%d symbols", len(want))
 	}
-	for i, adapter := range net.only([]string{"beckhoff-dotnet", "ads-client"}, secureClients) {
+	for i, adapter := range net.only(t, []string{"beckhoff-dotnet", "ads-client"}, secureClients) {
 		t.Run(adapter, func(t *testing.T) {
 			t.Parallel()
 			client := peerOf(t, net, adapter, "shapes", 170+i, 172+i, "-tmc", "/tmc/"+name)

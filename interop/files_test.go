@@ -38,7 +38,7 @@ func testFiles(t *testing.T, net lan, f Fixture, target ams.Addr, raw []byte) {
 	t.Run("server", func(t *testing.T) {
 		t.Parallel()
 		args := serverArgs(t, net, raw)
-		for i, adapter := range net.only([]string{"adslib", "ads-rs", "ads-async"}, secureClients) {
+		for i, adapter := range net.only(t, []string{"adslib", "ads-rs", "ads-async"}, secureClients) {
 			t.Run(adapter, func(t *testing.T) {
 				t.Parallel()
 				host, local := fmt.Sprintf("%s%d", net.subnet, 120+i), fmt.Sprintf("192.0.2.%d.1.1", 130+i)

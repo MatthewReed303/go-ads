@@ -33,10 +33,24 @@ import (
 	"github.com/otfabric/go-ads/server"
 )
 
-var clients = []string{"beckhoff-dotnet", "adslib", "ads-rs", "ads-client"}
+// stand is the reference whose server most tests use.
+const stand = "beckhoff-dotnet"
+
+// The references of ads-interop: those whose clients have every test, and all of them.
+var (
+	pinnedClients    = []string{stand, "adslib", "ads-rs", "ads-client"}
+	pinnedReferences = []string{stand, "adslib", "ads-rs", "ads-client", "ads-async", "plc4x", "pyads", "aioads"}
+)
+
+// chosen is what ADS_INTEROP_ADAPTERS selects in place of these lists. With the adapter
+// otfabric, which is this module in a container, a run compares the stack with itself:
+// that is internal evidence, and no interoperability with another implementation.
+var chosen, chosenErr = ParseSelection(os.Getenv(AdaptersVariable), pinnedReferences)
+
+var clients = chosen.Of(pinnedClients, true)
 
 // references are the clients of all implementations.
-var references = []string{"beckhoff-dotnet", "adslib", "ads-rs", "ads-client", "ads-async", "plc4x", "pyads", "aioads"}
+var references = chosen.List(pinnedReferences)
 
 // The images of ads-interop v0.13.0, from the manifest.json of its release.
 var images = map[string]string{
@@ -51,12 +65,32 @@ var images = map[string]string{
 }
 
 // image returns the image of an adapter: the pinned one, unless
-// ADS_INTEROP_<ADAPTER>_IMAGE names another.
+// ADS_INTEROP_<ADAPTER>_IMAGE names another. The adapter otfabric has that one only, and
+// require fails without it.
 func image(adapter string) string {
-	if v := os.Getenv("ADS_INTEROP_" + strings.ToUpper(strings.ReplaceAll(adapter, "-", "_")) + "_IMAGE"); v != "" {
-		return v
+	v, _ := Image(adapter, images, os.Getenv)
+	return v
+}
+
+// serverOf returns the adapter that serves where a test names one: the adapter otfabric in
+// place of the .NET one when that is what was selected. The test is skipped when the
+// selection has neither.
+func serverOf(t testing.TB, adapter string) string {
+	t.Helper()
+	use, reason := chosen.Server(adapter, stand)
+	if reason != "" {
+		t.Skip(reason)
 	}
-	return images[adapter]
+	return use
+}
+
+// clientOf skips a test whose client was not selected.
+func clientOf(t testing.TB, adapter string) string {
+	t.Helper()
+	if reason := chosen.Client(adapter); reason != "" {
+		t.Skip(reason)
+	}
+	return adapter
 }
 
 func docker(t testing.TB, args ...string) string {
@@ -75,7 +109,13 @@ func docker(t testing.TB, args ...string) string {
 // skips otherwise.
 func require(t *testing.T) {
 	t.Helper()
+	if chosenErr != nil {
+		t.Fatal(chosenErr)
+	}
 	for _, a := range references {
+		if _, err := Image(a, images, os.Getenv); err != nil { // a selection without its image is a mistake, and no missing prerequisite
+			t.Fatal(err)
+		}
 		if exec.Command("docker", "image", "inspect", image(a)).Run() == nil {
 			continue
 		}
@@ -118,7 +158,7 @@ func container(t *testing.T, args ...string) string {
 
 func fixture(t *testing.T, name string) (Fixture, []byte) {
 	t.Helper()
-	b := []byte(docker(t, "run", "--rm", image("beckhoff-dotnet"), "print-fixture", name))
+	b := []byte(docker(t, "run", "--rm", image(chosen.Any(stand)), "print-fixture", name)) // every image has the fixtures
 	f, err := ParseFixture(b)
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +294,7 @@ func testUDP(t *testing.T, net lan, f Fixture, target ams.Addr, raw []byte) {
 	v := f.DeviceVersion
 	t.Run("client", func(t *testing.T) {
 		t.Parallel()
-		id := container(t, "--network", net.name, "--ip", net.subnet+"13", "-p", "127.0.0.1::48899/udp", image("ads-rs"), "server")
+		id := container(t, "--network", net.name, "--ip", net.subnet+"13", "-p", "127.0.0.1::48899/udp", image(clientOf(t, "ads-rs")), "server")
 		eventually(t, "the server is healthy", func() bool { return docker(t, "inspect", "-f", "{{.State.Health.Status}}", id) == "healthy" })
 		address := docker(t, "port", id, "48899/udp")
 		ctx := t.Context()
@@ -963,7 +1003,7 @@ func reads(t *testing.T, client func(name string, args ...string) answer, prefix
 // testDeclarations has two clients decode values of package server whose meaning
 // is not in the type alone. Where they differ from this module, the text says so.
 func testDeclarations(t *testing.T, net lan) {
-	for i, adapter := range net.only([]string{"beckhoff-dotnet", "ads-client"}, secureClients) {
+	for i, adapter := range net.only(t, []string{"beckhoff-dotnet", "ads-client"}, secureClients) {
 		t.Run(adapter, func(t *testing.T) {
 			t.Parallel()
 			want := map[string]string{
@@ -1018,7 +1058,7 @@ func testDeclarations(t *testing.T, net lan) {
 // first loader on a connection, and the adapter has no other: with a second loader, or
 // after a look at AdsClient.DefaultValueEncoding, it reads the text (tried by hand).
 func testUTF8(t *testing.T, net lan) {
-	for i, adapter := range net.only([]string{"beckhoff-dotnet", "ads-client"}, secureClients) {
+	for i, adapter := range net.only(t, []string{"beckhoff-dotnet", "ads-client"}, secureClients) {
 		t.Run(adapter, func(t *testing.T) {
 			t.Parallel()
 			client := peerOf(t, net, adapter, "baseline", 104+i, 106+i, "-utf8")
@@ -1138,7 +1178,7 @@ func testMethods(t *testing.T, net lan) {
 	t.Run("server", func(t *testing.T) {
 		t.Parallel()
 		args := serverArgs(t, net, raw)
-		for i, adapter := range net.only([]string{"beckhoff-dotnet", "ads-client"}, secureClients) {
+		for i, adapter := range net.only(t, []string{"beckhoff-dotnet", "ads-client"}, secureClients) {
 			t.Run(adapter, func(t *testing.T) {
 				t.Parallel()
 				host, local := fmt.Sprintf("%s%d", net.subnet, 80+i), fmt.Sprintf("192.0.2.%d.1.1", 90+i)
@@ -1209,7 +1249,7 @@ func serverArgs(t *testing.T, net lan, raw []byte) []string {
 		t.Fatal(err)
 	}
 	build := exec.Command("go", "build", "-o", filepath.Join(dir, "testserver"), "./testserver")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+docker(t, "image", "inspect", "-f", "{{.Architecture}}", image("adslib")))
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+docker(t, "image", "inspect", "-f", "{{.Architecture}}", image(chosen.Any("adslib"))))
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -1220,7 +1260,7 @@ func serverArgs(t *testing.T, net lan, raw []byte) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"--network", net.name, "-v", dir + ":/srv:ro", "-v", projects + ":/tmc:ro", "--entrypoint", "/srv/testserver", "--no-healthcheck", image("adslib"),
+	args := []string{"--network", net.name, "-v", dir + ":/srv:ro", "-v", projects + ":/tmc:ro", "--entrypoint", "/srv/testserver", "--no-healthcheck", image(chosen.Any("adslib")), // any image runs the program
 		"-fixture", "/srv/fixture.json", "-listen", ":" + net.port()}
 	if net.tls != nil {
 		args = append([]string{"-v", net.tls.dir + ":/tls:ro"}, append(args, net.serverFlags()...)...)
@@ -1232,7 +1272,7 @@ func serverArgs(t *testing.T, net lan, raw []byte) []string {
 func testServer(t *testing.T, net lan, f Fixture, raw []byte) {
 	args := serverArgs(t, net, raw)
 	netID := func(i int) string { return fmt.Sprintf("192.0.2.%d.1.1", 40+i) }
-	clients := net.only(clients, secureClients)
+	clients := net.only(t, clients, secureClients)
 	var routes []string
 	for i := range clients {
 		routes = append(routes, "-route", fmt.Sprintf("%s=%s%d", netID(i), net.subnet, 40+i))
