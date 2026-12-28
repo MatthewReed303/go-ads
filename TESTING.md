@@ -129,25 +129,48 @@ Rows of the lifecycle and concurrency standards of otfabric/engineering. Long-li
 | L12 Queue at capacity | `TestDropOldest`, `TestFailOnOverflow` | `TestSlowClient`, `TestBlockedEvents` |
 | L13 Concurrent sessions | n/a: one connection | `TestLoad` (e2e), `TestSlowClient` |
 | L14 Failure during start | `TestDialFails` | `TestNewRefused`, `TestAcceptErrors` |
-| L15 Shutdown | n/a: `Close` does not drain, `Wait` waits for application code | n/a, same |
+| L15 Shutdown | `Shutdown` removes the subscriptions at the device: `TestSessionShutdownInSubscribe`. It does not drain: `Wait` waits for application code | `TestShutdown`, `TestShutdownCutShort`, `TestShutdownAndClose`, `TestShutdownIdle`, `TestShutdownRouter` |
 | L16 Close racing reconnect | `TestSessionCloseInDial`, `TestSessionEnd` | n/a |
 | C1 Callback blocks | `TestCloseWithBlockedHandler`, `TestDropOldestAlone` | `TestHandlers` |
 | C2, C3 Callback calls the library | `TestHandlers` | `TestReentrantAndRepeatedTimeouts` |
 | C4 Callback calls Close | `TestHandlers` | `TestCloseWithHandlers` |
 | C5 Every slot occupied | n/a: a subscription has its own goroutine | `TestHandlers` |
-| C6 Repeated timeouts | n/a: handlers have no time limit | `TestReentrantAndRepeatedTimeouts` |
+| C6 Repeated timeouts | n/a: handlers have no time limit. Across reconnects of a session, `TestSessionUnfinishedConnections` | `TestReentrantAndRepeatedTimeouts`, `TestAuthorizerFails` |
 | C7 Late result | n/a: handlers return nothing | `TestHandlers`, `TestLateChangeEvent`, `TestChangeEventAfterClose` |
 | C8 Observer blocks or fails | `TestBlockedLogger` | `TestBlockedEvents` |
 | C9 Store fails after a commit | n/a: nothing is stored | n/a |
-| C10 Panic, `runtime.Goexit` | `TestHandlers` | `TestHandlers` |
+| C10 Panic, `runtime.Goexit` | `TestHandlers`, `TestSessionHandler` | `TestHandlers`, `TestAuthorizerFails`, `TestEventFunctionPanics`, `TestReaderPanics`, `TestLoginFunctionFails` |
 | C11 Close with an abandoned callback | `TestCloseWithBlockedHandler` | `TestCloseWithHandlers` |
 | C12 Cost without a callback | n/a: there is no earlier version to compare with | n/a |
 
-`discovery.Responder` has no connections, sessions, queues or time limits, so only these rows apply:
+`discovery.Responder` has no connections, sessions or queues, so only these rows apply:
 
 | Row | Test |
 |---|---|
 | L1 Close twice, L3 Close during a blocked read | `TestResponderLifecycle`, `TestResponderListen` |
-| L15 Shutdown, C1 Callback blocks, C11 Close with an abandoned callback | `TestResponderLifecycle` |
+| L15 Shutdown | `TestResponderShutdown`, `TestResponderShutdownCutShort` |
+| C1 Callback blocks, C5 the slot occupied, C6 Repeated timeouts, C11 Close with an abandoned callback | `TestResponderHandlerIsLate`, `TestResponderLifecycle` |
 | L14 Failure during start | `TestResponderListen`, `TestResponderIgnoresAndRefuses` |
-| C10 Panic | `TestAddRoute` |
+| C8 Observer, C10 Panic | `TestResponderLog`, `TestAddRoute` |
+
+The transports in modules of their own are a `net.Conn` or a `net.Listener` under a client or a server, whose rows hold for them through `behaviour_test.go` of each module. Their own rows:
+
+| Row | adsmqtt | adsserial |
+|---|---|---|
+| L1 Close twice, L3 Close during a blocked read | `TestEventsEndBeforeClose`, `TestServeEnds` | `TestEnds`, `TestListener` |
+| L11 Slow callback, L12 Queue at capacity, C1, C8, C11 | `TestEventsAreIsolated`, `TestEventsEndBeforeClose` | n/a: it calls no function of the application but the logger, on a goroutine of its own (`TestLogAndMetrics`) |
+| C10 Panic | `TestEventsAreIsolated` | n/a |
+| L16 Close racing reconnect | `TestRecovery` | `TestSession` |
+
+Every function of the application that the library calls, and how it is kept apart:
+
+| Function | Goroutine | Time limit | A panic |
+|---|---|---|---|
+| `server.Handler`, `MethodHandler`, the services of the system | A handler slot of `Limits.Handlers` | `WithHandlerTimeout`; one that is late keeps its slot | Counted, `CodeDeviceError` to the client |
+| `server.WithAuthorizer` | A handler slot | `WithAuthorizerTimeout`; refused when late | Counted and logged, refused |
+| `server.WithEvents`, `server.WithLogger` | One of their own, behind a queue | None: what has no room is dropped and counted | Counted; the next event is delivered |
+| `secure.Server.Login` | One of 8 places | 5 s, or half of the handshake | Refused |
+| `discovery.RouteHandler` | One of its own, one at a time | `discovery.WithHandlerTimeout` | Counted and logged, refused |
+| Handlers of `client.Subscription` and `client.SessionSubscription` | One for each subscription | None: `Close` does not wait for them, `Wait` does | The subscription ends with `ErrHandler` |
+| `client.WithLogger` | One of its own, behind a queue | None: dropped and counted | Caught: that record is lost |
+| `adsmqtt.Config.Events`, `Logger` | One for each connection to the broker, behind a queue | None: dropped and counted | Counted and logged; the next event is delivered |

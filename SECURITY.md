@@ -23,6 +23,8 @@ What the server does about it:
 - `WithEvents` reports connections and changes, without their data.
 - `WithAuthorizer` lets the application refuse single requests: see [Access decisions](#access-decisions).
 
+Every limit and timeout, with its default and what happens at it, is in one place: [LIMITATIONS.md](LIMITATIONS.md#limits-and-timeouts).
+
 ### Access decisions
 
 ADS has no users and no rights. `server.WithAuthorizer` adds a place where the application decides about each request, before the server or a handler acts on it: `func(ctx context.Context, req server.AccessRequest) error`, where nil allows and any error refuses. Without it, everything is as before: who has a route may do what the symbols and handlers permit.

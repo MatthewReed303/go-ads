@@ -21,6 +21,7 @@
 - For ADS over MQTT, in the module [adsmqtt](adsmqtt/README.md): pre-shared keys, several NetIDs at one station, and any proof of who sent a message. A device without a last will, as one with Beckhoff's .NET package, is lost without a word. Only when it starts again does the client know, and not if another station started in the 5 seconds before.
 - For ADS over a serial line, in the module [adsserial](adsserial/README.md): packets of more than 223 bytes of data. How they are divided is not published.
 - Of [Secure ADS](#secure-ads): pre-shared keys.
+- A `Session.Subscribe` with a Go type, a server that answers as a device without sum commands, and a counter of online changes in the server. They are new functions and no gaps of what is there: `Session.Subscribe` gives bytes that `Types.Decode` takes, `client.WithSingleRequests` is tested against a device of the tests that fails for a sum command, and the server counts the version of its symbol table itself when symbols are added or removed.
 
 ## Behaviour to know about
 
@@ -189,3 +190,72 @@
 - On Windows nothing was run. That includes the code of `server.Files` that is only for Windows.
 - The tests of `adsserial` with a pseudo-terminal exist for Linux and macOS only. A real serial port was not used on any system.
 - No time is guaranteed. The cycle of a notification, a time limit and a response time in a report depend on the scheduler of Go, the garbage collector, the operating system and the network. go-ads is no real-time software, and the times in its tests are virtual ones.
+
+## Limits and timeouts
+
+Every bound that a peer can reach, with its default, where it is set, and what happens at it. A limit that is reached costs the one who reached it an answer or its connection; it does not take what others hold. `0` in a limits type means the default.
+
+### Client
+
+| Limit | Default | Set with | At the limit |
+|---|---|---|---|
+| Data of a frame | 16 MiB | `client.Limits.FrameData` | A request that is longer is not sent (`ErrLimit`, `ErrNotSent`); a frame that is longer ends the connection |
+| Requests that wait for an answer | 256 | `Limits.Requests` | The next one is not sent (`ErrLimit`, `ErrNotSent`) |
+| Subscriptions, symbol handles | 1024, 4096 | `Limits.Subscriptions`, `Limits.Handles` | The next one is not sent |
+| Entries of a symbol table, of a type table | 1,000,000 each | `Limits.Symbols`, `Limits.Types` | The table is refused (`ErrLimit`) |
+| Depth of types, parts of a value | 64, 1,000,000 | `Limits.TypeDepth`, `Limits.TypeValues` | The type or the value is refused |
+| Memory of a type table | 4 MiB and four times its entries | `Limits.TypeMemory`, `adscodec.TypeLimits.Memory` | The table is refused (`ErrLimit`) |
+| Items of a sum command | 500 | `Limits.SumItems` | Not sent |
+| Block, size and listing of files | 64 KiB, 1 GiB, 100,000 entries | `Limits.FileBlock`, `Limits.FileBytes`, `Limits.FileEntries` | The transfer or the listing ends with `ErrLimit` |
+| Memory of requests, answers and queued samples | 64 MiB | `Limits.Memory` | A request is not sent; samples are dropped and counted in `Stats.SamplesLost` |
+| Time of a request | 5 s | `client.WithRequestTimeout`, or the context | `ErrTimeout` with `ErrOutcomeUnknown` once it may have left |
+| Time of one frame to arrive or to leave | 10 s | `client.WithFrameTimeout` | The connection ends |
+| Log records that wait | 64 | fixed | Dropped, counted in `Stats.LogDropped` |
+| Wait before a session connects again | 1 s, doubled up to 30 s, shortened at random by up to half | `client.Reconnect` | |
+| Lost connections that wait for handlers | 4 | `client.MaxUnfinished`, fixed | The session does not connect again until one has ended |
+| Time for the answer to a subscription that a session makes again | the request timeout | `client.WithRequestTimeout` | The subscription is `SubscriptionUnanswered`, and is made on the next connection |
+
+### Server and router
+
+| Limit | Default | Set with | At the limit |
+|---|---|---|---|
+| Data of a frame | 16 MiB | `server.Limits.FrameData` | The connection ends, `LimitReached` |
+| Connections, with those in a TLS handshake | 64 | `Limits.Connections` | The next one is closed, `ConnectionRefused` |
+| TLS handshakes at a time | 16 | `Limits.Handshakes` | The next connection is closed, `ConnectionRefused` |
+| Clients of a device on all connections | 1024, a quarter for one connection | `Limits.Clients` | The request is refused with `CodeNoMemory`, `LimitReached`; who holds nothing makes room |
+| Subscriptions, symbol handles of a connection | 1024, 4096 | `Limits.Subscriptions`, `Limits.Handles` | The request is refused with a device code, `LimitReached` |
+| Items of a sum command | 500 | `Limits.SumItems` | Refused |
+| Handlers that run, abandoned ones included | 32 | `Limits.Handlers` | `CodeBusy`, counted in `Stats.HandlersBusy` |
+| Memory of requests, answers and subscriptions | 64 MiB | `Limits.Memory` | The request is refused with `CodeNoMemory` |
+| Time of a handler | 3 s | `server.WithHandlerTimeout` | `CodeTimeout` to the client; the handler keeps its slot until it returns (`Stats.HandlersLate`) |
+| Time of an access decision | 5 s | `server.WithAuthorizerTimeout` | Refused, `ErrDecisionTimedOut`; the decision keeps a handler slot until it returns |
+| Time of one frame | 10 s | `server.WithFrameTimeout` | The connection ends. It is also the time of a TLS handshake |
+| Time to the first frame of a connection | none | `server.WithFirstFrameTimeout` | The connection ends, `LimitReached`, `Stats.FirstFrameLate` |
+| Shortest cycle of a notification | 10 ms | `server.WithMinCycle` | A shorter one that is asked for becomes this one |
+| Events that wait: connections, refusals, changes | 512, 128, 384 | fixed | Dropped, counted for each class in `Stats` |
+| Events of refused requests | 32 a second | fixed | Counted, and the next event says how many were left out |
+| Log records that wait | 256 | fixed | Dropped, counted in `Stats.LogDropped` |
+| Routes that logins of Secure ADS added | 1024 | fixed | The one that was used longest ago and has no connection goes; without one, the login is refused |
+| Certificates that logins added for one NetID | 8 | fixed | The one that was used longest ago goes |
+| Calls of `secure.Server.Login` at a time | 8 | fixed | The login is refused |
+| Time of a call of `secure.Server.Login` | 5 s, or half of what the handshake has left | fixed | The login is refused; the call keeps its place until it returns |
+| Failed logins of an address | 5 a minute, for 1024 addresses | fixed | Refused without a call of the function |
+| Open files, unfinished listings of a connection | 64, 16 | `server.FileOptions.Open`, `Searches` | Refused |
+| Bytes of a file, of the directory; files in it | 1 GiB, 4 GiB, 10,000 | `FileOptions.FileBytes`, `TotalBytes`, `TotalFiles` | The write is refused |
+| Requests that wait for a local program | 1024, forgotten after a minute when there are more | fixed | The oldest are forgotten |
+| Wait for a device that requests are forwarded to | 2 s, and 1 s before it is tried again | `server.Forwarding.Wait` | `CodeTimeout` or a code that says that it cannot be reached |
+| Subscriptions of a forwarded connection that have ended and are remembered | 16,384 | fixed | No sample waits for the answer to a subscription any more |
+
+### Discovery, MQTT and serial lines
+
+| Limit | Default | Set with | At the limit |
+|---|---|---|---|
+| Time of a search or a request over UDP | 3 s | `discovery.WithTimeout` | The search ends; a route request is `ErrOutcomeUnknown` |
+| Devices of a search | 1024 | `discovery.WithMaxDevices` | The rest is left out |
+| Time of a route handler of a responder | 5 s | `discovery.WithHandlerTimeout` | The request is refused; while the handler runs on, route requests get `CodeBusy` |
+| MQTT: data of a frame, bytes that wait, clients of a device | 16 MiB, 32 MiB, 64 | `adsmqtt.Limits` | The message is dropped, with an event and a counter |
+| MQTT: time to connect and for a message to leave; keep-alive | 5 s; 10 s | `adsmqtt.Config.Timeout`, `KeepAlive` | The connection to the broker ends |
+| MQTT: events that wait for the function of the application | 64, and room for the end of the connection | fixed | Dropped and counted |
+| Serial: data of a frame | 255 bytes with the AMS header | the protocol | `adsserial.ErrTooLong`, the connection ends |
+| Serial: time for a confirmation, repeats | 1 s, 0 | `adsserial.Config.AckTimeout`, `Repeats` | `adsserial.ErrNoAcknowledge`, the connection ends |
+| Serial: frames that the client or the server has not read | 256 | fixed | The next one is not confirmed |
