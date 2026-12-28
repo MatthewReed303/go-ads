@@ -29,6 +29,8 @@ type Symbol struct {
 	Size int
 	// Writable lets clients write the symbol, by name and by address.
 	Writable bool
+	// Persistent tells clients that the value outlives a restart. The server only says so.
+	Persistent bool
 	// Attributes of the declaration, such as TcEncoding. Clients read them with the
 	// symbol; the server does nothing with them.
 	Attributes []adscodec.Attribute
@@ -93,12 +95,52 @@ const reserved = "#\x00"
 // AddSymbol adds a symbol. It may be called while the server runs. A name with
 // "#" is refused: that is for methods.
 func (s *Server) AddSymbol(sym Symbol) error {
-	fail := func(format string, args ...any) error {
-		return fmt.Errorf("%w %q: %s", ErrSymbol, sym.Name, fmt.Sprintf(format, args...))
-	}
 	t := &s.table
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if err := t.addLocked(sym); err != nil {
+		return err
+	}
+	t.version++
+	return nil
+}
+
+// AddSymbols adds the symbols of a description, such as those of a module of
+// package tmc or of the symbol table of another device, after their types with
+// [Server.AddTypes]. All are added, or none. It takes the name, type, size, comment
+// and attributes, and from the flags whether a symbol is persistent. The addresses are
+// those of this server, and the values are zeros. A symbol without a size is refused. A
+// .tmc file can have one, for a variable of a structure without members: leave it out.
+//
+// writable lets clients write the symbols that are not read-only in the description. A
+// .tmc file does not say which are.
+func (s *Server) AddSymbols(list []adscodec.Symbol, writable bool) error {
+	t := &s.table
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	entries, upload, mem := t.entries, t.upload, t.mem
+	for _, v := range list {
+		err := t.addLocked(Symbol{Name: v.Name, Type: v.Type, Comment: v.Comment, Size: int(v.Size), Attributes: v.Attributes,
+			Writable: writable && v.Flags&adscodec.SymbolFlagReadOnly == 0, Persistent: v.Flags&adscodec.SymbolFlagPersistent != 0})
+		if err != nil {
+			for _, e := range t.entries[len(entries):] {
+				delete(t.byName, strings.ToLower(e.Name))
+				delete(t.streams, strings.ToLower(e.Name))
+			}
+			t.entries, t.upload, t.mem = entries, upload, mem
+			return err
+		}
+	}
+	if len(list) != 0 {
+		t.version++
+	}
+	return nil
+}
+
+func (t *table) addLocked(sym Symbol) error {
+	fail := func(format string, args ...any) error {
+		return fmt.Errorf("%w %q: %s", ErrSymbol, sym.Name, fmt.Sprintf(format, args...))
+	}
 	size, id, flags, err := describe(t.types, sym.Type)
 	switch {
 	case sym.Name == "" || strings.ContainsAny(sym.Name, reserved):
@@ -126,6 +168,9 @@ func (s *Server) AddSymbol(sym Symbol) error {
 	e.Flags = flags
 	if !sym.Writable {
 		e.Flags |= adscodec.SymbolFlagReadOnly
+	}
+	if sym.Persistent {
+		e.Flags |= adscodec.SymbolFlagPersistent
 	}
 	upload, err := t.page.AppendSymbol(t.upload, e.Symbol)
 	if err != nil {
@@ -158,7 +203,6 @@ func (s *Server) AddSymbol(sym Symbol) error {
 	} else {
 		t.mem = append(t.mem, make([]byte, size)...)
 	}
-	t.version++
 	return nil
 }
 
@@ -188,7 +232,7 @@ func (t *table) symbolsHoldLocked() error {
 		if err != nil {
 			size = int(e.Size) // the table does not describe the type
 		}
-		if uint64(size) != uint64(e.Size) || id != e.DataType || flags != e.Flags&^adscodec.SymbolFlagReadOnly {
+		if uint64(size) != uint64(e.Size) || id != e.DataType || flags != e.Flags&^(adscodec.SymbolFlagReadOnly|adscodec.SymbolFlagPersistent) {
 			return fmt.Errorf("it changes the type %s of the symbol %s: add types before their symbols", e.Type, e.Name)
 		}
 	}

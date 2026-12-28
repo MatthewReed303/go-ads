@@ -198,9 +198,16 @@ func (c *conn) watched(r adscodec.AddNotificationRequest) (reg region, own func(
 			break
 		}
 		var ok bool
-		if reg, code, ok = c.s.table.at(r.Group, r.Offset, r.Length); !ok {
-			code = adscodec.CodeInvalidIndexGroup
+		if reg, code, ok = c.s.table.at(r.Group, r.Offset, r.Length); ok {
+			break
 		}
+		value := c.s.publishedAt(r.Group, r.Offset)
+		if reg.size = r.Length; value == nil {
+			code = adscodec.CodeInvalidIndexGroup
+		} else if r.Length == 0 || uint64(r.Length) > uint64(len(value)) {
+			code = adscodec.CodeInvalidSize
+		}
+		own = func() []byte { return c.s.publishedAt(r.Group, r.Offset)[:r.Length] }
 	}
 	if code == adscodec.CodeOK && r.Mode != adscodec.TransCyclic && r.Mode != adscodec.TransOnChange {
 		code = adscodec.CodeTransModeNotSupported
