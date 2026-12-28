@@ -1,6 +1,6 @@
 # ADR 0005: Secure ADS: modern TLS first, support claimed only with evidence
 
-- Status: Accepted (maintainer, 2026-12-24)
+- Status: Accepted (maintainer, 2026-12-24). In part replaced by [ADR 0010](0010-secure-ads-transport.md): the table of versions in point 1, and the `*tls.Config` of point 2
 - Date: 2026-12-24, amended the same day after review
 
 ## Context

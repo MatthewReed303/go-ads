@@ -21,7 +21,7 @@ Every wire field is taken from a published Beckhoff page, or marked here as obse
 | State of the system service (index group 240) | The number is in `AdsDef.h`. The 16 bytes are those of [AdsLib](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLib/SysServAccess.cpp), of the .NET packages and of ads-client | Implemented in `adscodec` |
 | Target description (index group 700, offset 1) | Observed: the server of Beckhoff's .NET package SystemServer, and ads-rs | Read as text |
 | ADS over MQTT | [ADS-over-MQTT manual](https://download.beckhoff.com/download/document/automation/twincat3/ADS-over-MQTT_en.pdf) | Implemented in the module [adsmqtt](../adsmqtt/README.md). What the manual leaves open is in [ADR 0016](adr/0016-ads-over-mqtt.md) |
-| Secure ADS (TCP 8016) | Routes, certificates and errors: [Secure ADS manual](https://download.beckhoff.com/download/document/automation/twincat3/Secure_ADS_EN.pdf). TLS versions and cipher suites of TwinCAT: the documentation of [Beckhoff.TwinCAT.Ads.TcpRouter](https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads.TcpRouter/8.0.123). What follows the TLS handshake: the source of [AdsLib](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLib/TlsSocket.h) only. [ADR 0010](adr/0010-secure-ads-transport.md) keeps them apart | Certificates, by fingerprint or CA; experimental. No pre-shared key and no login |
+| Secure ADS (TCP 8016) | Routes, certificates and errors: [Secure ADS manual](https://download.beckhoff.com/download/document/automation/twincat3/Secure_ADS_EN.pdf). TLS versions and cipher suites of TwinCAT: the documentation of [Beckhoff.TwinCAT.Ads.TcpRouter](https://www.nuget.org/packages/Beckhoff.TwinCAT.Ads.TcpRouter/8.0.123). What follows the TLS handshake: the source of [AdsLib](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLib/TlsSocket.h) only. [ADR 0010](adr/0010-secure-ads-transport.md) keeps them apart | Certificates, by fingerprint or CA; experimental. No pre-shared key. A login that adds a route: see [ADR 0012](adr/0012-routes-and-connections.md) |
 
 ## Sum commands
 
@@ -41,7 +41,7 @@ What the published pages leave open, and what this module does:
 
 ## Data types
 
-No published page describes an entry of the type table. The layout comes from the [protocol description of PLC4X](https://github.com/apache/plc4x/blob/bc5a0093a9a1b38bb4a3bdda570899aa814c66b8/protocols/ads/src/main/resources/protocols/ads/ads.mspec), [ads-client](https://github.com/jisotalo/ads-client) 2.2.0 and [ads-rs](https://github.com/birkenfeld/ads-rs/blob/98cfd02fd935b51778fbc4b576d7e4aeca885297/src/symbol.rs). It was checked with two tables: one that PLC4X recorded from TwinCAT 3.1.4026, and that of Beckhoff's .NET server.
+No published page describes an entry of the type table. The layout comes from the [protocol description of PLC4X](https://github.com/apache/plc4x/blob/bc5a0093a9a1b38bb4a3bdda570899aa814c66b8/protocols/ads/src/main/resources/protocols/ads/ads.mspec), [ads-client](https://github.com/jisotalo/ads-client) 2.2.0 and [ads-rs](https://github.com/birkenfeld/ads-rs/blob/98cfd02fd935b51778fbc4b576d7e4aeca885297/src/symbol.rs). It was checked with the tables in [adscodec/testdata/types](../adscodec/testdata/types/README.md), which PLC4X recorded from TwinCAT 3.1.4026 and TwinCAT CE 2.11 and this project from Beckhoff's .NET server, and with the tables in the [recorded traffic](../testdata/captures/README.md).
 
 | Element | Source | Here |
 |---|---|---|
@@ -187,7 +187,7 @@ A datagram has the magic number 0x71146603, an invoke ID, a service, an AMS addr
 | Service 7 (delete route) | PLC4X only | Not implemented |
 | A route request with an encrypted password | [Advisory 2017-002](https://download.beckhoff.com/download/document/product-security/Advisories/advisory-2017-002.pdf): the key is fixed | Not implemented: it protects nothing |
 | Index groups 801 (add), 802 (remove by name) and 803 (list, the index offset is the position); the route entry | Observed: ads-rs, and [TwincatMCP](https://github.com/janwillner/TwincatMCP/tree/a7208894930fd6af91f7358ff3b004ff78fb28f0), which names a Beckhoff SDK header as its source | Implemented |
-| Index group 808, offsets 1 to 4: a route over MQTT is disabled or enabled, for good or until the restart. The data is `MQTT:<address>:<topic>` or `MQTT:<name>` | [Enabling/disabling](https://infosys.beckhoff.com/content/1033/tc3_grundlagen/18943811979.html). It does not say whether a zero byte ends the text | Implemented. Sent without one, as aioads does, whose author had it work with a device. The server takes both |
+| Index group 808, offsets 1 to 4: a route over MQTT is disabled or enabled, for good or until the restart. The data is `MQTT:<address>:<topic>` or `MQTT:<name>` | [Enabling/disabling](https://infosys.beckhoff.com/content/1033/tc3_grundlagen/18943811979.html). It does not say whether a zero byte ends the text | Implemented. Sent without one, as aioads does. The server takes both |
 | The end of the list | Observed: 0x716 (ads-rs), 0x70C (TwincatMCP) | Both end it |
 
 ## Files
@@ -241,7 +241,7 @@ A datagram has the magic number 0x71146603, an invoke ID, a service, an AMS addr
 
 ## Observed
 
-Behaviour that differs from the published pages or is not in them, seen in runs of [ads-interop](https://github.com/otfabric/ads-interop) or of this module's interoperability tests. "Here" says what this module does about it.
+Behaviour that differs from the published pages or is not in them, seen in runs of [ads-interop](https://github.com/otfabric/ads-interop) or of this module's interoperability tests. "Here" says what this module does about it. AdsLib v113.0.33 was the adapter when its rows were seen. The adapter is now commit 86429369, 125 commits later, and this table does not record whether each row was seen again with it.
 
 | Behaviour | Seen with | Here |
 |---|---|---|

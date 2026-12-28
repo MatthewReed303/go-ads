@@ -2,7 +2,7 @@
 
 ## What this is
 
-A pure Go implementation of ADS/AMS, the protocol of Beckhoff TwinCAT devices. Packages: `ams` and `adscodec` (wire format), `client`, `server`, `discovery`. Profile: **protocol-library**.
+A pure Go implementation of ADS/AMS, the protocol of Beckhoff TwinCAT devices. The packages and the two nested modules are listed in [README.md](README.md). Profile: **protocol-library**.
 
 ## Organisation standards
 

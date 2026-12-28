@@ -4,22 +4,24 @@ A short introduction for readers who are new to ADS and want to use `go-ads`. It
 
 ## Table of contents
 
-- [What ADS is](#what-ads-is)
-- [Addresses: NetID and port](#addresses-netid-and-port)
-- [Routes](#routes)
-- [What is in a packet](#what-is-in-a-packet)
-- [The nine commands](#the-nine-commands)
-- [Memory and symbols](#memory-and-symbols)
-- [Data types](#data-types)
-- [Several values at once](#several-values-at-once)
-- [Notifications](#notifications)
-- [Methods](#methods)
-- [When the program changes](#when-the-program-changes)
+- [What it is](#what-it-is)
+- [Roles and data model](#roles-and-data-model)
+  - [Addresses: NetID and port](#addresses-netid-and-port)
+  - [Routes](#routes)
+  - [Memory and symbols](#memory-and-symbols)
+  - [Data types](#data-types)
+  - [Several values at once](#several-values-at-once)
+  - [Notifications](#notifications)
+  - [Methods](#methods)
+  - [When the program changes](#when-the-program-changes)
+- [On the wire](#on-the-wire)
+  - [The nine commands](#the-nine-commands)
+- [A typical exchange](#a-typical-exchange)
+- [Terms](#terms)
 - [Security](#security)
-- [Words](#words)
 - [What to read next](#what-to-read-next)
 
-## What ADS is
+## What it is
 
 TwinCAT is Beckhoff's automation software: it turns an industrial PC into a PLC. **ADS** (Automation Device Specification) is how programs talk to it, and how its parts talk to each other. A dashboard that shows a temperature, or a script that changes a setpoint, can do so over ADS.
 
@@ -27,14 +29,11 @@ TwinCAT treats each of its parts as a device of its own: a PLC runtime, motion c
 
 **AMS** is the envelope and ADS the letter: the AMS header says who sends to whom, and the ADS part says what is asked.
 
-Typical work with ADS:
+## Roles and data model
 
-1. Give the device a route to you, once.
-2. Connect, and address the PLC runtime.
-3. Read and write variables by name.
-4. Subscribe to the variables that you want to follow.
+A PLC runtime is a server, and a dashboard is a client. The client starts every conversation. The only messages that a device sends by itself are the values of a notification that a client asked for. What they talk about is the memory of a device, reached by an address or by the name of a variable.
 
-## Addresses: NetID and port
+### Addresses: NetID and port
 
 An address has two parts, written together as `192.0.2.10.1.1:851`.
 
@@ -56,13 +55,61 @@ An address has two parts, written together as `192.0.2.10.1.1:851`.
 
 So a client needs three things: the IP address to connect to, the NetID of the machine, and the AMS port of the part. It has an address of its own as well, because the answer has to go somewhere.
 
-## Routes
+### Routes
 
 The router has a table of **routes**: which NetID is at which IP address. It has to know yours, or your requests are not answered. **This is the usual reason why a first attempt fails**: the TCP connection opens, and then nothing comes back.
 
 Add the route on the device, with your NetID and your IP address. This module uses your local IPv4 address followed by `.1.1` as your NetID, unless you set another one with `client.WithLocalAddr`. Package `discovery` can find devices and ask them to add a route, but that sends the password of the device in clear: read [SECURITY.md](SECURITY.md) first.
 
-## What is in a packet
+### Memory and symbols
+
+Read and Write know no names. They take two numbers: the **index group**, which is a kind of data, and the **index offset**, which is a place in it.
+
+People use names, such as `Main.counter`. A PLC variable that can be reached by its name is a **symbol**. For a value by name, the client uses [three special index groups](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/117463563.html):
+
+```text
+1. ReadWrite  group 0xF003             "Main.counter"  →  handle, a number for this name
+2. Read       group 0xF005, offset = the handle        →  the bytes of the value
+3. Write      group 0xF006             the handle      →  the device forgets the handle
+```
+
+`client.Read` does this for you. A program that reads the same symbol again and again keeps the handle: that is what `client.Open` is for.
+
+A device can also list its symbols, with their types and sizes. `Device.Symbols` reads that list.
+
+### Data types
+
+ADS carries bytes, and the type of the symbol tells what they mean. The types are those of PLC programs:
+
+| PLC type | Bytes | Is |
+|---|---|---|
+| `BOOL` | 1 | True or false |
+| `INT`, `DINT`, `LINT` | 2, 4, 8 | Whole numbers |
+| `UINT`, `UDINT`, `ULINT` | 2, 4, 8 | Whole numbers from 0 |
+| `REAL`, `LREAL` | 4, 8 | Floating-point numbers |
+| `STRING(80)` | 81 | Text, with a zero byte at the end |
+
+A program also declares structures, arrays and enumerations. The device describes them in a table, which `Device.Types` reads. With that table, `client.Read` fills a Go struct for a structure and a slice for an array.
+
+### Several values at once
+
+A **sum command** puts up to 500 reads or writes into one request. That saves time on the network, but it is not a transaction: each item has its own return code, and one that fails does not undo the others. `client.ReadMany` and `client.WriteMany` use it.
+
+### Notifications
+
+A client need not ask for a value over and over. With a **notification**, the device looks at the value itself, for example every 100 ms, and sends it when it changed. A value that changes twice between two looks gives one message.
+
+### Methods
+
+A PLC program can offer a method of a function block for calls from outside, with the attribute [`TcRpcEnable`](https://infosys.beckhoff.com/content/1033/tc3_plc_intro/7145472907.html). A call passes inputs and gives back results in one request. It is experimental here: Beckhoff does not publish the layout of the data. Never just repeat a call without an answer, because the method may have run. [ERRORS.md](ERRORS.md#method-calls) has the details.
+
+### When the program changes
+
+An engineer can load a changed program while the PLC runs: an **online change**. A handle can become invalid then, and a structure can get another layout. Bytes that were right a minute ago can end up in the wrong variable.
+
+Variables from `client.Open` look for such a change before each write and after each read, before the bytes are converted, and fail with `ErrStaleTypes` when they find one. This is best effort and not a guarantee: [LIMITATIONS.md](LIMITATIONS.md#behaviour-to-know-about) says what can go unnoticed.
+
+## On the wire
 
 ```text
 TCP, port 48898
@@ -81,7 +128,7 @@ All numbers are little endian. The **invoke ID** is chosen by the client and com
 | A client, a simulated device | `client`, `server` |
 | Finding devices, over UDP port 48899 | `discovery` |
 
-## The nine commands
+### The nine commands
 
 | Command | Does |
 |---|---|
@@ -99,61 +146,18 @@ That is the whole list. Everything below is one of these commands with a special
 
 An answer has a **return code**. 0 is a success, and [Beckhoff lists the others](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/374277003.html). [ERRORS.md](ERRORS.md) tells how they reach your program.
 
-## Memory and symbols
+## A typical exchange
 
-Read and Write know no names. They take two numbers: the **index group**, which is a kind of data, and the **index offset**, which is a place in it.
+Typical work with ADS:
 
-People use names, such as `Main.counter`. A PLC variable that can be reached by its name is a **symbol**. For a value by name, the client uses [three special index groups](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/117463563.html):
+1. Give the device a route to you, once.
+2. Connect, and address the PLC runtime.
+3. Read and write variables by name.
+4. Subscribe to the variables that you want to follow.
 
-```text
-1. ReadWrite  group 0xF003             "Main.counter"  →  handle, a number for this name
-2. Read       group 0xF005, offset = the handle        →  the bytes of the value
-3. Write      group 0xF006             the handle      →  the device forgets the handle
-```
+Step 3, for one value, is the three requests under [Memory and symbols](#memory-and-symbols). When the device has no route to the client, step 2 opens a TCP connection and the first request gets no answer: see [Routes](#routes).
 
-`client.Read` does this for you. A program that reads the same symbol again and again keeps the handle: that is what `client.Open` is for.
-
-A device can also list its symbols, with their types and sizes. `Device.Symbols` reads that list.
-
-## Data types
-
-ADS carries bytes, and the type of the symbol tells what they mean. The types are those of PLC programs:
-
-| PLC type | Bytes | Is |
-|---|---|---|
-| `BOOL` | 1 | True or false |
-| `INT`, `DINT`, `LINT` | 2, 4, 8 | Whole numbers |
-| `UINT`, `UDINT`, `ULINT` | 2, 4, 8 | Whole numbers from 0 |
-| `REAL`, `LREAL` | 4, 8 | Floating-point numbers |
-| `STRING(80)` | 81 | Text, with a zero byte at the end |
-
-A program also declares structures, arrays and enumerations. The device describes them in a table, which `Device.Types` reads. With that table, `client.Read` fills a Go struct for a structure and a slice for an array.
-
-## Several values at once
-
-A **sum command** puts up to 500 reads or writes into one request. That saves time on the network, but it is not a transaction: each item has its own return code, and one that fails does not undo the others. `client.ReadMany` and `client.WriteMany` use it.
-
-## Notifications
-
-A client need not ask for a value over and over. With a **notification**, the device looks at the value itself, for example every 100 ms, and sends it when it changed. A value that changes twice between two looks gives one message.
-
-## Methods
-
-A PLC program can offer a method of a function block for calls from outside, with the attribute [`TcRpcEnable`](https://infosys.beckhoff.com/content/1033/tc3_plc_intro/7145472907.html). A call passes inputs and gives back results in one request. It is experimental here: Beckhoff does not publish the layout of the data. Never just repeat a call without an answer, because the method may have run. [ERRORS.md](ERRORS.md#method-calls) has the details.
-
-## When the program changes
-
-An engineer can load a changed program while the PLC runs: an **online change**. A handle can become invalid then, and a structure can get another layout. Bytes that were right a minute ago can end up in the wrong variable.
-
-Variables from `client.Open` look for such a change before each read and write, and fail with `ErrStaleTypes` when they find one. This is best effort and not a guarantee: [LIMITATIONS.md](LIMITATIONS.md#behaviour-to-know-about) says what can go unnoticed.
-
-## Security
-
-Plain ADS has **no encryption and no authentication**. A route is a table entry, not a login. Whoever reaches the device with a NetID and IP address that it knows can read and write, and a write can move a machine. Keep ADS on a protected network, never on the internet, and try things out on the server of this module first.
-
-Beckhoff also has Secure ADS, over TLS. Both sides have a certificate then. This module has it as an experiment: [LIMITATIONS.md](LIMITATIONS.md#secure-ads) says what a TwinCAT router needs for it, and [SECURITY.md](SECURITY.md#secure-ads) what it protects.
-
-## Words
+## Terms
 
 | Word | Meaning |
 |---|---|
@@ -168,6 +172,12 @@ Beckhoff also has Secure ADS, over TLS. Both sides have a certificate then. This
 | Route | An entry in a device's table: this NetID is at this IP address |
 | Runtime | The part of TwinCAT that runs a PLC program |
 | Symbol | A variable with a name, a type and an address |
+
+## Security
+
+Plain ADS has **no encryption and no authentication**. A route is a table entry, not a login. Whoever reaches the device with a NetID and IP address that it knows can read and write, and a write can move a machine. Keep ADS on a protected network, never on the internet, and try things out on the server of this module first.
+
+Beckhoff also has Secure ADS, over TLS. Both sides have a certificate then. This module has it as an experiment: [LIMITATIONS.md](LIMITATIONS.md#secure-ads) says what a TwinCAT router needs for it, and [SECURITY.md](SECURITY.md#secure-ads) what it protects.
 
 ## What to read next
 

@@ -1,6 +1,6 @@
 # ADR 0001: Packages, one transport interface, no dependencies in the core module
 
-- Status: Accepted (maintainer, 2026-12-24)
+- Status: Accepted (maintainer, 2026-12-24). In part replaced: there is no package `router`, the router is `server.Router` ([ADR 0008](0008-router-and-reconnection.md)), and no transport interface is exported or shared, the core takes a `net.Conn` and a `net.Listener` ([ADR 0016](0016-ads-over-mqtt.md), point 19)
 - Date: 2026-12-24
 
 ## Context

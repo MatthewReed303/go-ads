@@ -25,7 +25,7 @@ jobs:
   fuzz:
     name: Fuzz
     runs-on: ubuntu-latest
-    timeout-minutes: 180 # 26 targets of 5 minutes
+    timeout-minutes: 240 # 34 targets of 5 minutes, one after the other: 32 of the root module and one of each nested module
     steps:
       - uses: actions/checkout@v7
       # Go 1.26 up to 1.26.11 can report "context deadline exceeded" as a

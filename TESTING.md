@@ -2,18 +2,28 @@
 
 | Command | What it does | In CI |
 |---|---|---|
-| `make check` | Everything the pull request gate runs, except fuzzing and cross-compilation | |
+| `make check` | What the pull request gate runs for the root module and `adsmqtt`. It leaves out fuzzing, cross-compilation, `make serial`, the interoperability tests and the run on arm64 | |
 | `make test` | Every test without a build tag, with the race detector | Yes |
 | `make e2e` | The client against the server on loopback TCP; part of `make test` | Yes |
 | `make fuzz` | Every fuzz target for `FUZZTIME` (10 s by default) | Yes; 5 minutes each in the Nightly workflow |
 | `make coverage-check coverage-pkg-check` | The coverage gates: 90 % in total, 80 % per package | Yes |
 | `make cross` | Compiles for the supported platforms, 32-bit ARM included | Yes |
+| `make mqtt` | Vet, lint, govulncheck, tests and the coverage gate of the module `adsmqtt`, against a broker in the test process; part of `make check` | Yes |
+| `make serial` | The same for the module `adsserial`. Not part of `make check` | Yes |
 | `make interop` | Against other implementations, in Docker | Yes, on amd64 and arm64; also every night |
+| `make mqtt-interop` | The same for `adsmqtt`, with a broker, in Docker | Yes |
 | `make captures-verify` | Traffic recorded from devices: checksums, decoding and replay, without a network; part of `make test` | Yes, on amd64 and arm64 |
 | `make captures-extended` | The same with recordings that are not in the repository. Needs the network, tshark 5.0.1 and Docker. Wireshark also reads all recordings as they are, and has to find the same messages | Every night |
 | `make captures-generate` | Makes `testdata/captures` again from the originals, and refuses to change what is there. Needs the same | No |
 
 No test needs hardware.
+
+Two variables change what a test does when something is missing:
+
+- `INTEROP_REQUIRED`: when it is set, the interoperability tests fail without Docker or without the images. When it is not set, they are skipped. `make interop` and `make mqtt-interop` set it.
+- `ADS_CAPTURES`: the directory with the recordings that are not in the repository. `make captures-extended` fetches them and sets it. Only the tests with the build tag `captures` read it, and they fail without the recordings.
+
+When a fuzz target fails, Go writes the input to `testdata/fuzz/<target>` in the directory of the package. Commit that file: every later `go test` runs it. The Nightly workflow keeps such inputs as the artifact `fuzz-failures`.
 
 The constants of `adscodec` are compared with a copy of Beckhoff's `AdsDef.h` in [adscodec/testdata/beckhoff](adscodec/testdata/beckhoff/README.md). The Nightly workflow runs `make adsdef-upstream`, which compares that copy with Beckhoff's current file.
 
@@ -27,7 +37,7 @@ The files in [tmc/testdata](tmc/testdata/README.md) are `.tmc` files of public p
 
 `TestMethodCodec` compares inputs and results with [adscodec/testdata/methods](adscodec/testdata/methods/README.md), the output of an encoder that shares no code with this module.
 
-`TestFileFaults` takes every operation that changes a file, and lets each of its requests fail in turn: lost before it is sent, carried out without an answer, refused, cut and so on. It compares what the error says with the files on the disk. `TestFileMemory` moves 64 MiB with a small budget of memory. Other tests let the device report a success and store less, or something else. `TestFileHandlesReserved` has eight requests at a time for the last free handle, and looks whether the refused ones left their files alone.
+`TestFileFaults` takes every operation that changes a file, and lets each of its requests fail in turn: lost before it is sent, carried out without an answer, refused, cut and so on. It compares what the error says with the files on the disk. `TestLargeFileMemory` moves 64 MiB with a small budget of memory. Other tests let the device report a success and store less, or something else. `TestFileHandlesReserved` has eight requests at a time for the last free handle, and looks whether the refused ones left their files alone.
 
 `TestRestoreCut` of `snapshot` ends the connection at each request of a restore in turn, once before the device has it, and once after the device carried it out, so that only the answer is lost. It compares what the result says of each variable with what the device then has. `FuzzRead` checks that a file that is accepted is written the same again.
 
@@ -48,7 +58,7 @@ The test of the same name in `bootproject` does this for each request of a resto
 
 The interoperability tests have a second program, which shares no code with the model. `sameAnswers` gives both the same random requests and events and compares every answer. After each step it also compares the description, the values and how often they were assigned: the same values assigned twice would not show otherwise. In the end it asks for every identity that was ever sent, also the changed ones. A difference means that one of them is wrong, or that the record leaves something open. The first review of that program found three such cases.
 
-The type tables in [adscodec/testdata/types](adscodec/testdata/types/README.md) were recorded from a TwinCAT 3.1.4026 runtime by another project, and from Beckhoff's .NET server. The README there gives source and licence.
+The type tables in [adscodec/testdata/types](adscodec/testdata/types/README.md) were recorded from a TwinCAT 3.1.4026 runtime and from a TwinCAT CE 2.11 by another project, and from Beckhoff's .NET server. The README there gives source and licence.
 
 ## Recorded traffic
 
@@ -60,9 +70,9 @@ To add a recording: check its terms, take out what is personal or secret, and ad
 
 ## Interoperability tests
 
-`make interop` uses the published images of ads-interop v0.13.0, pinned by digest in `interop/interop_test.go`. A reference client that answers otherwise than expected needs an entry in `differences` in `interop/reference_test.go`. An entry names every case it is for and the whole outcome, for a write with all bytes of the device that changed. Each of those cases has to run and to differ in that way: a case that passes, does not run, or differs in another way fails the test. These variables name other images, for example the `:dev` images that the Makefile of ads-interop builds (target `images`): `ADS_INTEROP_BECKHOFF_DOTNET_IMAGE`, `ADS_INTEROP_ADSLIB_IMAGE`, `ADS_INTEROP_ADS_RS_IMAGE`, `ADS_INTEROP_ADS_CLIENT_IMAGE`, `ADS_INTEROP_ADS_ASYNC_IMAGE`, `ADS_INTEROP_PLC4X_IMAGE`, `ADS_INTEROP_PYADS_IMAGE`. The tests use the Docker network 10.214.0.0/24.
+`make interop` uses the published images of ads-interop v0.13.0, pinned by digest in `interop/interop_test.go`. A reference client that answers otherwise than expected needs an entry in `differences` in `interop/reference_test.go`. An entry names every case it is for and the whole outcome, for a write with all bytes of the device that changed. Each of those cases has to run and to differ in that way: a case that passes, does not run, or differs in another way fails the test. These variables name other images, for example the `:dev` images that the Makefile of ads-interop builds (target `images`): `ADS_INTEROP_<ADAPTER>_IMAGE`, with the name of the adapter in capitals and `_` for `-`, such as `ADS_INTEROP_BECKHOFF_DOTNET_IMAGE` or `ADS_INTEROP_AIOADS_IMAGE`. The tests use the Docker networks 10.214.0.0/24 to 10.217.0.0/24.
 
-`make mqtt-interop` does the same for the module `adsmqtt`, with a broker: [INTEROPERABILITY.md](INTEROPERABILITY.md#ads-over-mqtt). It uses the images `ads-interop-beckhoff-dotnet-mqtt` and `ads-interop-aioads` of the same release. `make mqtt` has the tests without Docker, against a broker in the test process.
+`make mqtt-interop` does the same for the module `adsmqtt`, with a broker: [INTEROPERABILITY.md](INTEROPERABILITY.md#ads-over-mqtt). It uses the images `ads-interop-beckhoff-dotnet-mqtt` and `ads-interop-aioads` of the same release. The same kind of variable names another image there, also `ADS_INTEROP_BECKHOFF_DOTNET_MQTT_IMAGE` and `ADS_INTEROP_MOSQUITTO_IMAGE`, and its networks are 10.218.x.0/24. `make mqtt` has the tests without Docker, against a broker in the test process.
 
 ## Time and goroutines
 

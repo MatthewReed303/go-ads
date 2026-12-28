@@ -1,6 +1,6 @@
 # ADR 0010: Secure ADS: what goes over the wire, TLS 1.2 next to 1.3, and who is trusted
 
-- Status: Accepted (maintainer, 2026-12-27), with the amendments of the review
+- Status: Accepted (maintainer, 2026-12-27), with the amendments of the review. Point 13 is in part replaced by [ADR 0012](0012-routes-and-connections.md)
 - Date: 2026-12-27
 - Replaces the table of versions in [ADR 0005](0005-secure-ads-tls.md), point 1, and the `*tls.Config` of its point 2. The rest of that record stays, also what is needed before support is claimed.
 

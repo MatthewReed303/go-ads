@@ -32,7 +32,7 @@ Apart from these runs, the client and the server are tested with [traffic that o
 | Every elementary type at both limits, WSTRING, nested structures, an array with two dimensions, one with a negative index | Read, written and read back |
 | Structures, an array of structures, an array with two dimensions and one with a negative index as Go types | Read, written and read back. What the server has is compared through the map. A struct with a member that is too small is refused by name, and nothing is sent |
 | WriteControl | Works: the state changes. The server ignores the data |
-| Cyclic notifications | 100 and 200 ms: samples come 109 and 209 ms apart |
+| Cyclic notifications | 100 and 200 ms: samples come about 10 ms later than the cycle, measured once; no test has the number |
 | Unknown symbol | `CodeSymbolNotFound` |
 | Notifications | Works with `client.WithCompatibility(client.DotNetNotificationLength)`. Without it they are dropped and counted, and the connection stays open |
 | `client.Session` after a lost connection | The subscription comes back after one gap. The server goes on sending the samples of the old subscriptions; they are dropped. Now and then it answers nothing on the new connection: the session then makes another one |
@@ -80,7 +80,7 @@ Experimental. The files are on AMS port 10000. The test looks at the directory o
 | here | Beckhoff .NET with files | Works: upload with SHA-256, replacing, append, rename, list, delete, the boot directory. AdsLib reads the content after each step |
 | here | Beckhoff .NET | Target description and list of routes, both answered by Beckhoff's package SystemServer itself |
 
-**The files of that .NET server are not Beckhoff's.** Its package passes the requests on, and the adapter of ads-interop keeps the files in memory and gives the state. It was written from the same sources as this module, by the same author. So it shows that our client does its steps in the right order and that AdsLib understands the same bytes, and not how TwinCAT behaves. See [its documentation](https://github.com/otfabric/ads-interop/blob/v0.8.0/docs/FILES.md).
+**The files of that .NET server are not Beckhoff's.** Its package passes the requests on, and the adapter of ads-interop keeps the files in memory and gives the state. It was written from the same sources as this module, by the same author. So it shows that our client does its steps in the right order and that AdsLib understands the same bytes, and not how TwinCAT behaves. See [its documentation](https://github.com/otfabric/ads-interop/blob/v0.13.0/docs/FILES.md).
 
 ## Services of the system
 

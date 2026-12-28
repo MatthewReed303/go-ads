@@ -253,8 +253,8 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 
 | Identifier | Purpose |
 |---|---|
-| `Client` | For `client.WithTLS`: the own certificate, and the router that is trusted, by `Fingerprints` or by `Roots` and `Name` |
-| `Server`, `Peer` | For `server.WithTLS`: the own certificate and NetID, and the routers that may connect, each a NetID with fingerprints or a name |
+| `Client` | For `client.WithTLS`: the own certificate, and the router that is trusted, by `Fingerprints` or by `Roots` and `Name`. `TLS13Only` refuses TLS 1.2, and `AllowLegacyCommonName` takes the common name of a certificate without subject alternative names |
+| `Server`, `Peer` | For `server.WithTLS`: the own certificate and NetID, and in `Peers` the routers that may connect, each a NetID with fingerprints or a name. `TLS13Only` and `AllowLegacyCommonName` are those of `Client` |
 | `NewLogin`, `Login`, `LoginRequest`, `Server.Login` | A user and a password for `client.RegisterSecure`, and the function that decides about them, with `Login.Is`, `Login.User` and `Login.Password`. A `Login` never shows what it has |
 | `Fingerprint`, `FingerprintOf`, `ParseFingerprint` | The SHA-256 of a certificate |
 | `Connection` | What `Client.Secure` returns: the NetID and name that the router gave, the fingerprint of its certificate, and the version and cipher suite of TLS |
@@ -421,7 +421,7 @@ Parsing accepts the canonical text only: no leading zeros, signs or spaces. `Par
 | `Diff`, `Difference`, `Status` | Compares two snapshots without a device |
 | `TypeDifference` | The first thing in which two types differ, on every level |
 | `Snapshot.Validate`, `Plan`, `Plan.Problems` | Compares a snapshot with a device, and writes nothing |
-| `Snapshot.Restore`, `RestoreOptions`, `NoBackup` | Writes what differs, by handle. Every risk needs a consent of its own, also writing to addresses when the device has no handles (`ByAddress`) |
+| `Snapshot.Restore`, `RestoreOptions`, `NoBackup` | Writes what differs, by handle. Every risk needs a consent of its own, a field of `RestoreOptions`: `OtherDevice` for another AMS address, `WhileRunning` for a PLC in Run, `UndetectedOnlineChange` for a device that does not tell about online changes, and `ByAddress` for writes to addresses when the device has no handles |
 | `Result`, `Write`, `Outcome`, `Verification`, `ProblemsError` | What happened to each variable. Only `Result.Complete` says that all of it is written and verified |
 | `ErrFile`, `ErrLimit`, `ErrNotFound`, `ErrNotRestorable`, `ErrOtherDevice`, `ErrState`, `ErrBackup`, `ErrOverlap` | See [ERRORS.md](ERRORS.md#snapshots) |
 | `MaxFile`, `MaxVariables`, `MaxTypes` | What a file can have |
@@ -451,7 +451,7 @@ if err == nil && !r.Complete() {
 | `Archive.Write`, `Read` | The file. `Read` checks all of it, and writes nothing to a disk |
 | `Diff`, `Difference`, `Version`, `Status` | Compares two archives by content, without a device |
 | `Archive.Validate`, `Plan`, `Plan.Problems` | Compares an archive with a device, and writes nothing |
-| `Archive.Restore`, `RestoreOptions`, `NoBackup` | Writes what differs or is missing. Every risk needs a consent of its own |
+| `Archive.Restore`, `RestoreOptions`, `NoBackup` | Writes what differs or is missing. Every risk needs a consent of its own, a field of `RestoreOptions`: `OtherDevice` for another NetID, `NotInConfig` for a TwinCAT that is not in Config, and `UndetectedRestart` for a device that does not tell about its starts |
 | `Result`, `Write`, `Outcome`, `ProblemsError` | What happened to each file. Only `Result.Complete` says that all of it is written and was read back |
 | `ErrArchive`, `ErrLimit`, `ErrNotFound`, `ErrNotRestorable`, `ErrOtherDevice`, `ErrState`, `ErrBackup`, `ErrChanged` | See [ERRORS.md](ERRORS.md#boot-projects) |
 | `MaxBytes`, `MaxFiles` | What an archive can have. All of it is kept in memory |
@@ -470,6 +470,13 @@ if err != nil && r != nil {
 ```
 
 **A restore replaces the program that the machine runs after its next start.** It never starts or stops TwinCAT, deletes nothing, and stops before the first change when the device does not have a directory that the archive has files for.
+
+## Nested modules
+
+Two transports are Go modules of their own, each with its version, release notes and dependencies. Their identifiers are in their READMEs, and not here.
+
+- [adsmqtt](adsmqtt/README.md): ADS over an MQTT broker. Its events are in that README.
+- [adsserial](adsserial/README.md): ADS over a serial line. Its errors are in [ERRORS.md](ERRORS.md#serial-lines).
 
 ## Package `capture`
 

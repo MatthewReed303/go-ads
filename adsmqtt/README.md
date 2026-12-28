@@ -6,6 +6,8 @@ ADS over an MQTT broker for [go-ads](../README.md), as TwinCAT has it from build
 go get github.com/otfabric/go-ads/adsmqtt
 ```
 
+The module requires go-ads v0.23.0 or later, and its tests run on v0.23.0. What go-ads added after that version, such as `client.WithRecorder`, was not tested with this module.
+
 | | |
 |---|---|
 | `Dial`, `DialSession` | A `client.Client` or `client.Session` for all devices on the network |
@@ -62,7 +64,7 @@ Messages have quality of service 0 and are not retained, and the session at the 
 - The same happens when a device that the client used says that it is gone. All devices of one `Client` share its connection: use a client for each device to keep them apart.
 - After that a client starts anew: no handle or subscription from before is used again.
 - **To connect again with the same NetID, call `Close` first**, also when the connection ended by itself. It returns when the broker has the last word of the client, or after 250 ms. A new client that hears it ends, because the devices then forget that NetID.
-- A broker keeps no request for a device that is not there yet. A program that starts both can wait for the event `Connected` of the device.
+- A broker keeps no request for a device that is not there yet. A program that starts both can wait for the event `Connected` of the device. `Config.Events` gets five kinds of events: `Connected`, `Lost`, `PeerGone`, `Dropped` and `Limited`.
 - **`Connected` says that a station has completed its own setup**: the broker has acknowledged its subscriptions. It promises no delivery, because a message with QoS 0 can always be lost. It also says nothing about the device at the other end: only an answer shows that it is there and has done something.
 - **That a device started again is noticed for certain only when it, or its last will, says that it goes.** The devices of this module leave a last will. Beckhoff's .NET package does not, and nobody hears that such a server has gone: requests end with the timeout, and subscriptions are silent. When it starts again it says that it is online. A client that had an answer from it takes this for a new start and ends its connection, **as a best effort**: a message can be lost, and in the 5 seconds after a station came online, which also this client does when it connects, this is not taken for a start, because stations without retained messages publish their document again then. To notice a loss sooner, read the state of the device now and then, or subscribe with `adscodec.TransCyclic`.
 

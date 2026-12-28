@@ -1,6 +1,6 @@
 # ADR 0008: Several devices behind one address, and a session that reconnects
 
-- Status: Accepted (maintainer, 2026-12-26)
+- Status: Accepted (maintainer, 2026-12-26). Point 9 is replaced by [ADR 0012](0012-routes-and-connections.md). [ADR 0015](0015-forwarding.md) decides what point 8 left open
 - Date: 2026-12-26
 
 ## Context
