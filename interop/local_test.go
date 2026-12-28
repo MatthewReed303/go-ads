@@ -16,10 +16,10 @@ import (
 // machine is a container with a router. Programs that share its network and its
 // /run/ads-interop are programs of the same machine.
 type machine struct {
-	id, name string
-	router   string   // address for programs
-	program  []string // docker run arguments of the test server, as such a program
-	target   string   // NetID of the devices
+	id      string
+	router  string   // address for programs
+	program []string // docker run arguments of the test server, as such a program
+	target  string   // NetID of the devices
 }
 
 // shared are the arguments of docker run for a program.

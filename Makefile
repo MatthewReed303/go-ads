@@ -26,7 +26,7 @@ FUZZTIME ?= 10s
 # docsync release of docs-check (DOC-008).
 DOCSYNC_VERSION := v0.4.0
 
-check: fmt-check vet lint-ci vuln test coverage-check coverage-pkg-check coverpkg-check core-deps-check docs-check mqtt ## Everything CI's PR gate runs
+check: fmt-check vet lint lint-ci vuln test coverage-check coverage-pkg-check coverpkg-check core-deps-check docs-check mqtt ## Everything CI's PR gate runs
 
 fmt: ## Format with the go.mod Go version's gofmt
 	@$(GOFMT_CI) -w .
@@ -40,7 +40,10 @@ vet: ## go vet (host, linux, windows)
 	@GOOS=windows go vet ./...
 	@go vet -tags captures ./...
 
-lint: lint-ci ## Alias of lint-ci
+lint: ## staticcheck, with the files behind build tags and the nested modules
+	@staticcheck -tags interop,captures ./...
+	@cd adsmqtt && staticcheck -tags interop ./...
+	@cd adsserial && staticcheck ./...
 
 lint-ci: ## golangci-lint (version pinned by the shared workflow)
 	@golangci-lint run ./...

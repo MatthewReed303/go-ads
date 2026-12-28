@@ -356,9 +356,6 @@ func (a answer) String() string {
 	return a.Error.Code
 }
 
-// allTypes are the names in limits.
-const allTypes = "bool byte word dword lword sint usint int uint dint udint lint ulint real lreal string wstring time date tod dt ltime ldate ltod ldt enum negative grid outer inners"
-
 // differences are the cases for which a reference client does not give the
 // expected answer with package server, with the whole outcome (a regular
 // expression) and why. Each case has to run and to differ in just this way.
