@@ -361,8 +361,8 @@ func addFiles(r *server.Router, id ams.NetID, dir string, services bool) error {
 			return err
 		}
 	}
-	return errors.Join(s.ServeFiles(f), r.Add(s), s.HandleRead(adscodec.GroupSystemState, func(context.Context, server.Request) ([]byte, error) {
-		return adscodec.SystemState{DeviceState: s.State(), RestartIndex: 7, Version: 3, Revision: 1, Build: 4026}.Append(nil), nil
+	return errors.Join(s.ServeFiles(f), r.Add(s), s.ServeSystemState(func(context.Context) (adscodec.SystemState, error) {
+		return adscodec.SystemState{DeviceState: s.State(), RestartIndex: 7, Version: 3, Revision: 1, Build: 4026}, nil
 	}))
 }
 

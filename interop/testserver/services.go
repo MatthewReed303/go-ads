@@ -60,6 +60,15 @@ func addServices(r *server.Router, id ams.NetID, system *server.Server) error {
 		return err
 	}
 
+	routes := server.RouteService{Switch: func(_ context.Context, route string, to adscodec.RouteSwitch) error {
+		if route == "MQTT:Unknown" {
+			return adscodec.CodeNotFound
+		}
+		return changed("route %q to %d", route, to)
+	}}
+	if err := system.ServeRoutes(routes); err != nil {
+		return err
+	}
 	licenses := []adscodec.License{{ID: adscodec.GUID{1}}, {ID: adscodec.GUID{2}, Instances: 4, Status: 596}, {ID: adscodec.GUID{3}, Status: 0x1234}}
 	latency := func(maximum uint32) func(context.Context, uint32) (adscodec.Latency, error) {
 		return func(_ context.Context, processor uint32) (adscodec.Latency, error) {

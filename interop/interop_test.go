@@ -36,7 +36,7 @@ import (
 var clients = []string{"beckhoff-dotnet", "adslib", "ads-rs", "ads-client"}
 
 // references are the clients of all implementations.
-var references = []string{"beckhoff-dotnet", "adslib", "ads-rs", "ads-client", "ads-async", "plc4x", "pyads"}
+var references = []string{"beckhoff-dotnet", "adslib", "ads-rs", "ads-client", "ads-async", "plc4x", "pyads", "aioads"}
 
 // The images of ads-interop v0.12.0, from the manifest.json of its release.
 var images = map[string]string{
@@ -47,6 +47,7 @@ var images = map[string]string{
 	"ads-async":       "ghcr.io/otfabric/ads-interop-ads-async@sha256:b8c5f8eb4422b21368f5ef96f242a0557c4952b19456b2f0e4dc930c33c774c5",
 	"plc4x":           "ghcr.io/otfabric/ads-interop-plc4x@sha256:db31af62911e63742508a4ef6a4419b8d027be106b02425145c763c29bc0fde7",
 	"pyads":           "ghcr.io/otfabric/ads-interop-pyads@sha256:222a47fd4c073b62cd1a5e8d3c2bd718c9658c7dcf078395493c808c5075b833",
+	"aioads":          "ghcr.io/otfabric/ads-interop-aioads:dev",
 }
 
 // image returns the image of an adapter: the pinned one, unless

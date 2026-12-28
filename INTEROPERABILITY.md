@@ -13,6 +13,7 @@
 | ads-async (Python) | 0.3.1 |
 | Apache PLC4X (Java) | 1.0.0 |
 | pyads (Python) | 3.6.0. Its client is a wrapper of AdsLib and no evidence of its own; its server is |
+| aioads (Python) | 0.1.0, as a client. Over MQTT too, see [below](#ads-over-mqtt) |
 
 No TwinCAT runtime and no Beckhoff device was tested.
 
@@ -95,9 +96,10 @@ Experimental. The registry, licences, the real-time system, the logger, EtherCAT
 | adstool | `ecat list-masters`, which counts the slaves with a raw command, and `list-slaves` | The whole text |
 | adstool | `dc-diag` with `print`, `activate`, `clear` and `deactivate` | The whole text, and the calls of the application |
 | adstool | `startprocess`, with and without a directory, arguments and `--hidden` | The call of the application |
+| aioads | Disables and enables a route over MQTT, for good and until the restart, and asks for one that does not exist | The call of the application, and its refusal |
 | ads-async | Subscribes to the logger | The time, port, sender and text of three messages, none lost or twice |
 
-A server that was not told to have these services refuses all of it. `adstool` does the same over Secure ADS with a shared CA; ads-async has no Secure ADS.
+A server that was not told to have these services refuses all of it. `adstool` does the same over Secure ADS with a shared CA; ads-async and aioads have no Secure ADS.
 
 What this does not show:
 
@@ -151,7 +153,7 @@ A router of `server` is between a client and a server that others wrote, or betw
 | here | .NET: information, symbols, types, values, subscriptions, files, a session that reconnects | plain ADS, and Secure ADS on both sides |
 | here | ads (Rust), ads-async and pyads: sum commands. ads (Rust): files | plain ADS |
 | .NET, AdsLib | here: all values and operations of the adapter, files with AdsLib | plain ADS, and Secure ADS on both sides |
-| ads (Rust), ads-client, ads-async, PLC4X, pyads | here: all values and operations of the adapter, files with ads (Rust) | plain ADS |
+| ads (Rust), ads-client, ads-async, PLC4X, pyads, aioads | here: all values and operations of the adapter, files with ads (Rust) | plain ADS |
 
 - The router is always ours. This shows that both sides accept what it makes, and **not that TwinCAT forwards in the same way**.
 - The router of Beckhoff's .NET packages does not forward: with a route to each side, it answers 0x6 and does not connect to the device.
@@ -223,14 +225,15 @@ This shows that others understand what the server makes of the file, not that a 
 | ads-async | Information, symbol table, reads, writes, notifications | Types of 64 bits, see below |
 | PLC4X | Information, WriteControl, the symbol table, cyclic notifications, reads and writes of bytes, by name too, and of dates, times of day, arrays and structures by type | Elementary types by type: PLC4X looks them up in the type table, and the fixture has no entries for them |
 | pyads (AdsLib) | What the adapter offers | |
+| aioads | What the adapter offers: symbols, types, reads of all values by type, bytes, notifications, sum read and read-write, routes over MQTT | Information about the device: it reads 20 bytes for a name of 16. A device state other than 0 |
 
 Value conversion covers every symbol of the fixture: elementary types, strings, a structure, an array, an enumeration and an alias. ads-client uses the type table of the server for it. The .NET client also asks for the parts of the structure and the array by name.
 
-Every client also asks two devices behind one `server.Router`, with the same NetID and different ports, and a third port without a device: it gets the information of each, and 0x6. ads-async does not look at the error code in the AMS header, and reports an empty answer as a success there.
+Every client but aioads also asks two devices behind one `server.Router`, with the same NetID and different ports, and a third port without a device: it gets the information of each, and 0x6. ads-async does not look at the error code in the AMS header, and reports an empty answer as a success there.
 
 ### Values at their limits
 
-Each client writes 30 values by type: both limits of every elementary type, strings, an enumeration, arrays and structures. The test compares the bytes that the server stored with the expected ones, looks for changes elsewhere, and reads the value back. The exact deviations are in [interop/reference_test.go](interop/reference_test.go); one more or one less fails the test. None of them is a defect of this module.
+Each client but aioads, which only reads them, writes 30 values by type: both limits of every elementary type, strings, an enumeration, arrays and structures. The test compares the bytes that the server stored with the expected ones, looks for changes elsewhere, and reads the value back. The exact deviations are in [interop/reference_test.go](interop/reference_test.go); one more or one less fails the test. None of them is a defect of this module.
 
 | Client | Deviates |
 |---|---|
@@ -245,7 +248,7 @@ As bytes, by name, every client reads and writes all of them.
 
 ### Notification times
 
-For a cycle of 100 ms, samples arrive 100 ms apart at Beckhoff .NET, AdsLib, pyads and ads-client, and 10 ms apart at ads (Rust), ads-async and PLC4X, which send milliseconds where this server and Beckhoff's .NET server read units of 100 ns. See [docs/STANDARDS.md](docs/STANDARDS.md#observed): what TwinCAT does is open.
+For a cycle of 100 ms, samples arrive 100 ms apart at Beckhoff .NET, AdsLib, pyads, ads-client and aioads, and 10 ms apart at ads (Rust), ads-async and PLC4X, which send milliseconds where this server and Beckhoff's .NET server read units of 100 ns. See [docs/STANDARDS.md](docs/STANDARDS.md#observed): what TwinCAT does is open.
 
 Sum commands, each with items that succeed and items that fail:
 
