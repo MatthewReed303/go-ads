@@ -82,6 +82,7 @@ func (s *Snapshot) Validate(ctx context.Context, d *client.Device, except []stri
 	}
 	p := &Plan{Device: device(d, info), Program: program(types.Revision()), Variables: make([]Difference, len(s.Variables)), symbols: make([]adscodec.Symbol, len(s.Variables)), types: types}
 	find := finder(types.Table(), symbols)
+	both := &tables{a: s.Types, b: types.Table()}
 	now := make([]Variable, len(s.Variables))
 	for i, v := range s.Variables {
 		x := &p.Variables[i]
@@ -100,7 +101,7 @@ func (s *Snapshot) Validate(ctx context.Context, d *client.Device, except []stri
 			continue
 		}
 		var unknown bool
-		if x.Detail, unknown = difference(s.Types, v.Symbol, types.Table(), y); x.Detail != "" {
+		if x.Detail, unknown = both.difference(v.Symbol, y); x.Detail != "" {
 			if x.Status = TypeChanged; unknown {
 				x.Status = TypeUnknown
 			}

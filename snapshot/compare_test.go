@@ -3,6 +3,7 @@
 package snapshot
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -111,5 +112,40 @@ func TestDiff(t *testing.T) {
 	}
 	if want := []string{"M.b", "M.gone", "M.lost", "M.new", "M.no", "M.same", "M.typ"}; !reflect.DeepEqual(names, want) {
 		t.Error(names)
+	}
+}
+
+// A type is compared once for all the variables that have it, and each of them gets what
+// was found, at its own place.
+func TestDiffWalksATypeOnce(t *testing.T) {
+	big := func(last string) *adscodec.Types {
+		typ := adscodec.DataType{Name: "ST_Big", Size: 4, DataType: 65}
+		for i := range 20000 {
+			typ.Members = append(typ.Members, adscodec.DataType{Name: fmt.Sprintf("m%d", i), Type: "ST_In", Size: 4, DataType: 65})
+		}
+		return table(t, typ, adscodec.DataType{Name: "ST_In", Size: 4, DataType: 65, Members: []adscodec.DataType{{Name: "v", Type: last, Size: 4, DataType: 19}}})
+	}
+	of := func(types *adscodec.Types) *Snapshot {
+		s := &Snapshot{Types: types}
+		for i := range 2000 {
+			s.Variables = append(s.Variables, Variable{Symbol: adscodec.Symbol{Name: fmt.Sprintf("Main.v%d", i), Type: "ST_Big", Size: 4, DataType: 65}, Data: make([]byte, 4)})
+		}
+		return s
+	}
+	for last, want := range map[string]Status{"UDINT": Same, "DWORD": TypeChanged, "T_None": TypeUnknown} {
+		old, now := of(big("UDINT")), of(big(last))
+		if last == "T_None" {
+			old = of(big(last))
+		}
+		looked := testing.AllocsPerRun(1, func() {
+			for _, d := range Diff(old, now) {
+				if d.Status != want || want != Same && !strings.HasPrefix(d.Detail, d.Name+" (ST_Big).m0 (ST_In)") {
+					t.Fatalf("%s: %+v", last, d)
+				}
+			}
+		})
+		if looked > 200_000 { // and not for each of the 2000 variables what the 20,000 members take
+			t.Errorf("%s: %v allocations", last, looked)
+		}
 	}
 }
