@@ -18,7 +18,7 @@
 - In `connect.Dial`: a login with Secure ADS. It adds a route over UDP only, with the password in clear. For Secure ADS, call `client.RegisterSecure` first.
 - Files: a position in a file, text mode, directories (making and removing them), copy, status and hash. The numbers of the requests are published, and not their data. One project has some of them, in a form that does not agree with AdsLib: see [STANDARDS.md](docs/STANDARDS.md#services-of-the-system).
 - The network adapters of a device (index group 701), and its event logger (port 110).
-- ADS over MQTT. See [docs/ROADMAP.md](docs/ROADMAP.md).
+- For ADS over MQTT, in the module [adsmqtt](adsmqtt/README.md): pre-shared keys, several NetIDs at one station, and any proof of who sent a message.
 - Of [Secure ADS](#secure-ads): pre-shared keys.
 
 ## Behaviour to know about

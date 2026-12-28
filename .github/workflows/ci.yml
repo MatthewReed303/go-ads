@@ -26,6 +26,20 @@ jobs:
       coverpkg: github.com/otfabric/go-ads,github.com/otfabric/go-ads/adscodec,github.com/otfabric/go-ads/ams,github.com/otfabric/go-ads/client,github.com/otfabric/go-ads/connect,github.com/otfabric/go-ads/discovery,github.com/otfabric/go-ads/internal/capture,github.com/otfabric/go-ads/internal/events,github.com/otfabric/go-ads/internal/handshake,github.com/otfabric/go-ads/internal/transaction,github.com/otfabric/go-ads/internal/transaction/contract,github.com/otfabric/go-ads/internal/transaction/model,github.com/otfabric/go-ads/internal/transaction/reference,github.com/otfabric/go-ads/internal/transport,github.com/otfabric/go-ads/secure,github.com/otfabric/go-ads/server,github.com/otfabric/go-ads/snapshot,github.com/otfabric/go-ads/tmc
     secrets: inherit
 
+  # The nested module, with the MQTT library that the core must not have.
+  mqtt:
+    name: adsmqtt
+    uses: otfabric/.github/.github/workflows/go-ci.yml@v3.10.0
+    with:
+      module-dir: adsmqtt
+      run-policy: false
+      run-govulncheck: true
+      coverage-min: "90"
+      fuzz-time: 10s
+      codecov-name: go-ads-adsmqtt
+      go-versions: '["1.26", "1.27"]'
+    secrets: inherit
+
   # go-ci gates the total; this gates each package (COVER_PKG_MIN).
   gates:
     name: Per-package coverage, cross-compilation
@@ -36,7 +50,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: make coverpkg-check coverage-pkg-check cross
+      - run: make core-deps-check coverpkg-check coverage-pkg-check cross
       - run: go vet -tags captures ./...
 
   # go-ci runs on amd64. The recorded traffic is decoded and replayed here too.

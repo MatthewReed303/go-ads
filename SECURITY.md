@@ -56,6 +56,10 @@ What the server does about it:
 - The log of the device names the router. Which client it was is in the events: `ForwardRefused`, and `ChangeDone`, `ChangeRefused` and `ChangeUnknown` for whatever may change the device.
 - One hop only. Two routers that name each other are noticed, and a ring of three is not: it goes on until the limits stop it.
 
+### ADS over MQTT
+
+With the module [adsmqtt](adsmqtt/README.md#who-can-be-trusted), the boundary is the broker with its rules. A broker does not say who published a message. **Its logins and the rights to its topics do not prove the AMS address of a sender**: whoever may publish to the topic of a device can send it commands in the name of every client that `server.WithPeer` lets in. TLS protects the way to the broker, and not the messages from the broker. A message can be delivered twice, and a write is then done twice.
+
 ### Others
 
 Discovery and routes over UDP (package `discovery`):

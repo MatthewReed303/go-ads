@@ -8,7 +8,7 @@
 [![Code Coverage](https://codecov.io/gh/otfabric/go-ads/graph/badge.svg)](https://codecov.io/gh/otfabric/go-ads)
 [![Latest Release](https://img.shields.io/github/v/release/otfabric/go-ads?label=release)](https://github.com/otfabric/go-ads/releases)
 
-A Go implementation of ADS (Automation Device Specification) and AMS, the protocol of Beckhoff TwinCAT devices. No cgo, no dependencies outside the standard library.
+A Go implementation of ADS (Automation Device Specification) and AMS, the protocol of Beckhoff TwinCAT devices. No cgo, no dependencies outside the standard library, except in the separate module for MQTT.
 
 **Status: v0, the API may change.** The client and the server work over TCP. They are tested against five other implementations, Beckhoff's own among them, but not against a TwinCAT runtime or a real device: see [INTEROPERABILITY.md](INTEROPERABILITY.md). [LIMITATIONS.md](LIMITATIONS.md) lists what is missing.
 
@@ -20,6 +20,7 @@ A Go implementation of ADS (Automation Device Specification) and AMS, the protoc
 - `tmc`: reads the types and symbols of a TwinCAT project from its `.tmc` file
 - `snapshot`: keeps the persistent variables of a device in a file, compares them, and restores them (experimental)
 - `adscodec` and `ams`: the wire format, without I/O
+- [`adsmqtt`](adsmqtt/README.md): ADS over MQTT (experimental), a module of its own with its own version and dependencies
 
 New to ADS? Start with [PROTOCOL.md](PROTOCOL.md).
 

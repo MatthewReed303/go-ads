@@ -5,6 +5,7 @@ package adsmqtt_test
 import (
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/eclipse/paho.mqtt.golang/packets"
 
+	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/adsmqtt"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
@@ -319,4 +321,69 @@ func TestClientQueueLimit(t *testing.T) {
 	if _, err := c.Device(plc).State(t.Context()); !errors.Is(err, client.ErrTimeout) || !seen.has(adsmqtt.Dropped, "queue") {
 		t.Error(err)
 	}
+}
+
+// answer is a response to a read of two bytes, as anybody on the network can publish it.
+func answer(from, to ams.Addr, invokeID uint32, value byte) []byte {
+	b := append(frame(from, to), 0, 0, 0, 0, 2, 0, 0, 0, value, 0)
+	binary.LittleEndian.PutUint16(b[16:], uint16(adscodec.CmdRead))
+	binary.LittleEndian.PutUint16(b[18:], adscodec.FlagCommand|adscodec.FlagResponse)
+	binary.LittleEndian.PutUint32(b[20:], 10)
+	binary.LittleEndian.PutUint32(b[28:], invokeID)
+	return b
+}
+
+// Answers that do not belong to a request are not taken for one, and a second one is ignored.
+func TestForeignAnswers(t *testing.T) {
+	b := startBroker(t)
+	c := dial(t, b.config(clientID))
+	d := c.Device(plc)
+	at := "Line1/" + clientID.String() + "/ams/res"
+	b.mu.Lock()
+	b.change = func(p *packets.PublishPacket) int {
+		if !strings.HasSuffix(p.TopicName, plcID.String()+"/ams") {
+			return 1
+		}
+		id := binary.LittleEndian.Uint32(p.Payload[28:])
+		stranger := ams.Addr{NetID: otherID, Port: plc.Port}
+		go func() {
+			for _, a := range [][]byte{answer(stranger, c.LocalAddr(), id, 1), answer(plc, c.LocalAddr(), id+100, 2), answer(plc, c.LocalAddr(), id, 7), answer(plc, c.LocalAddr(), id, 3)} {
+				b.publish(publishPacket(at, a, false))
+			}
+		}()
+		return 1
+	}
+	b.mu.Unlock()
+	for range 20 {
+		got, err := d.Read(t.Context(), 0x4020, 0, 2)
+		if err != nil || len(got) != 2 || got[0] != 7 {
+			t.Fatal(got, err)
+		}
+	}
+}
+
+// A broker that delivers twice makes the device execute twice: nobody can tell. This holds
+// what the documentation says about it. From us, a request is sent once.
+func TestDeliveredTwice(t *testing.T) {
+	b := startBroker(t)
+	b.change = func(*packets.PublishPacket) int { return 2 }
+	var writes atomic.Int32
+	serve(t, b.config(plcID), server.WithEvents(func(e server.Event) {
+		if e.Kind == server.ChangeDone {
+			writes.Add(1)
+		}
+	}))
+	b.online(t)
+	c := dial(t, b.config(clientID))
+	before := len(b.all(plcID.String() + "/ams"))
+	if err := c.Device(plc).Write(t.Context(), 0x4020, 0, nil); err == nil {
+		t.Error("no such memory, and no error")
+	}
+	if n := len(b.all(plcID.String()+"/ams")) - before; n != 1 {
+		t.Errorf("%d requests", n)
+	}
+	if err := client.Write(t.Context(), c.Device(plc), "Main.x", int16(5)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "both executions", func() bool { return writes.Load() == 2 })
 }

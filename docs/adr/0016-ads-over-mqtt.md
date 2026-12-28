@@ -113,3 +113,12 @@ So the sources differ about the response: the manual has `/ams/res`, and aioads 
 - **Answers to `/ams`, as .NET does.** aioads would not see them, and the manual says otherwise.
 - **Subscribing to `+/ams/res`**, as tc-otel does. It shows the traffic of all others and needs more rights at the broker. The measurement gives no reason for it.
 - **MQTT in the core module.** ADR 0001.
+
+## What the implementation showed
+
+- **The library is `eclipse/paho.mqtt.golang` 1.5.2.** Reconnecting, queueing and persistent sessions are off, the size of a message is limited, and it is under the EPL 2.0 or the EDL 1.0. One condition of 22 holds in part only: a message that it drops because the connection was lost a moment before is a success to it. So the module calls a request "not sent" only when the library never got it, and "outcome unknown" otherwise.
+- **Notifications go to `/ams/res`**, other than point 3 says. aioads listens nowhere else, the manual says nothing about them, and every known receiver of Beckhoff reads `/ams/#` and gets both. A client here takes them from either topic.
+- **A client publishes its going too**, with a last will, not retained. Without it, a device would keep the handles and subscriptions of a client that has gone, because there is no connection whose end it could see.
+- **A late last will** can come from a program that ended before, and would look like the end of the one that runs now. A session keeps its client ID, so that the broker sends the will before it takes the new connection. A device publishes its document again, and a client ends its connection, since devices may have dropped what they kept for it.
+- **When a device goes, the connections of the clients that used it end**, as point 14 needs. One client for several devices loses all of them at once.
+- A search publishes nothing. So it does not find a device with `NoRetain`.
