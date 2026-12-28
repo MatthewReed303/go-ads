@@ -108,7 +108,7 @@ func TestSumReadExAnswers(t *testing.T) {
 		bad     []string
 		tooMuch string
 	}{
-		"0xF083": {ParseSumReadExAnswer, head + "aa000000 ffff 010203", []string{"", head, head + "aa000000 ffff 0102", head + "aa000000 ffff 01020304"}, "00000000 05000000 01020304"},
+		"0xF083": {ParseSumReadExAnswer, head + "aa000000 ffff 010203", []string{"", head, head + "aa0000 ffff 010203", head + "aa000000 ffff 0102", head + "aa000000 ffff 01020304"}, "00000000 05000000 01020304"},
 		"0xF084": {ParseSumReadEx2Answer, head + "aa ffff 010203", []string{"", head, head + "aa ffff 0102", head + "aa ffff 01020304"}, "00000000 05000000 0102030405"},
 	} {
 		got, err := c.parse(unhex(t, c.good), items)
@@ -129,6 +129,36 @@ func TestSumReadExAnswers(t *testing.T) {
 	}
 	if n := SumReadExAnswerLen([]ReadRequest{{Length: math.MaxUint32}, {Length: math.MaxUint32}}); n != 16+2*math.MaxUint32 {
 		t.Error(n)
+	}
+}
+
+// Beckhoff describes the answer to 0xF083 in two ways: every item with the bytes
+// that it asked for, or with those that it announces. Both are read, and nothing
+// in between.
+func TestSumReadExForms(t *testing.T) {
+	items := []ReadRequest{{Length: 2}, {Length: 3}, {Length: 1}}
+	want := []SumResult{{Data: []byte{0xc7, 0xcf}}, {Code: CodeInvalidIndexGroup}, {Data: []byte{0xa5}}}
+	for name, b := range map[string]string{
+		"filled, the length asked for":   "00000000 02000000 02070000 03000000 00000000 01000000" + "c7cf 000000 a5",
+		"filled, no length":              "00000000 02000000 02070000 00000000 00000000 01000000" + "c7cf 000000 a5",
+		"only what is announced":         "00000000 02000000 02070000 00000000 00000000 01000000" + "c7cf a5",
+		"announced, with a failed item":  "00000000 02000000 02070000 01000000 00000000 01000000" + "c7cf 00 a5",
+		"announced is all that is asked": "00000000 02000000 02070000 03000000 00000000 01000000" + "c7cf 000000 a5",
+	} {
+		got, err := ParseSumReadExAnswer(unhex(t, b), items)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %v, %v", name, got, err)
+		}
+	}
+	for name, b := range map[string]string{
+		"one byte too few for either": "00000000 02000000 02070000 00000000 00000000 01000000" + "c7cf 0000 a5",
+		"no length, and one zero":     "00000000 02000000 02070000 00000000 00000000 01000000" + "c7cf 00 a5",
+		"more than asked for":         "00000000 02000000 02070000 04000000 00000000 01000000" + "c7cf 00000000 a5",
+		"filled, more announced":      "00000000 03000000 02070000 03000000 00000000 01000000" + "c7cf 000000 a5",
+	} {
+		if got, err := ParseSumReadExAnswer(unhex(t, b), items); !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: %v, %v", name, got, err)
+		}
 	}
 }
 

@@ -13,7 +13,7 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Device.Read`, `Device.Write`, `Device.ReadWrite` | Access by index group and offset |
 | `Device.SumRead`, `Device.SumWrite`, `Device.SumReadWrite` | Several of them in one command, with a result for each item |
 | `Device.SumSubscribe`, `Device.SumUnsubscribe`, `SubscribeItem`, `SubscribeResult` | Add and remove several subscriptions in one command (0xF085, 0xF086), with a result for each |
-| `Device.SumReadEx`, `Device.SumReadEx2` | Sum reads (0xF083, 0xF084) that tell how many bytes the device had for each item |
+| `Device.SumReadEx`, `Device.SumReadEx2` | Sum reads with a length for each item in the answer (0xF083, 0xF084). 0xF084 tells how many bytes the device had; with 0xF083 a device can give the length that was asked for, and both forms of its answer are read |
 | `Device.SumReadAll` | Any number of reads, in as many commands as they need. The values are then not from one moment |
 | `Device.SumWriteAll` | The same for writes that do not depend on each other. Some can be written when others are not, and the error says which |
 | `Device.Routes`, `Device.AddRoute`, `Device.RemoveRoute` | The route table of a TwinCAT device, through its system service (`adscodec.PortSystemService`) |

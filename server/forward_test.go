@@ -880,7 +880,9 @@ func TestForwardedSumInPart(t *testing.T) {
 			dev, want  []byte
 		}{
 			{adscodec.GroupSumRead, 18, 6, read, append(u32(0), 7, 8), append(u32(denied, 0, unknown), 0, 7, 8, 0, 0, 0)},
-			{adscodec.GroupSumReadEx, 30, 10, read, append(u32(0, 1), 7, 0), append(u32(denied, 0, 0, 1, unknown, 0), 0, 7, 0, 0, 0, 0)},
+			// A device answers 0xF083 with the bytes that were asked for, or with those it announces.
+			{adscodec.GroupSumReadEx, 30, 10, read, append(u32(0, 1), 7, 0), append(u32(denied, 1, 0, 1, unknown, 3), 0, 7, 0, 0, 0, 0)},
+			{adscodec.GroupSumReadEx, 30, 10, read, append(u32(0, 1), 7), append(u32(denied, 0, 0, 1, unknown, 0), 7)},
 			{adscodec.GroupSumReadEx2, 30, 10, read, append(u32(0, 1), 7), append(u32(denied, 0, 0, 1, unknown, 0), 7)},
 			{adscodec.GroupSumWrite, 12, 4, write, u32(0x705), u32(denied, 0x705, unknown)},
 			{adscodec.GroupSumReadWrite, 30, 10, both, append(u32(0, 2), 7, 8), append(u32(denied, 0, 0, 2, unknown, 0), 7, 8)},

@@ -179,12 +179,15 @@ func ParseSumReadAnswer(b []byte, items []ReadRequest) ([]SumResult, error) {
 }
 
 // ParseSumReadExAnswer decodes the answer to a sum read with lengths of items
-// ([GroupSumReadEx]). Each item has as many bytes in the answer as it asked for,
-// and Data only those that the device announces. The Data of the results refers to
-// b, without room to append.
+// ([GroupSumReadEx]). Beckhoff describes two forms of it, and this takes both
+// (docs/STANDARDS.md): each item has as many bytes in the answer as it asked for,
+// of which Data is those that the device announces, or each has only the bytes
+// that it announces, as in the answer to [GroupSumReadEx2]. The length of the
+// answer tells which one it is; with any other length it is malformed. The Data
+// of the results refers to b, without room to append.
 func ParseSumReadExAnswer(b []byte, items []ReadRequest) ([]SumResult, error) {
-	if want := SumReadExAnswerLen(items); uint64(len(b)) != want {
-		return nil, malformed("answer to a sum read with lengths of %d bytes, want %d", len(b), want)
+	if uint64(len(b)) != SumReadExAnswerLen(items) {
+		return ParseSumReadEx2Answer(b, items)
 	}
 	results := make([]SumResult, len(items))
 	rest := b[len(items)*8:]

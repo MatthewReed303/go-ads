@@ -98,12 +98,17 @@ func (d *Device) parts(op string, n int, size func(i int) (request, answer uint6
 	return parts, nil
 }
 
-// SumReadEx is [Device.SumRead] with a command that tells how many bytes the
-// device had for each item (0xF083): Data has that length. An item can ask for
-// more than there is, which suits values whose length varies.
+// SumReadEx is [Device.SumRead] with a command whose answer has a length for
+// each item (0xF083): Data has that length. An item can ask for more than
+// there is.
 //
-// The answer on the wire has the length asked for, whatever was read. Not every
-// device with sum commands has this one. The client does not fall back to another.
+// What the length says depends on the device: Beckhoff describes an answer in
+// which each item has the bytes that were asked for, and one with only the bytes
+// that were read, and the client reads both (docs/STANDARDS.md). A device of the
+// first kind can give the length asked for, with zeros behind the value, and
+// the server of this module does. [Device.SumReadEx2] tells how many bytes there
+// were. Not every device with sum commands has this one. The client does not
+// fall back to another.
 func (d *Device) SumReadEx(ctx context.Context, items []adscodec.ReadRequest) ([]adscodec.SumResult, error) {
 	return d.sumReadEx(ctx, "sum read with lengths", adscodec.GroupSumReadEx, items, adscodec.ParseSumReadExAnswer)
 }
