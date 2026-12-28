@@ -134,13 +134,8 @@ func (t *table) steps(name string) (e entry, followed, found bool) {
 		return entry{}, false, false
 	}
 	rest := ""
-	for end := len(name); end > 0 && !found; end-- {
-		if end == len(name) || strings.IndexByte(".[^", name[end]) >= 0 {
-			var i int
-			if i, found = t.byName[strings.ToLower(name[:end])]; found {
-				e, rest = t.entries[i], name[end:]
-			}
-		}
+	if i, end, ok := t.symbolIn(name, ".[^", true); ok {
+		e, rest, found = t.entries[i], name[end:], true
 	}
 	for found && rest != "" {
 		if rest[0] == '^' {

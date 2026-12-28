@@ -67,6 +67,7 @@ type table struct {
 	frame int // the limit of the server or its router
 	symbols
 	byName   map[string]int  // lower case
+	longest  int             // bytes of the longest key that byName ever had
 	begins   map[string]bool // what the names of symbols begin with; see beginsLocked
 	parts    map[int][]int   // the symbols with their bytes in another one, by its index
 	mem      []byte

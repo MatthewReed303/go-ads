@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -101,5 +102,42 @@ func TestNamesThatCannotBeWritten(t *testing.T) {
 	}
 	if len(c.handles) != 0 || c.link.handles.Load() != 0 {
 		t.Error("a handle was given")
+	}
+}
+
+// The search for the symbol that a name begins with looks only where a symbol of the table
+// can end: a long name with many dots costs what a short one costs.
+func TestLongNamesCostLittle(t *testing.T) {
+	s, err := New(ams.Addr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(s.AddSymbol(Symbol{Name: "Main.rw", Type: "INT", Writable: true}), s.AddSymbol(Symbol{Name: "Main.p", Type: "POINTER TO INT", Size: 8}),
+		s.AddTypes(adscodec.DataType{Name: "ST", Size: 2, Members: []adscodec.DataType{{Name: "m", Type: "INT", Size: 2}}}),
+		s.AddSymbol(Symbol{Name: "Main.st", Type: "ST"}), s.SetPointer("Main.p", "Main.rw")); err != nil {
+		t.Fatal(err)
+	}
+	// Upper case, so that each look at the table has to make a string.
+	long := "MAIN.RW" + strings.Repeat(".A", (maxMemberName-7)/2)
+	other := "X" + strings.Repeat(".A", (maxMemberName-1)/2)
+	t.Run("the names are found as before", func(t *testing.T) {
+		for name, want := range map[string]bool{"MAIN.ST.M": true, "Main.st.m": true, "Main.p^": true, "Main.st.x": false, long: false, other: false, "Main.st.m" + strings.Repeat(" ", maxMemberName): false} {
+			s.table.mu.RLock()
+			_, found := s.table.findLocked(name)
+			s.table.mu.RUnlock()
+			if found != want {
+				t.Errorf("%.20q: found %t", name, found)
+			}
+		}
+	})
+	for _, name := range []string{long, other} {
+		looks := testing.AllocsPerRun(10, func() {
+			s.table.mu.RLock()
+			defer s.table.mu.RUnlock()
+			s.table.findLocked(name)
+		})
+		if looks > 40 {
+			t.Errorf("%.10q...: %v allocations for one name of %d bytes", name, looks, len(name))
+		}
 	}
 }

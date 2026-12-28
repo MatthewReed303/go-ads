@@ -165,6 +165,9 @@ func (t *table) addLocked(list []Symbol) error {
 		t.byName, t.parts = map[string]int{}, map[int][]int{}
 	}
 	maps.Copy(t.byName, byName)
+	for key := range byName {
+		t.longest = max(t.longest, len(key))
+	}
 	if err := t.methodsHoldLocked(); err != nil {
 		for key := range byName {
 			delete(t.byName, key)
