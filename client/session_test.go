@@ -1295,3 +1295,24 @@ func TestSessionStatus(t *testing.T) {
 		}
 	})
 }
+
+// A subscription that was ended says so at once, also in its handler, which still runs.
+func TestSessionSubscriptionStateInHandler(t *testing.T) {
+	session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+		ready := make(chan *client.SessionSubscription, 1)
+		var inHandler atomic.Int32
+		u := subscribe(t, s, func(got client.Update) {
+			if got.Gap == nil && got.Sample.Data[0] == 2 {
+				u := <-ready
+				_ = u.Unsubscribe(context.Background())
+				inHandler.Store(int32(u.State()))
+			}
+		})
+		ready <- u
+		set(t, p.plc, 2)
+		<-u.Done()
+		if got := client.SubscriptionState(inHandler.Load()); got != client.SubscriptionEnded || u.State() != client.SubscriptionEnded {
+			t.Error(got, u.State())
+		}
+	})
+}
