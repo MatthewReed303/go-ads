@@ -92,13 +92,32 @@ func (t *Types) holdsVariant(typ string) bool {
 // A structure with a VARIANT in it gives [ErrUnsupportedType], and so does a type that t
 // does not have.
 func (t *Types) DecodeVariant(b []byte) (Variant, error) {
-	v, count, data, err := t.variant(b)
+	return t.conversion().decodeVariant(b)
+}
+
+// decodeMember converts a VARIANT that is part of a value. It counts for that value.
+func (c *conversion) decodeMember() (Variant, error) {
+	name, ask := c.path, c.variant
+	b, err := ask(name)
+	if err != nil {
+		return Variant{}, err
+	}
+	c.variant = nil // one in it has no name
+	defer func() { c.variant = ask }()
+	v, err := c.decodeVariant(b)
+	if err != nil {
+		return Variant{}, fmt.Errorf("%s: %w", name, err)
+	}
+	return v, nil
+}
+
+func (c *conversion) decodeVariant(b []byte) (Variant, error) {
+	v, count, data, err := c.Types.variant(b)
 	if err != nil || v.Type == "" {
 		return Variant{}, err
 	}
-	c := t.conversion() // one for all elements, so that they share its limits
 	list := make([]any, max(count, 1))
-	if t == nil {
+	if c.Types == nil {
 		c.left = len(list) // elementary values only
 	}
 	each := len(data) / len(list)

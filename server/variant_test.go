@@ -4,7 +4,9 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -126,6 +128,100 @@ func TestVariant(t *testing.T) {
 		}
 		if _, err := client.ReadVariant(ctx, types, "M.v"); !errors.Is(err, client.ErrStaleTypes) {
 			t.Error(err)
+		}
+	})
+}
+
+// The limits of a client are for a variable with everything in it. Each VARIANT alone fits.
+func TestReadMembersLimits(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		const n = 8
+		array := "ARRAY [1..8] OF " + adscodec.VariantType
+		err := b.AddTypes(adscodec.DataType{Name: "INT", DataType: 2, Size: 2, Flags: adscodec.TypeFlagGUID, GUID: adscodec.GUID{1}}, adscodec.DataType{Name: adscodec.VariantType, DataType: 65, Size: 24},
+			adscodec.DataType{Name: array, Type: adscodec.VariantType, DataType: 65, Size: n * 24, Dimensions: []adscodec.Dimension{{Lower: 1, Length: n}}},
+			adscodec.DataType{Name: "ST_List", DataType: 65, Size: n * 24, Members: []adscodec.DataType{{Name: "list", Type: array, DataType: 65, Size: n * 24}}})
+		if err = errors.Join(err, b.AddSymbol(server.Symbol{Name: "M.s", Type: "ST_List"})); err != nil {
+			t.Fatal(err)
+		}
+		words := make([]any, 50)
+		for i := range words {
+			words[i] = int64(i)
+		}
+		value := adscodec.Variant{Type: "INT", Array: true, Value: words}
+		list := make([]any, n)
+		for i := range list {
+			list[i] = value
+			if err := b.SetVariant(fmt.Sprintf("M.s.list[%d]", i+1), value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx, all := t.Context(), 1+1+n+n*50 // the structure, the array, the VARIANTs and what is in them
+		if v, err := client.ReadMembers(ctx, dial(t, b, client.WithLimits(client.Limits{TypeValues: all})), "M.s"); err != nil || !reflect.DeepEqual(v, map[string]any{"list": list}) {
+			t.Errorf("%+v, %v", v, err)
+		}
+		d := dial(t, b, client.WithLimits(client.Limits{TypeValues: all - 1}))
+		if v, err := client.ReadVariant(ctx, d, "M.s.list[8]"); err != nil || !reflect.DeepEqual(v, value) {
+			t.Errorf("one alone: %+v, %v", v, err)
+		}
+		if _, err := client.ReadMembers(ctx, d, "M.s"); !errors.Is(err, client.ErrLimit) {
+			t.Errorf("all of them: %v", err)
+		}
+	})
+}
+
+// A VARIANT in a structure has a value of its own, under the name of the member. The .NET
+// client reads it there.
+func TestVariantInStructure(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		err := b.AddTypes(adscodec.DataType{Name: adscodec.VariantType, DataType: 65, Size: 24},
+			adscodec.DataType{Name: "ST_Holds", DataType: 65, Size: 32, Members: []adscodec.DataType{
+				{Name: "n", Type: "INT", DataType: 2, Size: 2}, {Name: "v", Type: adscodec.VariantType, DataType: 65, Offset: 8, Size: 24}}})
+		text := adscodec.Variant{Type: "STRING(3)", Value: "abc"}
+		if err = errors.Join(err, b.AddSymbol(server.Symbol{Name: "M.holds", Type: "ST_Holds", Writable: true}), b.AddSymbol(server.Symbol{Name: "M.fixed", Type: "ST_Holds"}), b.AddSymbol(server.Symbol{Name: "M.empty", Type: "ST_Holds"}),
+			b.SetVariant("M.holds.v", text), b.SetVariant("M.fixed.v", text)); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"M.holds.n", "M.holds.none", "M.holds"} {
+			if err := b.SetVariant(name, text); !errors.Is(err, server.ErrSymbol) {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		ctx, d := t.Context(), dial(t, b)
+		if v, err := client.ReadVariant(ctx, d, "M.holds.v"); err != nil || !reflect.DeepEqual(v, text) {
+			t.Errorf("%+v, %v", v, err)
+		}
+		if _, err := client.Read[any](ctx, d, "M.holds"); !errors.Is(err, adscodec.ErrUnsupportedType) {
+			t.Errorf("Read: %v", err)
+		}
+		if v, err := client.ReadMembers(ctx, d, "M.holds"); err != nil || !reflect.DeepEqual(v, map[string]any{"n": int64(0), "v": text}) {
+			t.Errorf("%+v, %v", v, err)
+		}
+		if _, err := client.ReadMembers(ctx, d, "M.empty"); !errors.Is(err, adscodec.CodeSymbolNotFound) {
+			t.Errorf("a VARIANT without a value: %v", err)
+		}
+		if _, err := client.ReadMembers(ctx, d, "M.none"); !errors.Is(err, adscodec.CodeSymbolNotFound) {
+			t.Errorf("no symbol: %v", err)
+		}
+		for _, from := range []*client.Device{d, dial(t, b)} { // the types are known, or not
+			if _, err := client.ReadMembers(ended(ctx), from, "M.holds"); !errors.Is(err, context.Canceled) {
+				t.Errorf("an ended context: %v", err)
+			}
+		}
+		if err := b.HandleSymbol("M.busy", "ST_Holds", func(context.Context, server.Request) ([]byte, error) { return nil, adscodec.CodeBusy }, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.ReadMembers(ctx, dial(t, b), "M.busy"); !errors.Is(err, adscodec.CodeBusy) {
+			t.Errorf("the bytes cannot be read: %v", err)
+		}
+		other := adscodec.Variant{Type: "STRING(5)", Value: "other"}
+		if err := client.WriteVariant(ctx, d, "M.holds.v", other); err != nil {
+			t.Error(err)
+		}
+		if v, err := b.Variant("M.holds.v"); err != nil || !reflect.DeepEqual(v, other) {
+			t.Errorf("%+v, %v", v, err)
+		}
+		if err := client.WriteVariant(ctx, d, "M.fixed.v", other); !errors.Is(err, adscodec.CodeInvalidAccess) {
+			t.Errorf("read-only: %v", err)
 		}
 	})
 }

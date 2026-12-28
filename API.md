@@ -27,6 +27,7 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `ReadMany[T]`, `WriteMany[T]`, `Elements` | Many symbols by name with a few sum commands, and one check of the revision |
 | `OpenMany[T]`, `CloseMany[T]`, `ReadAll`, `WriteAll`, `Variable.Into`, `Variable.With`, `ReadItem`, `WriteItem` | Repeated access to many variables, of different types too |
 | `WriteMembers` | Writes a structure, a function block or the members of a union one by one, in one sum command: only what the value has. For what `Write` refuses as a whole |
+| `ReadMembers` | Reads a variable with every `VARIANT` in it, each with a request of its own. `Read` refuses such a variable |
 | `WritePointer` | Writes an address to a pointer or a reference. Nothing else does |
 | `ReadVariant`, `WriteVariant` | The value of a `VARIANT` with its type, as an `adscodec.Variant` |
 | `SizedElements` | The names of the elements of an array whose length another variable has, for `ReadMany` and `WriteMany` |
@@ -199,7 +200,8 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `AddSymbols` | The symbols of a description, such as a `.tmc` file or the symbol table of another device: all, or none |
 | `AddArea`, `ValueAt`, `SetValueAt` | Memory and process image by address: `%M`, `%I`, `%Q` and the retain and data areas. Clients reach the bits too |
 | `HandleSymbol` | A symbol whose value the application gives, without bytes in the memory: a property, or the element of an oversampling array that stands for all samples |
-| `SetVariant`, `Variant` | The value of a symbol that is a `VARIANT` |
+| `SetVariant`, `Variant` | The value of a symbol that is a `VARIANT`, also of a member of a structure |
+| `SetPointer` | Makes a pointer or a reference point to a symbol or a part of one. A client reaches it as `Main.p^`, and what a reference stands for by the name of the reference |
 | `AddTypes` | Describe the types of symbols, before the symbols are added: a type that would change what an existing symbol says is refused. Clients can then convert structures, and reach a part such as `Main.motors[1].speed` by name |
 | `HandleRead`, `HandleChange`, `HandleControl`, `Handler`, `Request` | Application code for index groups and for WriteControl |
 | `Publish` | The value that clients subscribed to an address in such an index group get |
@@ -341,7 +343,7 @@ The data of the ADS commands. It does no I/O.
 | `NewTypes`, `Types`, `TypeLimits` | A table that converts values |
 | `Bind[T]`, `Binding[T]`, `ErrMapping` | Compares a Go type with a symbol, and converts between them: `Decode`, `DecodeInto`, `Encode`, `Writable`. The client uses it; it needs no connection |
 | `Types.Find` | The symbols, members and elements whose names match a pattern, one by one |
-| `Types.Decode`, `Types.DecodeSymbol`, `Types.Encode`, `Types.EncodeSymbol`, `Types.WithUTF8Strings`, `Types.WithUnknownStrings`, `Types.Declaration`, `Types.EnumName`, `Types.SizeOf`, `Types.TypeOf`, `Types.Lookup`, `Types.Composed`, `Types.AddressFlags`, `Types.CheckElementary`, `Types.List` | Its methods. Use `EncodeSymbol` for a value that is written to a symbol: the type alone does not tell that a member is an address. For a symbol of TwinCAT 2, set its type to the result of `TypeOf` first: `client` does that itself |
+| `Types.Decode`, `Types.DecodeSymbol`, `Types.DecodeParts`, `Types.Encode`, `Types.EncodeSymbol`, `Types.WithUTF8Strings`, `Types.WithUnknownStrings`, `Types.Declaration`, `Types.EnumName`, `Types.SizeOf`, `Types.TypeOf`, `Types.Lookup`, `Types.Composed`, `Types.AddressFlags`, `Types.CheckElementary`, `Types.List` | Its methods. Use `EncodeSymbol` for a value that is written to a symbol: the type alone does not tell that a member is an address. For a symbol of TwinCAT 2, set its type to the result of `TypeOf` first: `client` does that itself |
 | `Types.SizeOfSymbol` | The size of the value of a symbol, also when the device gives 0 |
 | `Types.EncodePointer` | An address for a pointer or a reference, which `Encode` refuses |
 | `Types.Parts`, `Part` | Takes the value of a structure or a function block apart into members that can be written one by one |
