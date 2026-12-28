@@ -8,6 +8,8 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"net"
+	"net/netip"
 	"os"
 	"runtime"
 	"strings"
@@ -357,5 +359,102 @@ func TestTLSWithDevice(t *testing.T) {
 	}
 	if v, _ := s.Value("Main.x"); !bytes.Equal(v, []byte{5, 0}) {
 		t.Errorf("the value is %x", v)
+	}
+}
+
+// A router at the broker forwards its NetID to a device on TCP: a gateway between the two
+// transports. The device sees the router only, and what the client holds is at the router.
+func TestForwardingRouter(t *testing.T) {
+	b := startBroker(t)
+	gateway := ams.NetID{192, 0, 2, 50, 1, 1}
+	d, err := server.New(plc, server.WithRoute(gateway, netip.MustParseAddr("127.0.0.1")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.AddSymbol(server.Symbol{Name: "Main.x", Type: "INT", Writable: true, Data: []byte{7, 0}}); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	atDevice := make(chan error, 1)
+	go func() { atDevice <- d.Serve(ln) }()
+	r, err := server.NewRouter(server.WithPeer(clientID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Forward(server.Forwarding{Target: plcID, Address: ln.Addr().String(), Source: gateway,
+		Rules: []server.ForwardRule{{Clients: []ams.NetID{clientID}, Ports: []uint16{plc.Port}, Access: server.Full}}}); err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	ready := make(chan struct{})
+	cfg := b.config(plcID)
+	cfg.Events = func(e adsmqtt.Event) {
+		if e.Kind == adsmqtt.Connected {
+			close(ready)
+		}
+	}
+	go func() { served <- adsmqtt.Serve(context.Background(), cfg, r) }()
+	<-ready
+	c, ctx := dial(t, b.config(clientID)), t.Context()
+	dev := c.Device(plc)
+	if err := client.Write(ctx, dev, "Main.x", int16(77)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.Value("Main.x"); err != nil || !bytes.Equal(got, []byte{77, 0}) {
+		t.Errorf("the device has %x, %v", got, err)
+	}
+	samples := make(chan int16, 16)
+	sub, err := dev.Subscribe(ctx, client.SubscribeRequest{Group: server.SymbolGroup, Length: 2, Mode: adscodec.TransOnChange, Cycle: time.Millisecond}, func(s client.Sample) {
+		samples <- int16(binary.LittleEndian.Uint16(s.Data))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := func(want int16) {
+		t.Helper()
+		select {
+		case v := <-samples:
+			if v != want {
+				t.Errorf("a sample with %d, want %d", v, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no sample with %d", want)
+		}
+	}
+	next(77)
+	if err := d.SetValue("Main.x", []byte{78, 0}); err != nil {
+		t.Fatal(err)
+	}
+	next(78)
+	if list := d.Clients(); len(list) != 1 || list[0].Client.NetID != gateway || list[0].Subscriptions != 1 {
+		t.Errorf("the device sees %+v", list)
+	}
+	if list := r.Clients(); len(list) != 1 || list[0].Client != c.LocalAddr() || list[0].Subscriptions != 1 || list[0].Device.NetID != plcID {
+		t.Errorf("the router has %+v", list)
+	}
+	if _, err := c.Device(ams.Addr{NetID: plcID, Port: 852}).State(ctx); !errors.Is(err, adscodec.CodeTargetPortNotFound) {
+		t.Error("a port without a rule:", err)
+	}
+	if err := sub.Unsubscribe(ctx); err != nil {
+		t.Error(err)
+	}
+	if list := d.Clients(); len(list) != 1 || list[0].Subscriptions != 0 {
+		t.Errorf("after Unsubscribe the device has %+v", list)
+	}
+	_ = r.Close()
+	if err := <-served; !errors.Is(err, server.ErrClosed) {
+		t.Error(err)
+	}
+	<-r.Done()
+	eventually(t, "the end of the connection of the router at the device", func() bool { return d.Stats().Connections == 0 })
+	if st, at := r.Stats(), d.Stats(); st.Connections != 0 || st.Memory != 0 || at.Accepted != 1 || at.Malformed != 0 || len(d.Clients()) != 0 {
+		t.Errorf("%+v, %+v", st, at)
+	}
+	_ = d.Close()
+	if err := <-atDevice; !errors.Is(err, server.ErrClosed) {
+		t.Error(err)
 	}
 }

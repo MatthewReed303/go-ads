@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/internal/pipe"
 	"github.com/otfabric/go-ads/server"
 )
 
@@ -277,5 +279,78 @@ func TestCancelled(t *testing.T) {
 		if err := d.Write(ended, 0x9100, 0, []byte{0x52, 0}); !errors.Is(err, client.ErrNotSent) || len(entered) != 0 {
 			t.Error(err)
 		}
+	})
+}
+
+// A router on a line forwards to a device on another network. The device sees the router
+// only; what the client holds is at the router, and goes when it asks for that.
+func TestForwardingRouter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		far, gateway := ams.Addr{NetID: ams.NetID{198, 51, 100, 5, 1, 1}, Port: 851}, ams.NetID{192, 0, 2, 50, 1, 1}
+		d, err := server.New(far, server.WithRoute(gateway, netip.MustParseAddr("192.0.2.50")))
+		works(t, "device", err)
+		works(t, "symbol", d.AddSymbol(server.Symbol{Name: "Main.x", Type: "INT", Writable: true, Data: []byte{7, 0}}))
+		network := pipe.Listen("198.51.100.5:48898")
+		atDevice := make(chan error, 1)
+		go func() { atDevice <- d.Serve(network) }()
+		r, err := server.NewRouter(server.WithPeer(clientID))
+		works(t, "router", err)
+		works(t, "forward", r.Forward(server.Forwarding{Target: far.NetID, Address: "198.51.100.5", Source: gateway, Dial: network.Dialer("192.0.2.50:5000"),
+			Rules: []server.ForwardRule{{Clients: []ams.NetID{clientID}, Ports: []uint16{851}, Access: server.Full}}}))
+		l := newLine()
+		ln, err := Listen(t.Context(), l.side(0), Config{}, clientID)
+		works(t, "listen", err)
+		served := make(chan error, 1)
+		go func() { served <- r.Serve(ln) }()
+		synctest.Wait()
+		c, err := Dial(t.Context(), l.side(1), Config{}, local)
+		works(t, "dial", err)
+		ctx, dev := t.Context(), c.Device(far)
+		works(t, "write", client.Write(ctx, dev, "Main.x", int16(77)))
+		if got, err := d.Value("Main.x"); err != nil || !bytes.Equal(got, []byte{77, 0}) {
+			t.Errorf("the device has %x, %v", got, err)
+		}
+		var mu sync.Mutex
+		var got []int
+		sub, err := dev.Subscribe(ctx, client.SubscribeRequest{Group: server.SymbolGroup, Length: 2, Mode: adscodec.TransOnChange, Cycle: 10 * time.Millisecond}, func(s client.Sample) {
+			mu.Lock()
+			defer mu.Unlock()
+			got = append(got, int(binary.LittleEndian.Uint16(s.Data)))
+		})
+		works(t, "subscribe", err)
+		time.Sleep(time.Second)
+		works(t, "set", d.SetValue("Main.x", []byte{78, 0}))
+		time.Sleep(time.Second)
+		mu.Lock()
+		if !equal(got, []int{77, 78}) {
+			t.Errorf("samples %v", got)
+		}
+		mu.Unlock()
+		if list := d.Clients(); len(list) != 1 || list[0].Client.NetID != gateway || list[0].Subscriptions != 1 {
+			t.Errorf("the device sees %+v", list)
+		}
+		if list := r.Clients(); len(list) != 1 || list[0].Client != c.LocalAddr() || list[0].Subscriptions != 1 || list[0].Device.NetID != far.NetID {
+			t.Errorf("the router has %+v", list)
+		}
+		if _, err := c.Device(ams.Addr{NetID: far.NetID, Port: 852}).State(ctx); !errors.Is(err, adscodec.CodeTargetPortNotFound) {
+			t.Error("a port without a rule:", err)
+		}
+		works(t, "unsubscribe", sub.Unsubscribe(ctx))
+		if list := d.Clients(); len(list) != 1 || list[0].Subscriptions != 0 {
+			t.Errorf("after Unsubscribe the device has %+v", list)
+		}
+		works(t, "close", c.Close())
+		<-c.Done()
+		_ = r.Close()
+		if err := <-served; !errors.Is(err, server.ErrClosed) {
+			t.Error("serve:", err)
+		}
+		<-r.Done()
+		synctest.Wait()
+		if st, at := r.Stats(), d.Stats(); st.Connections != 0 || st.Memory != 0 || st.Malformed != 0 || len(r.Clients()) != 0 || at.Connections != 0 || at.Malformed != 0 || at.Accepted != 1 {
+			t.Errorf("%+v, %+v", st, at)
+		}
+		_ = d.Close()
+		<-atDevice
 	})
 }
