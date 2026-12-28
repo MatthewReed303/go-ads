@@ -458,3 +458,53 @@ func TestForwardingRouter(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A request that is cancelled while the device works on it: the caller does not know the
+// outcome, the handler runs once and to its end, its answer is counted as one that nobody
+// waits for, and the next request has its own answer. One that is cancelled before it
+// begins is not sent.
+func TestCancelled(t *testing.T) {
+	b := startBroker(t)
+	s, _ := serve(t, b.config(plcID))
+	entered, gate := make(chan struct{}, 1), make(chan struct{})
+	var changes atomic.Int32
+	if err := s.HandleChange(0x9100, func(_ context.Context, r server.Request) ([]byte, error) {
+		entered <- struct{}{}
+		<-gate
+		changes.Add(1)
+		return nil, s.SetValue("Main.x", r.Data)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c := dial(t, b.config(clientID))
+	d := c.Device(plc)
+	ctx, cancel := context.WithCancel(t.Context())
+	result := make(chan error, 1)
+	go func() { result <- d.Write(ctx, 0x9100, 0, []byte{0x51, 0}) }()
+	<-entered
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) || !errors.Is(err, client.ErrOutcomeUnknown) || errors.Is(err, client.ErrNotSent) {
+		t.Error(err)
+	}
+	if v, err := client.Read[int16](t.Context(), d, "Main.x"); err != nil || v != 7 || s.Stats().Handlers != 1 {
+		t.Errorf("while the handler runs: %d, %v, %+v", v, err, s.Stats())
+	}
+	gate <- struct{}{}
+	eventually(t, "the answer that nobody waits for", func() bool { return c.Stats().Unmatched == 1 })
+	if st := c.Stats(); st.Pending != 0 || changes.Load() != 1 || s.Stats().Handlers != 0 {
+		t.Errorf("%+v, %d changes, %+v", st, changes.Load(), s.Stats())
+	}
+	if v, err := client.Read[int16](t.Context(), d, "Main.x"); err != nil || v != 0x51 {
+		t.Errorf("after the handler: %d, %v", v, err)
+	}
+	ended, stop := context.WithCancel(t.Context())
+	stop()
+	requests := s.Stats().Requests
+	if err := d.Write(ended, 0x9100, 0, []byte{0x52, 0}); !errors.Is(err, client.ErrNotSent) {
+		t.Error(err)
+	}
+	// A request behind it shows that the one before did not arrive.
+	if _, err := d.State(t.Context()); err != nil || s.Stats().Requests != requests+1 || len(entered) != 0 || changes.Load() != 1 {
+		t.Errorf("%v, %d requests more, %d changes", err, s.Stats().Requests-requests, changes.Load())
+	}
+}

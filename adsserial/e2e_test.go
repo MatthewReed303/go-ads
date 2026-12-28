@@ -354,3 +354,39 @@ func TestForwardingRouter(t *testing.T) {
 		<-atDevice
 	})
 }
+
+// An orderly end on a line, where the device does not see a client go: Shutdown gives back
+// the subscriptions of the client, and the device sends nothing more. It keeps the handle,
+// which Shutdown does not release, and its side of the line.
+func TestShutdown(t *testing.T) {
+	run(t, Config{}, func(t *testing.T, b *bench) {
+		c, d := b.dial(t, Config{})
+		ctx := t.Context()
+		h, err := d.Open(ctx, "Main.x")
+		works(t, "open", err)
+		samples := 0
+		_, err = h.Subscribe(ctx, client.SubscribeRequest{Mode: adscodec.TransOnChange, Cycle: 10 * time.Millisecond}, func(client.Sample) { samples++ })
+		works(t, "subscribe", err)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if list := b.s.Clients(); samples != 1 || len(list) != 1 || list[0].Handles != 1 || list[0].Subscriptions != 1 {
+			t.Errorf("%d samples, %+v", samples, list)
+		}
+		works(t, "shutdown", c.Shutdown(ctx))
+		<-c.Done()
+		// The handle stays: Shutdown does not release handles, and the line does not end.
+		if list := b.s.Clients(); len(list) != 1 || list[0].Handles != 1 || list[0].Subscriptions != 0 {
+			t.Errorf("after Shutdown the device has %+v", list)
+		}
+		works(t, "set", b.s.SetValue("Main.x", []byte{9, 0}))
+		before := b.s.Stats().Notifications
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if st := b.s.Stats(); st.Notifications != before || st.Memory != 0 || st.Connections != 1 || samples != 1 {
+			t.Errorf("after Shutdown: %+v, %d samples", st, samples)
+		}
+		if _, err := d.State(ctx); !errors.Is(err, client.ErrNotSent) {
+			t.Error("a request after Shutdown:", err)
+		}
+	})
+}
