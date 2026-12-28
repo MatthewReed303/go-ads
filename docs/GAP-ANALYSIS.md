@@ -24,6 +24,34 @@ Support means that a library has it. **What a TwinCAT device does was not tested
 3. **The recordings answer more than was noticed.** They have requests to the log, the registry, the real-time system, the tasks and the router with the answers of devices. This settles the layout where the sources only suggest it.
 4. **Few things cannot be done from public evidence.** Section 3 names what is missing for each.
 
+## What is left at v0.22.0
+
+Of the 161 features that the seven references have together in a client, go-ads has 148 whole, 6 in part, and lacks 7. Of the 98 in a server it has 90 whole and 8 in part. **These 21 stay here until each is closed.** "Evidence" means that nobody shows the bytes, so that they would have to be guessed.
+
+| Feature | Role | Now | What is lacking | Waits for |
+|---|---|---|---|---|
+| `transport.own-router` | client | missing | Several clients that share one connection to a device through a router | [ADR 0015](adr/0015-forwarding.md) |
+| `transport.own-router` | server | part | Forwarding to other machines | ADR 0015 |
+| `transport.secure-ads` | client | part | A pre-shared key, and a login. No TwinCAT router was seen | `crypto/tls` has no pre-shared key |
+| `transport.secure-ads` | server | part | A pre-shared key | The same |
+| `discovery.nat-route` | client | missing | The values of the flags | Evidence |
+| `discovery.remote-fingerprint` | client | part | Index group 807. The fingerprint in the answer of a search is there | Evidence |
+| `type-table.refactor-info` | client | missing | The layout behind the flag | Evidence |
+| `type-table.protection-levels` | client | missing | The layout | Evidence |
+| `sum.plc-specific` | client | missing | What a PLC answers to 0x4090 and 0x4091 | Evidence |
+| `service.file-manage` | client | missing | Where the root of a path is | Evidence |
+| `service.file-stat` | client | missing | Which layout is right. `Files.Stat` has the same facts by another request | Evidence |
+| `service.license` | client | part | Handling licence files | Work |
+| `type.bit-member` | client | part | Fields of more than one bit | Evidence |
+| `type.interface` | client | part | What an interface points to | Work |
+| `type.variant` | client | part | A `VARIANT` inside a structure | Work |
+| `type-table.inheritance` | server | part | The members of the base are not added by the server itself | Work |
+| `type.subrange` | server | part | The bounds are not checked at a write | Work |
+| `type.pointer`, `type.reference`, `type.interface` | server | part | Bytes only: they point to no symbol of the server | Work |
+| `type.function-block` | server | part | An instance with values, besides its description and methods | Work |
+
+ADS over MQTT is not among them, because no version of the seven that ads-interop pins has it. It is item G14 all the same.
+
 ## 1. Missing, and to be closed
 
 **Size**: S under 200 lines with tests, M under 800, L more. **Bytes known from** has the evidence for the wire format: B a page or manual of Beckhoff, H code or packages that Beckhoff publishes, O other implementations, and how many agree. **Recorded** says whether [traffic of a device](../testdata/captures/README.md) shows it. Client and server get each wire format together, unless the row says otherwise.
@@ -93,7 +121,7 @@ All of them are free of state for a client, so they go into one package with a s
 
 | # | What is missing | Who has it | Bytes known from | Recorded | ads-interop needs | adsctl | Size, after | Release |
 |---|---|---|---|---|---|---|---|---|
-| G14 | ADS over MQTT, with TLS and discovery (`transport.mqtt`, `mqtt-tls`, `discovery.mqtt`, `enable-route`) | A separate package of Beckhoff for .NET; aioads and tc-otel | B for topics and discovery. O for the payload: both have the AMS header without the six bytes of AMS/TCP. They contradict each other on the topic of an answer | No | **First step: broker, server and client of Beckhoff in containers**, from its published example. Its traffic answers the open question. Then aioads as a client | `--mqtt` | L | v0.22.0, a module of its own |
+| G14 | ADS over MQTT, with TLS and discovery (`transport.mqtt`, `mqtt-tls`, `discovery.mqtt`, `enable-route`) | A separate package of Beckhoff for .NET; aioads and tc-otel | B for topics and discovery. O for the payload: both have the AMS header without the six bytes of AMS/TCP. They contradict each other on the topic of an answer. Beckhoff's .NET pair, recorded on 2026-12-28, answers on `/ams` of the one who asked: [ADR 0016](adr/0016-ads-over-mqtt.md) | No | Broker, server and client of Beckhoff in containers, from its published example. Then aioads as a client | `--mqtt` | L | v0.23.0, a module of its own |
 | G16 | AMS over a serial line (`transport.ams-serial`) | None. PLC4X describes the frame | B | No | No reference has it | – | M | On demand |
 
 ## 2. Not taken over
