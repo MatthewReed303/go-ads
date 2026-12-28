@@ -3,6 +3,7 @@
 package server_test
 
 import (
+	"errors"
 	"net"
 	"slices"
 	"sync/atomic"
@@ -206,6 +207,7 @@ func TestPortBeforeRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = r.Close() }()
+	join(t, &routed{Router: r}, device(t, plc, 1)) // so that the router knows its NetID without a program
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -224,11 +226,38 @@ func TestPortBeforeRequests(t *testing.T) {
 			}
 		}()
 	}
-	for range 300 {
-		s := device(t, helper, 1)
-		if _, err := s.Register(ctx, ln.Addr().String()); err != nil {
+	asker, err := client.Dial(ctx, ln.Addr().String(), client.WithRegistration(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = asker.Close(); <-asker.Done() }()
+	for i := range 300 {
+		s := device(t, helper, byte(i))
+		reg, err := s.Register(ctx, ln.Addr().String())
+		if err != nil {
 			t.Fatal(err)
 		}
+		// Its port is known, so it is reached at once, and it is this one that answers.
+		if i%50 == 0 {
+			if v, err := client.Read[any](ctx, asker.Device(helper), "Main.x"); err != nil || v != int64(i) {
+				t.Fatalf("program %d: %v, %v", i, v, err)
+			}
+		}
 		_ = s.Close()
+		<-reg.Done()
+		if st := s.Stats(); st.Malformed != 0 || st.Connections != 0 || st.Handlers != 0 || !errors.Is(reg.Err(), server.ErrClosed) {
+			t.Fatalf("program %d: %+v, %v", i, st, reg.Err())
+		}
+	}
+	// The port is free again: nobody is asked, and the router lost no frame on the way.
+	for range 1000 {
+		if _, err = asker.Device(helper).State(ctx); errors.Is(err, adscodec.CodeTargetPortNotFound) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	code(t, "after the last program", err, adscodec.CodeTargetPortNotFound)
+	if st := r.Stats(); st.Malformed != 0 || st.Connections != 4 {
+		t.Errorf("%+v", st)
 	}
 }
