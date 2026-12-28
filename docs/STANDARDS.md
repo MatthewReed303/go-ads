@@ -102,6 +102,16 @@ No published page describes an entry of the type table. The layout comes from th
 | What a request can have: a symbol with or without a value, a list of them, the list of all symbols, a method with its parameters | [Commands](https://infosys.beckhoff.com/content/1033/tf6020_tc3_json_data_interface/10811862411.html), by example | The caller writes the request |
 | The JSON document: get 0xF071, set 0xF072, delete 0xF073, length 0xF074. Path, member and value have a null each; an empty path is the whole document; the length is 4 bytes and counts the null | Documentation of `AdsReservedIndexGroup` in the .NET packages. The form of a path is not described | `Device.JSONDocument` and the others pass a path on as it is |
 
+## Serial lines
+
+| Element | Source | Here |
+|---|---|---|
+| The three frames: data (0xA501), confirmation (0x5A01) and reset (0xA503), with addresses, number, length and a checksum. At most 255 bytes of AMS header and data; how longer ones are divided is not published | [Frames](https://infosys.beckhoff.com/content/1033/tcadscommon/12441289995.html) | The module [adsserial](../adsserial/README.md) |
+| Each data frame is confirmed. The number counts from 0 to 255 and again. The first one is accepted, and any after a reset or after a time without frames | [Process](https://infosys.beckhoff.com/content/1033/tcadscommon/12441292555.html) | The same. The times are not published: 1 s for a confirmation and 10 s without frames are choices of this module |
+| The checksum is "CRC16", without more | [Example](https://infosys.beckhoff.com/content/1033/tcadscommon/12441294091.html) | Polynomial 0x8005, reflected, from 0xFFFF, over all bytes before it, high byte first. It gives both checksums of the example. Nine other polynomials, with the usual first values, do not |
+| A frame without a confirmation is sent several times, and then a reset | [Frames](https://infosys.beckhoff.com/content/1033/tcadscommon/12441289995.html). Nothing says that a receiver throws away one that it has | Sent once, unless the caller sets `Repeats`. One that came twice is confirmed and thrown away |
+| A reset when a connection begins | A choice of this module: the other end can still have the number of an earlier one | `Dial`, `Listen` |
+
 ## The NC
 
 The device at AMS port 500. [Beckhoff documents it](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/713061899.html); no recording has a request to it, and no other implementation has more than raw requests.

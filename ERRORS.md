@@ -185,6 +185,21 @@ A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to t
 
 `*adscodec.NotificationLengthError` reports a stream length that does not fit the frame. When it is 4 too small, the error of the client names the option that accepts it.
 
+## Serial lines
+
+Of the module [adsserial](adsserial/README.md):
+
+| Error | Returned when |
+|---|---|
+| `adsserial.ErrNoAcknowledge` | The other end did not confirm a frame, and the connection ended. Whether it carried out the request is not known, unless the error is also `client.ErrNotSent` |
+| `adsserial.ErrTooLong` | A frame has more than `adsserial.MaxData` bytes of data. The connection ended. `Limits.FrameData` prevents it |
+
+## Recordings
+
+| Error | Returned when |
+|---|---|
+| `capture.ErrFormat` | The file is no pcap, pcapng or Network Monitor file, is damaged, or is larger than `capture.MaxFile` |
+
 ## Boot projects
 
 | Error | Returned when |

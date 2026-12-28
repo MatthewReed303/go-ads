@@ -22,3 +22,4 @@ One file per decision that is hard to reverse, numbered in order. The maintainer
 | [0016](0016-ads-over-mqtt.md) | ADS over MQTT in a module of its own: topics as the manual says, both kinds of answer accepted, nothing queued or delivered later | Accepted |
 | [0017](0017-boot-project-archives.md) | Archives of the boot project: a ZIP with checksums, and a restore that checks everything first, deletes nothing, makes no directory and never restarts TwinCAT | Accepted |
 | [0018](0018-nc-axes.md) | Axes of the NC: their state and flags, reset and stop. No function moves one | Proposed |
+| [0019](0019-analysis-of-captures.md) | What a recording of ADS traffic says: exchanges with names, times and errors, what is missing in it, and no logins | Proposed |

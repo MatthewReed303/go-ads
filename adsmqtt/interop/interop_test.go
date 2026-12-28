@@ -557,9 +557,9 @@ func testLost(t *testing.T) {
 	select {
 	case <-gaps:
 	case <-time.After(60 * time.Second):
-		t.Fatal("the subscription did not come back")
+		t.Fatal("no gap")
 	}
-	next(t, within(t, 20*time.Second), samples, nil)
+	next(t, within(t, afterGap), samples, nil)
 	// The handle is one of the device before.
 	if err := h.Write(t.Context(), []byte{4, 0, 0, 0}); !errors.Is(err, client.ErrNotSent) {
 		t.Errorf("a write with the handle before: %v", err)
@@ -574,11 +574,19 @@ func testLost(t *testing.T) {
 	}
 }
 
+// requestTimeout is that of a session, and afterGap how long samples can take to come back.
+// A client can be at the broker again before the device is. Its request then reaches nobody,
+// which MQTT does not say, so it asks again only after the timeout.
+const (
+	requestTimeout = 20 * time.Second
+	afterGap       = 2*requestTimeout + 20*time.Second
+)
+
 // session subscribes to Main.watched.
 func (s site) session(t *testing.T, own ams.NetID, target ams.Addr) (*client.Session, chan []byte, chan client.Gap) {
 	t.Helper()
 	session, err := adsmqtt.DialSession(t.Context(), s.config(own), client.Reconnect{MinWait: 200 * time.Millisecond, MaxWait: time.Second},
-		client.WithRequestTimeout(20*time.Second), client.WithCompatibility(client.DotNetNotificationLength))
+		client.WithRequestTimeout(requestTimeout), client.WithCompatibility(client.DotNetNotificationLength))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -621,9 +629,9 @@ func testRestart(t *testing.T) {
 	select {
 	case <-gaps:
 	case <-time.After(60 * time.Second):
-		t.Fatal("no gap: the subscription did not come back")
+		t.Fatal("no gap")
 	}
-	next(t, within(t, 20*time.Second), samples, nil)
+	next(t, within(t, afterGap), samples, nil)
 	eventually(t, "the device forgets the connection before", func() bool { return srv.Stats().Connections == 1 })
 	if st := a.Stats(); st.Connections < 2 {
 		t.Errorf("%+v", st)
@@ -635,7 +643,7 @@ func testRestart(t *testing.T) {
 	case <-time.After(60 * time.Second):
 		t.Fatalf("no gap with the .NET server: %+v", b.Stats())
 	}
-	next(t, within(t, 20*time.Second), others, nil)
+	next(t, within(t, afterGap), others, nil)
 }
 
 const secured = `listener 8883

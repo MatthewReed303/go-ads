@@ -19,11 +19,13 @@
 - Files: a position in a file, text mode, directories (making and removing them), copy, status and hash. The numbers of the requests are published, and not their data. One project has some of them, in a form that does not agree with AdsLib: see [STANDARDS.md](docs/STANDARDS.md#services-of-the-system).
 - The network adapters of a device (index group 701), and its event logger (port 110).
 - For ADS over MQTT, in the module [adsmqtt](adsmqtt/README.md): pre-shared keys, several NetIDs at one station, and any proof of who sent a message. A device without a last will, as one with Beckhoff's .NET package, is lost without a word. Only when it starts again does the client know, and not if another station started in the 5 seconds before.
+- For ADS over a serial line, in the module [adsserial](adsserial/README.md): packets of more than 223 bytes of data. How they are divided is not published.
 - Of [Secure ADS](#secure-ads): pre-shared keys.
 
 ## Behaviour to know about
 
 - **The services of the system are experimental** (registry, licences, load, logger, router, I/O devices, EtherCAT, hardware diagnosis, starting a program, shutting down). Several requests have one source only, among them those for the clock of the device, which no independent program was tested with: see [STANDARDS.md](docs/STANDARDS.md#services-of-the-system). No device was tested.
+- **ADS over a serial line is experimental**, in the module [adsserial](adsserial/README.md). It is written from the specification of Beckhoff, and tested with itself and with the example there. No device was asked, and no other implementation has it. A request or an answer has 223 bytes of data at most, so whole symbol and type tables do not fit but for the smallest. A server cannot see that a client was exchanged for another one on the same line.
 - **`EtherCATMaster.Slaves` is an observation and no snapshot.** It compares addresses and identities before and after it reads the states. A slave that was exchanged and put back in between, or two that look alike without a serial number, are not noticed.
 - **Nobody knows whether the logger took a line** of `Log.Write`: the protocol has no answer to it.
 - `ShutDown` and `StartProgram` return when the device took the request. The library does not wait for the computer to go down or to return, and does not learn what the program did.

@@ -10,6 +10,7 @@ go-ads/
 ├── tmc/                  types and symbols from the .tmc file of a TwinCAT project
 ├── snapshot/             values of a device in a file: taken, compared, restored
 ├── bootproject/          the boot directory of a device in a ZIP: taken, compared, restored
+├── capture/              a recording of ADS traffic explained: exchanges, names, times, errors
 ├── discovery/            UDP: finds devices, adds routes; the responder for both
 ├── internal/
 │   ├── transport/        frames on a connection: limits and time limits
@@ -23,11 +24,12 @@ go-ads/
 │   ├── testcert/         certificates for tests
 │   └── leakcheck/        finds goroutines a test left behind
 ├── adsmqtt/              a module of its own: connections and a listener over an MQTT broker
+├── adsserial/            a module of its own: connections and a listener over a serial line
 ├── e2e/                  client against server on loopback TCP
 └── interop/              against other implementations (build tag)
 ```
 
-`client`, `server` and `discovery` do not import each other. `connect` uses `client` and `discovery`, and `snapshot` and `bootproject` use `client`. The decisions behind this are in [docs/adr/](docs/adr/README.md).
+`client`, `server` and `discovery` do not import each other. `connect` uses `client` and `discovery`, and `snapshot` and `bootproject` use `client`. `capture` uses none of them: it reads a file. The decisions behind this are in [docs/adr/](docs/adr/README.md).
 
 ## Client
 
@@ -69,7 +71,7 @@ All of this is under the mutex of the router, and nothing waits for the network 
 
 ## ADS over MQTT
 
-The nested module [adsmqtt](adsmqtt/README.md) ([ADR 0016](docs/adr/0016-ads-over-mqtt.md)) gives `client` a `net.Conn`, through `WithDialer`, and `server` a `net.Listener`. Both carry frames of AMS/TCP inside the process, and each frame is one message at the broker. So the core knows nothing of MQTT. The one thing it has for it is `server.PeerConn`: a connection without an IP address, whose listener says which NetID is there. The listener makes such a connection for each NetID that sends something. What waits to be read is limited for all of them together, and what does not fit is dropped and reported.
+The nested module [adsmqtt](adsmqtt/README.md) ([ADR 0016](docs/adr/0016-ads-over-mqtt.md)) gives `client` a `net.Conn`, through `WithDialer`, and `server` a `net.Listener`. Both carry frames of AMS/TCP inside the process, and each frame is one message at the broker. So the core knows nothing of MQTT. The one thing it has for it is `server.PeerConn`: a connection without an IP address, whose listener says which NetID is there. The listener makes such a connection for each NetID that sends something. What waits to be read is limited for all of them together, and what does not fit is dropped and reported. The nested module [adsserial](adsserial/README.md) does the same for a serial line, whose listener tells the server with `MaxData` how short its frames have to be.
 
 ## Secure ADS
 
