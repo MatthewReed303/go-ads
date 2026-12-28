@@ -306,6 +306,148 @@ func TestForwardStrangeAnswers(t *testing.T) {
 	}
 }
 
+// Samples that come before the answer wait for it, within limits, and leave nothing behind.
+func TestSamplesThatWait(t *testing.T) {
+	f, l := still(t)
+	add := func() queued {
+		t.Helper()
+		if c := f.ask(t, l, nearID, adscodec.CmdAddNotification, make([]byte, 40)); c != 0 {
+			t.Fatal(c)
+		}
+		return f.sent()[0]
+	}
+	var g *guest
+	sample := func(handle uint32, data ...[]byte) {
+		t.Helper()
+		var s []adscodec.Sample
+		for _, d := range data {
+			s = append(s, adscodec.Sample{Handle: handle, Time: time.Now(), Data: d})
+		}
+		body, err := adscodec.AppendNotification(nil, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.h.mu.Lock()
+		defer f.h.mu.Unlock()
+		g = f.guests[guestKey{l, nearID}]
+		f.samplesLocked(g, 851, body)
+	}
+	confirm := func(q queued, handle uint32) {
+		t.Helper()
+		if !f.reply(t, q, append([]byte{0, 0, 0, 0}, adscodec.AppendHandle(nil, handle)...)) {
+			t.Fatal("no answer")
+		}
+	}
+	// got returns how many bytes each frame for the client has, 0 for an answer.
+	got := func() (sizes []int) {
+		t.Helper()
+		for {
+			o, ok := l.queue.next()
+			if !ok {
+				return sizes
+			}
+			f.h.memory.Add(-o.reserved)
+			size := 0
+			if h, _ := ams.ParseHeader(o.b); h.Command == adscodec.CmdNotification {
+				n, err := adscodec.ParseNotification(o.b[ams.HeaderLen:], true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for s := range n.Samples() {
+					size += len(s.Data)
+				}
+			}
+			sizes = append(sizes, size)
+		}
+	}
+	empty := func(what string) {
+		t.Helper()
+		if n := f.h.memory.Load(); n != 0 || g.kept != 0 {
+			t.Errorf("%s: %d bytes are reserved, %d kept", what, n, g.kept)
+		}
+	}
+	is := func(what string, want ...int) {
+		t.Helper()
+		if sizes := got(); !slices.Equal(sizes, want) {
+			t.Errorf("%s: %v, want %v", what, sizes, want)
+		}
+	}
+	dropped := func(what string, want uint64) {
+		t.Helper()
+		if n := f.h.stats.unrouted.Swap(0); n != want {
+			t.Errorf("%s: %d dropped, want %d", what, n, want)
+		}
+	}
+
+	q := add()
+	sample(9, []byte{1}, []byte{1, 2})
+	sample(9, []byte{1, 2, 3})
+	is("before the answer")
+	confirm(q, 9)
+	is("after it, in order", 0, 1, 2, 3)
+	sample(9, []byte{1, 2, 3, 4})
+	is("from then on at once", 4)
+	empty("passed on")
+
+	big := make([]byte, maxKept/2)
+	q = add()
+	sample(10, big, big) // the second is too much, with what each takes
+	confirm(q, 10)
+	is("a limit", 0, len(big))
+	dropped("a limit", 1)
+
+	q = add()
+	f.h.memory.Add(int64(f.h.cfg.limits.Memory))
+	sample(11, []byte{1})
+	f.h.memory.Add(-int64(f.h.cfg.limits.Memory))
+	confirm(q, 11)
+	is("no memory", 0)
+	dropped("no memory", 1)
+
+	// A sample without data is the last one.
+	q = add()
+	sample(12, []byte{1}, nil, []byte{1, 2})
+	confirm(q, 12)
+	is("the end", 0, 1, 0)
+	if g.subs[atPort{851, aSubscription, 12}] != nil {
+		t.Error("a subscription that has ended")
+	}
+	empty("the end")
+
+	// The number of one that has ended: this can be a late sample of that.
+	q = add()
+	sample(12, []byte{1})
+	confirm(q, 12)
+	is("a number again", 0)
+	dropped("a number again", 1)
+
+	q = add()
+	sample(13, []byte{1})
+	if !f.reply(t, q, []byte{1, 7, 0, 0, 0, 0, 0, 0}) {
+		t.Fatal("no answer")
+	}
+	is("refused", 0)
+	dropped("refused", 1)
+	empty("refused")
+
+	// Each waits for its own answer.
+	first, second := add(), add()
+	sample(21, []byte{1, 2})
+	sample(20, []byte{1})
+	confirm(first, 20)
+	is("the first of two", 0, 1)
+	confirm(second, 21)
+	is("the second of two", 0, 2)
+	empty("two")
+
+	add()
+	sample(14, []byte{1})
+	f.h.mu.Lock()
+	f.reset()
+	f.h.mu.Unlock()
+	empty("the connection to the device is lost")
+}
+
 // ended is a connection at its end.
 type ended struct{ err error }
 

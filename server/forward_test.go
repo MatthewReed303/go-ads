@@ -704,12 +704,15 @@ func TestForwardedSubscriptions(t *testing.T) {
 			}
 			return h
 		}
+		// The value does not change after that, so the first sample is the only one.
 		sample(f.Source, 0x55, 0x66)
-		early := number(a.next())
+		a.silent("a sample before the answer")
 		d.ok(f, adscodec.AppendHandle(nil, 0x66))
-		if n, _ := adscodec.ParseHandle(a.next().data[4:]); n != early {
-			t.Error(n, "after samples of", early)
+		early, _ := adscodec.ParseHandle(a.next().data[4:])
+		if n := number(a.next()); n != early {
+			t.Error("the first sample has the handle", n, "after the answer with", early)
 		}
+		a.silent("one sample")
 		sample(f.Source, 0x55, 0x66) // the first is of nothing that the client has
 		if n := number(a.next()); n != early {
 			t.Error(n)

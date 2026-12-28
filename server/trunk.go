@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -59,6 +60,8 @@ type guest struct {
 	held    map[uint32]*loan
 	subs    map[atPort]*loan
 	last    time.Time
+	kept    int64           // bytes of samples that wait for the answer with their handle
+	ended   map[atPort]bool // subscriptions that it had: a late sample is none of a new one
 }
 
 func (g *guest) gone() bool { return g.left || g.party.gone() }
@@ -76,7 +79,15 @@ type loan struct {
 	number uint32
 	guest  *guest
 	early  bool // a sample came before the answer with the handle
+	// kept has such samples, until the client can know the handle.
+	kept []adscodec.Sample
 }
+
+const (
+	maxKept      = 1 << 20 // bytes of the samples that wait, for each client
+	maxEnded     = 1 << 14 // subscriptions of a client; after that no sample waits
+	keptOverhead = 64      // for each of them
+)
 
 // trunk is one connection to the device, or the attempt to get it.
 type trunk struct {
@@ -120,6 +131,10 @@ func (f *forwarding) reset() {
 	}
 	for port := range f.ports {
 		f.unsure[port] = true
+	}
+	for _, g := range f.ports {
+		f.h.memory.Add(-g.kept)
+		g.kept = 0
 	}
 	f.guests, f.ports, f.held, f.shared = map[guestKey]*guest{}, map[uint16]*guest{}, map[uint32]*loan{}, map[atPort]int{}
 }
@@ -271,7 +286,7 @@ func (f *forwarding) newGuestLocked(who party, client ams.Addr) *guest {
 		return nil
 	}
 	delete(f.unsure, port)
-	g := &guest{party: who, client: client, port: port, fresh: fresh, held: map[uint32]*loan{}, subs: map[atPort]*loan{}}
+	g := &guest{party: who, client: client, port: port, fresh: fresh, held: map[uint32]*loan{}, subs: map[atPort]*loan{}, ended: map[atPort]bool{}}
 	f.guests[guestKey{who.link, client}], f.ports[port] = g, g
 	return g
 }
@@ -329,7 +344,7 @@ func (f *forwarding) settleLocked(g *guest) {
 func (f *forwarding) holdLocked(g *guest, at atPort) *loan {
 	if u := g.subs[at]; u != nil && at.kind == aSubscription {
 		if u.early {
-			u.early = false // samples were faster than the answer
+			u.early = false // samples were faster than the answer, and follow it
 			return u
 		}
 		f.letGoLocked(u) // the device gives the number again: it has forgotten the old one
@@ -352,11 +367,15 @@ func (f *forwarding) letGoLocked(u *loan) {
 	}
 	delete(f.held, u.number)
 	delete(u.guest.held, u.number)
+	f.h.stats.unrouted.Add(uint64(len(f.takeKeptLocked(u))))
 	if !u.early {
 		u.guest.count[u.kind]--
 	}
 	if u.kind == aSubscription {
 		delete(u.guest.subs, u.atPort)
+		if !u.early {
+			u.guest.ended[u.atPort] = true
+		}
 	} else if f.shared[u.atPort]--; f.shared[u.atPort] == 0 {
 		delete(f.shared, u.atPort)
 	}
@@ -694,7 +713,7 @@ func (f *forwarding) samplesLocked(g *guest, port uint16, body []byte) {
 	for s := range n.Samples() {
 		at := atPort{port, aSubscription, s.Handle}
 		u := g.subs[at]
-		if u == nil && g.fresh && g.adding > 0 && len(g.subs) < f.h.cfg.limits.Subscriptions {
+		if u == nil && g.fresh && g.adding > 0 && !g.ended[at] && len(g.ended) < maxEnded && len(g.subs) < f.h.cfg.limits.Subscriptions {
 			u = f.holdLocked(g, at)
 			u.early = true
 		}
@@ -703,6 +722,10 @@ func (f *forwarding) samplesLocked(g *guest, port uint16, body []byte) {
 			continue
 		}
 		s.Handle = u.number
+		if u.early {
+			f.keepLocked(u, s)
+			continue
+		}
 		mine = append(mine, s)
 		if len(s.Data) == 0 {
 			over = append(over, u)
@@ -713,6 +736,52 @@ func (f *forwarding) samplesLocked(g *guest, port uint16, body []byte) {
 	}
 	for _, u := range over {
 		f.letGoLocked(u)
+	}
+}
+
+// keepLocked keeps a sample until the client has the answer with the handle: a client may
+// drop one with a handle that it does not know, and a subscription on change has no other
+// until the value changes. When there is no room, the first ones stay.
+func (f *forwarding) keepLocked(u *loan, s adscodec.Sample) {
+	size := int64(len(s.Data)) + keptOverhead
+	if u.guest.kept+size > maxKept || !f.h.reserve(size) {
+		f.h.stats.unrouted.Add(1)
+		return
+	}
+	u.guest.kept += size
+	s.Data = bytes.Clone(s.Data) // the frame goes
+	u.kept = append(u.kept, s)
+}
+
+// takeKeptLocked returns the samples that waited, and gives their memory back.
+func (f *forwarding) takeKeptLocked(u *loan) []adscodec.Sample {
+	kept := u.kept
+	u.kept = nil
+	for _, s := range kept {
+		size := int64(len(s.Data)) + keptOverhead
+		u.guest.kept -= size
+		f.h.memory.Add(-size)
+	}
+	return kept
+}
+
+// passKeptLocked passes on what waited for an answer that the client was just sent, each
+// sample as it came and in this order.
+func (f *forwarding) passKeptLocked(g *guest) {
+	if g.kept == 0 {
+		return
+	}
+	for _, u := range g.subs {
+		if u.early {
+			continue
+		}
+		for _, s := range f.takeKeptLocked(u) {
+			g.link.deliverLocked(f.samples(g, u.port, []adscodec.Sample{s}), g.party)
+			if len(s.Data) == 0 {
+				f.letGoLocked(u)
+				break
+			}
+		}
 	}
 }
 
@@ -780,6 +849,7 @@ func (t *trunk) answerLocked(g *guest, head ams.Header, b []byte, reserved int64
 	head.Target, head.Source, head.InvokeID = a.header.Source, a.header.Target, a.header.InvokeID
 	head.Append(b[:0])
 	g.link.deliverLocked(outFrame{b: b, reserved: reserved}, g.party)
+	f.passKeptLocked(g)
 	return true
 }
 
