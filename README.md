@@ -22,6 +22,7 @@ A Go implementation of ADS (Automation Device Specification) and AMS, the protoc
 - `bootproject`: keeps the boot project of a device in an archive with checksums, compares it, and puts it back (experimental)
 - `adscodec` and `ams`: the wire format, without I/O
 - [`adsmqtt`](adsmqtt/README.md): ADS over MQTT (experimental), a module of its own with its own version and dependencies
+- [`adsserial`](adsserial/README.md): ADS over a serial line (experimental), a module of its own on [go-serial](https://github.com/otfabric/go-serial)
 
 New to ADS? Start with [PROTOCOL.md](PROTOCOL.md).
 

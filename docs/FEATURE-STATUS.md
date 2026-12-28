@@ -90,6 +90,7 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Secure ADS, experimental: a login that adds a route | tested; no independent server that accepts one is known | independently verified, with AdsLib and Beckhoff's .NET router |
 | Secure ADS: pre-shared key | not implemented: `crypto/tls` of Go has no external keys | not implemented |
 | ADS over MQTT, experimental, in the module [adsmqtt](../adsmqtt/README.md) | independently verified, with Beckhoff's .NET server | independently verified, with Beckhoff's .NET client and aioads |
+| ADS over a serial line, experimental, in the module [adsserial](../adsserial/README.md) | tested, also with the example of Beckhoff. No other implementation has it | tested |
 | ADS over MQTT: TLS, login and rights at the broker | tested, with Mosquitto | tested, with Mosquitto |
 
 ## Recorded devices

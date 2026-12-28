@@ -147,7 +147,7 @@ tcads-rs, aioads and kevinherron/beckhoff-secure-ads, each with an adapter in ad
 
 ## After v1.0.0
 
-Persistent data (G24) and AMS over a serial line (G16), on demand. A gateway to MQTT and OPC UA, and plugins for Telegraf or Redpanda Connect (O11).
+Persistent data (G24), on demand. A gateway to MQTT and OPC UA, and plugins for Telegraf or Redpanda Connect (O11).
 
 ## Evidence
 

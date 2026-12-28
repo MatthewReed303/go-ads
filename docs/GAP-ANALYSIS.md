@@ -123,7 +123,7 @@ All of them are free of state for a client, so they go into one package with a s
 | # | What is missing | Who has it | Bytes known from | Recorded | ads-interop needs | adsctl | Size, after | Release |
 |---|---|---|---|---|---|---|---|---|
 | G14 | ADS over MQTT, with TLS and discovery (`transport.mqtt`, `mqtt-tls`, `discovery.mqtt`, `enable-route`) | A separate package of Beckhoff for .NET; aioads and tc-otel | B for topics and discovery. O for the payload: both have the AMS header without the six bytes of AMS/TCP. They contradict each other on the topic of an answer. Beckhoff's .NET pair, recorded on 2026-12-28, answers on `/ams` of the one who asked: [ADR 0016](adr/0016-ads-over-mqtt.md) | No | Broker, server and client of Beckhoff in containers, from its published example. Then aioads as a client | `--mqtt` | L | Done but for pre-shared keys: `adsmqtt` v0.1.0, a module of its own |
-| G16 | AMS over a serial line (`transport.ams-serial`) | None. PLC4X describes the frame | B | No | No reference has it | – | M | On demand |
+| G16 | AMS over a serial line (`transport.ams-serial`) | None. PLC4X describes the frame | B | No | No reference has it | – | M | `adsserial` v0.1.0 |
 
 ## 2. Not taken over
 

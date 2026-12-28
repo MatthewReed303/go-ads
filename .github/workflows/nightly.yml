@@ -45,6 +45,7 @@ jobs:
           fi
           make fuzz FUZZTIME="$FUZZTIME"
           (cd adsmqtt && GOWORK=off go test -run '^$' -fuzz '^FuzzParseInfo$' -fuzztime "$FUZZTIME" .)
+          (cd adsserial && GOWORK=off go test -run '^$' -fuzz '^FuzzNext$' -fuzztime "$FUZZTIME" .)
       - name: Keep the failing inputs
         if: failure()
         uses: actions/upload-artifact@v7

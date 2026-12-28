@@ -16,14 +16,15 @@ on:
         default: patch
       module:
         description: >-
-          The module to release: go-ads (tags vX.Y.Z), or the nested module
-          adsmqtt (tags adsmqtt/vX.Y.Z, notes in adsmqtt/RELEASE.md), which
-          needs a go-ads release that is already tagged.
+          The module to release: go-ads (tags vX.Y.Z), or a nested module,
+          adsmqtt or adsserial (tags such as adsmqtt/vX.Y.Z, notes in its
+          RELEASE.md), which needs a go-ads release that is already tagged.
         required: true
         type: choice
         options:
           - go-ads
           - adsmqtt
+          - adsserial
         default: go-ads
 
 permissions:
@@ -34,7 +35,7 @@ jobs:
     uses: otfabric/.github/.github/workflows/go-package-release.yml@v3.10.0
     with:
       bump: ${{ inputs.bump }}
-      module-dir: ${{ inputs.module == 'adsmqtt' && 'adsmqtt' || '.' }}
-      release-name-prefix: ${{ inputs.module == 'adsmqtt' && 'go-ads/adsmqtt' || 'go-ads' }}
+      module-dir: ${{ inputs.module == 'go-ads' && '.' || inputs.module }}
+      release-name-prefix: ${{ inputs.module == 'go-ads' && 'go-ads' || format('go-ads/{0}', inputs.module) }}
       update-major-tag: false
     secrets: inherit

@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: MIT
+
+// Package adsserial carries ADS over a serial line, as Beckhoff specifies it: AMS frames of
+// at most 255 bytes with an address, a number and a checksum, each confirmed by the other
+// end.
+//
+// [Port] opens a serial port with [go-serial]. An [Open] of your own can return anything else
+// that carries bytes. ADS has no login and the line no protection: whoever is on it can do
+// what a client can.
+//
+// It is experimental. No other implementation has it and no device was asked, so it was
+// tested with itself and with the example of Beckhoff only.
+//
+// [go-serial]: https://github.com/otfabric/go-serial
+package adsserial
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"sync"
+
+	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/server"
+)
+
+// Open opens the line. A Read waits for bytes, and can return without any after a while.
+// Close ends one that waits: the connection waits for that. The line is opened
+// again for each new connection, and closed before.
+type Open func(ctx context.Context) (io.ReadWriteCloser, error)
+
+// Dial opens the port and returns a client. [client.WithLocalAddr] is necessary.
+//
+// Requests and answers have at most [MaxData] bytes, so symbols and types are read one by
+// one. [client.WithLimits] replaces that limit: set FrameData to MaxData there.
+func Dial(ctx context.Context, open Open, cfg Config, opts ...client.Option) (*client.Client, error) {
+	opts, err := options(open, cfg, opts)
+	if err != nil {
+		return nil, err
+	}
+	return client.Dial(ctx, "serial", opts...)
+}
+
+// DialSession is [Dial] for a [client.Session], which opens the port again after an error.
+// It sends no request again.
+func DialSession(ctx context.Context, open Open, cfg Config, r client.Reconnect, opts ...client.Option) (*client.Session, error) {
+	opts, err := options(open, cfg, opts)
+	if err != nil {
+		return nil, err
+	}
+	return client.DialSession(ctx, "serial", r, opts...)
+}
+
+func options(o Open, cfg Config, opts []client.Option) ([]client.Option, error) {
+	cfg, err := cfg.prepare()
+	if err != nil {
+		return nil, err
+	}
+	if o == nil {
+		return nil, errNoOpen
+	}
+	all := append([]client.Option{client.WithLimits(client.Limits{FrameData: MaxData})}, opts...)
+	return append(all, client.WithDialer(func(ctx context.Context, _, _ string) (net.Conn, error) {
+		port, err := o(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return open(port, cfg, ams.NetID{}), nil
+	})), nil
+}
+
+var errNoOpen = errors.New("ads over a serial line: no function that opens the port")
+
+// Listen returns a listener for [server.Server.Serve] with one connection at a time, for the
+// client with this NetID, which the server lets in with [server.WithPeer]. The line does not
+// prove who is there.
+//
+// Listen opens the port. When the connection ends it is opened again, and as long as that
+// fails, the server tries again about every second.
+//
+// Answers and samples with more than [MaxData] bytes become errors: a client reads symbols
+// one by one.
+func Listen(ctx context.Context, open Open, cfg Config, peer ams.NetID) (net.Listener, error) {
+	cfg, err := cfg.prepare()
+	if err != nil {
+		return nil, err
+	}
+	if open == nil {
+		return nil, errNoOpen
+	}
+	port, err := open(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("ads over a serial line: open the port: %w", err)
+	}
+	l := &listener{open: open, cfg: cfg, peer: peer, first: port}
+	l.ctx, l.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	return l, nil
+}
+
+type listener struct {
+	open   Open
+	cfg    Config
+	peer   ams.NetID
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu    sync.Mutex
+	first io.ReadWriteCloser // the port that Listen opened, until it is used
+	last  *conn
+}
+
+var _ server.PeerConn = (*conn)(nil)
+
+func (l *listener) Accept() (net.Conn, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.last != nil {
+		select {
+		case <-l.last.done:
+			l.last.wg.Wait() // the port is free
+		case <-l.ctx.Done():
+		}
+	}
+	if l.ctx.Err() != nil {
+		return nil, net.ErrClosed
+	}
+	port := l.first
+	l.first = nil
+	if port == nil {
+		var err error
+		if port, err = l.open(l.ctx); err != nil {
+			return nil, fmt.Errorf("ads over a serial line: open the port: %w", err)
+		}
+	}
+	l.last = open(port, l.cfg, l.peer)
+	return l.last, nil
+}
+
+func (l *listener) Close() error {
+	l.cancel() // it ends an Accept that waits
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.first == nil {
+		return nil
+	}
+	port := l.first
+	l.first = nil
+	return port.Close()
+}
+
+func (l *listener) Addr() net.Addr { return address{} }
