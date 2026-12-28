@@ -129,7 +129,7 @@ func (s *Server) HandleSymbol(name, typ string, read, change Handler) error {
 	if change == nil {
 		flags |= adscodec.SymbolFlagReadOnly
 	}
-	e := entry{adscodec.Symbol{Name: name, Type: typ, Group: adscodec.GroupProperty, Size: uint32(size), DataType: id, Flags: flags}, change != nil}
+	e := entry{Symbol: adscodec.Symbol{Name: name, Type: typ, Group: adscodec.GroupProperty, Size: uint32(size), DataType: id, Flags: flags}, writable: change != nil, whole: -1}
 	if _, err := t.page.AppendSymbol(nil, e.Symbol); err != nil {
 		return fail(err.Error())
 	}
@@ -156,6 +156,7 @@ func (s *Server) HandleSymbol(name, typ string, read, change Handler) error {
 		t.supplied = map[string]*supplied{}
 	}
 	t.supplied[key] = v
+	t.beginsLocked(key)
 	return nil
 }
 

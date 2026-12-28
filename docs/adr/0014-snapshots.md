@@ -1,6 +1,6 @@
 # ADR 0014: Snapshots of persistent variables
 
-- Status: Accepted (maintainer, 2026-12-28)
+- Status: Accepted (maintainer, 2026-12-28, with eight amendments: the identity of a device, compatible types, variables that overlap, incomplete snapshots, consistency, the state before each command, verification, and the recovery file)
 - Date: 2026-12-28
 
 ## Context
@@ -14,8 +14,8 @@ It needs no new bytes on the wire. A symbol says whether it is persistent (the f
 ### What it is
 
 1. A package `snapshot` in go-ads, experimental, and `adsctl snapshot save`, `inspect`, `diff`, `validate` and `restore`. Everything but `restore` only reads.
-2. A snapshot has the symbols with the persistent flag. A caller can give a pattern instead, or leave some out. When a structure is not persistent as a whole and one of its members is, the member is taken by its own name.
-3. The values are not from one moment, unless they fit in one sum command, and even then no source says that a PLC answers it in one cycle. The file says how many commands it took. With `Consistent`, everything is read a second time and compared; what differs is named. It is not repeated until it fits.
+2. A snapshot has the symbols with the persistent flag. A caller can give a pattern instead, or leave some out. When a structure is not persistent as a whole and one of its members is, the member is taken by its own name. A variable that is a part of another one in the snapshot is not taken twice: its bytes are there already.
+3. **A snapshot is never called atomic, consistent or from one moment**, also when one sum command read it: no source says that a PLC answers that in one cycle. The file says how many commands it took, and when the first and the last were sent. With `ReadTwice`, everything is read a second time and compared; what differs is named. It is not repeated until it fits.
 
 ### The file
 
@@ -23,27 +23,36 @@ It needs no new bytes on the wire. A symbol says whether it is persistent (the f
 5. Both the value and the bytes, because each does what the other cannot. The value is for people and for `diff`. The bytes are exact for a REAL, for a text that is not valid, and for a part that no type describes. A file in which they contradict each other is refused.
 6. The description of every type that a value uses is in the file. So `inspect` and `diff` need no device, and a restore can tell whether a type is still the same: the same size alone does not say it.
 7. A pointer, a reference and an interface are listed as left out, with the reason. An address from before means nothing after a restart.
-8. SHA-256 of the content finds a damaged file. It proves nothing about who made it.
-9. A snapshot can have what is secret in a plant. It is written readable for its owner only, and its values are never in a log.
-10. A file is input from a stranger: size, number of variables, depth of types and length of names have limits, and unknown fields are an error.
+8. A snapshot says whether it is complete. A variable that could not be read, or that the caller left out, is in it with its reason and without a value.
+9. SHA-256 of the content finds a damaged file. It proves nothing about who made it.
+10. A snapshot can have what is secret in a plant. It is written readable for its owner only, and its values are never in a log.
+11. A file is input from a stranger: size, number of variables, depth of types and length of names have limits, and unknown fields are an error.
 
 ### A restore
 
-11. `validate` compares each variable with the device and writes nothing. It says `same`, `differs`, `missing`, `type changed`, `read-only` or `left out`.
-12. A restore does the same first, for **all** variables, and stops before the first byte when one is missing or has another type. The caller can allow to leave these out, by name or all. A variable of another type is never converted.
-13. It writes only what differs. The list is shown, and `--yes` is needed.
-14. It is for the device that the snapshot is from. Another NetID needs a consent of its own (`--other-device`): that is how a new controller gets its values, and how a wrong one is hit by mistake.
-15. The state of the PLC is shown. In Run, the program can change a value right after the write, or work with half of them. A restore in Run needs a consent of its own (`--while-running`). go-ads never stops or starts the PLC for it.
-16. The revision of the program is checked before each sum command. When it changed, nothing more is sent. A device that does not tell about changes needs the consent that a method call needs.
-17. Nothing is sent twice. After a write without a valid answer, nothing more is sent. The result has one of `written`, `refused`, `not sent` or `unknown` for each variable.
-18. At the end each written variable is read again: `verified`, or `differs now`. The second is no failure of the write, for the program may have changed it.
-19. There is no undo. Before the first write, `adsctl` saves the values that it is about to replace in a second file, and refuses to go on without it. It is a snapshot like any other.
+12. `validate` compares each variable with the device and writes nothing. It says `same`, `differs`, `missing`, `type changed`, `read-only`, `not in the snapshot` or `left out`.
+13. A restore does the same first, for **all** variables, and stops before the first byte when one of them cannot be restored. The caller can leave such variables out, each by its name or pattern. There is no flag for all of them at once.
+14. **An incomplete snapshot is not restored**, unless the caller leaves out what is missing in the same way.
+15. **A type is the same when its whole layout and meaning are**: the kind, size and data type; each member with its name, order, offset, size, type and flags; the bounds of each dimension; the names and values of an enumeration; the encoding of a text; the bounds of a subrange; and all of this for each type inside. A name alone, or a size, is not enough. A comment is no difference. A variable of another type is never converted.
+16. **Variables that overlap are written once.** Two names can be the same bytes: a structure and its member, the members of a union, or two variables at one address. Names and types show the first two, and the addresses that the device gives now show the third. When both are in the file, the larger one is written; when their bytes in the file contradict each other, nothing is written at all.
+17. It writes only what differs. The list is shown, and `--yes` is needed.
+18. **It is for the device that the snapshot is from: the whole AMS address, NetID and port.** Another NetID or another port needs a consent of its own (`--other-device`): that is how a new controller gets its values, and how a wrong one, or the second PLC of the same one, is hit by mistake.
+19. The state of the PLC is shown. In Run, the program can change a value right after the write, or work with half of them. A restore in Run needs a consent of its own (`--while-running`). go-ads never stops or starts the PLC for it.
+20. **Before each sum command, the state of the PLC and the revision of the program are read again.** When the revision changed, or the PLC is in a state that was not agreed to, nothing more is sent. The device can still change between that check and the write, which no check can prevent. A device that does not tell about changes needs the consent that a method call needs.
+21. Nothing is sent twice. After a write without a valid answer, nothing more is sent. The result has one of `written`, `refused`, `not sent` or `unknown` for each variable.
+22. **`written` says that the device acknowledged the write, and not that the value is there.** Each written variable is read again, and has one of `verified`, `differs now` or `not verified` next to its outcome. The program may have changed a value since, so `differs now` does not say that the write failed.
+23. **A restore is a success only when every variable that it had to write is `written` and `verified`.** With anything else, the result says that it is not, and `adsctl` ends with an exit code other than 0, also when each write was acknowledged.
+
+### Recovery
+
+24. There is no undo. Before the first write, `adsctl` saves the values that it is about to replace in a second file, on disk and read back, and refuses to go on without it. No flag turns that off. It is a snapshot like any other.
+25. **In the API, the caller has this duty.** A restore takes a function that gets the snapshot of the values that are about to be replaced, after all checks and before the first write. An error from it ends the restore with nothing sent. It has to be given: a caller that wants no recovery file says so by a value with a name of its own, and not by leaving out an argument. What the function does with the snapshot, and whether that lasts, is up to the caller, and the documentation says so.
 
 ### What stays out
 
-20. The file `Port_851.bootdata` of TwinCAT, which has the persistent data on disk. Its format is not published. `W2`, the backup of the boot project, copies it as it is.
-21. That TwinCAT writes persistent data to disk after a restore. It does that when it stops, or when the program asks for it. A restore says so and does not claim that the values outlive a power failure.
-22. A schedule, a history, a merge of two files. A snapshot is a file: version control and `cron` do that.
+26. The file `Port_851.bootdata` of TwinCAT, which has the persistent data on disk. Its format is not published. `W2`, the backup of the boot project, copies it as it is.
+27. That TwinCAT writes persistent data to disk after a restore. It does that when it stops, or when the program asks for it. A restore says so and does not claim that the values outlive a power failure.
+28. A schedule, a history, a merge of two files. A snapshot is a file: version control and `cron` do that.
 
 ## Consequences
 
@@ -55,6 +64,10 @@ It needs no new bytes on the wire. A symbol says whether it is persistent (the f
 
 - Save, compare and restore against our own server, and save and restore against the .NET server of ads-interop, which is not our code.
 - A connection that is cut at every request of a restore: what the result says is compared with what the server has.
-- A program that changes between `validate` and the first write, and between two sum commands.
+- A program that changes between `validate` and the first write, and between two sum commands, and a PLC that goes to Run between them.
+- Each difference of a type that point 15 names, one at a time.
+- A structure with its member, a union and two variables at one address, in both orders, with bytes that agree and that do not.
+- A device that acknowledges a write and keeps the old value.
+- A recovery file that cannot be written: nothing is sent.
 - Files that are cut, changed, too large, or made by hand, and a fuzz test of the reader.
-- **Not tested: a TwinCAT device**, so also not that a value outlives a restart there.
+- **Not tested: a TwinCAT device**, so also not that a value outlives a restart there. That holds up no release.

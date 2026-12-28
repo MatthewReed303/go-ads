@@ -7,7 +7,13 @@ Each release gets a section here before it is made. The Release workflow publish
 **Date:** 2026-12-28
 **Previous release:** v0.20.0
 
-A server can be made from the description of a real program, and does more by itself for which it needed handlers of the application. Nothing that existed changed.
+A server can be made from the description of a real program, and does more by itself for which it needed handlers of the application.
+
+### Breaking
+
+- **A symbol that is a part of another one has its bytes there**: with `Main.motor` and `Main.motor.speed`, a write to one changes both, as in a PLC, and each client that subscribed gets it. Before, `AddSymbol` gave the second one bytes of its own. It is now refused when its type or size is not that of the member, when the type of the structure has no such member or is not described, and when the structure comes after its member. `AddSymbols` takes both in any order.
+- The innermost symbol says whether clients can write a byte. A read-only member stops a write to its structure as a whole, and a member can be writable in a structure that is not.
+- A name with a method stands for the same instance for good. A call with an old handle never gets 0x711 for another one.
 
 ### Added, in the server
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync/atomic"
 
 	"github.com/otfabric/go-ads/adscodec"
@@ -45,7 +46,7 @@ func (c callee) same(other callee) bool {
 	return c.method == other.method && c.instance.same(other.instance)
 }
 
-func (c callee) key() methodKey { return methodKey{c.instance.Name, c.method} }
+func (c callee) key() methodKey { return methodKey{strings.ToLower(c.instance.Name), c.method} }
 
 // method is a method with a handler.
 type method struct {
@@ -199,11 +200,8 @@ func (c *conn) call(h ams.Header, r adscodec.ReadWriteRequest, to *callee) bool 
 		return false
 	}
 	m := c.s.table.handler(to)
-	switch {
-	case m.fn == nil:
+	if m.fn == nil { // the name still stands for the same instance: see [Server.AddSymbol]
 		return refuse(adscodec.CodeServiceNotSupported)
-	case !m.callee.same(*to): // the name stands for another instance than it did
-		return refuse(adscodec.CodeSymbolVersionInvalid)
 	}
 	in, out, err := m.codec.Sizes(r.Data)
 	if most := c.h.cfg.limits.FrameData / 2; err != nil || !fits(m.codec, r.Data, in) || uint64(r.ReadLength) < uint64(out) || in > most || out > most {

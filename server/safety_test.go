@@ -324,14 +324,14 @@ func TestMethodKeepsItsMeaning(t *testing.T) {
 		size := uint32(2)
 		outer := adscodec.DataType{Name: "Outer", DataType: 65, Size: size, Members: []adscodec.DataType{{Name: "fb", Type: "FB", DataType: 65, Size: size}}}
 		other := block("Other", takes("Start", "DINT", 3, 4))
-		add(t, b, "Main", "Outer", block("FB", takes("Start", "INT", 2, 2)), outer, other)
+		add(t, b, "Top", "Outer", block("FB", takes("Start", "INT", 2, 2)), outer, other)
 		count := 0
 		fn := func(context.Context, server.Call) (server.Result, error) { count++; return server.Result{}, nil }
-		if err := b.HandleMethod("main.FB", "START", fn); err != nil {
+		if err := b.HandleMethod("top.FB", "START", fn); err != nil {
 			t.Fatal(err)
 		}
 		d := dial(t, b)
-		h, err := d.ReadWrite(t.Context(), adscodec.GroupHandleByName, 0, 4, []byte("Main.fb#Start\x00"))
+		h, err := d.ReadWrite(t.Context(), adscodec.GroupHandleByName, 0, 4, []byte("Top.fb#Start\x00"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -339,10 +339,14 @@ func TestMethodKeepsItsMeaning(t *testing.T) {
 			_, err := d.ReadWrite(t.Context(), adscodec.GroupValueByHandle, binary.LittleEndian.Uint32(h), 0, in)
 			return err
 		}
-		// The longest name of a symbol wins, so this one would take the address.
-		shadow := server.Symbol{Name: "Main.fb", Type: "Other"}
+		// A symbol cannot give the name of a member to another instance, and the same one has
+		// the same method.
+		shadow := server.Symbol{Name: "Top.fb", Type: "Other"}
 		if err := b.AddSymbol(shadow); !errors.Is(err, server.ErrSymbol) {
 			t.Errorf("symbol: %v", err)
+		}
+		if err := b.AddSymbol(server.Symbol{Name: "TOP.FB", Type: "FB"}); err != nil {
+			t.Error(err)
 		}
 		for name, e := range map[string]adscodec.DataType{
 			"flag": {Name: "INT", DataType: 2, Size: 2, Flags: 0x400}, "size": {Name: "INT", DataType: 2, Size: 4}, "type": {Name: "INT", DataType: 18, Size: 2},
@@ -358,22 +362,23 @@ func TestMethodKeepsItsMeaning(t *testing.T) {
 		if err := b.AddTypes(adscodec.DataType{Name: "INT", DataType: 2, Size: 2}); err != nil {
 			t.Error(err)
 		}
-		if err := b.AddSymbol(server.Symbol{Name: "Main.x", Type: "INT"}); err != nil {
+		if err := b.AddSymbol(server.Symbol{Name: "Other.x", Type: "INT"}); err != nil {
 			t.Error(err)
 		}
-		// Without the handler, the symbol can take the name. The handle is still
-		// that of the first instance, and the new handler is not for it.
-		if err := b.HandleMethod("Main.fb", "Start", nil); err != nil {
+		// Without the handler, the name still stands for the same instance, and so does the handle.
+		if err := b.HandleMethod("Top.fb", "Start", nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := b.AddSymbol(shadow); err != nil {
+		code(t, "no handler", call(1, 0), adscodec.CodeServiceNotSupported)
+		if err := b.AddSymbol(shadow); !errors.Is(err, server.ErrSymbol) {
+			t.Error(err)
+		}
+		if err := b.HandleMethod("Top.fb", "Start", fn); err != nil {
 			t.Fatal(err)
 		}
-		if err := b.HandleMethod("Main.fb", "Start", ran(t, "old handle")); err != nil {
-			t.Fatal(err)
+		if err := call(1, 0); err != nil || count != 2 {
+			t.Errorf("%v, %d calls", err, count)
 		}
-		code(t, "old handle", call(1, 0), adscodec.CodeSymbolVersionInvalid)
-		code(t, "old handle, new size", call(1, 0, 0, 0), adscodec.CodeSymbolVersionInvalid)
 		synctest.Wait()
 	})
 }
