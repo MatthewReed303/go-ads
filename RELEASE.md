@@ -17,6 +17,11 @@ Each release gets a section here before it is made. The Release workflow publish
 - **A sample that arrives before the answer to its subscription is no longer lost.** Beckhoff's .NET server over MQTT sends them in this order, and a subscription on change then never had its first value. The client keeps such samples, 1 MiB at most, until the answer tells whose they are. It keeps none with a number that the connection had before, because that can be a late one of another variable.
 - `adscodec.CodeHostUnreachable` (0x1B), and the events `DeviceConnected`, `DeviceLost`, `ForwardRefused` and `ChangeUnknown`.
 
+### Fixed
+
+- A server that ends right after it refused a connection still reports `ConnectionRefused`. The event could be lost.
+- `Serve` takes a listener of any type. One that Go cannot compare, such as a structure with a function in it, made it panic.
+
 ---
 
 ## v0.22.1

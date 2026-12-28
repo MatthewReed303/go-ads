@@ -105,6 +105,58 @@ func TestPeers(t *testing.T) {
 	}
 }
 
+// ending closes the server when a connection of its listener is closed.
+type ending struct {
+	net.Listener
+	end func()
+}
+
+type endingConn struct {
+	net.Conn
+	end func()
+}
+
+func (l ending) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return endingConn{c, l.end}, nil
+}
+
+func (c endingConn) Close() error {
+	defer c.end()
+	return c.Conn.Close()
+}
+
+// Who sees that a connection was refused, and then ends the server, still gets the event.
+func TestRefusedBeforeTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var events []server.Event // read after the server has ended
+		s, err := server.New(played, server.WithEvents(func(e server.Event) { events = append(events, e) }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln := pipe.Listen("192.0.2.10:48898")
+		served := make(chan error, 1)
+		go func() {
+			served <- s.Serve(ending{ln, func() {
+				_ = s.Close()
+				<-s.Done()
+			}})
+		}()
+		if _, err = ln.Dialer("192.0.2.20:50000")(t.Context(), "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-served; !errors.Is(err, server.ErrClosed) {
+			t.Error(err)
+		}
+		if len(events) != 1 || events[0].Kind != server.ConnectionRefused || events[0].Reason != "no route for this address" || s.Stats().Refused != 1 {
+			t.Errorf("%+v", events)
+		}
+	})
+}
+
 // Such a client may use a device on another machine by the rules, but not by one that asks
 // for Secure ADS.
 func TestPeerForwarded(t *testing.T) {

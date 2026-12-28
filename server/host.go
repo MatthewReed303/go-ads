@@ -53,7 +53,7 @@ type host struct {
 	nextConn  uint64
 	links     map[*link]struct{}
 	shaking   int // TLS handshakes that run
-	listeners map[net.Listener]struct{}
+	listeners map[*net.Listener]struct{}
 	devices   map[ams.Addr]*Server
 	clients   int      // the conns of all links
 	ports     *portMap // of the programs on this machine; nil without
@@ -77,7 +77,7 @@ func newHost(opts []Option) (*host, error) {
 		return nil, err
 	}
 	h := &host{cfg: cfg, handlers: make(chan struct{}, cfg.limits.Handlers), done: make(chan struct{}),
-		links: map[*link]struct{}{}, listeners: map[net.Listener]struct{}{}, devices: map[ams.Addr]*Server{}}
+		links: map[*link]struct{}{}, listeners: map[*net.Listener]struct{}{}, devices: map[ams.Addr]*Server{}}
 	if cfg.tls != nil {
 		if h.tls, err = handshake.NewServer(*cfg.tls); err != nil {
 			return nil, err
@@ -126,12 +126,12 @@ func (h *host) serve(ln net.Listener, local bool) error {
 		}
 		return ErrClosed
 	}
-	h.listeners[ln] = struct{}{}
+	h.listeners[&ln] = struct{}{} // by its address: a listener need not be comparable
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		delete(h.listeners, ln)
+		delete(h.listeners, &ln)
 	}()
 	var delay time.Duration
 	for {
@@ -167,9 +167,10 @@ func (h *host) accept(nc net.Conn, local bool) {
 		remote, source.NetID = netip.AddrPort{}, peer.PeerNetID()
 	}
 	refuse := func(id uint64, reason string) {
-		_ = nc.Close()
+		// First the event: the server can end as soon as the other side sees the refusal.
 		h.stats.refused.Add(1)
 		h.event(Event{Kind: ConnectionRefused, ConnID: id, Remote: remote, Source: source, Reason: reason})
+		_ = nc.Close()
 	}
 	h.mu.Lock()
 	h.nextConn++
@@ -356,7 +357,7 @@ func (h *host) Close() error {
 		h.closed = true
 		h.cancel()
 		for ln := range h.listeners {
-			_ = ln.Close()
+			_ = (*ln).Close()
 		}
 		h.running++ // this call reports the end of the connections
 	}
