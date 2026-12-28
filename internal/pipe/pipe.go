@@ -6,9 +6,12 @@ package pipe
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"sync"
+	"time"
 )
 
 // Listener is a net.Listener whose connections come from Dial.
@@ -65,6 +68,15 @@ type conn struct {
 
 func (c conn) LocalAddr() net.Addr  { return c.local }
 func (c conn) RemoteAddr() net.Addr { return c.remote }
+
+// SetReadDeadline is that of a socket: it does not fail when the other end has closed, so
+// that a reader still gets what came before. The next Read reports the end.
+func (c conn) SetReadDeadline(t time.Time) error {
+	if err := c.Conn.SetReadDeadline(t); !errors.Is(err, io.ErrClosedPipe) {
+		return err
+	}
+	return nil
+}
 
 // Conns returns the two ends of a connection between two addresses.
 func Conns(client, server string) (net.Conn, net.Conn) {

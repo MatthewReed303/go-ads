@@ -4,11 +4,14 @@ package server_test
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"testing/synctest"
 
+	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/internal/pipe"
@@ -177,5 +180,59 @@ func TestPeerForwarded(t *testing.T) {
 		}
 		_ = g.Close()
 		<-served
+	})
+}
+
+type short struct{ vouched }
+
+func (short) MaxData() int { return 223 }
+
+type shortListener struct{ vouching }
+
+func (l shortListener) Accept() (net.Conn, error) {
+	c, err := l.vouching.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return short{c.(vouched)}, nil
+}
+
+// A connection with short frames has the whole device, as long as each answer fits.
+func TestShortFrames(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, err := server.New(played, server.WithPeer(clientID))
+		works(t, "server", err)
+		names := make([]string, 50)
+		want := make([]int16, len(names))
+		for i := range names {
+			names[i], want[i] = fmt.Sprintf("Main.x%d", i), int16(i)
+			works(t, "symbol", s.AddSymbol(server.Symbol{Name: names[i], Type: "INT", Data: []byte{byte(i), 0}}))
+		}
+		works(t, "symbol", s.AddSymbol(server.Symbol{Name: "Main.long", Type: "ARRAY [0..299] OF BYTE", Size: 300}))
+		ln := pipe.Listen("192.0.2.10:48898")
+		served := make(chan error, 1)
+		go func() { served <- s.Serve(shortListener{vouching{ln, clientID}}) }()
+		c, err := client.Dial(t.Context(), "192.0.2.10", client.WithLocalAddr(source), client.WithDialer(ln.Dialer("192.0.2.20:50000")))
+		works(t, "dial", err)
+		d := c.Device(played)
+		_, err = d.Symbols(t.Context())
+		code(t, "the whole table", err, adscodec.CodeInvalidSize)
+		_, err = d.ReadByName(t.Context(), "Main.long", 300)
+		code(t, "a long value", err, adscodec.CodeInvalidSize)
+		at, err := d.Symbol(t.Context(), "Main.long")
+		works(t, "a symbol", err)
+		_, err = d.Subscribe(t.Context(), client.SubscribeRequest{Group: server.SymbolGroup, Offset: at.Offset, Length: 300}, func(client.Sample) {})
+		code(t, "long samples", err, adscodec.CodeInvalidSize)
+		_ = c.Close()
+
+		c, err = client.Dial(t.Context(), "192.0.2.10", client.WithLocalAddr(source), client.WithDialer(ln.Dialer("192.0.2.20:50001")), client.WithLimits(client.Limits{FrameData: 223}))
+		works(t, "dial", err)
+		if got, err := client.ReadMany[int16](t.Context(), c.Device(played), names); err != nil || !slices.Equal(got, want) {
+			t.Error(got, err)
+		}
+		_ = c.Close()
+		_ = s.Close()
+		<-served
+		<-s.Done()
 	})
 }

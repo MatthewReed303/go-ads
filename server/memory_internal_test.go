@@ -33,7 +33,7 @@ func TestMemoryBeforeAnswer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := newTest(t, WithHandlerTimeout(time.Second))
-				k := newConn(&link{h: s.host, ctx: t.Context(), out: make(chan outFrame)}, s, ams.Addr{})
+				k := newConn(&link{h: s.host, frame: s.cfg.limits.FrameData, ctx: t.Context(), out: make(chan outFrame)}, s, ams.Addr{})
 				finish := make(chan struct{})
 				fn := c.fn
 				if c.late {

@@ -21,7 +21,7 @@ const (
 func (d *Device) Routes(ctx context.Context) ([]adscodec.RouteEntry, error) {
 	var routes []adscodec.RouteEntry
 	for i := range uint32(maxRoutes + 1) {
-		b, err := d.Read(ctx, adscodec.GroupListRoutes, i, routeReadLen)
+		b, err := d.Read(ctx, adscodec.GroupListRoutes, i, d.room(routeReadLen))
 		if errors.Is(err, adscodec.CodeNoMoreHandles) || errors.Is(err, adscodec.CodeNotFound) {
 			return routes, nil
 		}

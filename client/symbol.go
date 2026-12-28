@@ -57,6 +57,10 @@ func (d *Device) uploadInfo(ctx context.Context) (adscodec.UploadInfo, error) {
 	return info, nil
 }
 
+// room is n, or what fits a frame when that is less: how much to ask for when the length of
+// the answer is not known. A device with a longer answer returns an error.
+func (d *Device) room(n int) int { return min(n, d.c.cfg.limits.FrameData-8) }
+
 // symbolsInfo is uploadInfo for the symbols only, which older devices give as an answer to
 // 0xF00C.
 func (d *Device) symbolsInfo(ctx context.Context) (adscodec.UploadInfo, error) {
@@ -93,7 +97,7 @@ func (d *Device) Symbol(ctx context.Context, name string) (adscodec.Symbol, erro
 	if err != nil {
 		return adscodec.Symbol{}, err
 	}
-	b, err := d.ReadWrite(ctx, adscodec.GroupInfoByNameEx, 0, maxSymbolEntry, request)
+	b, err := d.ReadWrite(ctx, adscodec.GroupInfoByNameEx, 0, d.room(maxSymbolEntry), request)
 	if noService(err) {
 		return d.place(ctx, name, request, err)
 	}
@@ -165,7 +169,7 @@ func (d *Device) Type(ctx context.Context, name string) (adscodec.DataType, erro
 	if err != nil {
 		return adscodec.DataType{}, err
 	}
-	b, err := d.ReadWrite(ctx, adscodec.GroupTypeByName, 0, min(maxTypeEntry, d.c.cfg.limits.FrameData-8), request)
+	b, err := d.ReadWrite(ctx, adscodec.GroupTypeByName, 0, d.room(maxTypeEntry), request)
 	if err != nil {
 		return adscodec.DataType{}, fmt.Errorf("type %q: %w", name, err)
 	}
@@ -238,7 +242,7 @@ func (d *Device) Open(ctx context.Context, name string) (*Handle, error) {
 // [ErrInvalidAnswer], and the handle is released: use Open there.
 func (d *Device) OpenHandle(ctx context.Context, name string) (*Handle, error) {
 	ctx, _ = d.hold(ctx)
-	h, b, err := d.askHandle(ctx, name, maxSymbolEntry)
+	h, b, err := d.askHandle(ctx, name, d.room(maxSymbolEntry))
 	if err != nil {
 		return nil, err
 	}

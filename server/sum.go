@@ -110,7 +110,7 @@ func (c *conn) sumRequest(h ams.Header, r adscodec.ReadWriteRequest) bool {
 	case r.Group == adscodec.GroupSumRead || r.Group == adscodec.GroupSumWrite:
 		head = 4
 	}
-	if length > uint64(r.ReadLength) || length+8 > uint64(c.h.cfg.limits.FrameData) {
+	if length > uint64(r.ReadLength) || length+8 > uint64(c.frame) {
 		return refuse(adscodec.CodeInvalidSize)
 	}
 	reserved := int64(length)

@@ -130,7 +130,7 @@ func (c *conn) unsubscribeSum(h ams.Header, r adscodec.ReadWriteRequest) {
 // answer of size bytes for each has room. If not, it refuses the command.
 func (c *conn) sumFits(h ams.Header, r adscodec.ReadWriteRequest, size uint64) bool {
 	length := uint64(r.Offset) * size
-	if uint64(r.Offset) > uint64(c.h.cfg.limits.SumItems) || length > uint64(r.ReadLength) || length+8 > uint64(c.h.cfg.limits.FrameData) {
+	if uint64(r.Offset) > uint64(c.h.cfg.limits.SumItems) || length > uint64(r.ReadLength) || length+8 > uint64(c.frame) {
 		c.answer(h, adscodec.CodeInvalidSize, nil)
 		return false
 	}
@@ -212,7 +212,7 @@ func (c *conn) watched(r adscodec.AddNotificationRequest) (reg region, own func(
 	if code == adscodec.CodeOK && !c.s.table.samples(r.Mode, reg, own == nil && messages == nil) {
 		code = adscodec.CodeTransModeNotSupported
 	}
-	if code == adscodec.CodeOK && uint64(reg.size)+adscodec.NotificationOverhead > uint64(c.h.cfg.limits.FrameData) {
+	if code == adscodec.CodeOK && uint64(reg.size)+adscodec.NotificationOverhead > uint64(c.frame) {
 		code = adscodec.CodeInvalidSize // no frame can hold a sample
 	}
 	return reg, own, messages, code
@@ -464,7 +464,7 @@ func (c *conn) add(sub *subscription, now time.Time, size int, get func() []byte
 	}
 	h := held{sub: sub, time: now, value: value, reserved: reserved}
 	b := c.batch
-	if b != nil && b.size+h.size() > min(batchSize, c.h.cfg.limits.FrameData) {
+	if b != nil && b.size+h.size() > min(batchSize, c.frame) {
 		c.flush()
 		b = nil
 	}

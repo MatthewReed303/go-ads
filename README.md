@@ -10,7 +10,7 @@
 
 A Go implementation of ADS (Automation Device Specification) and AMS, the protocol of Beckhoff TwinCAT devices. No cgo, no dependencies outside the standard library, except in the separate module for MQTT.
 
-**Status: v0, the API may change.** The client and the server work over TCP. They are tested against five other implementations, Beckhoff's own among them, but not against a TwinCAT runtime or a real device: see [INTEROPERABILITY.md](INTEROPERABILITY.md). [LIMITATIONS.md](LIMITATIONS.md) lists what is missing.
+**Status: v0, the API may change.** The client and the server work over TCP. They are tested against seven other implementations, Beckhoff's own among them, but not against a TwinCAT runtime or a real device: see [INTEROPERABILITY.md](INTEROPERABILITY.md). [LIMITATIONS.md](LIMITATIONS.md) lists what is missing.
 
 - `client`: a session that reconnects and can notice a restart of the device, a program on a local router (experimental), device information and state, reads and writes by address or symbol name, several of them in one command, symbol table, structures, unions and arrays, notifications, the route table, calls of PLC methods (experimental), files of the device (experimental), and the services of the system such as the registry, load, logger, licences and EtherCAT (experimental)
 - `discovery`: finds devices over UDP and adds routes to them

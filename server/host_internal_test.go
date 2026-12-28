@@ -124,7 +124,7 @@ func TestLeft(t *testing.T) {
 	s := newTest(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	c := newConn(&link{h: s.host, ctx: ctx, out: make(chan outFrame, 4)}, s, ams.Addr{})
+	c := newConn(&link{h: s.host, frame: s.cfg.limits.FrameData, ctx: ctx, out: make(chan outFrame, 4)}, s, ams.Addr{})
 	r := adscodec.AddNotificationRequest{Group: SymbolGroup, Length: 2, Mode: adscodec.TransCyclic}
 	c.subscribe(ams.Header{}, r)
 	close(c.gone)
@@ -155,7 +155,7 @@ func TestLeftWhileBusy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newTest(t)
 		ctx, cancel := context.WithCancel(t.Context())
-		c := newConn(&link{h: s.host, ctx: ctx, out: make(chan outFrame, 4)}, s, ams.Addr{})
+		c := newConn(&link{h: s.host, frame: s.cfg.limits.FrameData, ctx: ctx, out: make(chan outFrame, 4)}, s, ams.Addr{})
 		c.subscribe(ams.Header{}, adscodec.AddNotificationRequest{Group: SymbolGroup, Length: 2, Mode: adscodec.TransCyclic})
 		answer := <-c.out
 		c.busy = 1

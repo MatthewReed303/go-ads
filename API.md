@@ -185,6 +185,9 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `Client.RouterService`, `RouterService`, `RouterService.Status`, `RouterService.Ports`, `RouterService.SearchPCI` | The router of a device: memory, ports, and a search for PCI devices |
 | `Client.Licenses`, `Licenses`, `Licenses.SystemID`, `Licenses.Platform`, `Licenses.Volume`, `Licenses.List`, `Licenses.Name`, `Licenses.OrderNumber` | The licences. The system ID identifies a device: do not publish it |
 | `Client.Log`, `Log`, `Log.Subscribe`, `LogMessage`, `Log.Write` | The messages of the logger from now on, and a line of your own. The logger does not answer a line, so nobody knows whether it took it |
+| `Client.NC`, `NC`, `NC.Axes`, `NC.CycleTimes` | **Experimental.** The NC, which moves the axes |
+| `NC.Axis`, `Axis`, `Axis.ID`, `Axis.Info`, `Axis.State`, `Axis.Status`, `Axis.WatchState`, `AxisSample` | What an axis is, where it is, and what it is ready for |
+| `Axis.Reset`, `Axis.Stop` | End the error of an axis, and stop it. No safety functions. Nothing here moves an axis |
 | `Client.IO`, `IO`, `IO.Devices`, `IODevice` | The I/O devices, with the NetID of an EtherCAT master |
 | `Client.EtherCATMaster`, `EtherCATMaster`, `EtherCATMaster.State`, `EtherCATMaster.Slaves`, `SlaveInfo`, `EtherCATMaster.SlaveState`, `EtherCATMaster.Identity`, `EtherCATMaster.Errors`, `EtherCATMaster.Frames`, `EtherCATMaster.Clocks`, `EtherCATMaster.Command` | An EtherCAT master and what it knows of its slaves. `Slaves` reads their addresses and identities before and after the states, and returns `ErrSlavesChanged` when they differ. That is a best-effort observation, not a snapshot |
 | `EtherCATMaster.SetState`, `SetEtherCATState`, `EtherCATMaster.ChangeCommand`, `EtherCATChange` | Another state for the master, and commands that write to the bus. Both need `Confirm` |
@@ -235,6 +238,8 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `Server.ServeRegistry`, `Registry`, `NewRegistry`, `RegistryOptions`, `Registry.SetValue`, `Registry.Keys`, `Registry.Values`, `Registry.DeleteKey` | A registry in memory, with limits. Clients can write and delete only when the options say so |
 | `Server.ServeRealtime`, `RealtimeService`, `Server.ServeTask`, `TaskService` | The real-time system and a task |
 | `Server.ServeSystemState` | The state of the system service, with the index of its starts |
+| `Server.ServeNC`, `NCService`, `NCAxis`, `Server.SetAxis` | **Experimental.** An NC with axes, whose state the application sets |
+| `Server.ServeJSON`, `JSONService` | **Experimental.** The JSON data interface and the JSON document. The application answers |
 | `Server.ServeRouterInfo`, `RouterInfo` | The state of a router. It says nothing of the `Router` by itself |
 | `Server.ServeLicenses`, `LicenseService`, `Product` | Licences |
 | `Server.ServeLog`, `LogService`, `LogLine`, `Server.Log` | A logger: messages for the clients that subscribed, and the lines that clients write |
@@ -337,6 +342,12 @@ The data of the ADS commands. It does no I/O.
 | `EtherCATCommand`, `EtherCATCommandType`, `EtherCATCommandType.OnlyReads`, `ParseEtherCATCommand`, `EtherCATCommandLen` | A command for the bus, with 4 bytes of data |
 | `CoEOffset`, `ParseCoEOffset`, `SoEOffset`, `ParseSoEOffset`, `SoEElement`, `MaxSoEDrive` | The index offsets of objects and parameters |
 | `PortRouter`, `PortLicense`, `PortLog`, `PortRealtime`, `PortIO`, `PortEtherCATMaster` | AMS ports |
+| `PortNC`, `GroupNCParameter`, `GroupNCState`, `GroupNCAxisParameter`, `GroupNCAxisState`, `GroupNCAxisFunction`, `GroupNCAxisCyclic`, `MaxAxisID` | The NC and its index groups. Those of an axis have its ID added |
+| `OffsetNCCycleSAF`, `OffsetNCCycleSVB`, `OffsetNCAxisCount`, `OffsetNCAxisIDs`, `OffsetAxisID`, `OffsetAxisName`, `OffsetAxisType`, `OffsetAxisCycle`, `OffsetAxisUnit`, `OffsetAxisState`, `OffsetAxisReset`, `OffsetAxisStop`, `AxisNameLen`, `AxisUnitLen` | Offsets in them, and the lengths of texts |
+| `AxisInfo`, `AxisType`, `AxisState`, `ParseAxisState`, `AxisStateLen`, `AxisStatus`, `AxisStatusField`, `AxisStatusField.Set`, `AxisStatusFields`, `AxisMotion` | An axis |
+| `AxisContinuous`, `AxisDiscrete`, `AxisStepper`, `AxisEncoder`, `AxisPressure`, `AxisTimeBase` | Kinds of axes |
+| `MotionInactive`, `MotionRunning`, `MotionOverrideZero`, `MotionConstantVelocity`, `MotionAccelerating`, `MotionDecelerating`, `MotionPrePhase`, `MotionSynchronizing`, `MotionSynchronous`, `MotionExternal1`, `MotionExternal2` | What an axis does |
+| `MonitorPositionRange`, `MonitorTargetWindow`, `MonitorLoopDistance`, `MonitorMotion`, `MonitorPEHTime`, `MonitorBacklash`, `MonitorDelayedError`, `MonitorModulo`, `MonitorPositionLag`, `MonitorVelocityLag`, `MonitorEndPositionMin`, `MonitorEndPositionMax`, `MonitorCorrection` | The checks that are on, in `AxisStatus` |
 | `GroupProductVersion`, `GroupStartProgram`, `GroupHostName`, `GroupSharedCores`, `GroupTime`, `OffsetTimeUTC`, `OffsetTimeLocal`, `OffsetStartHidden`, `DeviceStateShutDown`, `DeviceStateRestart`, `GroupRegistry`, `GroupRegistryDelete`, `OffsetRegistryKeys`, `OffsetRegistryValues` | Index groups, offsets and states of the system service |
 | `GroupRealtime`, `OffsetRealtimeLatency`, `OffsetRealtimeLoad`, `OffsetRealtimeLoadLimit`, `OffsetRealtimeLatencyReset`, `OffsetRealtimeSettings`, `GroupTask`, `OffsetTaskCounters`, `OffsetTaskExceeded`, `GroupLog`, `OffsetLog` | Those of the real-time system, a task and the logger |
 | `GroupRouterSystem`, `GroupRouterPorts`, `GroupRouterHardware`, `OffsetRouterStatus`, `OffsetRouterPorts`, `OffsetSearchPCI`, `GroupLicenseSystem`, `GroupLicenses`, `GroupLicenseName`, `GroupLicenseOrder`, `OffsetSystemID`, `OffsetPlatformID`, `OffsetVolumeLicense` | Those of the router and the licences |

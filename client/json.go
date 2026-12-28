@@ -42,7 +42,7 @@ func (d *Device) JSON(ctx context.Context, value any) (json.RawMessage, error) {
 	return d.jsonAnswer(b, err)
 }
 
-func (d *Device) jsonRoom() int { return min(jsonLength, d.c.cfg.limits.FrameData-8) }
+func (d *Device) jsonRoom() int { return d.room(jsonLength) }
 
 // jsonAnswer returns the text up to the zero that ends it, if there is one.
 func (d *Device) jsonAnswer(b []byte, err error) (json.RawMessage, error) {

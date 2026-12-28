@@ -44,6 +44,7 @@ type Server struct {
 	files    *served
 
 	published map[[2]uint32][]byte // for subscriptions; by index group and offset
+	axes      map[uint32]axis      // of ServeNC; by ID
 
 	table table
 }
@@ -202,6 +203,9 @@ func (s *Server) Publish(indexGroup, indexOffset uint32, data []byte) error {
 func (s *Server) publishedAt(group, offset uint32) []byte {
 	s.deviceMu.Lock()
 	defer s.deviceMu.Unlock()
+	if b := s.axisAt(group, offset); b != nil {
+		return b
+	}
 	return s.published[[2]uint32{group, offset}] // never changed, only replaced
 }
 

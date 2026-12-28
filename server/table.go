@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/otfabric/go-ads/adscodec"
 )
@@ -72,6 +73,7 @@ type table struct {
 	areas    [len(areaKinds)]area // the first is that of the symbols, and not used
 	streams  map[string]*stream   // of each VARIANT; by its name in lower case
 	supplied map[string]*supplied // symbols of the application; by name in lower case
+	noMemory atomic.Bool          // clients see no %M, because an NC has its index groups
 	utf8     bool                 // every STRING is
 	page     adscodec.CodePage
 	version  uint8
