@@ -473,6 +473,94 @@ func TestNextOwnerOfPort(t *testing.T) {
 	})
 }
 
+// What a client holds at a registered program ends with its port, however it was made: the
+// next owner of the port number has none of it.
+func TestNextOwnerAtProgram(t *testing.T) {
+	for _, kind := range []string{"a handle", "a notification", "a notification of a sum"} {
+		t.Run(kind, func(t *testing.T) {
+			withLocal(t, nil, func(t *testing.T, r localRouter) {
+				s := device(t, helper, 7)
+				reg := r.serve(t, s)
+				defer func() { _ = reg.Close() }()
+				samples := func(p rawProgram) (handles []uint32) {
+					t.Helper()
+					time.Sleep(time.Second)
+					synctest.Wait()
+					for len(p.frames) > 0 {
+						f := <-p.frames
+						if f.Command != adscodec.CmdNotification {
+							continue
+						}
+						n, err := adscodec.ParseNotification(f.data, false)
+						if err != nil {
+							t.Fatal(err)
+						}
+						for sample := range n.Samples() {
+							handles = append(handles, sample.Handle)
+						}
+					}
+					return handles
+				}
+				add := func(handle uint32) []byte {
+					b, _ := adscodec.AddNotificationRequest{Group: adscodec.GroupValueByHandle, Offset: handle, Length: 2, Mode: adscodec.TransOnChange}.Append(nil)
+					return b
+				}
+
+				old := play(t, r.conn(t))
+				who := old.port(41234)
+				h := old.handle(who, helper)
+				switch kind {
+				case "a notification":
+					if code, _ := old.ask(who, helper, adscodec.CmdAddNotification, 2, add(h)); code != adscodec.CodeOK {
+						t.Fatal(code)
+					}
+				case "a notification of a sum":
+					sum, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupSumAddNotification, Offset: 1, ReadLength: 8, Data: add(h)}.Append(nil)
+					code, b := old.ask(who, helper, adscodec.CmdReadWrite, 2, sum)
+					if code != adscodec.CodeOK {
+						t.Fatal(code)
+					}
+					made, err := adscodec.ParseSumHandles(b[4:], 1)
+					if err != nil || made[0].Code != adscodec.CodeOK {
+						t.Fatal(err, made)
+					}
+					// The client of a sum gets its samples.
+					if got := samples(old); !slices.Equal(got, []uint32{made[0].Handle}) {
+						t.Errorf("samples of the handles %v, want one of %d", got, made[0].Handle)
+					}
+				}
+				_ = old.Close() // without giving the port back
+				synctest.Wait()
+				if left := s.Clients(); len(left) != 0 {
+					t.Errorf("the program keeps %+v", left)
+				}
+
+				now := play(t, r.conn(t))
+				if got := now.port(who.Port); got != who {
+					t.Fatal("the port is not free:", got)
+				}
+				if code := now.read(who, helper, h); code != adscodec.CodeSymbolNotFound {
+					t.Error("a read with the handle of the owner before:", code)
+				}
+				mine := now.handle(who, helper)
+				code, b := now.ask(who, helper, adscodec.CmdAddNotification, 3, add(mine))
+				if code != adscodec.CodeOK {
+					t.Fatal(code)
+				}
+				own, _ := adscodec.ParseHandle(b)
+				samples(now) // the first one
+				if err := s.SetValue("Main.x", []byte{9, 0}); err != nil {
+					t.Fatal(err)
+				}
+				if got := samples(now); !slices.Equal(got, []uint32{own}) {
+					t.Errorf("samples of the handles %v, want one of %d", got, own)
+				}
+				_ = now.Close()
+			})
+		})
+	}
+}
+
 // Who waits for a program that ends gets an answer, with a route as well as without.
 func TestProgramEndsWithRequests(t *testing.T) {
 	withLocal(t, nil, func(t *testing.T, r localRouter) {
@@ -654,6 +742,9 @@ func TestUnansweredRequests(t *testing.T) {
 		mute.next()
 		more.silent("a request that goes to the program")
 		_ = more.Close()
+		if f := mute.next(); f.Command != adscodec.CmdNotification || f.ErrorCode != uint32(adscodec.CodeTargetPortNotFound) {
+			t.Errorf("the program is told that a client has ended: %+v", f)
+		}
 		time.Sleep(2 * time.Minute)
 		p.send(state, nil)
 		mute.next()

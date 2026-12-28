@@ -153,6 +153,106 @@ func TestAddressIsNotFree(t *testing.T) {
 	r.memory.Store(0)
 }
 
+// The end of a party takes away what it has at programs, and looks at nothing that others
+// have there: each party knows its own addresses and requests.
+func TestEndOfPartyTakesItsOwn(t *testing.T) {
+	r, l, _ := testRouter(t, WithLimits(Limits{Clients: 64}))
+	other := &link{h: r.host, ctx: t.Context(), queue: queue{wake: make(chan struct{}, 1)}}
+	var programs []*program
+	for port := uint16(1); port <= 8; port++ {
+		programs = append(programs, l.register(port))
+	}
+	l.drain()
+	state := func(from ams.Addr) ams.Header {
+		return ams.Header{Source: from, Command: adscodec.CmdReadState, StateFlags: adscodec.FlagCommand}
+	}
+	// Each program asks each other one, and a client with a route asks them all.
+	far := party{link: other}
+	r.mu.Lock()
+	for _, to := range programs {
+		for _, from := range programs {
+			if code := to.admit(party{l, from}, state(from.addr), nil); code != adscodec.CodeOK {
+				t.Fatal(code)
+			}
+		}
+		if code := to.admit(far, state(nearID), nil); code != adscodec.CodeOK {
+			t.Fatal(code)
+		}
+	}
+	r.mu.Unlock()
+	first := programs[0]
+	if n, m := len(first.uses.claims), len(first.uses.waiting); n != 8 || m != 8 {
+		t.Fatalf("the first program knows of %d addresses and %d requests", n, m)
+	}
+	has := func(what string, claims, waiting int) {
+		t.Helper()
+		for _, p := range programs[1:] {
+			if len(p.clients) != claims || len(p.waiting) != waiting {
+				t.Errorf("%s: %s has %d addresses and %d requests, want %d and %d", what, p.addr, len(p.clients), len(p.waiting), claims, waiting)
+			}
+		}
+	}
+	has("at first", 9, 9)
+	l.unregister(1)
+	has("a program ended", 8, 8)
+	if first.uses.claims != nil || first.uses.waiting != nil || first.clients != nil {
+		t.Error("the program that ended still knows something")
+	}
+	for _, p := range programs[1:] {
+		if p.uses.claims[first] != nil || p.uses.waiting[first] != nil {
+			t.Errorf("%s still knows the program that ended", p.addr)
+		}
+	}
+	if other.uses.claims[first] != nil || len(other.uses.claims) != 7 || len(other.uses.waiting) != 7 {
+		t.Errorf("the client with a route: %+v", other.uses)
+	}
+	// The end of the client with a route.
+	r.mu.Lock()
+	r.endLinkLocked(other)
+	r.mu.Unlock()
+	has("a connection ended", 7, 7)
+	l.drain()
+}
+
+// An address whose client ended while the program did not read is free for the next
+// client when the program can be told, and makes room then.
+func TestAddressOfEndedClientMakesRoom(t *testing.T) {
+	r, l, _ := testRouter(t, WithLimits(Limits{Clients: 1}))
+	p := l.register(5)
+	l.drain()
+	gone := &link{h: r.host, queue: queue{wake: make(chan struct{}, 1)}}
+	var end context.CancelFunc
+	gone.ctx, end = context.WithCancel(t.Context())
+	read := func(from ams.Addr) ams.Header {
+		return ams.Header{Source: from, Command: adscodec.CmdReadState, StateFlags: adscodec.FlagCommand}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if code := p.admit(party{link: gone}, read(nearID), nil); code != adscodec.CodeOK {
+		t.Fatal(code)
+	}
+	p.clients[nearID].used = true
+	// The program does not read: it cannot be told.
+	r.memory.Store(int64(r.cfg.limits.Memory))
+	l.queue.frames, l.queue.size = append(l.queue.frames, outFrame{}), 1
+	end()
+	endPartyLocked(&gone.uses)
+	if p.clients[nearID] == nil || len(p.waiting) != 0 {
+		t.Fatal("an address was given away without a word to the program")
+	}
+	next := ams.Addr{NetID: nearID.NetID, Port: 1}
+	if code := p.admit(party{link: l}, read(next), nil); code != adscodec.CodeNoMemory {
+		t.Error("no room, and the program cannot be told:", code)
+	}
+	r.memory.Store(0)
+	l.queue.frames, l.queue.size = nil, 0
+	if code := p.admit(party{link: l}, read(next), nil); code != adscodec.CodeOK || p.clients[nearID] != nil || len(p.clients) != 1 {
+		t.Error("room:", code, len(p.clients))
+	}
+	l.queue.frames = nil
+	r.memory.Store(0)
+}
+
 // When the router cannot be told that the port is free, the connection is closed at once.
 func TestGiveBackFails(t *testing.T) {
 	_, l, _ := testRouter(t)
