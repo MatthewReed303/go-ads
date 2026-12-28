@@ -12,10 +12,10 @@ A Go implementation of ADS (Automation Device Specification) and AMS, the protoc
 
 **Status: v0, the API may change.** The client and the server work over TCP. They are tested against five other implementations, Beckhoff's own among them, but not against a TwinCAT runtime or a real device: see [INTEROPERABILITY.md](INTEROPERABILITY.md). [LIMITATIONS.md](LIMITATIONS.md) lists what is missing.
 
-- `client`: a session that reconnects and can notice a restart of the device, a program on a local router (experimental), device information and state, reads and writes by address or symbol name, several of them in one command, symbol table, structures, unions and arrays, notifications, the route table, calls of PLC methods (experimental), and files of the device (experimental)
+- `client`: a session that reconnects and can notice a restart of the device, a program on a local router (experimental), device information and state, reads and writes by address or symbol name, several of them in one command, symbol table, structures, unions and arrays, notifications, the route table, calls of PLC methods (experimental), files of the device (experimental), and the services of the system such as the registry, load, logger, licences and EtherCAT (experimental)
 - `discovery`: finds devices over UDP and adds routes to them
 - `connect`: reaches a device by its address alone, and adds a route when you permit it (experimental)
-- `server`: one or several devices, or a program on a local router, with symbols, handlers for index groups and methods, files of a directory, notifications, and an allow list of clients
+- `server`: one or several devices, or a program on a local router, with symbols, handlers for index groups and methods, files of a directory, services of the system that the application enables, notifications, and an allow list of clients
 - `secure`: who is trusted with Secure ADS (experimental), for the client and the server
 - `tmc`: reads the types and symbols of a TwinCAT project from its `.tmc` file
 - `adscodec` and `ams`: the wire format, without I/O

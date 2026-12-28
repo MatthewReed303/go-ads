@@ -35,6 +35,9 @@ var (
 	// ErrRouterStopped reports that the router of this machine said that it stops. It
 	// comes with [ErrConnectionLost].
 	ErrRouterStopped = transport.ErrRouterStopped
+	// ErrNotConfirmed reports an operation that can stop a machine or take away more than
+	// one value, without the confirmation of the caller. It comes with [ErrNotSent].
+	ErrNotConfirmed = errors.New("ads: not confirmed")
 	// ErrSkipped reports an item that was not sent, because an item before it had no
 	// answer or could not be sent; see [WithSingleRequests].
 	ErrSkipped = errors.New("ads: skipped")
@@ -64,8 +67,8 @@ var (
 	// device has no handles: the symbol can be unknown, access can be refused,
 	// and an error of SumOpen as a whole can mean that the device has no sum
 	// commands. A code without ErrNoHandle is about the entry of the symbol, for
-	// which the device gave a handle. After a timeout there is no ErrNoHandle, and
-	// the device may have given one.
+	// which the device gave a handle. After a timeout there is no ErrNoHandle, also when
+	// a router reports it, and the device may have given one.
 	ErrNoHandle = errors.New("ads: no symbol handle")
 	// ErrHandleClosed reports use of a symbol handle after its Close.
 	ErrHandleClosed = errors.New("ads: symbol handle closed")

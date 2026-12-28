@@ -174,6 +174,41 @@ A datagram has the magic number 0x71146603, an invoke ID, a service, an AMS addr
 | Flag 0x100 of a rename: replace the target | Not published. AdsLib, whose test script for a TwinCAT device expects that a rename fails without it when the target exists | Sent with `Overwrite` only |
 | A write that is not complete | [FB_FileWrite](https://infosys.beckhoff.com/content/1033/tcplclib_tc2_system/30986763.html): a success with fewer bytes, for example on a full disk | The client reads back; the server sends an error |
 
+## Services of the system
+
+"Recorded" means that the request and its answer are in the [recorded traffic](../testdata/captures/README.md), and that the server gives the same bytes. "One source" means that nothing confirms it: an error there would be an error here. [ADR 0013](adr/0013-services-of-the-system.md) has the reasons.
+
+| Element | Source | Evidence |
+|---|---|---|
+| Registry (port 10000, 200 to 202 and 206 to 208): keys and values by number up to 0x70C, write, delete | [AdsLib](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLib/RegistryAccess.cpp), in full | One source, of Beckhoff |
+| Registry: one value by its name, without its type | No implementation | Recorded, from TwinCAT 2.11 |
+| Name of the computer (702) | The number is in the .NET packages | Recorded |
+| Target description (700, offset 1). A read of 4 bytes gives its length | ads-rs | Recorded |
+| Platform and project (700, offsets 4 and 7) | ads-rs, in its command-line tool, and tcads-rs | They agree |
+| Time of the device (400, offset 5 local, 7 UTC): a FILETIME, read and written | tcads-rs | One source |
+| Version of TwinCAT (160) | [tcads-rs](https://github.com/fisothemes/tcads-rs/tree/f8519b7ebb0d04981ce5f90f79efb574c1d36573) | One source |
+| Start a program (500): the lengths of three texts, 4 bytes each and without the zero bytes, and then the texts with one | [AdsTool](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsTool/main.cpp) of AdsLib, tcads-rs | They agree |
+| Shut down and restart the computer: WriteControl with state 12, device state 0 or 1, and the seconds | tcads-rs. A [function block of Beckhoff](https://infosys.beckhoff.com/content/1033/tcplclib_tc2_utilities/35040907.html) has a delay in seconds too | One source |
+| Shared cores (1200) | [AdsLib](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLib/RTimeAccess.cpp) with a Write, tcads-rs with a ReadWrite | We send a Write. The server takes both |
+| Real-time system (port 200, group 1): settings and latency | [AdsLib](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLib/RTimeAccess.cpp) | One source, of Beckhoff |
+| Load, offset 6 | [RuneRoven/go-ads](https://github.com/RuneRoven/go-ads/tree/ee6f3a5741a1d0be88e6045dc3a90f2f2612356d). tc-otel takes it from another offset, 0xF, with the latency | Recorded |
+| Limit of the load, offset 7 | RuneRoven/go-ads | One source |
+| Counters of a task (port of the task, 0xF200), and its exceed counter at 0x100 | RuneRoven/go-ads and [tc-otel](https://github.com/pirminbleiker/tc-otel/tree/ff3e4a9b8ed4fefad14a89c7c01391fa51abab6f). They read the first four bytes in different ways | Recorded; the recording fits one counter of 32 bits |
+| Reset of the exceed counter | tc-otel | One source |
+| Router (port 1): memory, ports, PCI search | [AdsLib](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLib/RouterAccess.cpp) for the search, .NET for the structures | One source for each |
+| Licences (port 30) | [AdsLib](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLib/LicenseAccess.cpp), tcads-rs | They agree |
+| Logger (port 100): messages | ads-async and tcads-rs. They agree on the fields, but for the length of the text: ads-async does not use it, and says that it is wrong for texts near 255 bytes and longer | The subscription is recorded, and no message. The client asks with the recorded mode and cycle, and takes the text up to its zero byte |
+| Logger: a line, as a notification without stamps | tcads-rs | One source |
+| I/O devices (port 300, 0x5000), clocks (0x2F) and raw commands (0x2C) of an EtherCAT master | AdsLib ([ECatAccess](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLib/ECatAccess.cpp), [MasterDcStatAccess](https://github.com/Beckhoff/ADS/blob/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsLib/MasterDcStatAccess.cpp)) | One source, of Beckhoff |
+| EtherCAT master (port 0xFFFF): states, addresses, identity, frames and CRC errors | [Published](https://infosys.beckhoff.com/content/1033/tcsystemmanager/1089026187.html) | Specification |
+| Number of slaves (6): published with 2 bytes, and AdsLib asks for 4 | The two before | The server gives 2 or 4, as asked. The client uses the list of addresses |
+| Objects (0xF302, 0xF3FC) and drive parameters (0xF420) of a slave | The same page | Specification; one read of an object is recorded over EtherCAT |
+| Hardware diagnosis | [The information model](https://infosys.beckhoff.com/content/1033/devicemanager/262978315.html) | Specification |
+
+**Not decoded, though a request was seen or named:** the network adapters (701) and the size of the screen (900), whose fields nobody describes; the versions in the binary form of Windows (700, offset 3); and the GUID of the project (700, offsets 5 and 6).
+
+**Named by tcads-rs only, and not here:** position in a file, copy, and making and removing a directory (124, 125, 130, 136, 138, 139). It puts the root of a path in the lower half of the offset for these and for a rename. AdsLib has the flags of a rename there. One of the two is wrong, or the requests differ, and removing the wrong directory is no way to find out.
+
 ## Observed
 
 Behaviour that differs from the published pages or is not in them, seen in runs of [ads-interop](https://github.com/otfabric/ads-interop) or of this module's interoperability tests. "Here" says what this module does about it.
@@ -227,7 +262,7 @@ What the [recorded traffic](../testdata/captures/README.md) and the [recorded ta
 | A ReadWrite request can have more bytes than its write length. The device goes by the length | TwinCAT 3.1.4024, from its own engineering tool to the PLC | Refused with 0x705: every client that was seen elsewhere sends the exact length |
 | Samples with four bytes too many in front, and the rest of an earlier message behind | TwinCAT 2, port 811 | Refused, counted as malformed. Nothing tells where such a sample starts |
 | A request can come back as it was, with the target and the source as sent and without the bit of an answer | A device with a wrong route | No answer: counted as unmatched, and the request runs into its timeout |
-| The version of the system service: index group 700, offset 3 gives the version resource of the program for Windows | TwinCAT 3.1.4024.11 | Not implemented |
+| The version of the system service: index group 700, offset 3 gives the version resource of the program for Windows | TwinCAT 3.1.4024.11 | Not decoded: `Device.Read` gives the bytes |
 | One invoke ID for request after request | The engineering tool of TwinCAT 2 | The server takes it |
 
 **Still open:** the unit of the cycle time. The recorded subscriptions ask for a cycle of 0, 100, 1000 or 4000000, and no recording has a second sample of one of them.

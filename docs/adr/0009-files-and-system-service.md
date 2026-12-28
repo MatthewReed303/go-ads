@@ -1,6 +1,6 @@
 # ADR 0009: Remote files, and what a failure says about them
 
-- Status: Accepted (maintainer, 2026-12-26), with the amendments of the review
+- Status: Accepted (maintainer, 2026-12-26), with the amendments of the review. Point 3 is replaced by [ADR 0013](0013-services-of-the-system.md)
 - Date: 2026-12-26
 
 ## Context

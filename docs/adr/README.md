@@ -12,7 +12,8 @@ One file per decision that is hard to reverse, numbered in order. The maintainer
 | [0006](0006-remote-method-calls.md) | Remote method calls: opened with the types, never repeated, and what each error says about the method | Accepted |
 | [0007](0007-plc-side-transactions.md) | Transactions that the PLC program applies, with an outcome for each and no fallback to a sum write | Accepted |
 | [0008](0008-router-and-reconnection.md) | Several devices behind one address, and a session that reconnects and reports every gap | Accepted |
-| [0009](0009-files-and-system-service.md) | Remote files: a new file is compared before it replaces the old one, and every failure says what is known about the target | Accepted |
+| [0009](0009-files-and-system-service.md) | Remote files: a new file is compared before it replaces the old one, and every failure says what is known about the target | Accepted, in part replaced by 0013 |
 | [0010](0010-secure-ads-transport.md) | Secure ADS: what follows the TLS handshake, which TwinCAT settings can work, and who is trusted | Accepted |
 | [0011](0011-values-as-go-types.md) | Values as Go types: compared with the type table before anything is sent, never laid over memory, and only types that hold every value. Several variables at once, with an error for each | Accepted |
 | [0012](0012-routes-and-connections.md) | Registration with a local router, a login that adds a route, connecting by address, and noticing a restart. Several clients on one connection own nothing of each other, and a restart ends all that came from before | Accepted |
+| [0013](0013-services-of-the-system.md) | Services of the system: registry, load, licences, log, I/O and EtherCAT, each at its port, and rules for those that change a state or can stop a machine | Accepted |

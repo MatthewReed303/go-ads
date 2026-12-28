@@ -283,6 +283,7 @@ func (d *Device) askHandle(ctx context.Context, name string, length int) (*Handl
 // noHandle adds ErrNoHandle to an error that the device answered with. With an outcome
 // that is unknown, the code is that of another item of the same call.
 func noHandle(err error) error {
+	err = noAnswer(err)
 	if _, ok := errors.AsType[adscodec.ReturnCode](err); ok && !errors.Is(err, ErrOutcomeUnknown) {
 		return fmt.Errorf("%w: %w", ErrNoHandle, err)
 	}

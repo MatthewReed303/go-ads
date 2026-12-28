@@ -84,8 +84,8 @@ All of them are free of state for a client, so they go into one package with a s
 | G48 | Registry (`service.registry`) | AdsLib | H, in full | Reads of single values, 44 times, also of missing ones. AdsLib never sends that form | AdsLib against the server here | `registry`, writes with `--yes` | M | v0.20.0 |
 | G49 | Licences (`service.license`), versions and project of the target, network settings (`service.target-project`, `service.product-version`, `service.net-info`) | AdsLib, ads-rs | H and O for the first two | Three kinds of requests, 9 times | AdsLib against the server here | `system license`, `info` | S | v0.20.0 |
 | G50 | Start a program, shut down or restart the computer (`service.start-process`, `service.host-shutdown`) | AdsLib; tcads-rs | H; O, one source | No | AdsLib against the server here, which only records it | With `--yes`, never repeated | S | v0.20.0 |
-| G51 | Time of the device, read and set (`service.time`, `service.time-set`) | None. Beckhoff's PLC library | B for the function block, not for the bytes: section 3 | No | No reference has it | – | S | v0.20.0, if the bytes can be found |
-| G52 | Files: a position in a file, directories, copy, attributes of one file (`service.file-seek`, `file-manage`, `file-stat`) | ads-async for the last | H for the numbers, O for one layout | No | – | `file` | S | v0.20.0, what has a layout |
+| G51 | Time of the device, read and set (`service.time`, `service.time-set`) | None of the seven. tcads-rs | O, one source | No | No reference has it | – | S | v0.20.0 |
+| G52 | Files: a position in a file, directories, copy, attributes of one file (`service.file-seek`, `file-manage`, `file-stat`) | ads-async for the last | H for the numbers, O for one layout | No | – | `file` | S | The attributes of one file are in `Files.Stat` since v0.13.0. The others are open: section 3 |
 | G15 | CoE and SoE, EtherCAT master with its slaves, clocks and raw commands, I/O devices, PCI search, diagnosis of an industrial PC (`service.coe`, `soe`, `ethercat-master`, `ethercat-dc-diagnosis`, `ethercat-command`, `io-devices`, `pci-scan`, `ipc-diagnostics`), and NetIDs relative to the system (`transport.relative-net-id`) | AdsLib, .NET in part | B for CoE, SoE and most of the master, H for the rest | CoE over EtherCAT, in two recordings of the extended list | AdsLib against the server here | `ethercat`, `coe` | L | v0.20.0 |
 | G24 | Axes of the NC (`service.nc`), persistent data (`service.persistent-data`) | None | B: tables of index groups | No | No reference has it | – | M | After v1.0.0 |
 
@@ -121,7 +121,8 @@ What is missing for each. Reports and recordings that fill a line are welcome, s
 | The sums 0x4090 and 0x4091 of the PLC runtime (`sum.plc-specific`) | Whether a PLC answers them, and how. .NET sends them, and Beckhoff's documentation calls that experimental and not verified with a PLC. They come as soon as an answer is known |
 | Levels of software protection (`type-table.protection-levels`) | The layout. .NET has names in an internal class. The entry is skipped until then |
 | Event logger, port 110 (`service.event-logger`) | Any request. Every implementation has the number of the port at most |
-| Time of the device (`service.time`) | The index groups behind the function blocks of Beckhoff's PLC library |
+| A position in a file, directories, copy (`service.file-seek`, `file-manage`) | Where the root of a path is. tcads-rs has these requests and none of the seven references does. It puts the root into the lower half of the offset, for a rename too, where AdsLib has the flags |
+| Network adapters of a device (`service.net-info`), GUID of a project | What the fields mean. One answer with the adapters is recorded, and no reference reads it. The name of the computer is there |
 | The symbol and type tables in parts (`symbol.upload-chunked`) | What the index offset of 0xF00B and 0xF00E means. RuneRoven takes it for a position in bytes, did not see it work on TwinCAT 2, and nobody else uses it |
 | Bit fields of more than one bit | How TwinCAT places them |
 | Earlier names of a type or a member (`type-table.refactor-info`) | The layout behind the flag. No reference reads it |
@@ -156,11 +157,30 @@ What the tables above name for adsctl comes in the release after the library has
 
 | # | What | Release |
 |---|---|---|
-| C2, C3 | Raw ReadWrite with `--yes`; the type table, `adsctl types` | v0.13.0 |
+| C2, C3 | Raw ReadWrite with `--yes`; the type table, `adsctl types`. Planned for v0.13.0 and not done | With the services of the system |
 | C5, C8 | Handles in one sum, the other sum commands | v0.14.0 |
 | C4, C6 | A server from a `.tmc` file, with methods, files, routes and a counter of online changes | v0.17.0 |
 
-## 6. Evidence that is thin
+## 6. Workflows of engineering tools
+
+The matrix counts what a library can say to a device. That does not tell whether someone who maintains a machine gets their work done with it. So this is a list of its own: whole tasks that a tool does from beginning to end. It is not a part of the union, and closes no gap above.
+
+Read for it: [adstool](https://github.com/Beckhoff/ADS/tree/86429369ae9ab01c51ab12c551fb72a7a7caa398/AdsTool) of Beckhoff, [TwinCatAdsTool](https://github.com/fbarresi/TwinCatAdsTool), [janwilmans/beckhoff](https://github.com/janwilmans/beckhoff), and the description of [TF6010 ADS Monitor](https://www.beckhoff.com/tf6010). The first three are open source and were read in December 2026. TF6010 is a product that was not run. "Parts" means that every request exists and the task is left to the user.
+
+| # | Task | Who does it | go-ads | adsctl | What is missing |
+|---|---|---|---|---|---|
+| W1 | **Persistent variables**: save, look into, compare, check against a device, restore | TwinCatAdsTool | Parts: the flag for persistent symbols, types, sums, the check for a changed program | Parts | A file format, and what happens when the program has changed since |
+| W2 | **Boot project**: back up, look into, compare, check, restore | janwilmans/beckhoff, as a ZIP | Parts: `BootFiles`, uploads that are verified, states, `Session.Restart` | Parts: `file --boot`, `restart` | Going through directories, a manifest with a checksum for each file, a report of what was not done. Making a directory: only AdsLib's flag at opening a file is known, see section 3 |
+| W3 | **All commands of adstool** | adstool | The library has the services with v0.20.0 | Without registry, licences, latency, shared cores, PCI search, EtherCAT, clocks, starting a program, raw ReadWrite | The commands. `netid` is `adsctl discover` with an address |
+| W4 | **A recording explained**: what is in a pcap, who talks to whom, errors, times between request and answer | TF6010; Wireshark for single frames | The decoders. Reading a pcap is for our tests only | No | A reader for users, on the code of O7 |
+| W5 | **Trace of one's own traffic** while a program runs | TF6010 | Statistics and events without content | Statistics in part | A hook with the decoded request and answer, without credentials and without the values unless asked for |
+| W6 | **Sequences of commands** with conditions, to test a device | TF6010 | Any Go program | Any shell, with JSON and exit codes | A format, if someone needs more than a script |
+| W7 | **Traffic inside the router of TwinCAT**, between programs of one computer | TF6010 | No | No | How a router hands it out: nothing public was found. A capture on the network does not have it |
+| W8 | **Keys in hardware** for Secure ADS: TPM, PKCS#11 | adstool, with providers of OpenSSL | Yes: `secure.Client` takes a `tls.Certificate`, whose key can be any `crypto.Signer`. Not tested with hardware | Files only | A way for adsctl to use one without cgo or OpenSSL |
+
+A restore writes to a machine, so W1 and W2 share these rules: nothing is written before the whole file was checked against the device, the user agrees to a list of what changes, a write is never repeated by itself, and the result says for each variable or file whether it was written, refused, not tried, or unknown.
+
+## 7. Evidence that is thin
 
 | # | What | Test to add | Release |
 |---|---|---|---|
@@ -168,7 +188,7 @@ What the tables above name for adsctl comes in the release after the library has
 | T7 | Several samples in a frame, and the maximum delay | Clients of .NET, AdsLib and pyads against the server here | v0.16.0 |
 | T8 | A client with many requests and subscriptions, and after it is gone | Clients of .NET, AdsLib and ads-client | v0.16.0 |
 | T9 | Texts in UTF-8 | .NET and ads-client in both directions | v0.16.0 |
-| T10 | Requests to the log, the registry, the tasks and the router | Replay of the recordings against client and server | v0.20.0 |
+| T10 | Requests to the log, the registry, the tasks and the router | Done: replay of the recordings against client and server, byte for byte | v0.20.0 |
 | T11 | Independent servers: none has a sum with a failed item, 0xF084 to 0xF086, files, unions, properties or a `VARIANT` | No open project was found that has them. Recordings and strict comparison of requests stay the evidence | – |
 
 Four more projects are worth an adapter in ads-interop, because their code is independent: Beckhoff's pair for MQTT, aioads, tcads-rs with the most functions of an open client, and kevinherron/beckhoff-secure-ads.

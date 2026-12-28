@@ -69,7 +69,7 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `WithLocalAddr`, `WithRequestTimeout`, `WithFrameTimeout`, `WithLimits`, `WithLogger`, `WithDialer` | Options (`Option`, `Limits`) |
 | `WithUTF8Strings` | Take every `STRING` for UTF-8, on a device that does not say so |
 | `WithCompatibility`, `Compatibility`, `DotNetNotificationLength` | Accept a known deviation |
-| `ErrNotSent`, `ErrOutcomeUnknown`, `ErrSkipped`, `ErrTimeout`, `ErrClosed`, `ErrConnectionLost`, `ErrLimit`, `ErrInvalidAnswer`, `ErrPortRefused`, `ErrRouterStopped`, `ErrRestarted`, `ErrNoRestartCounter`, `ErrOtherDevice`, `ErrOverflow`, `ErrHandler`, `ErrNoHandle`, `ErrHandleClosed`, `ErrStaleTypes`, `ErrProgramChanged`, `ErrInvalidated`, `ErrNoOnlineChangeDetection`, `ErrMethodResultUnavailable` | See [ERRORS.md](ERRORS.md) |
+| `ErrNotSent`, `ErrOutcomeUnknown`, `ErrSkipped`, `ErrTimeout`, `ErrClosed`, `ErrConnectionLost`, `ErrLimit`, `ErrInvalidAnswer`, `ErrPortRefused`, `ErrRouterStopped`, `ErrRestarted`, `ErrNoRestartCounter`, `ErrOtherDevice`, `ErrOverflow`, `ErrHandler`, `ErrNoHandle`, `ErrHandleClosed`, `ErrStaleTypes`, `ErrProgramChanged`, `ErrInvalidated`, `ErrNotConfirmed`, `ErrSlavesChanged`, `ErrNoOnlineChangeDetection`, `ErrMethodResultUnavailable` | See [ERRORS.md](ERRORS.md) |
 
 | `DialSession`, `Session`, `Reconnect` | One client after the other for one address: it connects again after a loss |
 | `Session.Client`, `Session.WaitClient` | The client of now, or `ErrNotSent` at once; or wait for one |
@@ -164,6 +164,28 @@ After an error, `FileReport.Target` says what is known about the file, and `File
 
 Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEntries`. [ADR 0009](docs/adr/0009-files-and-system-service.md) has the reasons.
 
+### Services of the system
+
+**Experimental.** What TwinCAT has besides the PLC. Beckhoff documents only a part of the requests, and no device was tested: [STANDARDS.md](docs/STANDARDS.md#services-of-the-system) has the source of each. Reads are ordinary reads. A change is sent once, and is `ErrOutcomeUnknown` without an answer. What ends or stops the whole device or bus, starts a program or deletes a key needs `Confirm: true`, and returns `ErrNotConfirmed` without it. Other changes do not, and can still matter to a machine: a slave whose state changes can switch its outputs off. None of it is in a `Session`.
+
+| Identifier | Purpose |
+|---|---|
+| `SystemService.HostName`, `SystemService.Platform`, `SystemService.Project`, `SystemService.ProductVersion` | The name of the computer, its platform, the active project and the version of TwinCAT |
+| `SystemService.Time`, `SystemService.LocalTime`, `SystemService.SetTime`, `SetTime` | The clock of the device. Setting it needs `Confirm` |
+| `SystemService.StartProgram`, `StartProgram`; `SystemService.ShutDown`, `ShutDown`; `SystemService.SetSharedCores`, `SharedCores` | Start a program, shut down or restart the computer, and set how many cores Windows shares. All three need `Confirm`. That a request was accepted does not say that it is done |
+| `SystemService.Registry`, `Registry`, `Registry.Keys`, `Registry.Values`, `Registry.Data`, `Registry.SetValue`, `Registry.DeleteKey`, `DeleteKey` | The registry of Windows. `DeleteKey` needs `Confirm`, and takes everything below the key |
+| `SystemService.Diagnosis`, `Diagnosis`, `Diagnosis.Modules`, `Diagnosis.Read`, `Diagnosis.Write`, `Module`, `Module.Object` | The hardware diagnosis of an industrial PC (MDP): the modules, and any entry by its address. The ID of a module can change with a start of the device |
+| `Client.Realtime`, `Realtime`, `Realtime.Load`, `Realtime.LoadLimit`, `Realtime.Settings`, `Realtime.Latency`, `Realtime.ResetLatency` | The real-time system |
+| `Client.Task`, `Task`, `Task.Counters`, `Task.Exceeded`, `Task.ResetExceeded`, `LoadOf`, `TaskLoad` | A task, at an AMS port of its own. `LoadOf` computes the load between two readings |
+| `Client.RouterService`, `RouterService`, `RouterService.Status`, `RouterService.Ports`, `RouterService.SearchPCI` | The router of a device: memory, ports, and a search for PCI devices |
+| `Client.Licenses`, `Licenses`, `Licenses.SystemID`, `Licenses.Platform`, `Licenses.Volume`, `Licenses.List`, `Licenses.Name`, `Licenses.OrderNumber` | The licences. The system ID identifies a device: do not publish it |
+| `Client.Log`, `Log`, `Log.Subscribe`, `LogMessage`, `Log.Write` | The messages of the logger from now on, and a line of your own. The logger does not answer a line, so nobody knows whether it took it |
+| `Client.IO`, `IO`, `IO.Devices`, `IODevice` | The I/O devices, with the NetID of an EtherCAT master |
+| `Client.EtherCATMaster`, `EtherCATMaster`, `EtherCATMaster.State`, `EtherCATMaster.Slaves`, `SlaveInfo`, `EtherCATMaster.SlaveState`, `EtherCATMaster.Identity`, `EtherCATMaster.Errors`, `EtherCATMaster.Frames`, `EtherCATMaster.Clocks`, `EtherCATMaster.Command` | An EtherCAT master and what it knows of its slaves. `Slaves` reads their addresses and identities before and after the states, and returns `ErrSlavesChanged` when they differ. That is a best-effort observation, not a snapshot |
+| `EtherCATMaster.SetState`, `SetEtherCATState`, `EtherCATMaster.ChangeCommand`, `EtherCATChange` | Another state for the master, and commands that write to the bus. Both need `Confirm` |
+| `EtherCATMaster.SetSlaveState`, `EtherCATMaster.ResetFrames`, `EtherCATMaster.StartClocks`, `EtherCATMaster.StopClocks`, `EtherCATMaster.ClearClocks` | Other changes at the master |
+| `EtherCATMaster.Slave`, `EtherCATSlave`, `EtherCATSlave.Objects`, `EtherCATSlave.ReadObject`, `EtherCATSlave.WriteObject`, `Object`, `EtherCATSlave.ReadParameter`, `EtherCATSlave.WriteParameter`, `Parameter` | Objects (CoE) and drive parameters (SoE) of a slave |
+
 ## Package `server`
 
 | Identifier | Purpose |
@@ -190,7 +212,23 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `WithUTF8Strings`, `WithUTF8Names` | Say that every `STRING` is UTF-8; write names and comments in UTF-8 |
 | `WithCompatibility`, `Compatibility`, `DotNetAddNotification` | Accept a known deviation |
 | `Server.ServeFiles`, `OpenFiles`, `Files`, `FileOptions` | **Experimental.** Gives clients the files of a directory. Reading, `Write` and `Delete` are separate permissions, and there are limits. A new call of `ServeFiles` closes what clients have open. `Files.Close` ends it |
-| `ErrClosed`, `ErrDevice`, `ErrSymbol`, `ErrType`, `ErrPortRefused`, `ErrRouterStopped` | See [ERRORS.md](ERRORS.md) |
+| `ErrClosed`, `ErrDevice`, `ErrSymbol`, `ErrType`, `ErrRegistry`, `ErrPortRefused`, `ErrRouterStopped` | See [ERRORS.md](ERRORS.md) |
+
+### Services of the system, in the server
+
+**Experimental.** A server has a service only after the application enabled it. In each `...Service`, a function that is nil is refused for clients, so the reads can be enabled without the changes. **Nothing here reaches the operating system of the computer that runs the server**: a request calls the function that you give, and no other. Any client with a route can send one.
+
+| Identifier | Purpose |
+|---|---|
+| `Server.ServeComputer`, `ComputerService`, `ProgramStart`, `ShutDownRequest`, `SharedCoresRequest`, `SetTimeRequest` | Name, version, description and clock of a computer; programs, shutdown and shared cores as requests to your functions |
+| `Server.ServeRegistry`, `Registry`, `NewRegistry`, `RegistryOptions`, `Registry.SetValue`, `Registry.Keys`, `Registry.Values`, `Registry.DeleteKey` | A registry in memory, with limits. Clients can write and delete only when the options say so |
+| `Server.ServeRealtime`, `RealtimeService`, `Server.ServeTask`, `TaskService` | The real-time system and a task |
+| `Server.ServeRouterInfo`, `RouterInfo` | The state of a router. It says nothing of the `Router` by itself |
+| `Server.ServeLicenses`, `LicenseService`, `Product` | Licences |
+| `Server.ServeLog`, `LogService`, `LogLine`, `Server.Log` | A logger: messages for the clients that subscribed, and the lines that clients write |
+| `Server.ServeIO`, `IODevice` | A list of I/O devices |
+| `Server.ServeEtherCAT`, `EtherCATService`, `EtherCATSlave` | An EtherCAT master with its slaves |
+| `Server.ServeMailbox`, `MailboxService`, `Object`, `Parameter` | Objects and parameters of a slave, also for the hardware diagnosis |
 
 ## Package `secure`
 
@@ -276,6 +314,20 @@ The data of the ADS commands. It does no I/O.
 | `GroupSystemState`, `SystemState`, `SystemState.Append`, `ParseSystemState`, `SystemStateLen`, `GroupTargetDescription` | State and description of the system |
 | `SystemState.CountsStarts`, `SystemState.RestartedSince` | Whether TwinCAT started again between two states |
 | `SystemFlags`, `SystemFlags.Names`, `SystemFlags.Starts`, `SystemRouterOnly`, `SystemInOperation`, `SystemRedundant`, `SystemPrimary`, `SystemActive`, `SystemSuspended`, `SystemDataFolder` | `SystemState.Flags`, with the state of a redundant controller |
+| `ProductVersion`, `ParseProductVersion`, `ProductVersionLen`, `AppendFileTime`, `ParseFileTime`, `FileTimeLen`, `ProgramStart`, `ParseProgramStart`, `MaxProgramStart`, `OffsetTargetPlatform`, `OffsetTargetProject` | Data of requests to the computer |
+| `RegistryRoot`, `RegistryRoot.Group`, `RegistryRoot.DeleteGroup`, `RegistryType`, `RegistryValue`, `RegistryValue.Uint`, `RegistryValue.Texts`, `RegistryValue.Check`, `RegistryValue.Append`, `ParseRegistryValue`, `AppendRegistryName`, `AppendRegistryWrite`, `ParseRegistryWrite` | The registry |
+| `ProcessorSettings`, `ProcessorSettings.Processors`, `ParseProcessorSettings`, `ProcessorSettingsLen`, `Latency`, `ParseLatency`, `LatencyLen`, `TaskCounters`, `TaskCounters.Since`, `ParseTaskCounters`, `TaskCountersLen` | The real-time system and its tasks |
+| `RouterStatus`, `ParseRouterStatus`, `RouterStatusLen`, `RouterStatus64Len`, `RouterPort`, `PortAttributes`, `ParseRouterPorts`, `RouterPortLen`, `PCIID`, `ParsePCIID`, `PCIIDLen`, `PCIDevice`, `ParsePCIDevices`, `AppendPCIDevices`, `PCIDevicesLen`, `MaxPCIDevices` | The router and its search |
+| `License`, `LicenseStatus`, `LicenseStatus.Valid`, `ParseLicenses`, `LicenseLen`, `LicenseNameLen`, `LicenseOrderLen` | Licences |
+| `LogEntry`, `LogKind`, `ParseLogEntry`, `LogLine`, `ParseLogLine`, `MaxLogText` | The logger. The kinds are the `Log` constants |
+| `EtherCATState`, `SlaveState`, `SlaveFault`, `LinkStatus`, `ParseSlaveStates`, `SlaveStateLen`, `SlaveIdentity`, `ParseSlaveIdentity`, `SlaveIdentityLen`, `FrameCounters`, `ParseFrameCounters`, `FrameCountersLen`, `ClockStatistics`, `ParseClockStatistics`, `ClockStatisticsLen` | EtherCAT |
+| `EtherCATCommand`, `EtherCATCommandType`, `EtherCATCommandType.OnlyReads`, `ParseEtherCATCommand`, `EtherCATCommandLen` | A command for the bus, with 4 bytes of data |
+| `CoEOffset`, `ParseCoEOffset`, `SoEOffset`, `ParseSoEOffset`, `SoEElement`, `MaxSoEDrive` | The index offsets of objects and parameters |
+| `PortRouter`, `PortLicense`, `PortLog`, `PortRealtime`, `PortIO`, `PortEtherCATMaster` | AMS ports |
+| `GroupProductVersion`, `GroupStartProgram`, `GroupHostName`, `GroupSharedCores`, `GroupTime`, `OffsetTimeUTC`, `OffsetTimeLocal`, `OffsetStartHidden`, `DeviceStateShutDown`, `DeviceStateRestart`, `GroupRegistry`, `GroupRegistryDelete`, `OffsetRegistryKeys`, `OffsetRegistryValues` | Index groups, offsets and states of the system service |
+| `GroupRealtime`, `OffsetRealtimeLatency`, `OffsetRealtimeLoad`, `OffsetRealtimeLoadLimit`, `OffsetRealtimeLatencyReset`, `OffsetRealtimeSettings`, `GroupTask`, `OffsetTaskCounters`, `OffsetTaskExceeded`, `GroupLog`, `OffsetLog` | Those of the real-time system, a task and the logger |
+| `GroupRouterSystem`, `GroupRouterPorts`, `GroupRouterHardware`, `OffsetRouterStatus`, `OffsetRouterPorts`, `OffsetSearchPCI`, `GroupLicenseSystem`, `GroupLicenses`, `GroupLicenseName`, `GroupLicenseOrder`, `OffsetSystemID`, `OffsetPlatformID`, `OffsetVolumeLicense` | Those of the router and the licences |
+| `GroupIODevices`, `OffsetIODeviceIDs`, `OffsetIODeviceCount`, `OffsetIODeviceName`, `OffsetIODeviceNetID`, `OffsetIODeviceType`, `GroupEtherCATState`, `GroupEtherCATSlaveCount`, `GroupEtherCATAddresses`, `GroupEtherCATSlaveStates`, `GroupEtherCATFrames`, `GroupEtherCATIdentity`, `GroupEtherCATErrorCounters`, `OffsetEtherCATMasterState`, `GroupEtherCATCommand`, `GroupEtherCATClocks`, `OffsetClocksClear`, `OffsetClocksStart`, `OffsetClocksStop`, `GroupCoE`, `GroupCoEList`, `GroupSoE` | Those of I/O devices, EtherCAT masters and slaves |
 | `GUID`, `GUID.String` | Names a type, in `DataType.GUID` and `Symbol.TypeGUID` |
 | `DataType`, `DataType.Append`, `Attribute`, `Dimension`, `EnumValue`, `OffsetNone`, `ParseDataType`, `ParseDataTypes` | Type tables |
 | `TypeFlagDataType`, `TypeFlagDataItem`, `TypeFlagOversampling`, `TypeFlagBitValues`, `TypeFlagProperty`, `TypeFlagGUID`, `TypeFlagCopyMask`, `TypeFlagMethods`, `TypeFlagAttributes`, `TypeFlagEnum`, `TypeFlagStatic`, `TypeFlagAnySize`, `TypeFlagRefactor`, `TypeFlagTargets`, `TypeFlagEnumInfo`, `TypeFlagExtended` | Flags of a type or a member |

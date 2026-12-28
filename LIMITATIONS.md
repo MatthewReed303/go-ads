@@ -14,14 +14,23 @@
 - `SumSubscribe` and `SumUnsubscribe` send one command and nothing else: a device without it answers with an error, as TwinCAT 2 is reported to do, and the subscriptions are not made one by one unless the client has `WithSingleRequests`. A sample that arrives before the answer is dropped. No TwinCAT was asked.
 - Notifications "in context" in the server: it refuses these modes. `Device.Subscribe` sends them, and no device was tested.
 - Removing a route over UDP, and route requests with an encrypted password ([docs/STANDARDS.md](docs/STANDARDS.md#discovery-and-routes)). Over ADS, `client.Device.RemoveRoute` removes a route.
-- In `server.Router`: forwarding to devices on other machines, and the services of a router on AMS port 1.
+- In `server.Router`: forwarding to devices on other machines. The services on AMS port 1 are there when the application gives them, with `ServeRouterInfo`.
 - In `connect.Dial`: a login with Secure ADS. It adds a route over UDP only, with the password in clear. For Secure ADS, call `client.RegisterSecure` first.
-- Files: a position in a file, text mode, directories (making and removing them), copy, status and hash. There is no convenience function for the time of the device, the registry or starting a program, on purpose: see [ADR 0009](docs/adr/0009-files-and-system-service.md).
+- Files: a position in a file, text mode, directories (making and removing them), copy, status and hash. The numbers of the requests are published, and not their data. One project has some of them, in a form that does not agree with AdsLib: see [STANDARDS.md](docs/STANDARDS.md#services-of-the-system).
+- The network adapters of a device (index group 701), and its event logger (port 110).
 - ADS over MQTT. See [docs/ROADMAP.md](docs/ROADMAP.md).
 - Of [Secure ADS](#secure-ads): pre-shared keys.
 
 ## Behaviour to know about
 
+- **The services of the system are experimental** (registry, licences, load, logger, router, I/O devices, EtherCAT, hardware diagnosis, starting a program, shutting down). Several requests have one source only, among them those for the clock of the device, which no independent program was tested with: see [STANDARDS.md](docs/STANDARDS.md#services-of-the-system). No device was tested.
+- **`EtherCATMaster.Slaves` is an observation and no snapshot.** It compares addresses and identities before and after it reads the states. A slave that was exchanged and put back in between, or two that look alike without a serial number, are not noticed.
+- **Nobody knows whether the logger took a line** of `Log.Write`: the protocol has no answer to it.
+- `ShutDown` and `StartProgram` return when the device took the request. The library does not wait for the computer to go down or to return, and does not learn what the program did.
+- A shutdown whose answer is lost is `ErrOutcomeUnknown`, also when the reason is that the computer went down.
+- `Registry.Keys` and `Registry.Values` cannot tell a key that is not there from one that is empty: the device says the same.
+- A message of the logger that is longer than 987 bytes is cut, and nothing says so: the client asks for 1024 bytes, as the tools of TwinCAT do.
+- `Server.Log` keeps 256 messages for clients that are slow or have a long cycle. Older ones are lost for them, and counted as `Stats.Delayed`. A client finds the messages at its cycle time, `WithMinCycle` or later.
 - An AMS router keeps one connection for each IP address. A client on a machine that already runs an AMS router, such as TwinCAT, can break that router's connection to the device.
 - **A program on a local router is experimental** (`client.WithRegistration`, `Server.Register`, `Router.ServeLocal`). Beckhoff names the frames and does not describe them. What is in them was measured at the router of its .NET packages, and other implementations agree. No TwinCAT router was tried.
 - That router keeps a port for a while after its program ended without giving it back: longer than 25 s in our test. Prefer port 0 to a fixed one.

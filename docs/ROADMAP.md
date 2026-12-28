@@ -81,6 +81,23 @@ This is the release where go-ads has the union. Neither the server nor MQTT is l
 
 What no reference has. It can start earlier where it shares code with a gap, and holds up none.
 
+**The workflows of engineering tools come first** ([section 6](GAP-ANALYSIS.md#6-workflows-of-engineering-tools) of the gap analysis), in this order:
+
+| | |
+|---|---|
+| 1 | W1: `adsctl snapshot save`, `inspect`, `diff`, `validate` and `restore`, for persistent variables |
+| 2 | W2: `adsctl project backup`, `inspect`, `diff`, `validate` and `restore`, for the boot project |
+| 3 | W3: what adsctl still lacks of adstool. Most of it comes before, with the commands for v0.20.0 |
+| 4 | W4: `adsctl capture inspect`, `summary` and `stats`, for a pcap. Shares its reader with O7 |
+| 5 | W5: `adsctl trace`, for one's own traffic |
+| 6 | W6: sequences of commands |
+| Needs | An ADR for the format of a snapshot and of an archive, and for what a restore does when the device has another program |
+| Done when | A snapshot of the fixtures is saved, compared and restored, also at an independent server. A restore that is cut off at any step says what was written and what is unknown. A file from another program is refused before a byte is sent |
+
+W7, the traffic inside a router, stays open until something public says how a router hands it out.
+
+Then:
+
 | | |
 |---|---|
 | Deliverables | O2: Go code from a `.tmc` file. O4: a server from such a file, with values that change, methods, errors and restarts on demand, as a container. O7: recording and replay. O5: groups of values. O9: measurements, in a module of its own. O8: guides for those who come from pyads, AdsLib and .NET. O13: published benchmarks |
@@ -106,7 +123,7 @@ What no reference has. It can start earlier where it shares code with a gap, and
 | Does it work with the software of others? | ads-interop, for each feature and direction |
 | Was it seen with a device? | Recordings and reports. Reports of users answer it over time |
 
-Until v1.0.0 they keep the mark "experimental", because their API may still change.
+Until v1.0.0 they keep the mark "experimental", because their API may still change. For the services of the system, v1.0.0 alone does not end it: each needs evidence from others first ([ADR 0013](adr/0013-services-of-the-system.md), point 3).
 
 ## References to add
 
@@ -131,4 +148,4 @@ go-ads against go-ads proves little on its own, because both sides can share a m
 
 ## Out of scope
 
-Engineering of TwinCAT projects, changes to licences or boot projects, and EtherCAT as a transport. **Transactions** that the PLC program applies ([ADR 0007](adr/0007-plc-side-transactions.md)) stay internal, with version 0 of the contract. No release is planned for them.
+Engineering of TwinCAT projects, changes to licences, changes inside a boot project, and EtherCAT as a transport. A boot project is backed up and restored as it is (W2). **Transactions** that the PLC program applies ([ADR 0007](adr/0007-plc-side-transactions.md)) stay internal, with version 0 of the contract. No release is planned for them.

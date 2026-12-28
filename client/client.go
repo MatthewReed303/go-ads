@@ -102,6 +102,7 @@ type call struct {
 	// confirm is called by the reader with the data of the answer, before it reads the
 	// next frame: that may have the first sample of a new subscription. Or it is nil.
 	confirm func(*call, []byte) error
+	oneWay  bool        // it has no answer: the result is that it was sent
 	prune   *subKey     // of a notification to delete that nobody here has
 	result  chan result // gets exactly one, unless the caller gave up
 
@@ -421,6 +422,16 @@ func raw(data []byte) payload {
 // request sends one request and waits for its answer, whose data after the
 // return code has at most maxAnswer bytes.
 func (c *Client) request(ctx context.Context, target ams.Addr, cmd uint16, data payload, maxAnswer uint32, confirm func(*call, []byte) error) ([]byte, error) {
+	return c.exchange(ctx, &call{target: target, cmd: cmd, confirm: confirm}, data, maxAnswer)
+}
+
+// tell sends a message that has no answer, and returns when the connection took it.
+func (c *Client) tell(ctx context.Context, target ams.Addr, cmd uint16, data []byte) error {
+	_, err := c.exchange(ctx, &call{target: target, cmd: cmd, oneWay: true}, raw(data), 0)
+	return err
+}
+
+func (c *Client) exchange(ctx context.Context, r *call, data payload, maxAnswer uint32) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.cfg.timeout)
 	defer cancel()
 	notSent := func(err error) ([]byte, error) { return nil, fmt.Errorf("%w: %w", ErrNotSent, err) }
@@ -431,7 +442,7 @@ func (c *Client) request(ctx context.Context, target ams.Addr, cmd uint16, data 
 	if uint64(data.size) > limit || uint64(maxAnswer)+4 > limit {
 		return notSent(fmt.Errorf("%w: %d bytes to send and %d to receive, a frame has %d", ErrLimit, data.size, maxAnswer, limit))
 	}
-	r := &call{target: target, cmd: cmd, maxAnswer: maxAnswer + 4, reserved: int64(maxAnswer) + 4 + ams.HeaderLen + int64(data.size), confirm: confirm, result: make(chan result, 1)}
+	r.maxAnswer, r.reserved, r.result = maxAnswer+4, int64(maxAnswer)+4+ams.HeaderLen+int64(data.size), make(chan result, 1)
 	if !c.reserve(r.reserved) {
 		return notSent(fmt.Errorf("%w: memory", ErrLimit))
 	}
@@ -443,7 +454,7 @@ func (c *Client) request(ctx context.Context, target ams.Addr, cmd uint16, data 
 		c.memory.Add(-r.reserved)
 		return notSent(err)
 	}
-	h := ams.Header{Target: target, Source: c.local, Command: cmd, StateFlags: adscodec.FlagCommand, Length: uint32(data.size), InvokeID: r.id}
+	h := ams.Header{Target: r.target, Source: c.local, Command: r.cmd, StateFlags: adscodec.FlagCommand, Length: uint32(data.size), InvokeID: r.id}
 	h.Append(frame[:0])
 	r.frame = frame
 
@@ -547,7 +558,7 @@ func (c *Client) giveUp(r *call) bool {
 	if !c.forgetLocked(r) {
 		return false
 	}
-	if !c.answered.Load() && len(c.late) < c.cfg.limits.Requests {
+	if !r.oneWay && !c.answered.Load() && len(c.late) < c.cfg.limits.Requests {
 		if c.late == nil {
 			c.late = map[uint32]expected{}
 		}
@@ -602,6 +613,12 @@ func (c *Client) transmit(r *call) error {
 		return err
 	}
 	c.stats.requests.Add(1)
+	if r.oneWay { // an answer to it is not expected, and tells nothing
+		if c.forget(r) {
+			r.result <- result{}
+		}
+		return nil
+	}
 	c.once.Do(func() { close(c.sent) })
 	return nil
 }
@@ -732,7 +749,7 @@ func (c *Client) loseFrame(source ams.Addr) {
 func (c *Client) answer(h ams.Header) error {
 	c.mu.Lock()
 	r := c.pending[h.InvokeID]
-	ours := r != nil && r.cmd == h.Command && r.target == h.Source && r.started.Load()
+	ours := r != nil && !r.oneWay && r.cmd == h.Command && r.target == h.Source && r.started.Load()
 	if ours {
 		r.reading = true
 	}

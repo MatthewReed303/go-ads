@@ -45,6 +45,8 @@ type SubscribeRequest struct {
 	QueueSamples int // samples waiting for the handler; 256 when 0
 	QueueBytes   int // bytes waiting for the handler; 1 MiB when 0
 	Overflow     OverflowPolicy
+
+	noCycle bool // send 0 as the cycle
 }
 
 // Sample is one value of a subscription.
@@ -134,6 +136,9 @@ func (r SubscribeRequest) prepare(handler func(Sample)) (SubscribeRequest, adsco
 	r.Cycle = cmp.Or(r.Cycle, 100*time.Millisecond)
 	r.QueueSamples = cmp.Or(r.QueueSamples, 256)
 	r.QueueBytes = cmp.Or(r.QueueBytes, 1<<20)
+	if r.noCycle {
+		r.Cycle = 0
+	}
 	length, err := answerLength(r.Length)
 	if err == nil && (handler == nil || r.QueueSamples < 0 || r.QueueBytes < r.Length+sampleOverhead) {
 		err = fmt.Errorf("%w: no handler, or a queue that cannot hold one sample", ErrNotSent)

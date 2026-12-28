@@ -20,14 +20,15 @@ import (
 // TestCaptureServerExtended sends the requests that PLCs refused with 0x705, and
 // those for the device information, to a server. The others need the symbols of
 // the PLCs at their addresses, or services that nobody published; the test counts
-// them. See "make captures-extended".
+// them. A request to a service of the system is answered from what the recorded answer
+// holds, decoded and encoded again. See "make captures-extended".
 func TestCaptureServerExtended(t *testing.T) {
 	dir := os.Getenv("ADS_CAPTURES")
 	m, err := capture.LoadExtended(captures, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var n struct{ same, denied, other, unpaired int }
+	var n struct{ same, services, denied, other, unpaired int }
 	for _, c := range m.Captures {
 		f, err := capture.Open(filepath.Join(dir, c.File))
 		if err != nil {
@@ -45,6 +46,7 @@ func TestCaptureServerExtended(t *testing.T) {
 				t.Fatal(err)
 			}
 			info := adscodec.DeviceInfo{}
+			var enable func(*server.Server) error
 			switch code := adscodec.ReturnCode(binary.LittleEndian.Uint32(a[capture.HeaderLen:])); {
 			case h.Command == adscodec.CmdReadDeviceInfo:
 				name, _, _ := bytes.Cut(a[46:62], []byte{0})
@@ -54,30 +56,19 @@ func TestCaptureServerExtended(t *testing.T) {
 				n.denied++ // by the access rights of TwinCAT, which the server does not have
 				continue
 			case code == adscodec.CodeOK:
-				n.other++
-				continue
+				if enable = recorded(t, h, q[capture.HeaderLen:], a[capture.HeaderLen:]); enable == nil {
+					n.other++
+					continue
+				}
+				n.services++
 			default:
 				t.Errorf("%s: frame %d: %v", c.File, x.Response.Frame, code)
 			}
-			route(t, []server.Option{server.WithRoute(h.Source.NetID, clientIP)}, func(t *testing.T, r *routed) {
-				one, err := server.New(h.Target, server.WithInfo(info))
-				if err != nil {
-					t.Fatal(err)
-				}
-				join(t, r, one)
-				conn, err := r.ln.Dialer(clientIP.String()+":50000")(t.Context(), "", "")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got := exchange(t, conn, q); !bytes.Equal(got, a) {
-					t.Errorf("%s: frame %d is answered\n%x, want\n%x", c.File, x.Request.Frame, got, a)
-				}
-				_ = conn.Close()
-			})
+			replayOne(t, c.File, h, info, enable, q, a)
 			n.same++
 		}
 	}
-	if n != (struct{ same, denied, other, unpaired int }{same: 13, denied: 3, other: 407, unpaired: 32}) {
+	if n != (struct{ same, services, denied, other, unpaired int }{same: 96, services: 83, denied: 3, other: 324, unpaired: 32}) {
 		t.Errorf("%+v", n)
 	}
 }

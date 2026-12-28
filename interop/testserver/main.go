@@ -7,7 +7,8 @@
 // other with 0x706. There is a second device
 // on the next port, behind the same [server.Router]. With -udp it also identifies itself and answers route
 // requests: it accepts the user Administrator with the password 1. With -files it has
-// a system service for the files in a directory.
+// a system service for the files in a directory, and with -services the others that a
+// computer with TwinCAT has.
 //
 // With -local it is also the router of its machine, with -login it adds a peer that
 // knows a password, and with -register it is a program at another router. With -probe it
@@ -68,6 +69,7 @@ func run() error {
 	declared := flag.Bool("declarations", false, "add symbols whose value depends on more than their type")
 	utf8 := flag.Bool("utf8", false, "say that every STRING and every name is UTF-8, and add symbols with such text")
 	udp := flag.String("udp", "", "UDP address")
+	services := flag.Bool("services", false, "with -files: serve the registry, licences, EtherCAT and the other services of a computer with TwinCAT")
 	files := flag.String("files", "", "directory for the file service")
 	cert := flag.String("tls", "", "PEM file with a certificate and its key: serve Secure ADS. Every client with a route is a peer")
 	ca := flag.String("tls-ca", "", "PEM file of the CA that signed the certificates of the peers, which have the name client")
@@ -178,7 +180,7 @@ func run() error {
 		go func() { fmt.Fprintln(os.Stderr, "testserver:", r.ListenAndServe(*udp)) }()
 	}
 	if *files != "" {
-		if err := addFiles(router, addr.NetID, *files); err != nil {
+		if err := addFiles(router, addr.NetID, *files, *services); err != nil {
 			return err
 		}
 	}
@@ -296,8 +298,8 @@ func settings(cert, ca, pin, login string, peers []ams.NetID) (s secure.Server, 
 	return s, nil
 }
 
-// addFiles adds a system service.
-func addFiles(r *server.Router, id ams.NetID, dir string) error {
+// addFiles adds a system service, and the services that belong to it.
+func addFiles(r *server.Router, id ams.NetID, dir string, services bool) error {
 	s, err := server.New(ams.Addr{NetID: id, Port: adscodec.PortSystemService})
 	if err != nil {
 		return err
@@ -305,6 +307,11 @@ func addFiles(r *server.Router, id ams.NetID, dir string) error {
 	f, err := server.OpenFiles(dir, server.FileOptions{Write: true, Delete: true})
 	if err != nil {
 		return err
+	}
+	if services {
+		if err := addServices(r, id, s); err != nil {
+			return err
+		}
 	}
 	return errors.Join(s.ServeFiles(f), r.Add(s), s.HandleRead(adscodec.GroupSystemState, func(context.Context, server.Request) ([]byte, error) {
 		return adscodec.SystemState{DeviceState: s.State(), RestartIndex: 7, Version: 3, Revision: 1, Build: 4026}.Append(nil), nil
