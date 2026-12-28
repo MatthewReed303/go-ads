@@ -71,7 +71,7 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Session.Restart` | Asks a device to start TwinCAT again, once, and waits until it did |
 | `WithSingleRequests` | For devices without sum commands: a request for each item instead |
 | `WithPruning` | Deletes notifications of an earlier connection at the device. **Only for the sole user of an AMS address** |
-| `WithLocalAddr`, `WithRequestTimeout`, `WithFrameTimeout`, `WithLimits`, `WithLogger`, `WithDialer` | Options (`Option`, `Limits`) |
+| `WithLocalAddr`, `WithRequestTimeout`, `WithFrameTimeout`, `WithLimits`, `WithLogger`, `WithRecorder`, `WithDialer` | Options (`Option`, `Limits`) |
 | `WithUTF8Strings` | Take every `STRING` for UTF-8, on a device that does not say so |
 | `WithCompatibility`, `Compatibility`, `DotNetNotificationLength` | Accept a known deviation |
 | `ErrNotSent`, `ErrOutcomeUnknown`, `ErrSkipped`, `ErrTimeout`, `ErrClosed`, `ErrConnectionLost`, `ErrLimit`, `ErrInvalidAnswer`, `ErrPortRefused`, `ErrRouterStopped`, `ErrRestarted`, `ErrNoRestartCounter`, `ErrOtherDevice`, `ErrOverflow`, `ErrHandler`, `ErrNoHandle`, `ErrHandleClosed`, `ErrStaleTypes`, `ErrProgramChanged`, `ErrInvalidated`, `ErrNotConfirmed`, `ErrSlavesChanged`, `ErrNoOnlineChangeDetection`, `ErrMethodResultUnavailable` | See [ERRORS.md](ERRORS.md) |
@@ -479,10 +479,11 @@ if err != nil && r != nil {
 |---|---|
 | `Open`, `Read` | Reads a file of up to `MaxFile` bytes. `ErrFormat` is for one that is no recording |
 | `Recording` | The exchanges, the subscriptions, and where logins are |
-| `Quality` | What is missing in the recording or was not read. Look at it first |
+| `Quality` (`Complete`) | What is missing in the recording or was not read. Look at it first |
 | `Exchange` (`Answered`, `Failed`, `Operation`), `Item` | A request with its answer, frame numbers, time and error, and the name of the symbol behind a handle. `Item` is a part of a sum command, of which `MaxItems` are kept |
 | `Subscription` | A notification and how many samples it had |
 | `Recording.Traffic`, `Traffic`, `Times` | Requests, errors, bytes and response times for each client, device and kind of request |
+| `Recorder`: `NewRecorder`, `Recording`, `WriteTo`, `Connection`; `Tap.Record` | The last traffic of running clients, in at most `MaxRecorder` bytes (`DefaultRecorder` when 0), as the same report without values, or with them as a pcapng file that says that it is reconstructed. [ADR 0020](docs/adr/0020-live-tracing.md) |
 
 ```go
 r, err := capture.Open("problem.pcapng")

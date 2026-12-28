@@ -34,6 +34,22 @@ Nothing is logged or reported unless the application asks for it.
 | `eventsDropped` | Events lost because their function was slow or panicked, or that came after the last goroutine of the server had ended |
 | `connections`, `handlers`, `memory` | Now |
 
+## Traffic of the client
+
+`client.WithRecorder` keeps the last frames in memory, for the moment when something goes wrong (experimental):
+
+```go
+r := capture.NewRecorder(0) // the last 4 MiB
+s, err := client.DialSession(ctx, address, client.Reconnect{}, client.WithRecorder(r))
+// later, after an error
+for _, t := range r.Recording().Traffic() {
+	fmt.Println(t.Device, t.Operation(), t.Requests, t.Errors, t.Times.Median, t.Times.Max)
+}
+_, err = r.WriteTo(file) // for Wireshark, with the values in it
+```
+
+It works with TLS, MQTT and a serial line, and needs no rights. The report has names, addresses, sizes, times and errors. **Only the file has the values that were read and written, also those that TLS protected.** Neither has a login. The file says that it is reconstructed: it is no recording of a network, and its times are those in the program, with the network, TLS and the transport in them. `Quality.Dropped` counts the frames that are gone, and `Quality.Complete` tells whether anything is missing. The [ADR](docs/adr/0020-live-tracing.md) says what the times mean.
+
 ## Log records of the client
 
 `client.WithLogger` takes a `*slog.Logger`. Every record has the attributes `router` and `local`.

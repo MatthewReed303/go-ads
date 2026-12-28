@@ -67,8 +67,10 @@ type Part struct {
 
 // File is what a capture has of ADS.
 type File struct {
-	Packets  int
-	Messages []Message // in the order in which they were complete
+	Packets int
+	// Reconstructed tells that a recorder of go-ads made the file.
+	Reconstructed bool
+	Messages      []Message // in the order in which they were complete
 
 	// Segments and Bytes are the TCP segments with data of the ADS port, and
 	// their bytes. A message can need more than one segment, and a segment can
@@ -106,11 +108,11 @@ func Open(name string) (*File, error) {
 
 // Read reads a capture.
 func Read(r io.Reader) (*File, error) {
-	packets, err := Packets(r)
+	packets, application, err := packets(r)
 	if err != nil {
 		return nil, err
 	}
-	a := &assembler{f: &File{Packets: len(packets), Other: map[string]int{}}, open: map[flow]*direction{}}
+	a := &assembler{f: &File{Packets: len(packets), Reconstructed: application == Application, Other: map[string]int{}}, open: map[flow]*direction{}}
 	for i, p := range packets {
 		a.packet(i+1, p)
 	}
@@ -124,30 +126,38 @@ func Read(r io.Reader) (*File, error) {
 // Packets returns the frames of a capture. Those of a loopback interface have an
 // Ethernet header with zeros as the addresses.
 func Packets(r io.Reader) ([]Packet, error) {
+	packets, _, err := packets(r)
+	return packets, err
+}
+
+// packets also returns the application that a pcapng file names.
+func packets(r io.Reader) (all []Packet, application string, err error) {
 	b, err := io.ReadAll(io.LimitReader(r, MaxFile+1))
 	switch {
 	case err != nil:
-		return nil, err
+		return nil, "", err
 	case len(b) > MaxFile:
-		return nil, fmt.Errorf("%w: more than %d bytes", ErrFormat, MaxFile)
+		return nil, "", fmt.Errorf("%w: more than %d bytes", ErrFormat, MaxFile)
 	case len(b) < 4:
-		return nil, ErrFormat
+		return nil, "", ErrFormat
 	}
 	switch binary.LittleEndian.Uint32(b) {
 	case 0xA1B2C3D4:
-		return pcap(b, binary.LittleEndian, time.Microsecond)
+		all, err = pcap(b, binary.LittleEndian, time.Microsecond)
 	case 0xA1B23C4D:
-		return pcap(b, binary.LittleEndian, time.Nanosecond)
+		all, err = pcap(b, binary.LittleEndian, time.Nanosecond)
 	case 0xD4C3B2A1:
-		return pcap(b, binary.BigEndian, time.Microsecond)
+		all, err = pcap(b, binary.BigEndian, time.Microsecond)
 	case 0x4D3CB2A1:
-		return pcap(b, binary.BigEndian, time.Nanosecond)
+		all, err = pcap(b, binary.BigEndian, time.Nanosecond)
 	case blockSection:
 		return pcapng(b)
 	case 0x55424D47: // GMBU
-		return netmon(b)
+		all, err = netmon(b)
+	default:
+		err = ErrFormat
 	}
-	return nil, ErrFormat
+	return all, application, err
 }
 
 // netmon reads version 2.0 of the files of Microsoft Network Monitor, which the
@@ -238,16 +248,22 @@ const (
 	blockPacket    = 6
 )
 
-func pcapng(b []byte) ([]Packet, error) {
+// OptionApplication is the option of a pcapng section with the program that wrote it, and
+// Application what a recorder of go-ads writes there.
+const (
+	OptionApplication = 4
+	Application       = "go-ads capture.Recorder"
+)
+
+func pcapng(b []byte) (all []Packet, application string, err error) {
 	var (
 		order binary.ByteOrder = binary.LittleEndian
 		units []uint64         // of a second, for each interface
 		links []uint16         // of each interface
-		all   []Packet
 	)
 	for len(b) > 0 {
 		if len(b) < 12 {
-			return nil, ErrFormat
+			return nil, "", ErrFormat
 		}
 		kind := order.Uint32(b)
 		if kind == blockSection {
@@ -257,49 +273,55 @@ func pcapng(b []byte) ([]Packet, error) {
 			case 0x4D3C2B1A:
 				order = binary.BigEndian
 			default:
-				return nil, ErrFormat
+				return nil, "", ErrFormat
 			}
 			units, links = nil, nil
 		}
 		n := order.Uint32(b[4:])
 		if n < 12 || n%4 != 0 || uint64(n) > uint64(len(b)) || order.Uint32(b[n-4:]) != n {
-			return nil, ErrFormat
+			return nil, "", ErrFormat
 		}
 		body := b[8 : n-4]
 		b = b[n:]
 		switch kind {
+		case blockSection:
+			if len(body) > 16 {
+				if name, _ := option(body[16:], OptionApplication, order); name != nil {
+					application = string(name)
+				}
+			}
 		case blockInterface:
 			if len(body) < 8 {
-				return nil, ErrFormat
+				return nil, "", ErrFormat
 			}
 			link := order.Uint16(body)
 			if link != linkEthernet && link != linkLoopback {
-				return nil, fmt.Errorf("%w: link type %d, want Ethernet or loopback", ErrFormat, link)
+				return nil, "", fmt.Errorf("%w: link type %d, want Ethernet or loopback", ErrFormat, link)
 			}
 			unit, err := resolution(body[8:], order)
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			units, links = append(units, unit), append(links, link)
 		case blockPacket:
 			if len(body) < 20 {
-				return nil, ErrFormat
+				return nil, "", ErrFormat
 			}
 			i, size := order.Uint32(body), order.Uint32(body[12:])
 			if uint64(i) >= uint64(len(units)) || uint64(size) > uint64(len(body)-20) {
-				return nil, ErrFormat
+				return nil, "", ErrFormat
 			}
 			ticks := uint64(order.Uint32(body[4:]))<<32 | uint64(order.Uint32(body[8:]))
 			at := time.Unix(int64(ticks/units[i]), int64(ticks%units[i]*(uint64(time.Second)/units[i]))).UTC()
 			all = append(all, Packet{at, ethernet(links[i], body[20:20+size:20+size])})
 		}
 	}
-	return all, nil
+	return all, application, nil
 }
 
-// resolution returns the units of a second of the times of an interface.
-func resolution(options []byte, order binary.ByteOrder) (uint64, error) {
-	const end, tsresol = 0, 9
+// option returns the value of the first option with a code, or nil without one.
+func option(options []byte, wanted uint16, order binary.ByteOrder) ([]byte, error) {
+	const end = 0
 	for len(options) >= 4 {
 		code, n := order.Uint16(options), int(order.Uint16(options[2:]))
 		if code == end {
@@ -307,21 +329,33 @@ func resolution(options []byte, order binary.ByteOrder) (uint64, error) {
 		}
 		padded := (n + 3) &^ 3
 		if len(options) < 4+padded {
-			return 0, ErrFormat
+			return nil, ErrFormat
 		}
-		if code == tsresol {
-			if n != 1 || options[4] > 9 { // a power of ten
-				return 0, fmt.Errorf("%w: an unknown resolution of time", ErrFormat)
-			}
-			unit := uint64(1)
-			for range options[4] {
-				unit *= 10
-			}
-			return unit, nil
+		if code == wanted {
+			return options[4 : 4+n], nil
 		}
 		options = options[4+padded:]
 	}
-	return 1e6, nil
+	return nil, nil
+}
+
+// resolution returns the units of a second of the times of an interface.
+func resolution(options []byte, order binary.ByteOrder) (uint64, error) {
+	const tsresol = 9
+	v, err := option(options, tsresol, order)
+	switch {
+	case err != nil:
+		return 0, err
+	case v == nil:
+		return 1e6, nil
+	case len(v) != 1 || v[0] > 9: // a power of ten
+		return 0, fmt.Errorf("%w: an unknown resolution of time", ErrFormat)
+	}
+	unit := uint64(1)
+	for range v[0] {
+		unit *= 10
+	}
+	return unit, nil
 }
 
 // flow is one direction of a TCP connection.

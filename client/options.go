@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/capture"
 	"github.com/otfabric/go-ads/secure"
 )
 
@@ -77,6 +78,8 @@ type config struct {
 	pruning    bool
 	single     bool // no sum commands
 	logger     *slog.Logger
+	recorder   *capture.Recorder
+	transport  string // for the recorder
 	tls        *secure.Client
 	dial       func(ctx context.Context, network, address string) (net.Conn, error)
 }
@@ -135,6 +138,15 @@ func WithPruning() Option { return func(c *config) { c.pruning = true } }
 // kind each second at most. It never gets values of symbols. The default logs
 // nothing.
 func WithLogger(l *slog.Logger) Option { return func(c *config) { c.logger = l } }
+
+// WithRecorder keeps the frames of each connection in r, which can be that of more than one
+// client. A request is recorded when it is given to the connection, and an answer or a
+// notification when all of it is there. It is experimental; see docs/adr/0020-live-tracing.md.
+//
+// The connection waits for r only while a frame is copied, never for a report or a file. r has
+// the values that are read and written, also with TLS. With it, a frame that comes is in memory
+// before Limits.Memory is looked at: one at a time, and at most Limits.FrameData.
+func WithRecorder(r *capture.Recorder) Option { return func(c *config) { c.recorder = r } }
 
 // WithTLS connects with Secure ADS, to port [DefaultSecurePort] when the address has
 // no other. It is experimental, and does not reach a TwinCAT router with its default

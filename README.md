@@ -20,7 +20,7 @@ A Go implementation of ADS (Automation Device Specification) and AMS, the protoc
 - `tmc`: reads the types and symbols of a TwinCAT project from its `.tmc` file
 - `snapshot`: keeps the persistent variables of a device in a file, compares them, and restores them (experimental)
 - `bootproject`: keeps the boot project of a device in an archive with checksums, compares it, and puts it back (experimental)
-- `capture`: says what a recording of ADS traffic has in it: who asked what, how long it took, and what failed (experimental)
+- `capture`: says what a recording of ADS traffic has in it: who asked what, how long it took, and what failed. Its recorder does that for a running client, and writes a file for Wireshark (experimental)
 - `adscodec` and `ams`: the wire format, without I/O
 - [`adsmqtt`](adsmqtt/README.md): ADS over MQTT (experimental), a module of its own with its own version and dependencies
 - [`adsserial`](adsserial/README.md): ADS over a serial line (experimental), a module of its own on [go-serial](https://github.com/otfabric/go-serial)

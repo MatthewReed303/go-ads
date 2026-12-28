@@ -112,6 +112,16 @@ What no reference has. It can start earlier where it shares code with a gap, and
 
 W7, the traffic inside a router, stays open until something public says how a router hands it out.
 
+**After parity**, the maintainer set this order on 2026-12-28. No gap that can be implemented is open. Those that wait for evidence, and those left out on purpose, stay in the [gap analysis](GAP-ANALYSIS.md) and are no condition for a release.
+
+| | |
+|---|---|
+| P1 | Analysis of recordings, and live tracing: W4 and W5 |
+| P2 | Digital twins, and simulation from a project: O4 |
+| P3 | Benchmarks for speed and scale, against the other implementations: O13 |
+| P4 | Diagnostics in production, metrics and observability: O9 |
+| P5 | Guides, and examples from real systems: O8 |
+
 Then:
 
 | | |

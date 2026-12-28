@@ -171,6 +171,7 @@ func Dial(ctx context.Context, address string, opts ...Option) (*Client, error) 
 	if err != nil {
 		return nil, fmt.Errorf("ads: connect to %s: %w", address, err)
 	}
+	cfg.transport = "TLS over " + conn.RemoteAddr().Network()
 	c := start(transport.NewBare(protected, uint32(cfg.limits.FrameData), cfg.ioTimeout), *local, address, cfg)
 	c.router = &about
 	return c, nil
@@ -209,6 +210,7 @@ func withPort(address, port string) (full, host string) {
 
 // plain starts a client without TLS.
 func plain(ctx context.Context, conn net.Conn, address string, cfg config) (*Client, error) {
+	cfg.transport = conn.RemoteAddr().Network()
 	if cfg.register != nil {
 		t, local, err := transport.Register(ctx, conn, *cfg.register, uint32(cfg.limits.FrameData), cfg.ioTimeout)
 		if err != nil {
@@ -263,6 +265,9 @@ func start(conn transport.Conn, local ams.Addr, remote string, cfg config) *Clie
 	if cfg.register != nil {
 		c.registered = conn.(*transport.TCP)
 		c.registered.OnControl(c.control)
+	}
+	if cfg.recorder != nil {
+		c.conn = &recorded{Conn: conn, tap: cfg.recorder.Connection(cfg.transport)}
 	}
 	c.running = 2
 	if cfg.pruning {

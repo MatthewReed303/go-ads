@@ -1,6 +1,6 @@
 # ADR 0019: What a recording of ADS traffic says
 
-- Status: Proposed. The maintainer put the analysis of recordings first among the features that other implementations lack
+- Status: Accepted on 2026-12-28 by the maintainer, who put it first among the features that other implementations lack
 - Date: 2026-12-28
 
 ## Context
@@ -30,7 +30,7 @@ For each pair of a client and a device port, and for each command and index grou
 ## Not in it
 
 - Recording. tcpdump, Wireshark and TF6010 do that, and need rights that this should not ask for.
-- A trace of one's own traffic while a program runs. It comes next, with the same report: a hook in the client gives what the file gives here.
+- A trace of one's own traffic while a program runs. It has the same report: [ADR 0020](0020-live-tracing.md).
 - Sending a recording again to a device. It would repeat writes.
 - Advice on how to repair a plant. The report has facts and where they are in the file.
 

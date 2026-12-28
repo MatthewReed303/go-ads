@@ -29,7 +29,7 @@ go-ads/
 └── interop/              against other implementations (build tag)
 ```
 
-`client`, `server` and `discovery` do not import each other. `connect` uses `client` and `discovery`, and `snapshot` and `bootproject` use `client`. `capture` uses none of them: it reads a file. The decisions behind this are in [docs/adr/](docs/adr/README.md).
+`client`, `server` and `discovery` do not import each other. `connect` uses `client` and `discovery`, and `snapshot` and `bootproject` use `client`. `capture` uses none of them: it reads a file, or what `client` gives to its recorder. The decisions behind this are in [docs/adr/](docs/adr/README.md).
 
 ## Client
 

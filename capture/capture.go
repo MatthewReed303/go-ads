@@ -48,6 +48,11 @@ type Recording struct {
 	Exchanges     []Exchange     // in the order of the requests
 	Subscriptions []Subscription // in the order in which they were first seen
 
+	// Reconstructed tells that this is from a [Recorder], or from a file of one, and not from a
+	// network. The times then are those in the program: from giving a request to the connection
+	// until all of the answer was read. They have the network, TLS and the transport in them.
+	Reconstructed bool
+
 	// Quality says what could not be read.
 	Quality Quality
 
@@ -73,6 +78,14 @@ type Quality struct {
 	Malformed   int // messages that are not as their command says
 	Unknown     int // samples for a subscription from before the recording
 	LeftOut     int // parts of sum commands over [MaxItems]
+	Dropped     int // frames that a [Recorder] had no more room for
+}
+
+// Complete tells whether nothing is known to be missing: all was read, nothing was dropped,
+// and each request and answer has its other part. A subscription from before the start, and a
+// request that was still waiting at the end, make a recording incomplete too.
+func (q *Quality) Complete() bool {
+	return q.Gaps+q.Conflicts+q.Incomplete+q.Unanswered+q.Unrequested+q.Malformed+q.Unknown+q.LeftOut+q.Dropped == 0
 }
 
 // Exchange is a request with its answer.
