@@ -4,7 +4,7 @@ Each release gets a section here before it is made. The Release workflow publish
 
 ## v0.22.0
 
-**Date:** 2026-12-29
+**Date:** 2026-12-28
 **Previous release:** v0.21.0
 
 Persistent variables can be saved to a file, compared and restored. Functions that existed keep their signatures.
