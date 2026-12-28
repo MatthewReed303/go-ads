@@ -207,7 +207,15 @@ func (c *conn) watched(r adscodec.AddNotificationRequest) (reg region, own func(
 		} else if r.Length == 0 || uint64(r.Length) > uint64(len(value)) {
 			code = adscodec.CodeInvalidSize
 		}
-		own = func() []byte { return c.s.publishedAt(r.Group, r.Offset)[:r.Length] }
+		own = func() []byte {
+			// The application can take a value away, or serve a shorter one at the address,
+			// after the length was checked: see ServeNC. The subscription ends then.
+			now := c.s.publishedAt(r.Group, r.Offset)
+			if uint64(len(now)) < uint64(r.Length) {
+				return nil
+			}
+			return now[:r.Length]
+		}
 	}
 	if code == adscodec.CodeOK && !c.s.table.samples(r.Mode, reg, own == nil && messages == nil) {
 		code = adscodec.CodeTransModeNotSupported
@@ -374,8 +382,21 @@ func (c *conn) notification(data []byte) []byte {
 }
 
 // sendDue takes the samples that are due at now, sends the batch when that is, and
-// returns the time until the next of either.
+// returns the time until the next of either. A subscription whose value is not there any
+// more ends, and the client is told as for a handle that became invalid: see farewell.
 func (c *conn) sendDue(now time.Time) time.Duration {
+	wait, over := c.takeDue(now)
+	if len(over) > 0 {
+		// It cannot fail: samples without data fit.
+		data, _ := adscodec.AppendNotification(make([]byte, ams.HeaderLen), over)
+		c.send(outFrame{b: c.notification(data), of: c, notification: true})
+	}
+	return wait
+}
+
+// takeDue is sendDue without the samples that tell the end of a subscription: over has one
+// for each that ended, to send when nothing is locked.
+func (c *conn) takeDue(now time.Time) (wait time.Duration, over []adscodec.Sample) {
 	next := now.Add(time.Hour)
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
@@ -386,7 +407,13 @@ func (c *conn) sendDue(now time.Time) time.Duration {
 		if !sub.due.After(now) {
 			sub.due = now.Add(sub.cycle)
 			if sub.log == nil {
-				c.sample(sub, now)
+				if !c.sample(sub, now) && len(over) < batchSize/adscodec.NotificationOverhead {
+					delete(c.subs, sub.handle)
+					c.link.subs.Add(-1)
+					c.h.memory.Add(-sub.reserved)
+					over = append(over, adscodec.Sample{Handle: sub.handle, Time: now})
+					continue
+				}
 			} else if !c.messages(sub, now) {
 				sub.due = now.Add(min(sub.cycle, firstSample))
 			}
@@ -396,13 +423,13 @@ func (c *conn) sendDue(now time.Time) time.Duration {
 		}
 	}
 	if b := c.batch; b != nil {
-		if !b.due.After(now) {
+		if !b.due.After(now) || len(over) > 0 { // what it has comes before the end of a subscription
 			c.flush()
 		} else if b.due.Before(next) {
 			next = b.due
 		}
 	}
-	return max(time.Until(next), 0)
+	return max(time.Until(next), 0), over
 }
 
 // size returns what h adds to a frame. It needs less when it shares its time with
@@ -417,14 +444,18 @@ func (c *conn) release(h held) {
 
 // sample adds the value of sub to the batch, if it has to. When
 // memory is short, the sample is put off to the next cycle, which takes the value
-// of that time.
-func (c *conn) sample(sub *subscription, now time.Time) {
+// of that time. It returns false when the value is not there any more.
+func (c *conn) sample(sub *subscription, now time.Time) (there bool) {
+	there = true
 	c.add(sub, now, int(sub.reg.size), func() []byte {
 		if sub.own != nil {
-			return sub.own()
+			value := sub.own()
+			there = value != nil
+			return value
 		}
 		return c.s.table.appendTo(make([]byte, 0, sub.reg.size), sub.reg)
 	})
+	return there
 }
 
 // messages adds what the log got since the last time. It returns false when it left some in
@@ -458,7 +489,8 @@ func (c *conn) add(sub *subscription, now time.Time, size int, get func() []byte
 		return
 	}
 	value := get()
-	if !sub.cyclic && sub.last != nil && bytes.Equal(value, sub.last) {
+	if value == nil || !sub.cyclic && sub.last != nil && bytes.Equal(value, sub.last) { // nil: there is nothing to sample
+
 		c.h.memory.Add(-reserved)
 		return
 	}

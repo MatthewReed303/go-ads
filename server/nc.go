@@ -46,7 +46,10 @@ type axis map[[2]uint32][]byte
 //
 // An axis has index groups that a PLC has for its memory: the parameters of axis 32 are at
 // that of %M. So a server with an NC has no %M for clients, and it fails when an area of
-// [Server.AddArea] is in the way.
+// [Server.AddArea] is in the way, or a value of [Server.Publish].
+//
+// A subscription to a value of an axis that a later call takes away ends: the client gets
+// one sample without data, as for a handle that became invalid.
 func (s *Server) ServeNC(n NCService) error {
 	fail := func(format string, a ...any) error {
 		return fmt.Errorf("ads: NC: %w: %s", adscodec.ErrValue, fmt.Sprintf(format, a...))
