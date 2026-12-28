@@ -28,8 +28,9 @@ import (
 
 // Errors of this package. Match them with [errors.Is].
 var (
-	// ErrFile reports a file that is no snapshot, is damaged, or contradicts itself.
-	ErrFile = errors.New("snapshot: invalid file")
+	// ErrFile reports a file that is no snapshot, is damaged, or contradicts itself, and a
+	// [Snapshot] in memory that no file could have.
+	ErrFile = errors.New("snapshot: invalid")
 	// ErrNotFound reports a pattern that no variable of the device has.
 	ErrNotFound = errors.New("snapshot: no such variable")
 	// ErrLimit reports a file that is larger than this package reads or writes.
@@ -67,8 +68,10 @@ type Snapshot struct {
 type Taken struct {
 	By         string    // the program, such as "adsctl v0.18.0"
 	Begin, End time.Time // before the first command and after the last one
-	Commands   int       // sum commands. Even with one, the values need not belong together
-	Changing   []string  // the variables that had another value when they were read again
+	// Commands is the number of requests for values: sum commands, or one for each variable with
+	// [client.WithSingleRequests]. Even with one, the values need not belong together.
+	Commands int
+	Changing []string // the variables that had another value when they were read again
 }
 
 // Device is where the values are from.
@@ -289,8 +292,10 @@ func plain(v any) any {
 // Read reads a snapshot, and checks that it is whole and does not contradict itself. The
 // file can be from anybody: nothing in it proves who made it.
 func Read(r io.Reader) (*Snapshot, error) {
-	return limits{MaxFile, MaxVariables, MaxTypes, maxBytes}.read(r)
+	return most.read(r)
 }
+
+var most = limits{MaxFile, MaxVariables, MaxTypes, maxBytes}
 
 type limits struct{ file, variables, types, bytes int }
 
@@ -339,9 +344,6 @@ func (c contentJSON) snapshot(l limits) (*Snapshot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrFile, err)
 	}
-	if len(c.Variables) > l.variables {
-		return nil, fmt.Errorf("%w: more than %d variables", ErrLimit, l.variables)
-	}
 	s := &Snapshot{Taken: Taken(c.Taken), Device: Device{addr, c.Device.Name, c.Device.Version}, Program: c.Program}
 	left := l.types
 	list := make([]adscodec.DataType, 0, len(c.Types))
@@ -364,26 +366,52 @@ func (c contentJSON) snapshot(l limits) (*Snapshot, error) {
 	default:
 		return nil, fmt.Errorf("%w: strings %q", ErrFile, c.Strings)
 	}
-	seen, total := make(map[string]bool, len(c.Variables)), 0
 	for _, v := range c.Variables {
-		key := strings.ToLower(v.Name)
-		if v.Name == "" || len(v.Name) > maxName || seen[key] {
-			return nil, fmt.Errorf("%w: variable %.100q is there twice, or has no name that a variable can have", ErrFile, v.Name)
-		}
-		seen[key] = true
 		out, err := v.variable(s.Types)
 		if err != nil {
 			return nil, err
 		}
-		if total += len(out.Data); total > l.bytes {
-			return nil, fmt.Errorf("%w: more than %d bytes of values", ErrLimit, l.bytes)
-		}
 		s.Variables = append(s.Variables, out)
+	}
+	if err := l.check(s); err != nil {
+		return nil, err
 	}
 	if s.Complete() != c.Complete {
 		return nil, fmt.Errorf("%w: it says complete: %t, and its variables do not", ErrFile, c.Complete)
 	}
 	return s, nil
+}
+
+// check says what is wrong with a snapshot, whether it is from a file or was made in memory.
+func (l limits) check(s *Snapshot) error {
+	if s.Types == nil {
+		return fmt.Errorf("%w: it has no types", ErrFile)
+	}
+	types := 0
+	for _, t := range s.Types.List() {
+		types += 1 + len(t.Members)
+	}
+	if types > l.types || len(s.Variables) > l.variables {
+		return fmt.Errorf("%w: more than %d variables, or than %d types and members", ErrLimit, l.variables, l.types)
+	}
+	seen, total := make(map[string]bool, len(s.Variables)), 0
+	for _, v := range s.Variables {
+		name := v.Symbol.Name
+		key := strings.ToLower(name)
+		switch {
+		case name == "" || len(name) > maxName || seen[key]:
+			return fmt.Errorf("%w: variable %.100q is there twice, or has no name that a variable can have", ErrFile, name)
+		case v.Missing != "" && len(v.Data) > 0:
+			return fmt.Errorf("%w: %s is missing and has a value", ErrFile, name)
+		case v.Missing == "" && (len(v.Data) == 0 || uint64(len(v.Data)) != uint64(v.Symbol.Size)):
+			return fmt.Errorf("%w: %s has %d bytes, and a size of %d", ErrFile, name, len(v.Data), v.Symbol.Size)
+		}
+		seen[key] = true
+		if total += len(v.Data); total > l.bytes {
+			return fmt.Errorf("%w: more than %d bytes of values", ErrLimit, l.bytes)
+		}
+	}
+	return nil
 }
 
 func (t typeJSON) entry(left *int, depth int) (adscodec.DataType, error) {
@@ -434,16 +462,11 @@ func (v variableJSON) variable(types *adscodec.Types) (Variable, error) {
 	if err != nil {
 		return out, fmt.Errorf("%w: %s: %w", ErrFile, v.Name, err)
 	}
-	if v.Missing != "" {
-		if v.Hex != "" || v.Value != nil {
-			return out, fmt.Errorf("%w: %s is missing and has a value", ErrFile, v.Name)
-		}
-		return out, nil
+	var value json.RawMessage // of a missing one, none
+	if len(b) > 0 {
+		out.Data, value = b, valueJSON(types, out.Symbol, b)
 	}
-	if out.Data = b; uint64(len(b)) != uint64(v.Size) || len(b) == 0 {
-		return out, fmt.Errorf("%w: %s has %d bytes, and a size of %d", ErrFile, v.Name, len(b), v.Size)
-	}
-	if !bytes.Equal(compact(v.Value), valueJSON(types, out.Symbol, b)) {
+	if !bytes.Equal(compact(v.Value), value) {
 		return out, fmt.Errorf("%w: the value of %s is not that of its bytes", ErrFile, v.Name)
 	}
 	return out, nil

@@ -171,10 +171,10 @@ A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to t
 
 | Error | Returned when |
 |---|---|
-| `snapshot.ErrFile` | The file is no snapshot, was damaged or changed, or contradicts itself |
+| `snapshot.ErrFile` | The file is no snapshot, was damaged or changed, or contradicts itself. Also for a `Snapshot` in memory that no file could have, such as one with a value of the wrong length |
 | `snapshot.ErrLimit` | The file or the snapshot is larger than the package takes |
 | `snapshot.ErrNotFound` | A pattern matches no variable |
-| `snapshot.ErrNotRestorable` | Some variables cannot be restored, and were not left out. `*snapshot.ProblemsError` has each with its reason |
+| `snapshot.ErrNotRestorable` | Some variables cannot be restored, and were not left out. `*snapshot.ProblemsError` has each with its reason. `NoHandle` is for one that the device does not open by its name |
 | `snapshot.ErrOtherDevice` | The snapshot is of another AMS address, NetID or port |
 | `snapshot.ErrState` | The PLC is in a state that the caller did not agree to. In the middle of a restore it comes with a result |
 | `snapshot.ErrBackup` | There is no function for the values that are replaced, or it failed |

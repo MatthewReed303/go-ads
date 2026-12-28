@@ -120,6 +120,8 @@
 
 - **A `snapshot` is not from one moment.** The variables are read one command after the other, and nobody has published that a PLC answers even one sum command in one cycle.
 - `snapshot` does not keep pointers, references and interfaces, nor bytes that no member explains, such as the hidden address at the start of a function block. It takes such a structure member by member.
+- `snapshot.Take` and `Validate` read by address and check the revision of the program before and after. `Restore` writes by handle. With `ByAddress`, an online change between the last check and the write can put a value into another variable.
+- A sum command does not say how many bytes the device had for a value. Only a single read shows `snapshot` a value that is too short.
 - `Snapshot.Restore` was not tested with a TwinCAT device. It writes values, and does not make them last: TwinCAT writes persistent data to disk when it stops, or when the program asks for it.
 - The check before each write of a restore cannot be one step with the write. A program that changes in between is not noticed until the next one.
 

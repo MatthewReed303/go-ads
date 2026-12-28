@@ -57,8 +57,12 @@ func (p *Plan) Problems() []Difference {
 
 // Validate compares every variable of the snapshot with the device, and writes nothing.
 // except has patterns of variables of the snapshot to leave out, each as a whole. One that
-// matches none is an error: it may be a slip of the pen.
+// matches none is an error: it may be a slip of the pen. A snapshot that was made or changed in
+// memory has to be what [Read] would take; if not, the error is that of Read.
 func (s *Snapshot) Validate(ctx context.Context, d *client.Device, except []string) (*Plan, error) {
+	if err := most.check(s); err != nil {
+		return nil, err
+	}
 	out, err := s.leftOut(except)
 	if err != nil {
 		return nil, err
@@ -216,6 +220,12 @@ type RestoreOptions struct {
 	// UndetectedOnlineChange allows a device that does not tell about online changes. After one
 	// that nothing reports, a value can end up in another variable.
 	UndetectedOnlineChange bool
+	// ByAddress writes to the index groups and offsets of the variables, for a device that
+	// gives no handles. Without it, each variable is opened by its name and written by its
+	// handle, which a device refuses when the variable is gone. An address does not say whose
+	// it is: after an online change between the last check and the write, it can be that of
+	// another variable.
+	ByAddress bool
 }
 
 // NoBackup is a [RestoreOptions].Backup that keeps nothing: what is replaced is lost.
@@ -269,12 +279,13 @@ func (r *Result) Complete() bool {
 // snapshot first, all of it, and writes nothing when one variable cannot be restored and is not left
 // out, or when the caller did not agree to something that [RestoreOptions] names.
 //
-// It is not atomic. The variables are written with one sum command after the other, and
-// before each the state of the PLC and the revision of the program are read. When one of them
+// It is not atomic. The variables are written by their handles with one request after the
+// other: sum commands, or one for each variable with [client.WithSingleRequests]. Before each
+// the state of the PLC and the revision of the program are read. When one of them
 // changed, nothing more is sent. The device can still change between that and the write.
 // Nothing is sent twice: after a write without a valid answer, the restore ends.
 //
-// Then every written variable is read again. Without a result, nothing was written. With an
+// After each request, what it wrote is read again. Without a result, nothing was written. With an
 // error and a result, the result says what happened to each variable; the error is nil
 // when all commands were answered, so ask [Result.Complete] too.
 //
@@ -305,7 +316,13 @@ func (s *Snapshot) Restore(ctx context.Context, d *client.Device, o RestoreOptio
 	if err != nil || len(order) == 0 {
 		return r.unlessFailed(err)
 	}
-	before, err := s.before(p, order)
+	if err := p.before(ctx, d, order, o.ByAddress); err != nil {
+		return nil, err
+	}
+	if list := p.Problems(); len(list) > 0 {
+		return nil, &ProblemsError{list}
+	}
+	before, err := p.replaced(order)
 	if err == nil {
 		err = o.Backup(ctx, before)
 	}
@@ -345,8 +362,8 @@ func (o RestoreOptions) agrees(state adscodec.DeviceState) error {
 	return fmt.Errorf("%w: it is in %v", ErrState, state.ADS)
 }
 
-// before returns the values that the restore replaces, as a snapshot of the device.
-func (s *Snapshot) before(p *Plan, order []int) (*Snapshot, error) {
+// replaced returns the values that the restore replaces, as a snapshot of the device.
+func (p *Plan) replaced(order []int) (*Snapshot, error) {
 	out := &Snapshot{Device: p.Device, Program: p.Program, Taken: Taken{By: "before a restore", Begin: time.Now().UTC()}}
 	out.Taken.End = out.Taken.Begin
 	for _, i := range order {
@@ -425,61 +442,190 @@ func agree(whole []byte, from uint64, part []byte, n uint64) bool {
 
 // write sends the values, and reads them again.
 func (s *Snapshot) write(ctx context.Context, d *client.Device, p *Plan, o RestoreOptions, order []int, r *Result) error {
-	items := make([]adscodec.WriteRequest, len(order))
+	sizes := make([]adscodec.WriteRequest, len(order))
 	r.Writes = make([]Write, len(order))
 	for i, v := range order {
-		y := p.symbols[v]
-		items[i] = adscodec.WriteRequest{Group: y.Group, Offset: y.Offset, Data: p.Variables[v].Old}
+		sizes[i].Data = p.Variables[v].Old
 		r.Writes[i] = Write{Name: p.Variables[v].Name, Outcome: NotSent, Verification: NotVerified}
 	}
-	err := r.send(ctx, d, p, o, items)
+	parts, err := d.SumWriteParts(sizes)
+	writes := r.Writes
+	for _, n := range parts {
+		if err = p.send(ctx, d, o, order[:n], writes[:n]); err != nil {
+			break
+		}
+		order, writes = order[n:], writes[n:]
+	}
 	for i := range r.Writes {
-		if w := &r.Writes[i]; w.Outcome == NotSent && w.Err == nil {
+		if w := &r.Writes[i]; w.Outcome == NotSent {
 			w.Err = err
 		}
 	}
-	return errors.Join(err, r.verify(ctx, d, p, order, items))
+	return err
 }
 
-func (r *Result) send(ctx context.Context, d *client.Device, p *Plan, o RestoreOptions, items []adscodec.WriteRequest) error {
-	parts, err := d.SumWriteParts(items)
+// send writes the variables of list with one request, and reads them again.
+func (p *Plan) send(ctx context.Context, d *client.Device, o RestoreOptions, list []int, writes []Write) error {
+	a, err := p.open(ctx, d, list, o.ByAddress)
 	if err != nil {
 		return err
 	}
-	writes := r.Writes
+	defer a.close(ctx)
+	state, err := d.State(ctx)
+	if err != nil {
+		return err
+	}
+	if err := o.agrees(state); err != nil {
+		return err
+	}
+	// The check cannot be one step with the write: no device has a command for that.
+	if err := p.types.Check(ctx); err != nil {
+		return err
+	}
+	results, err := a.write(ctx)
+	for i := range writes {
+		if err != nil {
+			writes[i].settle(err)
+		} else {
+			writes[i].settle(results[i].Err())
+		}
+	}
+	if slices.ContainsFunc(results, func(x adscodec.SumResult) bool { return x.Code == adscodec.CodeSymbolVersionInvalid }) {
+		err = fmt.Errorf("%w: %w", client.ErrStaleTypes, adscodec.CodeSymbolVersionInvalid)
+	}
+	return errors.Join(err, a.verify(ctx, writes))
+}
+
+// access is how a restore reaches some variables: by handles, or by their addresses when the
+// caller agreed to that.
+type access struct {
+	d     *client.Device
+	types *client.Types
+	at    []adscodec.Symbol
+	data  [][]byte                // the values to write
+	open  []*client.Variable[any] // nil by address
+}
+
+// open opens the variables of list. With an error, none is open. An [*client.ItemsError] says
+// which could not be opened.
+func (p *Plan) open(ctx context.Context, d *client.Device, list []int, byAddress bool) (*access, error) {
+	a := &access{d: d, types: p.types}
+	names := make([]string, len(list))
+	for i, v := range list {
+		a.at, a.data = append(a.at, p.symbols[v]), append(a.data, p.Variables[v].Old)
+		names[i] = p.symbols[v].Name
+	}
+	if byAddress {
+		return a, nil
+	}
+	var err error
+	if a.open, err = client.OpenMany[any](ctx, p.types, names); err != nil {
+		a.close(ctx)
+		return nil, err
+	}
+	errs := make([]error, len(list))
+	for i, v := range a.open {
+		if x, y := a.at[i], v.Symbol(); x.Size != y.Size || !strings.EqualFold(x.Type, y.Type) {
+			errs[i] = fmt.Errorf("opened by its name it is %s with %d bytes, and it should be %s with %d", y.Type, y.Size, x.Type, x.Size)
+			err = &client.ItemsError{Errors: errs}
+		}
+	}
+	if err != nil {
+		a.close(ctx)
+		return nil, err
+	}
+	return a, nil
+}
+
+// close releases the handles. What it returns changes nothing about the restore: a device
+// that does not answer it releases them when the connection ends.
+func (a *access) close(ctx context.Context) {
+	_ = client.CloseMany(context.WithoutCancel(ctx), a.open)
+}
+
+// read reads the variables with one request.
+func (a *access) read(ctx context.Context) ([]Variable, error) {
+	var results []adscodec.SumResult
+	var err error
+	if a.open == nil {
+		items := make([]adscodec.ReadRequest, len(a.at))
+		for i, y := range a.at {
+			items[i] = adscodec.ReadRequest{Group: y.Group, Offset: y.Offset, Length: y.Size}
+		}
+		results, err = a.d.SumRead(ctx, items)
+	} else {
+		handles := make([]*client.Handle, len(a.open))
+		for i, v := range a.open {
+			handles[i] = v.Raw()
+		}
+		results, err = a.d.SumReadHandles(ctx, handles)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Variable, len(results))
+	for i, r := range results {
+		out[i] = answer(a.at[i], r)
+	}
+	return out, a.types.Check(ctx) // with another program, they can be something else
+}
+
+// write writes the values with one request.
+func (a *access) write(ctx context.Context) ([]adscodec.SumResult, error) {
+	if a.open == nil {
+		items := make([]adscodec.WriteRequest, len(a.at))
+		for i, y := range a.at {
+			items[i] = adscodec.WriteRequest{Group: y.Group, Offset: y.Offset, Data: a.data[i]}
+		}
+		return a.d.SumWrite(ctx, items)
+	}
+	items := make([]client.HandleWrite, len(a.open))
+	for i, v := range a.open {
+		items[i] = client.HandleWrite{Handle: v.Raw(), Data: a.data[i]}
+	}
+	return a.d.SumWriteHandles(ctx, items)
+}
+
+// before looks at the variables that will be written in the way in which they will be: each
+// has to open, and what it has then is what the caller gets to keep. What fails here stops
+// the restore before its first write.
+func (p *Plan) before(ctx context.Context, d *client.Device, order []int, byAddress bool) error {
+	sizes := make([]adscodec.ReadRequest, len(order))
+	for i, v := range order {
+		sizes[i].Length = p.symbols[v].Size
+	}
+	parts, err := d.SumReadParts(sizes)
+	if err != nil {
+		return err
+	}
 	for _, n := range parts {
-		// The check cannot be one step with the write: no device has a command for that.
-		if err := p.types.Check(ctx); err != nil {
+		if err := p.look(ctx, d, order[:n], byAddress); err != nil {
 			return err
 		}
-		state, err := d.State(ctx)
-		if err != nil {
-			return err
-		}
-		if err := o.agrees(state); err != nil {
-			return err
-		}
-		results, err := d.SumWriteAll(ctx, items[:n]) // one command
-		if err != nil {
-			each, some := errors.AsType[*client.ItemsError](err) // with single requests
-			for i := range writes[:n] {
-				if some {
-					writes[i].settle(each.Errors[i])
-				} else {
-					writes[i].settle(err)
-				}
-			}
-			return err
-		}
-		for i, x := range results {
-			writes[i].settle(x.Err())
-		}
-		if slices.ContainsFunc(results, func(x adscodec.SumResult) bool { return x.Code == adscodec.CodeSymbolVersionInvalid }) {
-			return fmt.Errorf("%w: %w", client.ErrStaleTypes, adscodec.CodeSymbolVersionInvalid)
-		}
-		items, writes = items[n:], writes[n:]
+		order = order[n:]
 	}
 	return nil
+}
+
+func (p *Plan) look(ctx context.Context, d *client.Device, list []int, byAddress bool) error {
+	a, err := p.open(ctx, d, list, byAddress)
+	if some, ok := errors.AsType[*client.ItemsError](err); ok {
+		for i, err := range some.Errors {
+			if x := &p.Variables[list[i]]; err != nil {
+				x.Status, x.Detail = NoHandle, err.Error()
+			}
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer a.close(ctx)
+	now, err := a.read(ctx)
+	for i, y := range now {
+		p.Variables[list[i]].compare(y)
+	}
+	return err
 }
 
 // settle sets the outcome that an error stands for.
@@ -489,7 +635,7 @@ func (w *Write) settle(err error) {
 	switch {
 	case err == nil:
 		w.Outcome = Written
-	case errors.Is(err, client.ErrNotSent) || errors.Is(err, client.ErrSkipped):
+	case errors.Is(err, client.ErrNotSent):
 		w.Outcome = NotSent
 	case errors.As(err, &code) && !errors.Is(err, client.ErrOutcomeUnknown):
 		w.Outcome = Refused
@@ -499,43 +645,28 @@ func (w *Write) settle(err error) {
 }
 
 // verify reads again what was written, and what may have been.
-func (r *Result) verify(ctx context.Context, d *client.Device, p *Plan, order []int, items []adscodec.WriteRequest) error {
-	now := make([]Variable, len(order))
-	asked := false
-	for i, v := range order {
-		now[i] = Variable{Symbol: p.symbols[v]}
-		if o := r.Writes[i].Outcome; o != Written && o != OutcomeUnknown {
-			now[i].Missing = "not written"
-			continue
-		}
-		asked = true
-	}
-	if !asked {
+func (a *access) verify(ctx context.Context, writes []Write) error {
+	sent := func(w Write) bool { return w.Outcome == Written || w.Outcome == OutcomeUnknown }
+	if !slices.ContainsFunc(writes, sent) {
 		return nil
 	}
-	err := p.types.Check(ctx) // the addresses could be those of something else
-	if err == nil {
-		_, err = read(ctx, d, now)
+	now, err := a.read(ctx)
+	if err != nil {
+		err = fmt.Errorf("read again: %w", err)
 	}
-	if err == nil {
-		err = p.types.Check(ctx)
-	}
-	for i, y := range now {
-		w := &r.Writes[i]
+	for i := range writes {
+		w := &writes[i]
 		switch {
-		case y.Missing == "not written":
+		case !sent(*w):
 		case err != nil:
-			w.Err = errors.Join(w.Err, fmt.Errorf("read again: %w", err))
-		case y.Missing != "":
-			w.Err = errors.Join(w.Err, fmt.Errorf("read again: %s", y.Missing))
-		case bytes.Equal(y.Data, items[i].Data):
+			w.Err = errors.Join(w.Err, err)
+		case now[i].Missing != "":
+			w.Err = errors.Join(w.Err, fmt.Errorf("read again: %s", now[i].Missing))
+		case bytes.Equal(now[i].Data, a.data[i]):
 			w.Verification = Verified
 		default:
 			w.Verification = DiffersNow
 		}
 	}
-	if err != nil {
-		return fmt.Errorf("read again: %w", err)
-	}
-	return nil
+	return err
 }

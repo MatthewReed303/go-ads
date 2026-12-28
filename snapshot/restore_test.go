@@ -306,6 +306,7 @@ func TestOrder(t *testing.T) {
 func TestSend(t *testing.T) {
 	leakcheck.Check(t)
 	const group = 0x7000
+	stopped := RestoreOptions{ByAddress: true}
 	codes := map[uint32]adscodec.ReturnCode{1: adscodec.CodeBusy, 2: adscodec.CodeSymbolVersionInvalid, 3: adscodec.CodeDeviceTimeout}
 	for name, tt := range map[string]struct {
 		o     []client.Option
@@ -317,7 +318,7 @@ func TestSend(t *testing.T) {
 		"refused":        {nil, []uint32{9, 1, 9}, 1, []Outcome{Written, Refused, Written}, nil},
 		"changed":        {nil, []uint32{9, 2, 9}, 1, []Outcome{Written, Refused, Written}, client.ErrStaleTypes},
 		"changed, more":  {[]client.Option{client.WithLimits(client.Limits{SumItems: 2})}, []uint32{9, 2, 9}, 1, []Outcome{Written, Refused, NotSent}, client.ErrStaleTypes},
-		"one by one":     {[]client.Option{client.WithSingleRequests()}, []uint32{9, 1, 2, 9}, 1, []Outcome{Written, Refused, Refused, NotSent}, adscodec.CodeSymbolVersionInvalid},
+		"one by one":     {[]client.Option{client.WithSingleRequests()}, []uint32{9, 1, 2, 9}, 1, []Outcome{Written, Refused, Refused, NotSent}, client.ErrStaleTypes},
 		"no answer":      {[]client.Option{client.WithSingleRequests()}, []uint32{9, 3, 9}, 1, []Outcome{Written, OutcomeUnknown, NotSent}, client.ErrOutcomeUnknown},
 		"larger than it": {[]client.Option{client.WithLimits(client.Limits{FrameData: 1 << 16})}, []uint32{9}, 1 << 16, []Outcome{NotSent}, client.ErrLimit},
 	} {
@@ -335,13 +336,14 @@ func TestSend(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := &Result{}
-		var items []adscodec.WriteRequest
-		for _, offset := range tt.items {
-			items = append(items, adscodec.WriteRequest{Group: group, Offset: offset, Data: make([]byte, tt.size)})
-			r.Writes = append(r.Writes, Write{Outcome: NotSent})
+		r, p := &Result{}, &Plan{types: types}
+		var order []int
+		for i, offset := range tt.items {
+			p.symbols = append(p.symbols, adscodec.Symbol{Group: group, Offset: offset, Size: uint32(tt.size)})
+			p.Variables = append(p.Variables, Difference{Old: make([]byte, tt.size)})
+			order = append(order, i)
 		}
-		err = r.send(t.Context(), d, &Plan{types: types}, RestoreOptions{}, items)
+		err = (&Snapshot{}).write(t.Context(), d, p, stopped, order, r)
 		var got []Outcome
 		for _, w := range r.Writes {
 			got = append(got, w.Outcome)
@@ -356,17 +358,21 @@ const batch = 10 // items of a sum command in the tests below
 
 // steps restores 25 variables in three commands. before is called ahead of each write
 // command, with its number.
-func steps(t *testing.T, o RestoreOptions, before func(s *server.Server, n int) error) (*server.Server, *Result, error) {
+func steps(t *testing.T, o RestoreOptions, before func(s *server.Server, n int) error, opts ...client.Option) (*server.Server, *Result, error) {
 	t.Helper()
 	var s *server.Server
 	n := 0
-	s, d := connect(t, client.WithLimits(client.Limits{SumItems: batch}), client.WithDialer(dialer(func(b []byte) error {
-		if asks(b, adscodec.GroupSumWrite) {
-			n++
-			return before(s, n)
+	s, d := connect(t, append(opts, client.WithLimits(client.Limits{SumItems: batch}), client.WithDialer(dialer(func(b []byte) error {
+		group := writing(b)
+		if group == 0 {
+			return nil
 		}
-		return nil
-	})))
+		if byHandle := group == adscodec.GroupValueByHandle; byHandle == o.ByAddress {
+			t.Errorf("a write to the index group %#x, by address: %t", group, o.ByAddress)
+		}
+		n++
+		return before(s, n)
+	})))...)
 	machine(t, s, 25)
 	saved := take(t, d, Options{})
 	for i := range saved.Variables {
@@ -382,39 +388,45 @@ func steps(t *testing.T, o RestoreOptions, before func(s *server.Server, n int) 
 func TestRestoreStops(t *testing.T) {
 	leakcheck.Check(t)
 	for name, tt := range map[string]struct {
-		o    RestoreOptions
 		do   func(s *server.Server) error
 		want error
 	}{
-		"program": {RestoreOptions{}, func(s *server.Server) error { return s.AddSymbol(server.Symbol{Name: "M.new", Type: "INT"}) }, client.ErrStaleTypes},
-		"online change": {RestoreOptions{}, func(s *server.Server) error {
+		"program": {func(s *server.Server) error { return s.AddSymbol(server.Symbol{Name: "M.new", Type: "INT"}) }, client.ErrStaleTypes},
+		"online change": {func(s *server.Server) error {
 			return s.SetValue("TwinCAT_SystemInfoVarList._AppInfo.OnlineChangeCnt", dint(1))
 		}, client.ErrStaleTypes},
-		"Run": {RestoreOptions{}, func(s *server.Server) error { s.SetState(adscodec.DeviceState{ADS: adscodec.StateRun}); return nil }, ErrState},
+		"Run": {func(s *server.Server) error { s.SetState(adscodec.DeviceState{ADS: adscodec.StateRun}); return nil }, ErrState},
 	} {
-		s, r, err := steps(t, tt.o, func(s *server.Server, n int) error {
-			if n == 2 {
-				return tt.do(s)
+		for _, how := range []struct {
+			byAddress bool
+			each      int // variables of a request
+			opts      []client.Option
+		}{{false, batch, nil}, {true, batch, nil}, {false, 1, []client.Option{client.WithSingleRequests()}}, {true, 1, []client.Option{client.WithSingleRequests()}}} {
+			at := fmt.Sprintf("%s, by address: %t, %d together", name, how.byAddress, how.each)
+			s, r, err := steps(t, RestoreOptions{ByAddress: how.byAddress}, func(s *server.Server, n int) error {
+				if n == 2 {
+					return tt.do(s)
+				}
+				return nil
+			}, how.opts...)
+			if !errors.Is(err, tt.want) || r == nil || r.Complete() {
+				t.Fatalf("%s: %+v, %v", at, r, err)
 			}
-			return nil
-		})
-		if !errors.Is(err, tt.want) || r == nil || r.Complete() {
-			t.Fatalf("%s: %+v, %v", name, r, err)
-		}
-		for i, w := range r.Writes {
-			want := Written
-			if i >= 2*batch {
-				want = NotSent
-				holds(t, s, w.Name, dint(0))
-			} else {
-				holds(t, s, w.Name, dint(i+1))
-			}
-			if w.Outcome != want || want == NotSent && !errors.Is(w.Err, tt.want) {
-				t.Errorf("%s: %+v, want %s", name, w, want)
-			}
-			// The addresses can be those of something else when the program changed.
-			if verified := want == Written && errors.Is(tt.want, ErrState); (w.Verification == Verified) != verified {
-				t.Errorf("%s: %+v", name, w)
+			for i, w := range r.Writes {
+				want := Written
+				if i >= 2*how.each {
+					want = NotSent
+					holds(t, s, w.Name, dint(0))
+				} else {
+					holds(t, s, w.Name, dint(i+1))
+				}
+				if w.Outcome != want || want == NotSent && !errors.Is(w.Err, tt.want) {
+					t.Errorf("%s: %+v, want %s", at, w, want)
+				}
+				// What was read after the program changed can be something else.
+				if verified := i < how.each || want == Written && errors.Is(tt.want, ErrState); (w.Verification == Verified) != verified {
+					t.Errorf("%s: %+v", at, w)
+				}
 			}
 		}
 	}
@@ -451,7 +463,8 @@ func testRestoreCut(t *testing.T, how error) {
 		}
 		begun = true
 		r, err := saved.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup})
-		if (err != nil) != cut {
+		// A connection that ends when the handles are released changes nothing.
+		if (err != nil) != cut && (r == nil || !r.Complete()) {
 			t.Fatalf("request %d: %v", at, err)
 		}
 		if r == nil {
@@ -460,7 +473,7 @@ func testRestoreCut(t *testing.T, how error) {
 			}
 			continue
 		}
-		if r.Complete() == cut {
+		if r.Complete() != (err == nil) {
 			t.Errorf("request %d: complete: %t", at, r.Complete())
 		}
 		for i, w := range r.Writes {
@@ -485,6 +498,75 @@ func testRestoreCut(t *testing.T, how error) {
 	}
 }
 
+// A device that gives no handles: nothing is written, unless the caller agrees to addresses.
+func TestRestoreNoHandle(t *testing.T) {
+	leakcheck.Check(t)
+	s, d := connect(t, client.WithDialer(dialer(func(b []byte) error {
+		if asks(b, adscodec.GroupSumReadWrite) && binary.LittleEndian.Uint32(b[48:]) == adscodec.GroupHandleByName {
+			binary.LittleEndian.PutUint32(b[48:], 0x7777) // the first of them
+		}
+		return nil
+	})))
+	machine(t, s, 2)
+	saved := take(t, d, Options{})
+	set(t, s, "M.v0", dint(7))
+	set(t, s, "M.v1", dint(8))
+	kept := 0
+	o := RestoreOptions{Backup: func(context.Context, *Snapshot) error { kept++; return nil }}
+	r, err := saved.Restore(t.Context(), d, o)
+	problems, ok := errors.AsType[*ProblemsError](err)
+	if r != nil || !ok || len(problems.Problems) != 1 || problems.Problems[0].Name != "M.v0" || problems.Problems[0].Status != NoHandle || kept != 0 {
+		t.Errorf("%+v, %v", r, err)
+	}
+	holds(t, s, "M.v1", dint(8))
+	o.ByAddress = true
+	if r, err := saved.Restore(t.Context(), d, o); err != nil || !r.Complete() || len(r.Writes) != 2 || kept != 1 {
+		t.Errorf("%+v, %v", r, err)
+	}
+	holds(t, s, "M.v0", dint(0))
+}
+
+// What a name opens has to be what the symbol table says.
+func TestRestoreOtherEntry(t *testing.T) {
+	leakcheck.Check(t)
+	s, d := connect(t)
+	machine(t, s, 1)
+	p, err := take(t, d, Options{}).Validate(t.Context(), d, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.symbols[0].Type = "UDINT"
+	if err := p.before(t.Context(), d, []int{0}, false); err != nil || p.Variables[0].Status != NoHandle {
+		t.Errorf("%+v, %v", p.Variables, err)
+	}
+	p.symbols[0].Size = 1 << 31
+	if err := p.before(t.Context(), d, []int{0}, false); !errors.Is(err, client.ErrLimit) {
+		t.Error(err)
+	}
+}
+
+// The backup has what the device has right before the restore.
+func TestRestoreKeepsTheLast(t *testing.T) {
+	leakcheck.Check(t)
+	var s *server.Server
+	changed := false
+	s, d := connect(t, client.WithDialer(dialer(func(b []byte) error {
+		if !changed && asks(b, adscodec.GroupSumReadWrite) { // the first handle is asked for
+			changed = true
+			return s.SetValue("M.v0", dint(8))
+		}
+		return nil
+	})))
+	machine(t, s, 1)
+	saved := take(t, d, Options{})
+	set(t, s, "M.v0", dint(7))
+	var kept []byte
+	r, err := saved.Restore(t.Context(), d, RestoreOptions{Backup: func(_ context.Context, b *Snapshot) error { kept = b.Variables[0].Data; return nil }})
+	if err != nil || !r.Complete() || !bytes.Equal(kept, dint(8)) {
+		t.Errorf("%+v, %v, kept % x", r, err, kept)
+	}
+}
+
 // A write that the device acknowledges and that is not there afterwards is no success.
 func TestRestoreNotKept(t *testing.T) {
 	leakcheck.Check(t)
@@ -495,22 +577,44 @@ func TestRestoreNotKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	items := []adscodec.WriteRequest{{Data: dint(5)}}
-	r := &Result{Plan: p, Writes: []Write{{Name: "M.v0", Outcome: Written, Verification: NotVerified}}}
-	if err := r.verify(t.Context(), d, p, []int{0}, items); err != nil || r.Writes[0].Verification != DiffersNow || r.Complete() {
-		t.Errorf("%+v, %v", r.Writes, err)
+	for _, byAddress := range []bool{false, true} {
+		a, err := p.open(t.Context(), d, []int{0}, byAddress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.data[0] = dint(5)
+		r := &Result{Plan: p, Writes: []Write{{Name: "M.v0", Outcome: Written, Verification: NotVerified}}}
+		if err := a.verify(t.Context(), r.Writes); err != nil || r.Writes[0].Verification != DiffersNow || r.Complete() {
+			t.Errorf("%+v, %v", r.Writes, err)
+		}
+		a.close(t.Context())
 	}
+	// It cannot be read again.
 	p.symbols[0].Group = 0x7777
-	r.Writes[0].Verification = NotVerified
-	if err := r.verify(t.Context(), d, p, []int{0}, items); err != nil || r.Writes[0].Verification != NotVerified || r.Writes[0].Err == nil || r.Complete() {
+	a, err := p.open(t.Context(), d, []int{0}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Result{Plan: p, Writes: []Write{{Name: "M.v0", Outcome: Written, Verification: NotVerified}}}
+	if err := a.verify(t.Context(), r.Writes); err != nil || r.Writes[0].Verification != NotVerified || r.Writes[0].Err == nil || r.Complete() {
 		t.Errorf("%+v, %v", r.Writes, err)
 	}
-	// The device refuses one, and takes the others.
-	r.Writes = append(r.Writes, Write{Outcome: NotSent})
-	set(t, s, "M.v0", dint(0))
-	y := take(t, d, Options{}).Variables[0].Symbol
-	if err := r.send(t.Context(), d, p, RestoreOptions{}, []adscodec.WriteRequest{{Group: 0x7777, Data: dint(5)}, {Group: y.Group, Offset: y.Offset, Data: dint(5)}}); err != nil || r.Writes[0].Outcome != Refused || r.Writes[1].Outcome != Written {
-		t.Errorf("%+v, %v", r.Writes, err)
+}
+
+func TestSettle(t *testing.T) {
+	for _, tt := range []struct {
+		err  error
+		want Outcome
+	}{
+		{nil, Written},
+		{fmt.Errorf("closed: %w", client.ErrNotSent), NotSent},
+		{adscodec.CodeInvalidAccess, Refused},
+		{errors.Join(client.ErrOutcomeUnknown, adscodec.CodeDeviceTimeout), OutcomeUnknown},
+		{io.ErrUnexpectedEOF, OutcomeUnknown},
+	} {
+		var w Write
+		if w.settle(tt.err); w.Outcome != tt.want || !errors.Is(w.Err, tt.err) {
+			t.Errorf("%v: %+v", tt.err, w)
+		}
 	}
-	holds(t, s, "M.v0", dint(5))
 }

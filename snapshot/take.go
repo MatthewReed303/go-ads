@@ -36,7 +36,7 @@ const typePersistent = 1 << 8
 
 // Take reads variables of a device. It writes nothing.
 //
-// The values are not from one moment: they are read with one sum command after the other,
+// The values are not from one moment: they are read with one request after the other,
 // and nobody has published that a PLC answers even one of them in one cycle. The program
 // must not change while they are read: then the error matches [client.ErrStaleTypes].
 //
@@ -110,7 +110,7 @@ func (s *Snapshot) again(ctx context.Context, d *client.Device) error {
 }
 
 // read fills in the values of the variables that are not missing, and returns the number of
-// sum commands.
+// requests for them.
 func read(ctx context.Context, d *client.Device, list []Variable) (int, error) {
 	var items []adscodec.ReadRequest
 	var of []int
@@ -130,16 +130,23 @@ func read(ctx context.Context, d *client.Device, list []Variable) (int, error) {
 			return 0, err
 		}
 		for i, r := range results {
-			v := &list[of[i]]
-			if err := r.Err(); err != nil {
-				v.Missing = "the device refused it: " + err.Error()
-				continue
-			}
-			v.Data = r.Data
+			list[of[i]] = answer(list[of[i]].Symbol, r)
 		}
 		items, of = items[n:], of[n:]
 	}
 	return len(parts), nil
+}
+
+// answer returns the variable with what the device had for it. A device can answer a single
+// read with fewer bytes than were asked for, and a part of a value is no value.
+func answer(s adscodec.Symbol, r adscodec.SumResult) Variable {
+	if err := r.Err(); err != nil {
+		return Variable{Symbol: s, Missing: "the device refused it: " + err.Error()}
+	}
+	if uint64(len(r.Data)) != uint64(s.Size) {
+		return Variable{Symbol: s, Missing: fmt.Sprintf("the device gave %d bytes of %d", len(r.Data), s.Size)}
+	}
+	return Variable{Symbol: s, Data: r.Data}
 }
 
 // picker finds the variables of a snapshot.
@@ -153,6 +160,7 @@ type picker struct {
 	persists, parts map[string]bool
 	out             []Variable
 	looked          int
+	bytes           uint64 // of the values in out
 }
 
 func newPicker(ctx context.Context, types *adscodec.Types) *picker {
@@ -369,6 +377,12 @@ func (p *picker) add(s adscodec.Symbol) error {
 	}
 	if len(p.out) >= MaxVariables {
 		return fmt.Errorf("%w: more than %d variables", ErrLimit, MaxVariables)
+	}
+	if v.Missing == "" {
+		// Before anything is read, so that a large program does not fill the memory.
+		if p.bytes += uint64(s.Size); p.bytes > maxBytes {
+			return fmt.Errorf("%w: more than %d bytes of values", ErrLimit, maxBytes)
+		}
 	}
 	p.out = append(p.out, v)
 	return nil

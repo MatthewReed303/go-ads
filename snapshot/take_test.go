@@ -228,6 +228,58 @@ func asks(b []byte, group uint32) bool {
 	return len(b) >= 36 && binary.LittleEndian.Uint32(b[32:]) == group
 }
 
+// writing returns the index group to which a request writes values first, or 0. The release of
+// handles is no such write.
+func writing(b []byte) uint32 {
+	at := 48 // the first item of a sum command
+	if !asks(b, adscodec.GroupSumWrite) {
+		if at = 32; len(b) < at || binary.LittleEndian.Uint16(b[16:]) != adscodec.CmdWrite {
+			return 0
+		}
+	}
+	if group := binary.LittleEndian.Uint32(b[at:]); group != adscodec.GroupReleaseHandle {
+		return group
+	}
+	return 0
+}
+
+// A device that gives less than a variable has: a part of a value is no value.
+func TestTakeShort(t *testing.T) {
+	leakcheck.Check(t)
+	s, d := connect(t, client.WithSingleRequests())
+	if err := s.HandleRead(0x7000, func(_ context.Context, r server.Request) ([]byte, error) { return []byte{1, 2}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	list := []Variable{{Symbol: adscodec.Symbol{Group: 0x7000, Size: 4}}, {Symbol: adscodec.Symbol{Group: 0x7000, Size: 2}}}
+	n, err := read(t.Context(), d, list)
+	if n != 2 || err != nil || list[0].Data != nil || list[0].Missing != "the device gave 2 bytes of 4" || list[1].Missing != "" || !bytes.Equal(list[1].Data, []byte{1, 2}) {
+		t.Errorf("%d, %v, %+v", n, err, list)
+	}
+	// It is not verified either, and no value to keep before a restore.
+	a := access{d: d, at: []adscodec.Symbol{list[0].Symbol}, data: [][]byte{{1, 2, 0, 0}}}
+	if a.types, err = d.Types(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	writes := []Write{{Outcome: Written, Verification: NotVerified}}
+	if err := a.verify(t.Context(), writes); err != nil || writes[0].Verification != NotVerified || writes[0].Err == nil {
+		t.Errorf("%+v, %v", writes, err)
+	}
+	p := &Plan{types: a.types, symbols: a.at, Variables: []Difference{{Status: Differs, Old: a.data[0]}}}
+	if err := p.before(t.Context(), d, []int{0}, true); err != nil || len(p.Problems()) != 1 || p.Variables[0].Status != Missing {
+		t.Errorf("%+v, %v", p.Variables, err)
+	}
+}
+
+// Each variable is a request of its own, and counted.
+func TestTakeSingle(t *testing.T) {
+	leakcheck.Check(t)
+	s, d := connect(t, client.WithSingleRequests())
+	machine(t, s, 3)
+	if got := take(t, d, Options{}); got.Taken.Commands != 3 || !got.Complete() {
+		t.Errorf("%+v", got)
+	}
+}
+
 // The program must not change while it is read.
 func TestTakeChanged(t *testing.T) {
 	leakcheck.Check(t)
@@ -298,6 +350,7 @@ func TestPicker(t *testing.T) {
 		typ    string
 		o      Options
 		looked int
+		bytes  uint64
 		want   error
 		names  map[string]string
 	}{
@@ -306,6 +359,9 @@ func TestPicker(t *testing.T) {
 		"addresses":            {types: []adscodec.DataType{pointer, array("T_Pointer", 4, many)}, typ: "T_Many", o: Options{Patterns: one}, want: ErrLimit},
 		"looking for parts":    {types: []adscodec.DataType{kept, array("T_Kept", 1, 9)}, typ: "T_Many", looked: maxLooked - 5, want: ErrLimit},
 		"looking at addresses": {types: []adscodec.DataType{pointer, array("T_Pointer", 4, 9)}, typ: "T_Many", o: Options{Patterns: one}, looked: maxLooked - 5, want: ErrLimit},
+		"values":               {types: []adscodec.DataType{array("BYTE", 1, 9)}, typ: "T_Many", o: Options{Patterns: one}, bytes: maxBytes - 8, want: ErrLimit},
+		"values, just":         {types: []adscodec.DataType{array("BYTE", 1, 9)}, typ: "T_Many", o: Options{Patterns: one}, bytes: maxBytes - 9, names: map[string]string{"M.x": ""}},
+		"values left out":      {types: []adscodec.DataType{array("BYTE", 1, 9)}, typ: "T_Many", o: Options{Patterns: one, Except: one}, bytes: maxBytes, names: map[string]string{"M.x": "left out"}},
 		"canceled":             {ctx: canceled, types: []adscodec.DataType{pointer, array("T_Pointer", 4, 9)}, typ: "T_Many", o: Options{Patterns: one}, looked: 1020, want: context.Canceled},
 		"pattern":              {types: []adscodec.DataType{array("BYTE", 1, 9)}, limits: adscodec.TypeLimits{Values: 5}, typ: "T_Many", o: Options{Patterns: []string{"M.x[8]"}}, want: adscodec.ErrTypeLimit},
 		"exception":            {types: []adscodec.DataType{array("BYTE", 1, 9)}, limits: adscodec.TypeLimits{Values: 5}, typ: "T_Many", o: Options{Patterns: one, Except: []string{"M.x[8]"}}, want: adscodec.ErrTypeLimit},
@@ -322,7 +378,7 @@ func TestPicker(t *testing.T) {
 			tt.ctx = t.Context()
 		}
 		p := newPicker(tt.ctx, types)
-		p.looked = tt.looked
+		p.looked, p.bytes = tt.looked, tt.bytes
 		size := tt.types[len(tt.types)-1].Size
 		list, _, err := p.pick([]adscodec.Symbol{{Name: "M.x", Type: tt.typ, Size: size, DataType: 65, Group: adscodec.GroupMemory}}, tt.o)
 		if !errors.Is(err, tt.want) || tt.names != nil && !reflect.DeepEqual(names(&Snapshot{Variables: list}), tt.names) {

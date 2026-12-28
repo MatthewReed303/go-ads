@@ -205,6 +205,9 @@ const (
 	NoValue     Status = "not in the snapshot" // it is listed there as missing
 	Extra       Status = "only there"          // the snapshot does not have it
 	LeftOut     Status = "left out"            // by the caller
+	// NoHandle is for a variable that a restore cannot open by its name: see
+	// [RestoreOptions].ByAddress.
+	NoHandle Status = "no handle"
 )
 
 // Difference is what [Diff] says about one variable.

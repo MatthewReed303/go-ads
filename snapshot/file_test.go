@@ -16,6 +16,7 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/client"
 )
 
 func table(t testing.TB, list ...adscodec.DataType) *adscodec.Types {
@@ -118,6 +119,40 @@ func change(t testing.TB, edit func(c map[string]any)) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// A snapshot that was made in memory gets the checks of a file, before the device is asked.
+func TestMemoryRefused(t *testing.T) {
+	d := new(client.Client).Device(plc)
+	for name, tt := range map[string]struct {
+		edit func(s *Snapshot)
+		want error
+	}{
+		"no types":         {func(s *Snapshot) { s.Types = nil }, ErrFile},
+		"no name":          {func(s *Snapshot) { s.Variables[0].Symbol.Name = "" }, ErrFile},
+		"twice":            {func(s *Snapshot) { s.Variables[1].Symbol.Name = "MAIN.axis" }, ErrFile},
+		"short":            {func(s *Snapshot) { s.Variables[1].Data = []byte{1, 2} }, ErrFile},
+		"long":             {func(s *Snapshot) { s.Variables[1].Data = make([]byte, 9) }, ErrFile},
+		"no value":         {func(s *Snapshot) { s.Variables[1].Data = nil }, ErrFile},
+		"missing and here": {func(s *Snapshot) { s.Variables[0].Missing = "gone" }, ErrFile},
+		"many":             {func(s *Snapshot) { s.Variables = make([]Variable, MaxVariables+1) }, ErrLimit},
+		"large": {func(s *Snapshot) {
+			s.Variables[1].Data, s.Variables[1].Symbol.Size = make([]byte, maxBytes), maxBytes
+		}, ErrLimit},
+	} {
+		s := example(t)
+		tt.edit(s)
+		if p, err := s.Validate(t.Context(), d, nil); p != nil || !errors.Is(err, tt.want) {
+			t.Errorf("Validate, %s: %v", name, err)
+		}
+		s.Device.Address = plc
+		if r, err := s.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup}); r != nil || !errors.Is(err, tt.want) {
+			t.Errorf("Restore, %s: %v", name, err)
+		}
+	}
+	if err := (limits{variables: 9, types: 5, bytes: 99}).check(example(t)); !errors.Is(err, ErrLimit) {
+		t.Error(err)
+	}
 }
 
 func TestFileRefused(t *testing.T) {
