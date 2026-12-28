@@ -963,7 +963,7 @@ func (s *Server) registerAt(ctx context.Context, nc net.Conn) (*Registration, er
 		return nil, err
 	}
 	s.nextConn++
-	return &Registration{s.linkLocked(s.nextConn, remoteAddr(nc), t, nil, l)}, nil
+	return &Registration{s.linkLocked(s.nextConn, remoteAddr(nc), t, nil, false, l)}, nil
 }
 
 func (s *Server) canRegisterLocked() error {

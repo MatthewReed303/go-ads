@@ -161,10 +161,15 @@ func (h *host) serve(ln net.Listener, local bool) error {
 
 func (h *host) accept(nc net.Conn, local bool) {
 	remote := remoteAddr(nc)
+	var source ams.Addr
+	peer, isPeer := nc.(PeerConn)
+	if isPeer {
+		remote, source.NetID = netip.AddrPort{}, peer.PeerNetID()
+	}
 	refuse := func(id uint64, reason string) {
 		_ = nc.Close()
 		h.stats.refused.Add(1)
-		h.event(Event{Kind: ConnectionRefused, ConnID: id, Remote: remote, Reason: reason})
+		h.event(Event{Kind: ConnectionRefused, ConnID: id, Remote: remote, Source: source, Reason: reason})
 	}
 	h.mu.Lock()
 	h.nextConn++
@@ -180,8 +185,24 @@ func (h *host) accept(nc net.Conn, local bool) {
 		return
 	case local:
 		t := transport.NewTCP(nc, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout)
-		h.linkLocked(id, remote, t, nil, newLocal(t))
+		h.linkLocked(id, remote, t, nil, false, newLocal(t))
 		h.mu.Unlock()
+		return
+	case isPeer:
+		reason := ""
+		switch {
+		case h.tls != nil:
+			reason = "not with Secure ADS"
+		case !h.cfg.anyClient && !h.cfg.peers[source.NetID]:
+			reason = "no permission for this peer"
+		default:
+			t := transport.NewTCP(nc, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout)
+			h.linkLocked(id, remote, t, &source.NetID, true, nil)
+		}
+		h.mu.Unlock()
+		if reason != "" {
+			refuse(id, reason)
+		}
 		return
 	case !h.routeFrom(remote.Addr()):
 		h.mu.Unlock()
@@ -210,26 +231,30 @@ func (h *host) accept(nc net.Conn, local bool) {
 				h.event(Event{Kind: ConnectionRefused, ConnID: id, Remote: remote, Reason: err.Error()})
 				return
 			}
-			h.linkLocked(id, remote, transport.NewBare(c, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout), &about.Router, nil)
+			h.linkLocked(id, remote, transport.NewBare(c, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout), &about.Router, false, nil)
 		})
 		h.mu.Unlock()
 		return
 	}
-	h.linkLocked(id, remote, transport.NewTCP(nc, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout), nil, nil)
+	h.linkLocked(id, remote, transport.NewTCP(nc, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout), nil, false, nil)
 	h.mu.Unlock()
 }
 
 // linkLocked starts to answer a connection. router is who proved to be at the other
-// end, with TLS. h.mu is held.
-func (h *host) linkLocked(id uint64, remote netip.AddrPort, t transport.Conn, router *ams.NetID, local *local) *link {
-	l := &link{h: h, id: id, remote: remote, router: router, t: t, out: make(chan outFrame, 32), conns: map[owner]*conn{}, local: local, queue: queue{wake: make(chan struct{}, 1)}}
+// end, with TLS or of a PeerConn. h.mu is held.
+func (h *host) linkLocked(id uint64, remote netip.AddrPort, t transport.Conn, router *ams.NetID, peer bool, local *local) *link {
+	l := &link{h: h, id: id, remote: remote, router: router, peer: peer, t: t, out: make(chan outFrame, 32), conns: map[owner]*conn{}, local: local, queue: queue{wake: make(chan struct{}, 1)}}
 	if local != nil {
 		local.t.OnControl(l.control)
 	}
 	l.ctx, l.cancel = context.WithCancel(h.ctx)
 	h.links[l] = struct{}{}
 	h.stats.accepted.Add(1)
-	h.event(Event{Kind: ConnectionAccepted, ConnID: id, Remote: remote})
+	accepted := Event{Kind: ConnectionAccepted, ConnID: id, Remote: remote}
+	if peer {
+		accepted.Source.NetID = *router
+	}
+	h.event(accepted)
 	for _, fn := range []func(){l.read, l.write} {
 		h.goLocked(true, fn)
 	}
