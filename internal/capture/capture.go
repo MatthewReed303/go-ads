@@ -33,6 +33,12 @@ const (
 // MaxFile is the largest file that is read, in bytes.
 const MaxFile = 64 << 20
 
+// maxMessages is how many messages of TCP connections are kept: as many as a file of
+// MaxFile can have with an AMS header each. A stream of frames that are shorter, which no
+// device sends, is so not kept as many more messages than that: what follows the last one
+// counts as the rest of an incomplete direction.
+var maxMessages = MaxFile / (6 + 32)
+
 // ErrFormat reports a file that is no capture, or is damaged.
 var ErrFormat = errors.New("capture: not a pcap, pcapng or Network Monitor file, or a damaged one")
 
@@ -624,6 +630,11 @@ func (a *assembler) messages(d *direction) {
 	defer func() { locate(a.f.Messages[first:], spans) }()
 	for done < len(stream) {
 		rest := stream[done:]
+		if len(a.f.Messages) >= maxMessages { // what follows is not read
+			a.f.Incomplete++
+			a.f.Rest += len(rest)
+			return
+		}
 		if len(rest) >= 2 && (rest[0] != 0 || rest[1] != 0) || len(rest) >= header && binary.LittleEndian.Uint32(rest[2:]) > max {
 			a.f.Conflicts++
 			return

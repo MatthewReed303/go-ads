@@ -650,3 +650,14 @@ func TestLoadStaysInside(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A stream of frames without content is kept as far as a file can have messages, and the
+// rest is counted.
+func TestMessagesHaveALimit(t *testing.T) {
+	defer capture.SetMaxMessages(100)()
+	empty := strings.Repeat(message(""), 500)
+	f := read(t, file(up(6, 0, empty), down(6, 0, message("answer"))))
+	if len(f.Messages) != 100 || f.Incomplete != 2 || f.Rest != 400*6+len(message("answer")) {
+		t.Errorf("%d messages, %d incomplete, %d bytes left", len(f.Messages), f.Incomplete, f.Rest)
+	}
+}
