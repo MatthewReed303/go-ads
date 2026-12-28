@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: MIT
+
+// Package snapshot keeps the values of variables of a device in a file, and compares such
+// files. It is experimental: the API and the form of the file can still change.
+//
+// A snapshot is never a state of one moment. The variables are read one sum command after
+// the other, and no source says that a PLC answers even one of them in one cycle.
+// ADR 0014 has the rules.
+package snapshot
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/ams"
+)
+
+// Errors of this package. Match them with [errors.Is].
+var (
+	// ErrFile reports a file that is no snapshot, is damaged, or contradicts itself.
+	ErrFile = errors.New("snapshot: invalid file")
+	// ErrLimit reports a file that is larger than this package reads or writes.
+	ErrLimit = errors.New("snapshot: over the limit")
+)
+
+// Limits of a file. A file is input from a stranger.
+const (
+	MaxFile      = 256 << 20 // bytes
+	MaxVariables = 200_000
+	MaxTypes     = 100_000 // with the members of each
+	maxName      = 4096
+	maxDepth     = 64
+	maxBytes     = 64 << 20 // of all values
+)
+
+const (
+	format  = "otfabric-ads-snapshot"
+	version = 1
+)
+
+// Snapshot is what a device had, and what is needed to compare it with another one without
+// the device.
+type Snapshot struct {
+	Taken   Taken
+	Device  Device
+	Program Program
+	// Types are the types of the variables, and all that are in them.
+	Types     *adscodec.Types
+	Variables []Variable
+}
+
+// Taken says how the values were read.
+type Taken struct {
+	By         string    // the program, such as "adsctl v0.18.0"
+	Begin, End time.Time // before the first command and after the last one
+	Commands   int       // sum commands. Even with one, the values need not belong together
+}
+
+// Device is where the values are from.
+type Device struct {
+	Address ams.Addr // NetID and port
+	Name    string
+	Version string
+}
+
+// Program is the revision of the PLC program. A counter that the device does not have is nil.
+type Program struct {
+	SymbolVersion uint8   `json:"symbolVersion"`
+	OnlineChanges *uint32 `json:"onlineChanges,omitempty"`
+	Compiled      *uint32 `json:"compiled,omitempty"` // seconds since 1970, as the device keeps it
+}
+
+// Variable is one variable of a snapshot.
+type Variable struct {
+	Symbol adscodec.Symbol // with the address that it had
+	// Data are its bytes. They are nil when it is missing.
+	Data []byte
+	// Missing says why it has no value: it could not be read, or was left out.
+	Missing string
+}
+
+// Complete reports whether every variable has its value.
+func (s *Snapshot) Complete() bool {
+	return !slices.ContainsFunc(s.Variables, func(v Variable) bool { return v.Missing != "" })
+}
+
+// The file has names of its own, so that a change of the API does not change it.
+type (
+	fileJSON struct {
+		Format  string          `json:"format"`
+		Version int             `json:"version"`
+		SHA256  string          `json:"sha256"` // of content, without white space
+		Content json.RawMessage `json:"content"`
+	}
+	contentJSON struct {
+		Complete  bool           `json:"complete"`
+		Taken     takenJSON      `json:"taken"`
+		Device    deviceJSON     `json:"device"`
+		Program   Program        `json:"program"`
+		Strings   string         `json:"strings"` // how the program stores a STRING
+		Types     []typeJSON     `json:"types"`
+		Variables []variableJSON `json:"variables"`
+	}
+	takenJSON struct {
+		By       string    `json:"by,omitempty"`
+		Begin    time.Time `json:"begin"`
+		End      time.Time `json:"end"`
+		Commands int       `json:"commands"`
+	}
+	deviceJSON struct {
+		Address string `json:"address"`
+		Name    string `json:"name,omitempty"`
+		Version string `json:"version,omitempty"`
+	}
+	typeJSON struct {
+		Name       string               `json:"name"`
+		Type       string               `json:"type,omitempty"`
+		Size       uint32               `json:"size"`
+		Offset     uint32               `json:"offset,omitempty"`
+		DataType   uint32               `json:"dataType"`
+		Flags      uint32               `json:"flags,omitempty"`
+		Dimensions []adscodec.Dimension `json:"dimensions,omitempty"`
+		Members    []typeJSON           `json:"members,omitempty"`
+		Enum       []enumJSON           `json:"enum,omitzero"`
+		Attributes []attributeJSON      `json:"attributes,omitzero"`
+	}
+	enumJSON struct {
+		Name  string      `json:"name"`
+		Value json.Number `json:"value"`
+	}
+	attributeJSON struct {
+		Name  string `json:"name"`
+		Value string `json:"value,omitempty"`
+	}
+	variableJSON struct {
+		Name       string          `json:"name"`
+		Type       string          `json:"type"`
+		Group      uint32          `json:"indexGroup"`
+		Offset     uint32          `json:"indexOffset"`
+		Size       uint32          `json:"size"`
+		DataType   uint32          `json:"dataType"`
+		Flags      uint32          `json:"flags"`
+		Attributes []attributeJSON `json:"attributes,omitzero"`
+		Value      json.RawMessage `json:"value,omitempty"`
+		Hex        string          `json:"hex,omitempty"`
+		Missing    string          `json:"missing,omitempty"`
+	}
+)
+
+// Write writes the snapshot as JSON. It refuses one that Read would not take.
+func (s *Snapshot) Write(w io.Writer) error {
+	content, err := s.content()
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(content)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrFile, err)
+	}
+	b, err = json.MarshalIndent(fileJSON{Format: format, Version: version, SHA256: sum(b), Content: b}, "", " ")
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrFile, err)
+	}
+	if len(b) >= MaxFile {
+		return fmt.Errorf("%w: %d bytes", ErrLimit, len(b))
+	}
+	if _, err := Read(bytes.NewReader(b)); err != nil {
+		return err
+	}
+	_, err = w.Write(append(b, '\n'))
+	return err
+}
+
+func sum(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+func (s *Snapshot) content() (contentJSON, error) {
+	c := contentJSON{
+		Complete: s.Complete(), Program: s.Program, Strings: s.Types.StringEncoding(),
+		Taken:  takenJSON{s.Taken.By, s.Taken.Begin, s.Taken.End, s.Taken.Commands},
+		Device: deviceJSON{s.Device.Address.String(), s.Device.Name, s.Device.Version},
+	}
+	for _, t := range s.Types.List() {
+		c.Types = append(c.Types, toType(t))
+	}
+	for _, v := range s.Variables {
+		y := v.Symbol
+		out := variableJSON{Name: y.Name, Type: y.Type, Group: y.Group, Offset: y.Offset, Size: y.Size, DataType: y.DataType,
+			Flags: y.Flags &^ undescribed, Attributes: toAttributes(y.Attributes), Hex: hex.EncodeToString(v.Data), Missing: v.Missing}
+		if v.Missing == "" {
+			var err error
+			if out.Value, err = valueJSON(s.Types, y, v.Data); err != nil {
+				return c, err
+			}
+		}
+		c.Variables = append(c.Variables, out)
+	}
+	return c, nil
+}
+
+// These flags announce what the file does not have: it says nothing about a value.
+const (
+	undescribed = adscodec.SymbolFlagTypeGUID | adscodec.SymbolFlagExtended
+	untold      = adscodec.TypeFlagGUID | adscodec.TypeFlagCopyMask | adscodec.TypeFlagRefactor | adscodec.TypeFlagTargets |
+		adscodec.TypeFlagEnumInfo | adscodec.TypeFlagExtended
+)
+
+func toAttributes(list []adscodec.Attribute) []attributeJSON {
+	if list == nil {
+		return nil // the device announced some that could not be read, when the flag is set
+	}
+	out := []attributeJSON{}
+	for _, a := range list {
+		out = append(out, attributeJSON(a))
+	}
+	return out
+}
+
+func toType(t adscodec.DataType) typeJSON {
+	out := typeJSON{Name: t.Name, Type: t.Type, Size: t.Size, Offset: t.Offset, DataType: t.DataType, Flags: t.Flags &^ untold,
+		Dimensions: t.Dimensions, Attributes: toAttributes(t.Attributes)}
+	for _, m := range t.Members {
+		out.Members = append(out.Members, toType(m))
+	}
+	if t.Enum != nil {
+		out.Enum = []enumJSON{}
+	}
+	for _, e := range t.Enum {
+		out.Enum = append(out.Enum, enumJSON{e.Name, json.Number(fmt.Sprint(e.Value))})
+	}
+	return out
+}
+
+// valueJSON returns the value for people, and nil when no type describes the bytes.
+func valueJSON(types *adscodec.Types, s adscodec.Symbol, b []byte) (json.RawMessage, error) {
+	if v, err := types.DecodeSymbol(s, b); err == nil {
+		out, err := json.Marshal(plain(v))
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s: %w", ErrFile, s.Name, err)
+		}
+		return out, nil
+	}
+	return nil, nil
+}
+
+// plain returns a value that JSON has a form for.
+func plain(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, x := range v {
+			out[k] = plain(x)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, x := range v {
+			out[i] = plain(x)
+		}
+		return out
+	case []byte:
+		return map[string]any{"hex": hex.EncodeToString(v)}
+	case float32:
+		if f := float64(v); math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Sprint(v)
+		}
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return fmt.Sprint(v)
+		}
+	case time.Duration:
+		return v.String()
+	}
+	return v
+}
+
+// Read reads a snapshot, and checks that it is whole and does not contradict itself. The
+// file can be from anybody: nothing in it proves who made it.
+func Read(r io.Reader) (*Snapshot, error) {
+	b, err := io.ReadAll(io.LimitReader(r, MaxFile+1))
+	if err != nil {
+		return nil, fmt.Errorf("snapshot: %w", err)
+	}
+	if len(b) > MaxFile {
+		return nil, fmt.Errorf("%w: more than %d bytes", ErrLimit, MaxFile)
+	}
+	var f fileJSON
+	if err := strict(b, &f); err != nil {
+		return nil, err
+	}
+	if f.Format != format {
+		return nil, fmt.Errorf("%w: it is no snapshot", ErrFile)
+	}
+	if f.Version != version {
+		return nil, fmt.Errorf("%w: version %d, and this program reads %d", ErrFile, f.Version, version)
+	}
+	var packed bytes.Buffer
+	if err := json.Compact(&packed, f.Content); err != nil {
+		return nil, fmt.Errorf("%w: no content", ErrFile)
+	}
+	if sum(packed.Bytes()) != f.SHA256 {
+		return nil, fmt.Errorf("%w: it was damaged or changed: SHA-256 differs", ErrFile)
+	}
+	var c contentJSON
+	if err := strict(f.Content, &c); err != nil {
+		return nil, err
+	}
+	return c.snapshot()
+}
+
+func strict(b []byte, into any) error {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(into); err != nil {
+		return fmt.Errorf("%w: %w", ErrFile, err)
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%w: something follows it", ErrFile)
+	}
+	return nil
+}
+
+func (c contentJSON) snapshot() (*Snapshot, error) {
+	addr, err := ams.ParseAddr(c.Device.Address)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrFile, err)
+	}
+	if len(c.Variables) > MaxVariables {
+		return nil, fmt.Errorf("%w: more than %d variables", ErrLimit, MaxVariables)
+	}
+	s := &Snapshot{Taken: Taken(c.Taken), Device: Device{addr, c.Device.Name, c.Device.Version}, Program: c.Program}
+	left := MaxTypes
+	list := make([]adscodec.DataType, 0, len(c.Types))
+	for _, t := range c.Types {
+		entry, err := t.entry(&left, 0)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, entry)
+	}
+	if s.Types, err = adscodec.NewTypes(list, adscodec.TypeLimits{Depth: maxDepth, Bytes: maxBytes}); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrFile, err)
+	}
+	switch c.Strings {
+	case "UTF-8":
+		s.Types = s.Types.WithUTF8Strings()
+	case "":
+		s.Types = s.Types.WithUnknownStrings()
+	case "Latin-1":
+	default:
+		return nil, fmt.Errorf("%w: strings %q", ErrFile, c.Strings)
+	}
+	seen, total := make(map[string]bool, len(c.Variables)), 0
+	for _, v := range c.Variables {
+		key := strings.ToLower(v.Name)
+		if v.Name == "" || len(v.Name) > maxName || seen[key] {
+			return nil, fmt.Errorf("%w: variable %.100q is there twice, or has no name that a variable can have", ErrFile, v.Name)
+		}
+		seen[key] = true
+		out, err := v.variable(s.Types)
+		if err != nil {
+			return nil, err
+		}
+		if total += len(out.Data); total > maxBytes {
+			return nil, fmt.Errorf("%w: more than %d bytes of values", ErrLimit, maxBytes)
+		}
+		s.Variables = append(s.Variables, out)
+	}
+	if s.Complete() != c.Complete {
+		return nil, fmt.Errorf("%w: it says complete: %t, and its variables do not", ErrFile, c.Complete)
+	}
+	return s, nil
+}
+
+func (t typeJSON) entry(left *int, depth int) (adscodec.DataType, error) {
+	if *left--; *left < 0 || depth > maxDepth || len(t.Name) > maxName || len(t.Enum) > MaxTypes {
+		return adscodec.DataType{}, fmt.Errorf("%w: type %.100q: too many types, members or names, or a name that is too long", ErrLimit, t.Name)
+	}
+	out := adscodec.DataType{Name: t.Name, Type: t.Type, Size: t.Size, Offset: t.Offset, DataType: t.DataType, Flags: t.Flags,
+		Dimensions: t.Dimensions, Attributes: fromAttributes(t.Attributes)}
+	for _, m := range t.Members {
+		member, err := m.entry(left, depth+1)
+		if err != nil {
+			return out, err
+		}
+		out.Members = append(out.Members, member)
+	}
+	if t.Enum != nil {
+		out.Enum = []adscodec.EnumValue{}
+	}
+	for _, e := range t.Enum {
+		var value any
+		var err error
+		if value, err = strconv.ParseInt(e.Value.String(), 10, 64); err != nil {
+			value, err = strconv.ParseUint(e.Value.String(), 10, 64)
+		}
+		if err != nil {
+			return out, fmt.Errorf("%w: type %q: %w", ErrFile, t.Name, err)
+		}
+		out.Enum = append(out.Enum, adscodec.EnumValue{Name: e.Name, Value: value})
+	}
+	return out, nil
+}
+
+func fromAttributes(list []attributeJSON) []adscodec.Attribute {
+	if list == nil {
+		return nil
+	}
+	out := []adscodec.Attribute{}
+	for _, a := range list {
+		out = append(out, adscodec.Attribute(a))
+	}
+	return out
+}
+
+func (v variableJSON) variable(types *adscodec.Types) (Variable, error) {
+	out := Variable{Missing: v.Missing, Symbol: adscodec.Symbol{Name: v.Name, Type: v.Type, Group: v.Group, Offset: v.Offset, Size: v.Size,
+		DataType: v.DataType, Flags: v.Flags, Attributes: fromAttributes(v.Attributes)}}
+	b, err := hex.DecodeString(v.Hex)
+	if err != nil {
+		return out, fmt.Errorf("%w: %s: %w", ErrFile, v.Name, err)
+	}
+	if v.Missing != "" {
+		if v.Hex != "" || v.Value != nil {
+			return out, fmt.Errorf("%w: %s is missing and has a value", ErrFile, v.Name)
+		}
+		return out, nil
+	}
+	if out.Data = b; uint64(len(b)) != uint64(v.Size) || len(b) == 0 {
+		return out, fmt.Errorf("%w: %s has %d bytes, and a size of %d", ErrFile, v.Name, len(b), v.Size)
+	}
+	value, err := valueJSON(types, out.Symbol, b)
+	if err != nil {
+		return out, err
+	}
+	var packed bytes.Buffer
+	if v.Value != nil {
+		if err := json.Compact(&packed, v.Value); err != nil {
+			return out, fmt.Errorf("%w: %s: %w", ErrFile, v.Name, err)
+		}
+	}
+	if !bytes.Equal(packed.Bytes(), value) {
+		return out, fmt.Errorf("%w: the value of %s is not that of its bytes", ErrFile, v.Name)
+	}
+	return out, nil
+}

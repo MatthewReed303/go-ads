@@ -47,6 +47,10 @@ func (t *Types) codec() *adscodec.Types {
 	return t.table
 }
 
+// Table returns the entries as package adscodec has them, to convert values without the
+// device. It does not become stale: see [Types.Check].
+func (t *Types) Table() *adscodec.Types { return t.codec() }
+
 // List returns a copy of the entries, in the order of the device.
 func (t *Types) List() []adscodec.DataType { return clone(t.codec().List()) }
 
