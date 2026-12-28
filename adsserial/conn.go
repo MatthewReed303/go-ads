@@ -313,7 +313,7 @@ func (n *numbers) take(number byte, idle time.Duration, room bool) (again, ok bo
 			return false, false
 		}
 	}
-	if !room {
+	if !room && !again { // one that came before needs no room
 		return false, false
 	}
 	n.expects, n.number, n.taken = true, number+1, time.Now()

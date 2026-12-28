@@ -333,9 +333,9 @@ func TestRepeatAfterNewConnection(t *testing.T) {
 				if b.writes != 1 {
 					t.Error(b.writes, "writes")
 				}
-				b.line.mu.Lock()
+				b.mu.Lock()
 				opened := b.opened[0]
-				b.line.mu.Unlock()
+				b.mu.Unlock()
 				if opened < 2 {
 					t.Error("the device kept its connection")
 				}

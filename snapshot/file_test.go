@@ -307,7 +307,7 @@ func TestFileCountedFirst(t *testing.T) {
 		if !errors.Is(err, tt.want) {
 			t.Errorf("%s: %v", name, err)
 		}
-		if most := uint64(64 * len(text)); tt.want == ErrLimit && n > most {
+		if most := uint64(64 * len(text)); errors.Is(tt.want, ErrLimit) && n > most {
 			t.Errorf("%s: %d bytes allocated for a file of %d", name, n, len(text))
 		}
 	}

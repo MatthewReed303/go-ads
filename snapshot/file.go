@@ -381,11 +381,7 @@ func elements(b []byte, each func(keys []string) error) error {
 	var arrays []bool // for what is open: whether it is an array
 	var keys []string
 	name := false // the next text is the name of a member
-	for {
-		t, err := d.Token()
-		if err != nil {
-			return nil
-		}
+	for t, err := d.Token(); err == nil; t, err = d.Token() {
 		n := len(arrays)
 		delim, opens := t.(json.Delim)
 		switch {
@@ -409,6 +405,7 @@ func elements(b []byte, each func(keys []string) error) error {
 			keys, name = keys[:len(keys)-1], true
 		}
 	}
+	return nil
 }
 
 func strict(b []byte, into any) error {

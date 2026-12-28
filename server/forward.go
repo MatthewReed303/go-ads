@@ -286,12 +286,11 @@ func (c *link) forwardOut(f *forwarding, h ams.Header, from *program) error {
 		}
 		// A notification has no answer. Where a NetID that nobody has gets one, this one
 		// does too, or a client without a rule could tell the two apart: see link.route.
-		if h.Command == adscodec.CmdNotification && code != adscodec.CodeTargetMachineNotFound {
-			return nil
+		if nobody := code == adscodec.CodeTargetMachineNotFound; nobody || h.Command != adscodec.CmdNotification {
+			o := refusal(h, code)
+			o.of = who.of()
+			c.send(o)
 		}
-		o := refusal(h, code)
-		o.of = who.of()
-		c.send(o)
 		return nil
 	}
 	p, code, reason := f.permit(c, h)
