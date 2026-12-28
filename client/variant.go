@@ -19,9 +19,22 @@ const variantLength = 4096
 // It checks the revision of the program as [Read] does. A value of more than 4 KiB takes a
 // second request, and a value that grows in between gives an error.
 func ReadVariant(ctx context.Context, from Source, name string) (adscodec.Variant, error) {
-	types, table, err := variantTypes(ctx, from, name)
+	b, table, err := readVariant(ctx, from, name)
 	if err != nil {
 		return adscodec.Variant{}, err
+	}
+	v, err := table.DecodeVariant(b)
+	if err != nil {
+		return adscodec.Variant{}, fmt.Errorf("symbol %q: %w", name, limit(err))
+	}
+	return v, nil
+}
+
+// readVariant returns the bytes of a VARIANT, and the types to convert them with.
+func readVariant(ctx context.Context, from Source, name string) ([]byte, *adscodec.Types, error) {
+	types, table, err := variantTypes(ctx, from, name)
+	if err != nil {
+		return nil, nil, err
 	}
 	d, ctx := types.d, types.of.in(ctx)
 	b, err := d.ReadByName(ctx, adscodec.VariantName(name), min(variantLength, d.c.cfg.limits.FrameData-8))
@@ -29,22 +42,18 @@ func ReadVariant(ctx context.Context, from Source, name string) (adscodec.Varian
 		// The header has the length of all of it.
 		if want := uint64(binary.LittleEndian.Uint32(b[16:])) + 24; want > uint64(len(b)) && len(b) >= variantLength {
 			if want > uint64(d.c.cfg.limits.FrameData-8) {
-				return adscodec.Variant{}, fmt.Errorf("symbol %q: %w: a VARIANT of %d bytes", name, ErrLimit, want)
+				return nil, nil, fmt.Errorf("symbol %q: %w: a VARIANT of %d bytes", name, ErrLimit, want)
 			}
 			b, err = d.ReadByName(ctx, adscodec.VariantName(name), int(want))
 		}
 	}
 	if err != nil {
-		return adscodec.Variant{}, types.seen(err)
+		return nil, nil, types.seen(err)
 	}
 	if err := types.Check(ctx); err != nil {
-		return adscodec.Variant{}, fmt.Errorf("symbol %q: after it was read: %w", name, err)
+		return nil, nil, fmt.Errorf("symbol %q: after it was read: %w", name, err)
 	}
-	v, err := table.DecodeVariant(b)
-	if err != nil {
-		return adscodec.Variant{}, fmt.Errorf("symbol %q: %w", name, limit(err))
-	}
-	return v, nil
+	return b, table, nil
 }
 
 // WriteVariant writes a value to a VARIANT of the PLC, with the type that the variant then

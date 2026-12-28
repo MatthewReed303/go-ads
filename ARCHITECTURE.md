@@ -60,6 +60,8 @@ The type table is built and checked when `AddTypes` is called. It refuses a type
 
 The router reads each request and each answer. It replaces the handles of symbols, subscriptions and files by numbers of its own, which it never gives twice, and remembers whose they are. An item of a sum with a handle of somebody else is left out of the request, and has its return code in the answer. So a client sees what a device alone would answer.
 
+A device can send the first sample of a subscription before the answer with its handle, and Beckhoff's .NET client drops a sample whose handle it does not know. So the router keeps such samples until that answer went to the client, 1 MiB for each client, and then sends them in their order. Above that it keeps the first ones. A number that a client had before is an exception: a sample for it can be a late one of the old subscription, and is dropped until the answer is there.
+
 It repeats nothing. A request that did not leave gets 0x1B. One that left and has no answer gets none. When the connection ends, all handles of all clients end with it, whatever the device keeps, and each subscription gets a sample without data.
 
 All of this is under the mutex of the router, and nothing waits for the network while it is held: a goroutine connects and reads, another one writes. A client that does not read loses its connection when its queue is full.
