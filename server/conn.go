@@ -779,7 +779,10 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		if !ok {
 			return failed(adscodec.CodeSymbolNotFound), true
 		}
-		b, _ := page.AppendDataType(nil, e) // AddTypes has checked it
+		b, err := page.AppendDataType(nil, e)
+		if err != nil { // AddTypes has checked it
+			return failed(adscodec.CodeDeviceError), true
+		}
 		return bytesOutcome(b), true
 	}
 	var method *callee
@@ -817,13 +820,18 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		b = binary.LittleEndian.AppendUint32(b, e.Offset)
 		return bytesOutcome(binary.LittleEndian.AppendUint32(b, e.Size)), true
 	case adscodec.GroupInfoByNameEx:
-		b, _ := page.AppendSymbol(nil, e.Symbol) // AddSymbol has checked it
+		b, err := page.AppendSymbol(nil, e.Symbol)
+		if err != nil { // AddSymbol has checked it; a part has what its whole has
+			return failed(adscodec.CodeDeviceError), true
+		}
 		return bytesOutcome(b), true
 	}
 	// With room for more than the handle, the answer has the size and the type too.
 	info := adscodec.AppendHandle(nil, 0)
 	if r.ReadLength > 4 {
-		info, _ = page.AppendHandleInfo(nil, adscodec.HandleInfo{Size: e.Size, Type: e.Type}) // AddSymbol has checked it
+		if info, err = page.AppendHandleInfo(nil, adscodec.HandleInfo{Size: e.Size, Type: e.Type}); err != nil {
+			return failed(adscodec.CodeDeviceError), true // AddSymbol and AddTypes have checked it
+		}
 	}
 	if uint64(r.ReadLength) < uint64(len(info)) {
 		return failed(adscodec.CodeInvalidSize), true

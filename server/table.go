@@ -175,6 +175,8 @@ func (t *table) entry(sym Symbol) (entry, error) {
 	switch {
 	case sym.Name == "" || strings.ContainsAny(sym.Name, reserved):
 		return entry{}, errors.New("invalid name")
+	case strings.ContainsRune(sym.Type, 0):
+		return entry{}, errors.New("invalid type name") // a name ends with a zero on the wire
 	case err == nil && sym.Size != 0 && sym.Size != size:
 		return entry{}, fmt.Errorf("size %d, but %s has %d", sym.Size, sym.Type, size)
 	case err != nil:
@@ -272,7 +274,7 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 		fail := func(format string, args ...any) error {
 			return fmt.Errorf("%w %q: %s", ErrType, e.Name, fmt.Sprintf(format, args...))
 		}
-		if e.Name == "" || strings.ContainsRune(e.Name, 0) {
+		if e.Name == "" || strings.ContainsRune(e.Name, 0) || strings.ContainsRune(e.Type, 0) {
 			return fail("invalid name")
 		}
 		methods := map[string]bool{}
@@ -287,8 +289,8 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 			}
 		}
 		for _, m := range e.Members {
-			if strings.ContainsAny(m.Name, reserved) {
-				return fail("the member %q has an invalid name", m.Name)
+			if strings.ContainsAny(m.Name, reserved) || strings.ContainsRune(m.Type, 0) {
+				return fail("the member %q has an invalid name or type", m.Name)
 			}
 			size := uint64(e.Size)
 			if m.Flags&adscodec.TypeFlagBitValues != 0 {

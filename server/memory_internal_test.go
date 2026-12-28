@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -75,5 +76,30 @@ func TestMemoryBeforeAnswer(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A name that the code page of the table cannot write is an error code for the client, for
+// each answer that has names.
+func TestNamesThatCannotBeWritten(t *testing.T) {
+	s, err := New(ams.Addr{}, WithUTF8Names())
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := adscodec.DataType{Name: "m", Type: "\u4e2d", Size: 2}
+	if err := errors.Join(s.AddTypes(adscodec.DataType{Name: "ST", Size: 2, Members: []adscodec.DataType{part}}),
+		s.AddSymbol(Symbol{Name: "Main.x", Type: "\u4e2d", Size: 2})); err != nil {
+		t.Fatal(err)
+	}
+	s.table.page = adscodec.CodePageASCII // as if the table had taken them
+	c := newConn(&link{h: s.host, frame: s.cfg.limits.FrameData, ctx: t.Context()}, s, ams.Addr{})
+	for group, name := range map[uint32]string{adscodec.GroupTypeByName: "ST", adscodec.GroupInfoByNameEx: "Main.x", adscodec.GroupHandleByName: "Main.x"} {
+		o, own := c.readWriteOwn(adscodec.ReadWriteRequest{Group: group, ReadLength: 100, Data: []byte(name)})
+		if !own || o.code != adscodec.CodeDeviceError {
+			t.Errorf("%#x: %v", group, o.code)
+		}
+	}
+	if len(c.handles) != 0 || c.link.handles.Load() != 0 {
+		t.Error("a handle was given")
 	}
 }
