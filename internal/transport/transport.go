@@ -36,6 +36,8 @@ type Conn interface {
 	// error, n says how many bytes may have left.
 	Write(frame []byte) (n int, err error)
 	Close() error
+	// MaxData is how many bytes a frame can have after its header.
+	MaxData() int
 }
 
 const (
@@ -175,6 +177,9 @@ func (t *TCP) Write(frame []byte) (int, error) {
 	n, err := buffers.WriteTo(t.conn)
 	return int(n), err
 }
+
+// MaxData implements [Conn].
+func (t *TCP) MaxData() int { return int(t.max) }
 
 // Close implements [Conn].
 func (t *TCP) Close() error { return t.conn.Close() }

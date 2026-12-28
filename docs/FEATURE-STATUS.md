@@ -47,7 +47,8 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Memory and process image by address | tested; bytes of `%M` independently verified | the same |
 | The end of symbol and type entries: extended flags, task, comments of values | tested; no recording has them | tested |
 | Symbols of older devices, without 0xF00F and 0xF009 | tested; the .NET server and ads-async have no 0xF00C | n/a |
-| JSON data interface and JSON document, experimental | tested. No other implementation has them | with handlers of the application |
+| JSON data interface and JSON document, experimental | tested. No other implementation has them | tested; the application answers |
+| Axes of the NC: state, flags, reset and stop, experimental | tested. No other implementation has them | tested |
 | Parts of a symbol by name, such as `Main.motor.speed` | independently verified: the device finds them | independently verified |
 | Method calls, experimental, with arrays and `VAR_IN_OUT` | independently verified, methods of the fixture | independently verified, same |
 | Method calls with a pointer to bytes of a given length, experimental | tested | tested, also with the bytes that the .NET client sent |

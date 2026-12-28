@@ -35,7 +35,7 @@ func testRouter(t *testing.T, opts ...Option) (*Router, *link, chan Event) {
 	a, b := net.Pipe()
 	_ = b.Close()
 	tcp := transport.NewTCP(a, 1<<10, time.Second)
-	l := &link{h: r.host, t: tcp, local: newLocal(tcp), out: make(chan outFrame, 4), conns: map[owner]*conn{}, queue: queue{wake: make(chan struct{}, 1)}}
+	l := &link{h: r.host, t: tcp, frame: tcp.MaxData(), local: newLocal(tcp), out: make(chan outFrame, 4), conns: map[owner]*conn{}, queue: queue{wake: make(chan struct{}, 1)}}
 	l.ctx, l.cancel = context.WithCancel(t.Context())
 	t.Cleanup(func() { l.cancel(); _ = r.Close(); <-r.Done() })
 	return r, l, events

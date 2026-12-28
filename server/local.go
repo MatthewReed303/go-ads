@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -45,6 +46,7 @@ type local struct {
 
 	// Of a program at our Router: its ports. The mutex of the host guards them.
 	programs map[uint16]*program
+	stops    bool // the Router does, and says so before the connection ends; to read after close
 }
 
 func newLocal(t *transport.TCP) *local { return &local{t: t, programs: map[uint16]*program{}} }
@@ -67,6 +69,20 @@ func (c *link) gives() bool {
 
 func (c *link) giveBack() {
 	if c.gives() && c.local.t.WriteControl(transport.KindPortClose, transport.Port(*c.local.port)) != nil {
+		_ = c.t.Close()
+	}
+}
+
+// sayStopped tells a program that the Router stops, as the one of TwinCAT was seen to do.
+func (c *link) sayStopped() {
+	if c.local == nil {
+		return
+	}
+	// The context can end before close has run, as Close of the router ends all of them at
+	// once: this waits for it, or does it.
+	c.close(ErrClosed)
+	if c.local.stops {
+		_ = c.local.t.WriteControl(transport.KindRouterNote, binary.LittleEndian.AppendUint32(nil, transport.NoteStopped))
 		_ = c.t.Close()
 	}
 }
@@ -181,6 +197,10 @@ const (
 // to that one. When the client may have had a notification there, the router tells it
 // about the end, with the frame of a notification that came back with
 // [adscodec.CodeTargetPortNotFound].
+//
+// When the router closes, it tells each program so before the connection ends. A client
+// of go-ads then has the error client.ErrRouterStopped, and a [Server] [ErrRouterStopped].
+// A program that does not read holds up Close for a second at most.
 //
 // A program knows its clients by address only. So while one connection uses an address
 // at a program, a request from the same address on another connection gets

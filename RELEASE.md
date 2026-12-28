@@ -2,6 +2,27 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.25.0
+
+**Date:** 2026-12-28
+**Previous release:** v0.24.0
+
+### Added
+
+- **`client.NC` and `client.Axis`** (experimental) read the axes of the NC: what they are, where they are, how far they are behind, and what they are ready for. `Axis.WatchState` subscribes to that, and `Axis.Reset` and `Axis.Stop` do what they say. No function moves an axis, for the reasons in [ADR 0018](docs/adr/0018-nc-axes.md). `server.ServeNC` and `SetAxis` are the other side. All of it is written from the documentation of Beckhoff and tested with itself: no other implementation has it, and **no TwinCAT device was asked**.
+- **`server.ServeJSON`** takes the requests of the JSON data interface and of the JSON document, for the application to answer.
+- A `server.PeerConn` can have shorter frames than the server otherwise has, with a method `MaxData() int`. An answer or a sample that does not fit becomes an error for that client, and the others have the whole device. A transport such as a serial line needs it.
+
+### Fixed
+
+- With a `Limits.FrameData` below 4 KiB, the client could not read a symbol by name, nor the route table: it asked for more than it allows itself to receive. It now asks for what fits.
+
+### Changed
+
+- A `server.Router` tells the programs on its machine that it stops, as the router of TwinCAT was seen to do. They get `ErrRouterStopped` instead of a lost connection. A program that does not read holds up `Close` for a second at most.
+
+---
+
 ## v0.24.0
 
 **Date:** 2026-12-28

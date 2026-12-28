@@ -10,7 +10,7 @@
 - Subscriptions to a `VARIANT`, a property or an element that stands for all samples: such a symbol has no address. The server refuses them.
 - To clear and exchange the process image, and its watchdog (index groups 0xF040, 0xF050, 0xF060 and 0xF064). The constants are there, and the pages of Beckhoff do not say which data goes with them.
 - Earlier names of a type or a member (refactoring), which the entries of newer devices can have. They are read over.
-- **The server has no answers of its own for JSON** (0xF070 to 0xF074). `HandleRead` and `HandleChange` take these groups. Beckhoff documents requests and answers by example, and not the errors, nor how a time, an enumeration or a name that does not exist looks.
+- **The server has no answers of its own for JSON** (0xF070 to 0xF074). `ServeJSON` handles how the requests travel, and the application answers them. Beckhoff documents requests and answers by example, and not the errors, nor how a time, an enumeration or a name that does not exist looks.
 - `SumSubscribe` and `SumUnsubscribe` send one command and nothing else: a device without it answers with an error, as TwinCAT 2 is reported to do, and the subscriptions are not made one by one unless the client has `WithSingleRequests`. A sample that arrives before the answer waits for it, unless the connection had a notification with the same number before: then it is dropped. No TwinCAT was asked.
 - Notifications "in context" in the server: it has no tasks, so it samples as without a context. It takes these modes for symbols, and the number of a task only when `Symbol.Flags` has the same. `Device.Subscribe` sends them, also with the number of a task (`adscodec.TransCyclicContext`), and no device was tested.
 - Removing a route over UDP, and route requests with an encrypted password ([docs/STANDARDS.md](docs/STANDARDS.md#discovery-and-routes)). Over ADS, `client.Device.RemoveRoute` removes a route.
@@ -74,6 +74,8 @@
 - `server.SetPointer`: a handle for `Main.p^` stays with the target that the pointer had when the handle was made. What a PLC does is not known. An address in a pointer has a meaning for this server only, and a client that may write the pointer can make it point to any symbol; the symbol there still says who may write it.
 - **A `VARIANT` was seen with the .NET client only.** No page of Beckhoff has its bytes. That client was seen to write strings and an empty `VARIANT`; for an elementary type it finds no GUID and fails.
 - **JSON is experimental.** No other implementation has it, so only our own tests cover it, and no device was asked.
+- **The NC is experimental.** It is written from the documentation of Beckhoff, and only our own tests cover it. No device was asked. No function moves an axis or changes a parameter: `Device.Write` can send what Beckhoff documents. Channels, groups, encoders, controllers, drives and tables have no functions here either. `Axis.Stop` is no safety function.
+- A server with an NC has no `%M` for clients, as the parameters of the axes 32, 33 and 37 have its index groups. The PLC goes to another server behind the same `Router`.
 - `Device.ReadAddress` and `WriteAddress` know no program: what is at `%MW10` can be another variable after a download. The number counts bytes, so `%MW10` and `%MW11` overlap.
 - An array whose length another variable has is read as declared, usually with one element. `client.SizedElements` reads the length, and the elements are read after that: when the program changes the length in between, an element can be missing or be too many.
 - **A method call is no transaction.** Beckhoff documents that a method runs after the PLC program, in the computing time left in the cycle. That does not make it atomic, does not keep other tasks from the same variables, and a long one can exceed the cycle time.
@@ -135,7 +137,8 @@
 - **`Archive.Restore` cannot make a directory**, because no request for it is published. When the device does not have one, make it on the device first. It deletes nothing either: a file that only the device has stays, and can matter for the next start.
 - `Archive.Restore` is not atomic, and was not tested with a TwinCAT device. When it is cut off, the directory has files of two projects. The files have the time at which they were written, and not the one in the archive.
 - The checksums of an archive find damage, and do not prove who made it. It can have know-how and secrets of a plant, and is not encrypted.
-- `bootproject` looks at the state of TwinCAT before each file, and not while one is written. A start in that moment can still find files of two projects.
+- `bootproject` looks at the state of TwinCAT before each file, and not while one is written. A start in that moment can still find files of two projects. The checks find most changes, and are no lock.
+- **A complete restore of `bootproject` is no proof that the directory is that of the archive.** Files that only the device has stay there. The archive that `Backup` gets before the first change has the files that are replaced, so restoring it leaves the files that the restore made new.
 - The check before each write of a restore cannot be one step with the write. A program that changes in between is not noticed until the next one.
 
 ## Secure ADS

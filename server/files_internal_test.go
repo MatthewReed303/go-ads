@@ -33,7 +33,7 @@ func newFakeStore(t *testing.T) fakeStore {
 	if err := s.ServeFiles(f); err != nil {
 		t.Fatal(err)
 	}
-	return fakeStore{s.servedFiles(), newConn(&link{h: s.host, ctx: t.Context()}, s, ams.Addr{}), t}
+	return fakeStore{s.servedFiles(), newConn(&link{h: s.host, frame: s.cfg.limits.FrameData, ctx: t.Context()}, s, ams.Addr{}), t}
 }
 
 func (f fakeStore) try(mode adscodec.FileMode) (uint32, error) {

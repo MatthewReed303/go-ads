@@ -1,6 +1,6 @@
 # ADR 0017: Archives of the boot project
 
-- Status: Proposed. It is built without a separate round of approval, as the maintainer asked for this roadmap, and reviewed with the code
+- Status: Accepted, with three refinements of the maintainer: what a success says (19), what a recovery archive can bring back (14), and what the checks of the state are (17)
 - Date: 2026-12-28
 
 ## Context
@@ -29,12 +29,12 @@ It needs no new bytes on the wire: `BootFiles` lists, reads and writes files bel
 11. **A directory that the device does not have stops the restore.** No published source has a request that makes one, and none is guessed.
 12. It is for the NetID that the archive is from. Another one needs a consent of its own: that is how a replaced controller gets its project, and how a wrong one is hit by mistake.
 13. The state of the system is shown. In Run, TwinCAT can write its own files, such as the persistent data when it stops, over those that were restored. A restore in any state but Config needs a consent of its own. go-ads never changes the state for it.
-14. **Before the first change, the caller gets an archive of the files that are about to be replaced.** The function for it has to be given, as in [ADR 0014](0014-snapshots.md), point 25. `adsctl` writes that archive to disk, reads it back, and has no flag to leave it out.
+14. **Before the first change, the caller gets an archive of the files that are about to be replaced.** The function for it has to be given, as in [ADR 0014](0014-snapshots.md), point 25. `adsctl` writes that archive to disk, reads it back, and has no flag to leave it out. **It is no complete way back.** It has the files that were replaced. Files that the restore made new were not there before, so it does not have them, and restoring it leaves them on the device, as nothing is deleted. The result of the restore names them.
 15. It writes only what differs or is missing, each file as `WriteFile` does: to a temporary name, read back, compared, then renamed.
 16. **Nothing is deleted.** A file that only the device has is reported, since it can matter for the next start, and stays.
-17. The state and the NetID's restart index are read before each file. When one of them changed, nothing more is sent.
+17. The state and the NetID's restart index are read before each file. When one of them changed, nothing more is sent. This finds most starts and changes, and not each: it is a check, not a lock. The state can change right after it, or while a file is written, and the device does not promise anything for the time in between.
 18. **It is not atomic.** After the first file without a certain result, nothing more is sent, and nothing is sent twice. Each file has `written`, `refused`, `not sent` or `unknown`, and the path of a temporary file that may be left.
-19. It is a success only when every file that had to be written is there and was read back. With anything else the result says that the directory has files of two projects, and that TwinCAT should not be started before that is repaired.
+19. It is a success only when every file that had to be written is there and was read back. With anything else the result says that the directory has files of two projects, and that TwinCAT should not be started before that is repaired. **A success does not say that the directory is that of the archive.** Files that only the device has are still there: `validate` lists them.
 20. **It never restarts TwinCAT**, and says that the project is used from the next start.
 
 ### What stays out

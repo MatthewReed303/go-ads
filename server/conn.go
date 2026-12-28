@@ -27,6 +27,7 @@ type link struct {
 	router *ams.NetID // the only source of requests, with TLS or a PeerConn; nil without
 	peer   bool       // it is a PeerConn
 	t      transport.Conn
+	frame  int             // bytes of data in a frame at most
 	ctx    context.Context // ends with the connection
 	cancel context.CancelFunc
 	once   sync.Once
@@ -127,8 +128,9 @@ func (c *link) close(reason error) {
 		if c.local != nil {
 			c.local.reason = reason
 		}
-		if c.gives() { // write does it, and read ends when the answer is there
-			c.local.hangUp = time.AfterFunc(transport.GiveBack, func() { _ = c.t.Close() })
+		stops := c.local != nil && c.local.port == nil && errors.Is(reason, ErrClosed)
+		if c.gives() || stops { // write does it, and read ends when the answer is there, or after the note
+			c.local.hangUp, c.local.stops = time.AfterFunc(transport.GiveBack, func() { _ = c.t.Close() }), stops
 			c.cancel()
 		} else {
 			c.cancel()
@@ -157,6 +159,7 @@ func (c *link) write() {
 		case <-c.ctx.Done():
 			c.drain()
 			c.giveBack()
+			c.sayStopped()
 			return
 		}
 	}
@@ -175,7 +178,7 @@ func (c *link) transmit(f outFrame) {
 	if f.control != 0 {
 		err = c.local.t.WriteControl(f.control, f.b)
 	} else {
-		_, err = c.t.Write(f.b)
+		_, err = c.t.Write(c.fit(f.b))
 	}
 	c.h.memory.Add(-f.reserved)
 	if err != nil {
@@ -188,6 +191,20 @@ func (c *link) transmit(f outFrame) {
 	if f.starts != nil {
 		f.starts[0].conn.start(f.starts)
 	}
+}
+
+// fit returns the frame, or an error for an answer that is too long for this connection:
+// that of a device behind a Router, which does not know of its limit.
+func (c *link) fit(b []byte) []byte {
+	if len(b) <= ams.HeaderLen+c.frame {
+		return b
+	}
+	h, err := ams.ParseHeader(b)
+	if err != nil || h.StateFlags&adscodec.FlagResponse == 0 {
+		return b // the transport refuses it
+	}
+	h.Source, h.Target = h.Target, h.Source
+	return answerFrame(h, adscodec.CodeInvalidSize, nil).b
 }
 
 // drain releases the queued frames of a connection that ended. Whoever queues
@@ -274,7 +291,7 @@ func (c *conn) data(h ams.Header, size int, limit uint32, add func(b []byte) []b
 }
 
 func (c *conn) dataFrame(h ams.Header, size int, limit uint32, add func(b []byte) []byte) outFrame {
-	if uint64(size) > uint64(limit) || size+8 > c.h.cfg.limits.FrameData {
+	if uint64(size) > uint64(limit) || size+8 > c.frame {
 		return answerFrame(h, adscodec.CodeInvalidSize, nil)
 	}
 	if !c.h.reserve(int64(size)) {
@@ -539,7 +556,7 @@ func (c *conn) readRequest(h ams.Header, r adscodec.ReadRequest) bool {
 }
 
 // readLength is what a handler may return for a request of n bytes.
-func (c *conn) readLength(n uint32) int { return int(min(n, uint32(c.h.cfg.limits.FrameData))) }
+func (c *conn) readLength(n uint32) int { return int(min(n, uint32(c.frame))) }
 
 // readOwn reads from an index group of the server. It returns false for any
 // other.

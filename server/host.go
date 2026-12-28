@@ -197,7 +197,11 @@ func (h *host) accept(nc net.Conn, local bool) {
 		case !h.cfg.anyClient && !h.cfg.peers[source.NetID]:
 			reason = "no permission for this peer"
 		default:
-			t := transport.NewTCP(nc, uint32(h.cfg.limits.FrameData), h.cfg.ioTimeout)
+			frame := h.cfg.limits.FrameData
+			if short, ok := nc.(interface{ MaxData() int }); ok {
+				frame = min(frame, max(short.MaxData(), 0))
+			}
+			t := transport.NewTCP(nc, uint32(frame), h.cfg.ioTimeout)
 			h.linkLocked(id, remote, t, &source.NetID, true, nil)
 		}
 		h.mu.Unlock()
@@ -244,7 +248,7 @@ func (h *host) accept(nc net.Conn, local bool) {
 // linkLocked starts to answer a connection. router is who proved to be at the other
 // end, with TLS or of a PeerConn. h.mu is held.
 func (h *host) linkLocked(id uint64, remote netip.AddrPort, t transport.Conn, router *ams.NetID, peer bool, local *local) *link {
-	l := &link{h: h, id: id, remote: remote, router: router, peer: peer, t: t, out: make(chan outFrame, 32), conns: map[owner]*conn{}, local: local, queue: queue{wake: make(chan struct{}, 1)}}
+	l := &link{h: h, id: id, remote: remote, router: router, peer: peer, t: t, frame: t.MaxData(), out: make(chan outFrame, 32), conns: map[owner]*conn{}, local: local, queue: queue{wake: make(chan struct{}, 1)}}
 	if local != nil {
 		local.t.OnControl(l.control)
 	}

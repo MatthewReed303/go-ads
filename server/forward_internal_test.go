@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"go/ast"
@@ -108,7 +109,7 @@ func TestObserveKnowsEveryGroup(t *testing.T) {
 		GroupIODevices GroupEtherCATState GroupEtherCATSlaveCount GroupEtherCATAddresses GroupEtherCATSlaveStates GroupEtherCATFrames
 		GroupEtherCATIdentity GroupEtherCATErrorCounters GroupCoE GroupCoEList GroupSoE GroupEtherCATCommand GroupEtherCATClocks
 		GroupFileOpen GroupFileClose GroupFileRead GroupFileWrite GroupFileDelete GroupFileRename GroupFileFind GroupSystemState GroupTargetDescription
-		GroupLicenseSystem GroupLicenses GroupLicenseName GroupLicenseOrder GroupLog GroupRealtime GroupTask
+		GroupLicenseSystem GroupLicenses GroupLicenseName GroupLicenseOrder GroupLog GroupNCParameter GroupNCState GroupNCAxisParameter GroupNCAxisState GroupNCAxisFunction GroupNCAxisCyclic GroupRealtime GroupTask
 		GroupAddRoute GroupRemoveRoute GroupListRoutes GroupSwitchRoute GroupRouterSystem GroupRouterPorts GroupRouterHardware GroupRegistry GroupRegistryDelete`)
 	special := []string{"GroupReleaseHandle", "GroupDataBit0"} // a write, and the first of eight
 	files, err := filepath.Glob("../adscodec/*.go")
@@ -456,6 +457,7 @@ func (e ended) Body() ([]byte, error)     { return nil, e.err }
 func (e ended) Read([]byte) (int, error)  { return 0, e.err }
 func (e ended) Write([]byte) (int, error) { return 0, e.err }
 func (e ended) Close() error              { return nil }
+func (e ended) MaxData() int              { return 1000 }
 
 type whole struct{ ended }
 
@@ -485,5 +487,28 @@ func TestTrunkEnds(t *testing.T) {
 	tr.conn = whole{}
 	if err := tr.frame(ams.Header{}); err != nil || f.h.memory.Load() != 0 {
 		t.Error(err, f.h.memory.Load())
+	}
+}
+
+// An answer of a device behind the router can be too long for the connection of the client.
+func TestFit(t *testing.T) {
+	l := &link{frame: 8}
+	h := ams.Header{Target: ams.Addr{Port: 1}, Source: ams.Addr{Port: 2}, Command: adscodec.CmdRead, StateFlags: adscodec.FlagCommand | adscodec.FlagResponse, Length: 8, InvokeID: 3}
+	fits := append(h.Append(nil), make([]byte, 8)...)
+	if got := l.fit(fits); !bytes.Equal(got, fits) {
+		t.Errorf("% x", got)
+	}
+	h.Length = 9
+	want := h
+	want.Length = 8
+	if got, err := ams.ParseHeader(l.fit(append(h.Append(nil), make([]byte, 9)...))); err != nil || got != want {
+		t.Errorf("%+v, %v, want %+v", got, err, want)
+	}
+	if b := l.fit(append(h.Append(nil), make([]byte, 9)...))[ams.HeaderLen:]; !bytes.Equal(b, []byte{5, 7, 0, 0, 0, 0, 0, 0}) {
+		t.Errorf("% x", b)
+	}
+	h.StateFlags = adscodec.FlagCommand
+	if sample := append(h.Append(nil), make([]byte, 9)...); !bytes.Equal(l.fit(sample), sample) {
+		t.Error("a frame that is no answer was changed")
 	}
 }

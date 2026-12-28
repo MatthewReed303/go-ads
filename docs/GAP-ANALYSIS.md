@@ -116,7 +116,7 @@ All of them are free of state for a client, so they go into one package with a s
 | G51 | Time of the device, read and set (`service.time`, `service.time-set`) | None of the seven. tcads-rs | O, one source | No | No reference has it | – | S | v0.20.0 |
 | G52 | Files: a position in a file, directories, copy, attributes of one file (`service.file-seek`, `file-manage`, `file-stat`) | ads-async for the last | H for the numbers, O for one layout | No | – | `file` | S | The attributes of one file are in `Files.Stat` since v0.13.0. The others are open: section 3 |
 | G15 | CoE and SoE, EtherCAT master with its slaves, clocks and raw commands, I/O devices, PCI search, diagnosis of an industrial PC (`service.coe`, `soe`, `ethercat-master`, `ethercat-dc-diagnosis`, `ethercat-command`, `io-devices`, `pci-scan`, `ipc-diagnostics`), and NetIDs relative to the system (`transport.relative-net-id`) | AdsLib, .NET in part | B for CoE, SoE and most of the master, H for the rest | CoE over EtherCAT, in two recordings of the extended list | AdsLib against the server here | `ethercat`, `coe` | L | v0.20.0 |
-| G24 | Axes of the NC (`service.nc`), persistent data (`service.persistent-data`) | None | B: tables of index groups | No | No reference has it | – | M | After v1.0.0 |
+| G24 | Axes of the NC (`service.nc`), persistent data (`service.persistent-data`) | None | B: tables of index groups | No | No reference has it | – | M | The axes: v0.25.0. What the request for persistent data looks like is not known |
 
 ### Another transport
 

@@ -104,6 +104,11 @@ func WithRoute(client ams.NetID, from netip.Addr) Option {
 // PeerConn is a connection of a transport without IP addresses, whose listener says which
 // AMS NetID is at the other end. [Server.Serve] takes it only for a NetID of [WithPeer].
 // Requests with another NetID end it.
+//
+// One whose frames are shorter than [Limits].FrameData has a method MaxData() int too, with
+// the most bytes of data after an AMS header. An answer that is longer becomes the error
+// [adscodec.CodeInvalidSize], and so does a subscription with longer samples. A client reads
+// a symbol table that does not fit one name at a time.
 type PeerConn interface {
 	net.Conn
 	PeerNetID() ams.NetID

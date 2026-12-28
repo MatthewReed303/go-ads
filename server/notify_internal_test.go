@@ -11,7 +11,7 @@ import (
 )
 
 func testConn(s *Server, ctx context.Context, out chan outFrame, subs map[uint32]*subscription) *conn {
-	c := newConn(&link{h: s.host, ctx: ctx, out: out}, s, ams.Addr{})
+	c := newConn(&link{h: s.host, frame: s.cfg.limits.FrameData, ctx: ctx, out: out}, s, ams.Addr{})
 	c.subs = subs
 	return c
 }

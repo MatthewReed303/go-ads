@@ -102,6 +102,20 @@ No published page describes an entry of the type table. The layout comes from th
 | What a request can have: a symbol with or without a value, a list of them, the list of all symbols, a method with its parameters | [Commands](https://infosys.beckhoff.com/content/1033/tf6020_tc3_json_data_interface/10811862411.html), by example | The caller writes the request |
 | The JSON document: get 0xF071, set 0xF072, delete 0xF073, length 0xF074. Path, member and value have a null each; an empty path is the whole document; the length is 4 bytes and counts the null | Documentation of `AdsReservedIndexGroup` in the .NET packages. The form of a path is not described | `Device.JSONDocument` and the others pass a path on as it is |
 
+## The NC
+
+The device at AMS port 500. [Beckhoff documents it](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/713061899.html); no recording has a request to it, and no other implementation has more than raw requests.
+
+| Element | Source | Here |
+|---|---|---|
+| Index groups: 0x1000 parameters and 0x1100 state of the NC; 0x4000 parameters, 0x4100 state, 0x4200 functions and 0x4300 cyclic data of an axis, with its ID added, from 1 to 255 | [Overview](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/713061899.html) | The `GroupNC` constants |
+| The number of axes and their IDs, and the cycle times in units of 100 ns | [State](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/713067403.html), [parameters](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/713064843.html) | `NC.Axes`, `NC.CycleTimes` |
+| ID, name, type, cycle time in microseconds and unit of an axis | [Axis parameters](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/713092619.html) | `Axis.Info` |
+| The state of an axis: 256 bytes, of which 26 members with 176 bytes are listed. The order and the types are published and the offsets are not: they are counted here, and need no padding | [Axis state](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/713094155.html) | `AxisState` |
+| Flags and modes of an axis, each at an offset of its own | [Cyclic data](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/713098251.html) | `AxisStatus` |
+| The numbers of the types of an axis and of its movement | [Appendix](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/713138187.html) | `AxisType`, `AxisMotion`. Those for the mode, homing and coupling are not on this page, and have no names here |
+| Reset and stop: a Write without data | [Axis functions](https://infosys.beckhoff.com/content/1033/tc3_ads_intro/713096715.html) | `Axis.Reset`, `Axis.Stop` |
+
 ## Method calls
 
 A method with the attribute [`TcRpcEnable`](https://infosys.beckhoff.com/content/1033/tc3_plc_intro/7145472907.html) can be called. Beckhoff publishes neither the layout of the data nor that of the description.

@@ -55,7 +55,7 @@ const targetDescriptionLen = 64 << 10
 // an XML text. Beckhoff does not publish the request; it was seen in ads-rs and
 // in Beckhoff's .NET system service.
 func (s *SystemService) TargetDescription(ctx context.Context) (string, error) {
-	b, err := s.d.Read(ctx, adscodec.GroupTargetDescription, 1, targetDescriptionLen)
+	b, err := s.d.Read(ctx, adscodec.GroupTargetDescription, 1, s.d.room(targetDescriptionLen))
 	if err != nil {
 		return "", fmt.Errorf("target description: %w", err)
 	}

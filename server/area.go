@@ -145,7 +145,7 @@ func (t *table) memLocked(kind int) []byte {
 // returns false for a group that has none.
 func (t *table) at(group, offset, n uint32) (region, adscodec.ReturnCode, bool) {
 	kind, ok := areaOf(group)
-	if !ok || group == areaKinds[kind].size {
+	if !ok || group == areaKinds[kind].size || kind == 0 && t.noMemory.Load() {
 		return region{}, 0, false
 	}
 	t.mu.RLock()
@@ -170,12 +170,18 @@ func (t *table) at(group, offset, n uint32) (region, adscodec.ReturnCode, bool) 
 	return r, adscodec.CodeOK, true
 }
 
+func (t *table) hasArea(kind int) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.memLocked(kind) != nil
+}
+
 // areaSize answers a request for the size of an area.
 func (t *table) areaSize(group uint32) (uint32, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	for i, a := range areaKinds {
-		if mem := t.memLocked(i); group == a.size && (i == 0 || mem != nil) {
+		if mem := t.memLocked(i); group == a.size && (i == 0 && !t.noMemory.Load() || i != 0 && mem != nil) {
 			return uint32(len(mem)), true
 		}
 	}

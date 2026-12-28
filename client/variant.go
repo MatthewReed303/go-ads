@@ -37,7 +37,7 @@ func readVariant(ctx context.Context, from Source, name string) ([]byte, *adscod
 		return nil, nil, err
 	}
 	d, ctx := types.d, types.of.in(ctx)
-	b, err := d.ReadByName(ctx, adscodec.VariantName(name), min(variantLength, d.c.cfg.limits.FrameData-8))
+	b, err := d.ReadByName(ctx, adscodec.VariantName(name), d.room(variantLength))
 	if err == nil && len(b) >= 24 {
 		// The header has the length of all of it.
 		if want := uint64(binary.LittleEndian.Uint32(b[16:])) + 24; want > uint64(len(b)) && len(b) >= variantLength {
