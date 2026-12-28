@@ -32,6 +32,7 @@ Each release gets a section here before it is made. The Release workflow publish
 ### Fixed
 
 - A server that ends right after it refused a connection still reports `ConnectionRefused`. The event could be lost.
+- `server.Registration.Err` returns `ErrClosed` after `Server.Close` also when the router has taken the port back in that moment. It could be an internal reason.
 - `adscodec.Types.IsVariant` is false for an array of `VARIANT`s: each element is one, and the array is not. Before, `server.SetVariant` accepted the array itself and gave it one value, and `client.ReadVariant` asked the device for that.
 - `Serve` takes a listener of any type. One that Go cannot compare, such as a structure with a function in it, made it panic.
 

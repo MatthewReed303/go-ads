@@ -4,14 +4,17 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/pipe"
 	"github.com/otfabric/go-ads/internal/transport"
 )
 
@@ -169,4 +172,40 @@ func TestLearnedRoutes(t *testing.T) {
 	if r.learn(ams.NetID{2}, netip.MustParseAddr("192.0.2.20")) {
 		t.Error("no limit")
 	}
+}
+
+// Close cancels everything before it tells each connection why. The router can have its port
+// back in between, and the reason is still that of Close.
+func TestClosedWhileThePortGoesBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		id := ams.NetID{192, 0, 2, 10, 1, 1}
+		r, err := NewRouter()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln, served := pipe.Listen("127.0.0.1:48898"), make(chan error, 1)
+		go func() { served <- r.ServeLocal(ln, id) }()
+		s, err := New(ams.Addr{NetID: id, Port: 30000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nc, err := ln.Dialer("127.0.0.1:50000")(t.Context(), "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg, err := s.registerAt(t.Context(), nc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.cancel()
+		<-reg.Done()
+		if err := reg.Err(); !errors.Is(err, ErrClosed) {
+			t.Error(err)
+		}
+		_ = s.Close()
+		_ = r.Close()
+		if err := <-served; !errors.Is(err, ErrClosed) {
+			t.Error(err)
+		}
+	})
 }

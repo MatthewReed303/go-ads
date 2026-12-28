@@ -134,6 +134,24 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	}
 }
 
+// logged returns the log of a container a moment after it is ok, or after 10 seconds. A client
+// can have its answer before Docker has the line that the server wrote about it. The moment is
+// for a line too many, so that a test can compare all lines.
+func logged(t *testing.T, id string, ok func(log string) bool) string {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if ok(docker(t, "logs", id)) || time.Now().After(deadline) {
+			time.Sleep(250 * time.Millisecond)
+			return docker(t, "logs", id)
+		}
+	}
+}
+
+// has is for logged: the log has this text.
+func has(text string) func(string) bool {
+	return func(log string) bool { return strings.Contains(log, text) }
+}
+
 // TestInterop has one subtest for each direction. The tests with the reference
 // server run one after the other, because it keeps one connection for an
 // address. Every reference client has its own server and runs in parallel.
@@ -302,7 +320,7 @@ func testUDP(t *testing.T, net lan, f Fixture, target ams.Addr, raw []byte) {
 					t.Errorf("add-route with a wrong password: %s, want %s", got, refusal)
 				}
 				// The server got the route as the client was told to send it.
-				if want := fmt.Sprintf(`route "me" to %s at "%s%d", user "Administrator", temporary false`, local, net.subnet, 60+i); !strings.Contains(docker(t, "logs", id), want) {
+				if want := fmt.Sprintf(`route "me" to %s at "%s%d", user "Administrator", temporary false`, local, net.subnet, 60+i); !has(want)(logged(t, id, has(want))) {
 					t.Errorf("the server did not log %s", want)
 				}
 			})
@@ -1151,10 +1169,12 @@ func testMethods(t *testing.T, net lan) {
 					t.Errorf("other arguments: %s, %+v", a.Result, a.Error)
 				}
 				// One event for each call: every client sent it once.
-				eventually(t, fmt.Sprintf("the server ran %d calls and refused one", n), func() bool {
-					log := docker(t, "logs", id)
+				all := func(log string) bool {
 					return strings.Count(log, "Kind:ChangeDone") == n && strings.Count(log, "Kind:ChangeRefused") == 1
-				})
+				}
+				if log := logged(t, id, all); !all(log) {
+					t.Errorf("the server did not run %d calls and refuse one:\n%s", n, log)
+				}
 			})
 		}
 	})

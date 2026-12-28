@@ -76,6 +76,9 @@ func (c *link) lose(reason error) {
 	if c.local != nil {
 		c.local.broken.Store(true)
 	}
+	if c.ctx.Err() != nil {
+		reason = ErrClosed // Close cancels first; what came here is what followed from it
+	}
 	c.close(reason)
 	_ = c.t.Close() // when it has ended already, and waits for the port
 }
