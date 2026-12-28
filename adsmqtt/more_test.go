@@ -271,6 +271,26 @@ func TestSilentBroker(t *testing.T) {
 	}
 }
 
+// A client that cannot publish its document has no connection.
+func TestDocumentNotSent(t *testing.T) {
+	b := startBroker(t)
+	cfg := b.config(clientID)
+	cfg.Timeout = 200 * time.Millisecond
+	var on atomic.Bool
+	cfg.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		c, err := new(net.Dialer).DialContext(ctx, network, address)
+		return stuck{c, &on, make(chan struct{}), new(sync.Once)}, err
+	}
+	// The broker has the last thing before the document: from then on nothing leaves.
+	b.refuse = func(topic string) bool {
+		on.Store(strings.HasSuffix(topic, "/info"))
+		return false
+	}
+	if _, err := adsmqtt.Dial(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "publish the document") {
+		t.Error(err)
+	}
+}
+
 // stuck is a connection on which nothing leaves any more once it is set.
 type stuck struct {
 	net.Conn

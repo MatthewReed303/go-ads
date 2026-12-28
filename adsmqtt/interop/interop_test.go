@@ -208,7 +208,8 @@ func fixture(t *testing.T, name string) (interop.Fixture, ams.Addr) {
 	return f, addr
 }
 
-// serve serves the fixture with package server until the test ends.
+// serve serves the fixture with package server until the test ends. It returns when requests
+// arrive: the broker drops one that comes before.
 func (s site) serve(t *testing.T, f interop.Fixture, addr ams.Addr, cfg adsmqtt.Config, opts ...server.Option) *server.Server {
 	t.Helper()
 	v := f.DeviceVersion
@@ -234,7 +235,13 @@ func (s site) serve(t *testing.T, f interop.Fixture, addr ams.Addr, cfg adsmqtt.
 		return nil, nil
 	})
 	ctx, cancel := context.WithCancel(context.Background())
-	ended := make(chan error, 1)
+	ended, ready := make(chan error, 1), make(chan struct{})
+	connected := sync.OnceFunc(func() { close(ready) })
+	cfg.Events = func(e adsmqtt.Event) {
+		if e.Kind == adsmqtt.Connected {
+			connected()
+		}
+	}
 	go func() { ended <- adsmqtt.Serve(ctx, cfg, srv) }()
 	t.Cleanup(func() {
 		cancel()
@@ -243,6 +250,11 @@ func (s site) serve(t *testing.T, f interop.Fixture, addr ams.Addr, cfg adsmqtt.
 		}
 		_ = srv.Close()
 	})
+	select {
+	case <-ready:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the device does not connect to the broker")
+	}
 	return srv
 }
 
@@ -468,7 +480,7 @@ func testReference(t *testing.T, s site, f interop.Fixture, addr ams.Addr, adapt
 	var got struct{ Samples []struct{ Data string } }
 	watched, changed := "Main.watched", "5a00"
 	if adapter == aioads {
-		watched, changed = "Main.scratchDint", "5a000000"
+		watched, changed = scratch, strings.Repeat("42", 80)+"00" // the other client writes and reads the DINT meanwhile
 	}
 	var samples struct{ Samples []string }
 	n := s.run(t, adapter, own, addr, "notify", "--symbol", watched, "--data", changed)
@@ -529,6 +541,9 @@ func testLost(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := open(t, first, target)
+	// In the 5 seconds after a station came, and that is this client too, a document that comes
+	// again is not taken for a new start: see the README.
+	time.Sleep(6 * time.Second)
 	docker(t, "pause", id)
 	result := make(chan error, 1)
 	ctx := within(t, 60*time.Second)

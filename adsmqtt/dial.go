@@ -16,9 +16,13 @@ const clientPort = 33000
 
 // Dial connects to the broker and returns a client for all devices on the network.
 //
+// The client is a station of the network like a device: it publishes its document, so that
+// [Discover] finds it, and says when it goes. A device does not need that document to answer.
+//
 // The connection ends when that to the broker does, and also when a device that it was used
-// for says that it is gone or has started again, or the broker lost it: its subscriptions and
-// handles are gone then.
+// for says that it is gone, or the broker says so: its subscriptions and handles are gone
+// then. That a device has started again is noticed as well as its messages allow. One that
+// leaves no last will can do so unnoticed: see the README.
 func Dial(ctx context.Context, cfg Config, opts ...client.Option) (*client.Client, error) {
 	address, opts, err := cfg.client(opts)
 	if err != nil {
@@ -50,7 +54,8 @@ func (c Config) client(opts []client.Option) (string, []client.Option, error) {
 }
 
 func (c Config) dial(ctx context.Context) (net.Conn, error) {
-	farewell := message{topic: c.Network + "/" + c.NetID.String() + "/" + topicInfo, data: document(c.Name, false)}
+	topic := c.Network + "/" + c.NetID.String() + "/" + topicInfo
+	online, farewell := message{topic, document(c.Name, true), !c.NoRetain}, message{topic, document(c.Name, false), !c.NoRetain}
 	s, err := join(ctx, c, &farewell)
 	if err != nil {
 		return nil, err
@@ -81,7 +86,7 @@ func (c Config) dial(ctx context.Context) (net.Conn, error) {
 		c.Events(peerGone(about))
 		reason := fmt.Errorf("ads over mqtt: the station %s is gone", about.NetID)
 		if about.Online {
-			reason = fmt.Errorf("ads over mqtt: the station %s has started again", about.NetID)
+			reason = fmt.Errorf("ads over mqtt: the station %s seems to have started again", about.NetID)
 		}
 		if own { // a late will of the program before, or another one: the devices forget us
 			reason = fmt.Errorf("ads over mqtt: somebody with the own AMS NetID %s is gone", about.NetID)
@@ -90,6 +95,11 @@ func (c Config) dial(ctx context.Context) (net.Conn, error) {
 	}); err != nil {
 		s.limited(err)
 	}
+	if err := s.publish(ctx, online); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("ads over mqtt: publish the document: %w", err)
+	}
+	c.Events(Event{Kind: Connected})
 	go func() {
 		<-s.done
 		conn.end(s.err)

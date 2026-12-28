@@ -60,14 +60,21 @@ Messages have quality of service 0 and are not retained, and the session at the 
 - Nothing is sent again by this module, and the MQTT library neither connects again nor keeps messages for later.
 - When the connection to the broker is lost, that of the client ends. `DialSession` makes another one, and only its subscriptions come back.
 - The same happens when a device that the client used says that it is gone. All devices of one `Client` share its connection: use a client for each device to keep them apart.
-- A device that comes back starts anew, with no handles or subscriptions.
-- **Not every device leaves a last will.** Beckhoff's .NET package does not, and nobody hears that such a server has gone: requests end with the timeout, and subscriptions are silent. When it starts again it says that it is online, and then the connections of its clients end. In the 5 seconds after another station came online this is not taken for a start, because stations without retained messages publish their document again then. To notice a loss sooner, read the state of the device now and then, or subscribe with `adscodec.TransCyclic`.
+- After that a client starts anew: no handle or subscription from before is used again.
+- A broker keeps no request for a device that is not there yet. A program that starts both waits for the event `Connected` of the device: requests arrive from then on.
+- **That a device started again is noticed for certain only when it, or its last will, says that it goes.** The devices of this module leave a last will. Beckhoff's .NET package does not, and nobody hears that such a server has gone: requests end with the timeout, and subscriptions are silent. When it starts again it says that it is online. A client that had an answer from it takes this for a new start and ends its connection, **as a best effort**: a message can be lost, and in the 5 seconds after a station came online, which also this client does when it connects, this is not taken for a start, because stations without retained messages publish their document again then. To notice a loss sooner, read the state of the device now and then, or subscribe with `adscodec.TransCyclic`.
 
 ## Limits
 
 - The NetID of each program has to be its own. Two programs with the same one, also on the same computer, get each other's messages, and when one goes, the connections of both end.
 - A station has one NetID. A `server.Router` with devices of several NetIDs, or one that forwards, is reached for the NetID of the `Config` only.
 - `InsecureAllowAnyClient` with MQTT means everybody who may publish.
-- A client that goes without a document holds one of `Limits.Peers` places until the device ends its connection to the broker. The clients of this module leave a last will, and those of the .NET package do not.
+- A client that goes without a word holds one of `Limits.Peers` places until the device ends its connection to the broker. The clients of this module leave a last will, and those of the .NET package do not.
 - No pre-shared key for TLS, because Go has none, and no option to skip the check of the name in a certificate.
-- A device with `NoRetain` is found by a new station that publishes its document, and not by `Discover`, which publishes nothing.
+- `Discover` publishes nothing, so it does not find a station with `NoRetain`, except by chance.
+
+## Who is seen
+
+A client is a station like a device. `Dial` publishes its document, and `Discover` finds it, as Beckhoff's manual has every station announce itself. The broker keeps the document, and one with `false` after the client has gone, for each NetID: give a program a fixed one.
+
+With `NoRetain` the broker keeps nothing. A device then publishes its document again when a new station comes, so a new client gets to know it. It is no condition for a request: a client reaches a device whose document it has never seen.

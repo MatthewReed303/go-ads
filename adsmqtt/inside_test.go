@@ -3,9 +3,11 @@
 package adsmqtt
 
 import (
+	"context"
 	"errors"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/otfabric/go-ads/ams"
 )
@@ -28,6 +30,19 @@ func TestPutAfterEnd(t *testing.T) {
 		t.Error(s.queued.Load(), ends)
 	}
 	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Error(err)
+	}
+}
+
+// A frame whose time is over is not given to the broker any more.
+func TestWriteTooLate(t *testing.T) {
+	s := testStation() // it has no connection: to publish would be a panic
+	c := newConn(s, ams.NetID{2}, func() {})
+	if err := c.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	h := ams.Header{Source: ams.Addr{NetID: s.cfg.NetID}, Target: ams.Addr{NetID: ams.NetID{2}}}
+	if _, err := c.Write(tcpFrame(h.Append(nil))); !errors.Is(err, context.DeadlineExceeded) {
 		t.Error(err)
 	}
 }

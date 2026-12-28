@@ -269,6 +269,96 @@ func TestClientGone(t *testing.T) {
 	}
 }
 
+// When a device says that it is connected, a request arrives.
+func TestConnectedIsReady(t *testing.T) {
+	b := startBroker(t)
+	ready := false
+	cfg := b.config(plcID)
+	cfg.Events = func(e adsmqtt.Event) {
+		if e.Kind == adsmqtt.Connected {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			for _, m := range b.members {
+				ready = slices.ContainsFunc(m.topics, func(topic string) bool { return strings.Contains(topic, plcID.String()+"/ams") })
+			}
+		}
+	}
+	ln, err := adsmqtt.Listen(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ln.Close()
+	if !ready {
+		t.Error("it is connected before it has subscribed")
+	}
+}
+
+// A client is a station too: it is found while it is there, and has a last word.
+func TestClientIsFound(t *testing.T) {
+	b := startBroker(t)
+	find := func() []adsmqtt.Station {
+		all, err := adsmqtt.Discover(t.Context(), b.config(otherID), 100*time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return all
+	}
+	for _, online := range []bool{true, false} {
+		c := dial(t, b.config(clientID))
+		if !online {
+			_ = c.Close()
+			eventually(t, "the last word", func() bool { return len(b.all(clientID.String()+"/info")) == 4 })
+		}
+		if all := find(); len(all) != 1 || all[0].NetID != clientID || all[0].Online != online || all[0].Name != "a <name> & more" {
+			t.Errorf("online %t: %+v", online, all)
+		}
+		_ = c.Close()
+	}
+	cfg := b.config(plcID)
+	cfg.NoRetain = true
+	dial(t, cfg)
+	if all := find(); len(all) != 1 {
+		t.Errorf("with NoRetain: %+v", all)
+	}
+}
+
+// A device that leaves no document at the broker, and clients that come before and after it.
+func TestNoRetain(t *testing.T) {
+	for _, clientRetains := range []bool{true, false} {
+		b := startBroker(t)
+		seen := new(events)
+		device, first, second := b.config(plcID), b.config(clientID), b.config(otherID)
+		device.NoRetain, first.NoRetain, second.NoRetain = true, !clientRetains, !clientRetains
+		device.Events = seen.add
+		documents := func() int { return len(b.all(plcID.String() + "/info")) }
+		works := func(what string, c *client.Client) {
+			t.Helper()
+			if v, err := client.Read[int16](t.Context(), c.Device(plc), "Main.x"); err != nil || v != 7 {
+				t.Errorf("%s: %d, %v", what, v, err)
+			}
+		}
+		before := dial(t, first)
+		_, stop := serve(t, device, server.WithPeer(otherID))
+		eventually(t, "the document of the device", func() bool { return documents() == 1 })
+		works("a client that was there first", before)
+		after := dial(t, second)
+		eventually(t, "the document again, for the new client", func() bool { return documents() == 2 })
+		works("a client that came later", after)
+		works("the first one, whose connection goes on", before)
+		if seen.has(adsmqtt.PeerGone, "") {
+			t.Error("the device takes a client for gone")
+		}
+		stop()
+		for _, c := range []*client.Client{before, after} {
+			select {
+			case <-c.Done():
+			case <-time.After(5 * time.Second):
+				t.Fatal("a client does not know that the device has gone")
+			}
+		}
+	}
+}
+
 // A station without a last will says only that it is there, when it has started again. What the
 // other side kept for it is of no use then. It says the same when another station starts.
 func TestStartedAgain(t *testing.T) {
@@ -303,13 +393,13 @@ func TestStartedAgain(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the client goes on")
 	}
-	if !ours.has(adsmqtt.PeerGone, "started again") || seen.has(adsmqtt.PeerGone, "started again") {
+	if !ours.has(adsmqtt.PeerGone, "seems to have started again") || seen.has(adsmqtt.PeerGone, "seems to have started again") {
 		t.Error("the events are others")
 	}
 	connect()
 	online(clientID)
 	online(clientID)
-	eventually(t, "the device drops the client", func() bool { return seen.has(adsmqtt.PeerGone, "started again") })
+	eventually(t, "the device drops the client", func() bool { return seen.has(adsmqtt.PeerGone, "seems to have started again") })
 }
 
 // frame is a request to read the state.

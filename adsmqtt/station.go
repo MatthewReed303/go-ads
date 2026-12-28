@@ -71,7 +71,6 @@ func join(ctx context.Context, cfg Config, will *message) (*station, error) {
 		s.leave(nil)
 		return nil, fmt.Errorf("ads over mqtt: connect to the broker: %w", err)
 	}
-	cfg.Events(Event{Kind: Connected})
 	return s, nil
 }
 

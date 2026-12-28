@@ -45,9 +45,9 @@ type Config struct {
 
 	// Name of this computer or program in the document for the search.
 	Name string
-	// NoRetain does not leave the document of a device at the broker. The device publishes it
-	// again when it sees that of a new one. [Discover] publishes nothing, so it finds such a
-	// device only by chance.
+	// NoRetain does not leave the document of this station at the broker. A device publishes it
+	// again when it sees that of a new station; a client does not. [Discover] publishes nothing,
+	// so it finds a station with NoRetain only by chance.
 	NoRetain bool
 
 	Limits Limits
@@ -91,9 +91,9 @@ type EventKind int
 // The kinds of events.
 const (
 	Dropped   EventKind = iota + 1 // a message, for the Reason
-	PeerGone                       // a station said that it is gone or has started again, or the broker lost it
+	PeerGone                       // a station said that it is gone, or the broker lost it, or it seems to have started again
 	Limited                        // the broker allows less than wanted, for the Reason
-	Connected                      // to the broker
+	Connected                      // to the broker, and what is sent to this station arrives from now on
 	Lost                           // the connection to the broker, for the Reason
 )
 

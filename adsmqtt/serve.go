@@ -25,6 +25,9 @@ const (
 // Serve serves a device on the network until it is closed or ctx ends. The NetID of cfg is
 // that of the device, and the device lets in the clients of [server.WithPeer].
 //
+// A broker keeps no request for a device that is not there yet: the client gets no answer to
+// it. The event [Connected] says from when on requests arrive.
+//
 // The first connection to the broker has to succeed. When it is lost later, Serve connects
 // again. All clients start anew then: nothing is kept for them, and nothing is sent again.
 func Serve(ctx context.Context, cfg Config, s Server) error {
@@ -110,6 +113,7 @@ func (c Config) listen(ctx context.Context) (net.Listener, error) {
 		_ = l.Close()
 		return nil, fmt.Errorf("ads over mqtt: publish the document: %w", err)
 	}
+	c.Events(Event{Kind: Connected})
 	go func() {
 		<-s.done
 		l.endAll()
@@ -183,7 +187,7 @@ func (l *listener) document(about Station, retained, restarted bool) {
 func peerGone(about Station) Event {
 	e := Event{Kind: PeerGone, Source: ams.Addr{NetID: about.NetID}}
 	if about.Online {
-		e.Reason = "it has started again"
+		e.Reason = "it seems to have started again"
 	}
 	return e
 }
