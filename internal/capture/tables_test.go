@@ -305,6 +305,14 @@ func checkTables(t *testing.T, dir string, m capture.Manifest, want tables) {
 				}
 				_, err = adscodec.NewTypes(list, adscodec.TypeLimits{})
 				fail(err)
+				// What a PLC sent takes a fraction of the memory that the defaults allow
+				// for a table of its size: about six times its bytes, where a megabyte
+				// and eight times its bytes are allowed for the entries alone.
+				_, err = adscodec.NewTypes(list, adscodec.TypeLimits{Memory: 7 * len(data)})
+				fail(err)
+				if _, err = adscodec.NewTypes(list, adscodec.TypeLimits{Memory: 3 * len(data)}); !errors.Is(err, adscodec.ErrTypeLimit) {
+					t.Errorf("%s: the table takes less memory than its entries: %v", c.File, err)
+				}
 				types = map[string]adscodec.DataType{}
 				uploads++
 				n.types += len(list)

@@ -60,12 +60,14 @@ func (t *Types) resolve(name string) resolved {
 // subrange or an enumeration.
 func (t *Types) under(i int) (string, bool) { return t.list[i].Type, t.alias[i] }
 
-// index fills names, alias and enums.
-func (t *Types) index() {
+// index fills names, alias and enums. It reports whether there was room for them.
+func (t *Types) index(room *budget) bool {
 	t.names, t.enums, t.alias = map[string]resolved{}, map[int]enumIndex{}, make([]bool, len(t.list))
 	t.encodings, t.memberEncodings = make([]encoding, len(t.list)), make([][]encoding, len(t.list))
+	ok := true
 	add := func(name string) {
-		if _, ok := t.names[name]; !ok {
+		if _, known := t.names[name]; !known && ok {
+			ok = room.take(nameMemory + len(name))
 			t.names[name] = t.resolve(name)
 		}
 	}
@@ -85,10 +87,17 @@ func (t *Types) index() {
 			}
 		}
 		t.alias[i] = e.Type != "" && !strings.EqualFold(e.Type, e.Name) && !t.names[e.Name].pointer
+		for _, v := range e.Enum {
+			ok = ok && room.take(placeMemory+len(v.Name))
+		}
+		if ok = ok && room.take(16*len(e.Members)); !ok {
+			return false // before the work for it
+		}
 		if len(e.Enum) > 0 {
 			t.enums[i] = newEnumIndex(e.Enum)
 		}
 	}
+	return true
 }
 
 // enumIndex has the places of the names of an enumeration in three orders.

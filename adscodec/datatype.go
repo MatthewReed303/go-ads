@@ -302,12 +302,20 @@ func (e EnumValue) appendInfo(b []byte, page CodePage) ([]byte, error) {
 
 // ParseDataType decodes the entry at the start of b and returns the bytes
 // after it. Fields a device adds at the end of an entry are skipped.
-func ParseDataType(b []byte) (DataType, []byte, error) { return parseDataType(b, 0, 0) }
+func ParseDataType(b []byte) (DataType, []byte, error) { return CodePage(0).ParseDataType(b) }
 
 // ParseDataType is the function [ParseDataType] with this code page.
-func (p CodePage) ParseDataType(b []byte) (DataType, []byte, error) { return parseDataType(b, 0, p) }
+func (p CodePage) ParseDataType(b []byte) (DataType, []byte, error) {
+	return parseDataType(b, 0, p, parseBudget(len(b)))
+}
 
-func parseDataType(b []byte, nesting int, page CodePage) (DataType, []byte, error) {
+// parseBudget is the memory that the entries of a table of n bytes may take.
+func parseBudget(n int) *budget {
+	limit := parseMemoryBase + parseMemoryFactor*n
+	return &budget{limit, limit}
+}
+
+func parseDataType(b []byte, nesting int, page CodePage, room *budget) (DataType, []byte, error) {
 	fail := func(format string, args ...any) (DataType, []byte, error) {
 		return DataType{}, nil, malformed(format, args...)
 	}
@@ -347,7 +355,7 @@ func parseDataType(b []byte, nesting int, page CodePage) (DataType, []byte, erro
 		b = b[8:]
 	}
 	for ; members > 0; members-- {
-		m, after, err := parseDataType(b, nesting+1, page)
+		m, after, err := parseDataType(b, nesting+1, page, room)
 		if err != nil {
 			return DataType{}, nil, err
 		}
@@ -380,6 +388,9 @@ func parseDataType(b []byte, nesting int, page CodePage) (DataType, []byte, erro
 	}
 	if t.Flags&TypeFlagEnumInfo != 0 {
 		parseEnumInfo(c, t.Enum)
+	}
+	if !room.take(t.own()) { // its members have counted themselves
+		return DataType{}, nil, room.over("the type table")
 	}
 	return t, rest, nil
 }
@@ -502,8 +513,9 @@ func (p CodePage) ParseDataTypes(b []byte, count uint32) ([]DataType, error) {
 		return nil, malformed("%d types do not fit %d bytes", count, len(b))
 	}
 	var out []DataType
+	room := parseBudget(len(b))
 	for ; count > 0; count-- {
-		t, rest, err := p.ParseDataType(b)
+		t, rest, err := parseDataType(b, 0, p, room)
 		if err != nil {
 			return nil, err
 		}

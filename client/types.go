@@ -208,7 +208,7 @@ func (d *Device) ElementaryTypes(ctx context.Context) (*Types, error) {
 
 func (d *Device) typeLimits() adscodec.TypeLimits {
 	l := d.c.cfg.limits
-	return adscodec.TypeLimits{Depth: l.TypeDepth, Values: l.TypeValues, Bytes: l.FrameData}
+	return adscodec.TypeLimits{Depth: l.TypeDepth, Values: l.TypeValues, Bytes: l.FrameData, Memory: l.TypeMemory}
 }
 
 // Revision returns the state of the program that the table was read from.

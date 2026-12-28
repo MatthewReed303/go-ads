@@ -27,6 +27,7 @@ type Limits struct {
 	Types         int // entries of a type table; 1,000,000
 	TypeDepth     int // of types in types; 64, see [adscodec.TypeLimits]
 	TypeValues    int // parts of one structured value; 1,000,000
+	TypeMemory    int // estimated bytes of a type table when it is prepared; grows with the table, see [adscodec.TypeLimits].Memory
 	SumItems      int // items of a sum command; 500, the most Beckhoff specifies
 	FileBlock     int // bytes of a file in one request; 64 KiB
 	FileBytes     int // bytes of a file that is read, written or added to another one; 1 GiB
