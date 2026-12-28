@@ -227,15 +227,37 @@ func (t *table) contextOf(r region) int {
 // the type table have nothing else to go by.
 func describe(types *adscodec.Types, typ string) (size int, id, flags uint32, err error) {
 	size, err = types.SizeOf(typ)
-	id, _ = adscodec.DataTypeID(typ)
-	if e, ok := types.Lookup(typ); ok && id == 0 && len(e.Dimensions) == 0 {
-		id = e.DataType
-	}
-	if id == 0 {
-		id = 65 // a type without an ID of its own
-	}
-	return size, id, types.AddressFlags(adscodec.DataType{Type: typ}), err
+	return size, typeID(types, typ), types.AddressFlags(adscodec.DataType{Type: typ}), err
 }
+
+// idOther is the data type ID of a type without one of its own (ADST_BIGTYPE).
+const idOther = 65
+
+// typeID returns the data type ID of a symbol with a type. An array has that of
+// its elements, as in the symbol tables of TwinCAT: see docs/STANDARDS.md.
+func typeID(types *adscodec.Types, typ string) uint32 {
+	for range maxArrayDepth {
+		if id, err := adscodec.DataTypeID(typ); err == nil {
+			return id
+		}
+		e, ok := types.Lookup(typ)
+		if !ok {
+			break
+		}
+		if len(e.Dimensions) == 0 {
+			if e.DataType != 0 {
+				return e.DataType
+			}
+			break
+		}
+		typ = e.Type
+	}
+	return idOther
+}
+
+// maxArrayDepth is how many arrays of arrays typeID follows. A type table has
+// no type that contains itself, and none as deep as this.
+const maxArrayDepth = 64
 
 // symbolsHoldLocked reports a symbol that says something else about its type than
 // the type table does.
