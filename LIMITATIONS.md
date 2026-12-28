@@ -118,6 +118,11 @@
 - `tmc` reads UTF-8 and ISO-8859-1. It refuses files of more than 64 MiB, with more than a million elements for types, members, symbols and the like, with a name of more than 4096 bytes, or whose types and symbols take more than 128 MiB, where every use of a type counts with its name. The largest file seen has 350 KB, and the longest type name 87 bytes.
 - `tmc` refuses a file that declares a type with the name of an elementary type, or one that starts with `ARRAY`, `POINTER TO` or `REFERENCE TO`, and one with a document type declaration.
 
+- **A `snapshot` is not from one moment.** The variables are read one command after the other, and nobody has published that a PLC answers even one sum command in one cycle.
+- `snapshot` does not keep pointers, references and interfaces, nor bytes that no member explains, such as the hidden address at the start of a function block. It takes such a structure member by member.
+- `Snapshot.Restore` was not tested with a TwinCAT device. It writes values, and does not make them last: TwinCAT writes persistent data to disk when it stops, or when the program asks for it.
+- The check before each write of a restore cannot be one step with the write. A program that changes in between is not noticed until the next one.
+
 ## Secure ADS
 
 `client.WithTLS` and `server.WithTLS` are experimental. They were tested with Beckhoff's .NET router and AdsLib, and **not with a TwinCAT router**. They are not ready for production before that.

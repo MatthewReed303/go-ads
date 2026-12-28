@@ -423,8 +423,15 @@ func TestRestoreStops(t *testing.T) {
 // The connection ends at every request of a restore in turn. What the result says is what
 // the device has.
 func TestRestoreCut(t *testing.T) {
+	for name, how := range map[string]error{"not sent": io.ErrClosedPipe, "answer lost": errAnswerLost} {
+		t.Run(name, func(t *testing.T) { testRestoreCut(t, how) })
+	}
+}
+
+func testRestoreCut(t *testing.T, how error) {
 	leakcheck.Check(t)
 	seen := map[Outcome]bool{}
+	carriedOut := 0 // of the writes whose outcome is unknown
 	for at, cut := 1, true; cut; at++ {
 		n, begun := 0, false
 		cut = false
@@ -432,7 +439,7 @@ func TestRestoreCut(t *testing.T) {
 			if begun {
 				if n++; n == at {
 					cut = true
-					return io.ErrClosedPipe
+					return how
 				}
 			}
 			return nil
@@ -458,7 +465,11 @@ func TestRestoreCut(t *testing.T) {
 		}
 		for i, w := range r.Writes {
 			seen[w.Outcome] = true
-			switch b, _ := s.Value(w.Name); {
+			b, _ := s.Value(w.Name)
+			if w.Outcome == OutcomeUnknown && bytes.Equal(b, dint(i+1)) {
+				carriedOut++
+			}
+			switch {
 			case w.Outcome == Written && !bytes.Equal(b, dint(i+1)), w.Outcome == NotSent && !bytes.Equal(b, dint(0)), w.Outcome == Refused:
 				t.Errorf("request %d: %+v, and the device has % x", at, w, b)
 			case w.Outcome != Written && w.Err == nil, w.Verification == Verified && !bytes.Equal(b, dint(i+1)):
@@ -468,6 +479,9 @@ func TestRestoreCut(t *testing.T) {
 	}
 	if !seen[Written] || !seen[NotSent] || !seen[OutcomeUnknown] {
 		t.Error("some outcomes never came:", seen)
+	}
+	if (carriedOut > 0) != errors.Is(how, errAnswerLost) {
+		t.Errorf("%d writes with an unknown outcome were carried out", carriedOut)
 	}
 }
 

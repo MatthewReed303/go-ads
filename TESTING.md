@@ -29,6 +29,8 @@ The files in [tmc/testdata](tmc/testdata/README.md) are `.tmc` files of public p
 
 `TestFileFaults` takes every operation that changes a file, and lets each of its requests fail in turn: lost before it is sent, carried out without an answer, refused, cut and so on. It compares what the error says with the files on the disk. `TestFileMemory` moves 64 MiB with a small budget of memory. Other tests let the device report a success and store less, or something else. `TestFileHandlesReserved` has eight requests at a time for the last free handle, and looks whether the refused ones left their files alone.
 
+`TestRestoreCut` of `snapshot` ends the connection at each request of a restore in turn, once before the device has it, and once after the device carried it out, so that only the answer is lost. It compares what the result says of each variable with what the device then has. `FuzzRead` checks that a file that is accepted is written the same again.
+
 `internal/transaction/model` has model-based tests, a pattern for other protocols with states. They test the model in Go, not a PLC:
 
 - A sequence of steps is a string of bytes, one byte for each step and its argument. Steps are requests, repeated and lost messages, late answers, cycles, online changes, crashes, restarts and changes of the generation.

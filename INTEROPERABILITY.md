@@ -173,6 +173,10 @@ The types and symbols of a [project that TwinCAT built](tmc/testdata/README.md),
 
 This shows that others understand what the server makes of the file, not that a PLC with this program answers the same.
 
+## Snapshots at a server that is not ours
+
+`snapshot.Take` saves all variables of Beckhoff's .NET server, twice, and the file is read again. Four variables are changed, a number, a text, an array and an `LREAL`, and `Restore` writes these four and no other. Each is `written` and `verified`. This server has no sum commands, so it runs with `client.WithSingleRequests`. It does not tell about online changes, so the test gives the consent for that.
+
 ## Other clients against our server
 
 | Client | Works | Does not work |

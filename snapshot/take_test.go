@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"reflect"
+	"sync/atomic"
 	"testing"
 
 	"github.com/otfabric/go-ads/adscodec"
@@ -186,14 +187,29 @@ func TestTakeRefused(t *testing.T) {
 type wire struct {
 	net.Conn
 	before func(b []byte) error
+	lost   *atomic.Bool
 }
 
+// errAnswerLost has the device carry out a request whose answer never arrives.
+var errAnswerLost = errors.New("the answer is lost")
+
 func (w wire) Write(b []byte) (int, error) {
-	if err := w.before(b); err != nil {
+	if err := w.before(b); errors.Is(err, errAnswerLost) {
+		w.lost.Store(true)
+	} else if err != nil {
 		_ = w.Close()
 		return 0, err
 	}
 	return w.Conn.Write(b)
+}
+
+func (w wire) Read(b []byte) (int, error) {
+	n, err := w.Conn.Read(b)
+	if w.lost.Load() {
+		_ = w.Close()
+		return 0, io.ErrUnexpectedEOF
+	}
+	return n, err
 }
 
 func dialer(before func(b []byte) error) func(context.Context, string, string) (net.Conn, error) {
@@ -202,7 +218,7 @@ func dialer(before func(b []byte) error) func(context.Context, string, string) (
 		if err != nil {
 			return nil, err
 		}
-		return wire{c, before}, nil
+		return wire{c, before, new(atomic.Bool)}, nil
 	}
 }
 
