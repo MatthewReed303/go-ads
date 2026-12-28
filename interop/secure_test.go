@@ -164,12 +164,12 @@ func testRefusals(t *testing.T, net lan) {
 					t.Errorf("the client trusts a server of another CA")
 				}
 				p.tls = []string{"--tls-cert", "/tls/server.pem", "--tls-ca", "/tls/ca.pem"} // has another name
-				if a := p.run(t, "state"); a.OK || !strings.Contains(docker(t, "logs", log), secure.RefusedName.Error()) {
+				if a := p.run(t, "state"); a.OK || !has(secure.RefusedName.Error())(logged(t, log, has(secure.RefusedName.Error()))) {
 					t.Errorf("a client with another name: %v", a)
 				}
 				p.tls = net.clientFlags()
 				p.target[len(p.target)-1] = "192.0.2.250.1.1" // no peer
-				if a := p.run(t, "state"); a.OK || !strings.Contains(docker(t, "logs", log), secure.RefusedCertificate.Error()) {
+				if a := p.run(t, "state"); a.OK || !has(secure.RefusedCertificate.Error())(logged(t, log, has(secure.RefusedCertificate.Error()))) {
 					t.Errorf("a client with another NetID: %v", a)
 				}
 			})

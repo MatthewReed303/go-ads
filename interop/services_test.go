@@ -59,7 +59,8 @@ func testServices(t *testing.T, net lan, raw []byte, target ams.Addr) {
 	changed := func(want ...string) {
 		t.Helper()
 		var all []string
-		for line := range strings.Lines(docker(t, "logs", id)) {
+		enough := func(log string) bool { return strings.Count(log, "changed: ") >= changes+len(want) }
+		for line := range strings.Lines(logged(t, id, enough)) {
 			if c, ok := strings.CutPrefix(strings.TrimSpace(line), "changed: "); ok {
 				all = append(all, c)
 			}
@@ -177,7 +178,7 @@ func testNoServices(t *testing.T, net lan, raw []byte, target ams.Addr) {
 			t.Errorf("%s: %v", command, a)
 		}
 	}
-	if log := docker(t, "logs", id); strings.Contains(log, "ChangeDone") || strings.Contains(log, "changed:") {
+	if log := logged(t, id, has("")); strings.Contains(log, "ChangeDone") || strings.Contains(log, "changed:") {
 		t.Error(log)
 	}
 }
