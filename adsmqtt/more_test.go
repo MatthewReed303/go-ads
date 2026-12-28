@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -406,4 +407,39 @@ func TestDeliveredTwice(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "both executions", func() bool { return writes.Load() == 2 })
+}
+
+// A device that has to say again that it is there does so once for all the documents that
+// came meanwhile: they start nothing that waits for the broker.
+func TestDocumentsStartNoGoroutines(t *testing.T) {
+	for name, noRetain := range map[string]bool{"its own last word": false, "stations that come and go": true} {
+		t.Run(name, func(t *testing.T) {
+			b := startBroker(t)
+			cfg := b.config(plcID)
+			cfg.NoRetain = noRetain
+			var on atomic.Bool
+			cfg.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+				c, err := new(net.Dialer).DialContext(ctx, network, address)
+				return stuck{c, &on, make(chan struct{}), new(sync.Once)}, err
+			}
+			serve(t, cfg)
+			b.online(t)
+			time.Sleep(200 * time.Millisecond)
+			before := runtime.NumGoroutine()
+			on.Store(true) // from now on the broker takes nothing from the device
+			for range 1000 {
+				if noRetain {
+					topic := "Line1/" + otherID.String() + "/info"
+					b.publish(publishPacket(topic, []byte(`<info><online>false</online></info>`), false))
+					b.publish(publishPacket(topic, []byte(`<info><online>true</online></info>`), false))
+				} else {
+					b.publish(publishPacket("Line1/"+plcID.String()+"/info", []byte(`<info><online>false</online></info>`), false))
+				}
+			}
+			time.Sleep(500 * time.Millisecond)
+			if more := runtime.NumGoroutine() - before; more > 10 {
+				t.Errorf("%d goroutines more after 1000 documents", more)
+			}
+		})
+	}
 }
