@@ -18,3 +18,5 @@ One file per decision that is hard to reverse, numbered in order. The maintainer
 | [0012](0012-routes-and-connections.md) | Registration with a local router, a login that adds a route, connecting by address, and noticing a restart. Several clients on one connection own nothing of each other, and a restart ends all that came from before | Accepted |
 | [0013](0013-services-of-the-system.md) | Services of the system: registry, load, licences, log, I/O and EtherCAT, each at its port, and rules for those that change a state or can stop a machine | Accepted |
 | [0014](0014-snapshots.md) | Snapshots of persistent variables: a file with values, bytes and types, and a restore that checks everything first, writes only what differs and says what happened to each | Accepted |
+| [0015](0015-forwarding.md) | A router that forwards to other machines: with its own address, over one hop, only by a rule that names target, port and client, and without repeating or inventing an answer | Accepted |
+| [0016](0016-ads-over-mqtt.md) | ADS over MQTT in a module of its own: topics as the manual says, both kinds of answer accepted, nothing queued or delivered later | Accepted |
