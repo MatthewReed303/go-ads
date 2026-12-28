@@ -2,6 +2,17 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.26.0
+
+**Date:** 2026-12-28
+**Previous release:** v0.25.0
+
+### Added
+
+- **Package `capture`** (experimental) explains a recording of ADS traffic: each request with its answer, response time and error, the name of the symbol behind a handle, the parts of sum commands, the subscriptions, and the statistics of each client and device. It says what is missing in the recording, and which packets have a login, whose content it never returns. Its counts were compared with Wireshark for every recording in the tests, among them those of TwinCAT 2 and 3 devices.
+
+---
+
 ## v0.25.0
 
 **Date:** 2026-12-28

@@ -194,6 +194,12 @@ Of the module [adsserial](adsserial/README.md):
 | `adsserial.ErrNoAcknowledge` | The other end did not confirm a frame, and the connection ended. Whether it carried out the request is not known, unless the error is also `client.ErrNotSent` |
 | `adsserial.ErrTooLong` | A frame has more than `adsserial.MaxData` bytes of data. The connection ended. `Limits.FrameData` prevents it |
 
+## Recordings
+
+| Error | Returned when |
+|---|---|
+| `capture.ErrFormat` | The file is no pcap, pcapng or Network Monitor file, is damaged, or is larger than `capture.MaxFile` |
+
 ## Boot projects
 
 | Error | Returned when |

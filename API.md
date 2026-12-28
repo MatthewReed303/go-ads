@@ -470,3 +470,27 @@ if err != nil && r != nil {
 ```
 
 **A restore replaces the program that the machine runs after its next start.** It never starts or stops TwinCAT, deletes nothing, and stops before the first change when the device does not have a directory that the archive has files for.
+
+## Package `capture`
+
+**Experimental.** Says what a recording of ADS traffic has in it, from a pcap, pcapng or Network Monitor file. It opens no connection. [ADR 0019](docs/adr/0019-analysis-of-captures.md) has the rules and the reasons.
+
+| Identifier | Purpose |
+|---|---|
+| `Open`, `Read` | Reads a file of up to `MaxFile` bytes. `ErrFormat` is for one that is no recording |
+| `Recording` | The exchanges, the subscriptions, and where logins are |
+| `Quality` | What is missing in the recording or was not read. Look at it first |
+| `Exchange` (`Answered`, `Failed`, `Operation`), `Item` | A request with its answer, frame numbers, time and error, and the name of the symbol behind a handle. `Item` is a part of a sum command, of which `MaxItems` are kept |
+| `Subscription` | A notification and how many samples it had |
+| `Recording.Traffic`, `Traffic`, `Times` | Requests, errors, bytes and response times for each client, device and kind of request |
+
+```go
+r, err := capture.Open("problem.pcapng")
+for _, e := range r.Exchanges {
+	if e.Failed() {
+		fmt.Println(e.Frame, e.Device, e.Operation(), e.Name, e.Code)
+	}
+}
+```
+
+**A recording is a secret when `Recording.Logins` is not empty**: these packets have a user name and a password in clear. The package does not return them. It does return the bytes of requests and answers, which can have values of a plant.

@@ -10,6 +10,7 @@ go-ads/
 ├── tmc/                  types and symbols from the .tmc file of a TwinCAT project
 ├── snapshot/             values of a device in a file: taken, compared, restored
 ├── bootproject/          the boot directory of a device in a ZIP: taken, compared, restored
+├── capture/              a recording of ADS traffic explained: exchanges, names, times, errors
 ├── discovery/            UDP: finds devices, adds routes; the responder for both
 ├── internal/
 │   ├── transport/        frames on a connection: limits and time limits
@@ -28,7 +29,7 @@ go-ads/
 └── interop/              against other implementations (build tag)
 ```
 
-`client`, `server` and `discovery` do not import each other. `connect` uses `client` and `discovery`, and `snapshot` and `bootproject` use `client`. The decisions behind this are in [docs/adr/](docs/adr/README.md).
+`client`, `server` and `discovery` do not import each other. `connect` uses `client` and `discovery`, and `snapshot` and `bootproject` use `client`. `capture` uses none of them: it reads a file. The decisions behind this are in [docs/adr/](docs/adr/README.md).
 
 ## Client
 
