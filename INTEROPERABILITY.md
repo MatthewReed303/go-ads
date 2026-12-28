@@ -167,6 +167,12 @@ The fixture `shapes` of ads-interop, in our server. No server of the other imple
 | A property | Read and written by name | Refused: it asks for the index group and offset of the entry, and a property has none |
 | An oversampling array | The element `[T4]` stands for all samples | Not supported by it |
 
+## A server from a project file
+
+The types and symbols of a [project that TwinCAT built](tmc/testdata/README.md), added to our server from its `.tmc` file. Beckhoff .NET and ads-client list every symbol with the name, type and size of the file. They write and read a DINT, an LREAL, a text and an element of an array, and read two structures.
+
+This shows that others understand what the server makes of the file, not that a PLC with this program answers the same.
+
 ## Other clients against our server
 
 | Client | Works | Does not work |

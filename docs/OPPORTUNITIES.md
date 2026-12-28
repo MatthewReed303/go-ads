@@ -37,7 +37,7 @@ From 1 to 5, where 5 is best: for effort and upkeep it means little of it. Judge
 | O9 | **OpenTelemetry**, in a module of its own | 3 | 3 | 3 | 4 | 3 | **16** | v0.22.0 |
 | O11 | **Gateway and plugins**: Telegraf (written in Go, no ADS plugin was found), Redpanda Connect, OPC UA | 4 | 3 | 4 | 2 | 2 | **15** | After v1.0.0 |
 | O12 | **One connection for many programs**: a router that forwards to devices. Three separate tools exist for this | 3 | 4 | 3 | 2 | 3 | **15** | After v1.0.0 |
-| O10 | **ADS over MQTT** (G14) | 3 | 5 | 3 | 1 | 2 | **14** | v0.21.0 |
+| O10 | **ADS over MQTT** (G14) | 3 | 5 | 3 | 1 | 2 | **14** | v0.22.0 |
 
 ## The first five
 

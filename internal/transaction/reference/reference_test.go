@@ -387,9 +387,8 @@ func TestRefused(t *testing.T) {
 	})
 }
 
-// A target that was a part of a structure could be hidden by a symbol that was
-// added later under its name. The values then went nowhere, with an outcome
-// applied.
+// No symbol that is added later can take the name of the target, or have it as a part with
+// other bytes. The values would go nowhere then, with an outcome applied.
 func TestTargetIsFixed(t *testing.T) {
 	run(t, func(c *reference.Config) { c.Target = "Main.plant.recipe" }, func(t *testing.T, b *bench) {
 		p := b.dial()
@@ -397,8 +396,9 @@ func TestTargetIsFixed(t *testing.T) {
 			{Name: "recipe", Type: "ST_Recipe", DataType: 65, Size: 8}}}); err != nil {
 			t.Fatal(err)
 		}
-		if err := b.s.AddSymbol(server.Symbol{Name: "Main.plant", Type: "ST_Plant"}); err != nil {
-			t.Fatal(err)
+		// The structure around the target would have other bytes under the same name.
+		if err := b.s.AddSymbol(server.Symbol{Name: "Main.plant", Type: "ST_Plant"}); !errors.Is(err, server.ErrSymbol) {
+			t.Error(err)
 		}
 		if err := b.s.AddSymbol(server.Symbol{Name: "main.PLANT.recipe", Type: "DINT"}); !errors.Is(err, server.ErrSymbol) {
 			t.Error(err)

@@ -93,7 +93,7 @@ All of them are free of state for a client, so they go into one package with a s
 
 | # | What is missing | Who has it | Bytes known from | Recorded | ads-interop needs | adsctl | Size, after | Release |
 |---|---|---|---|---|---|---|---|---|
-| G14 | ADS over MQTT, with TLS and discovery (`transport.mqtt`, `mqtt-tls`, `discovery.mqtt`, `enable-route`) | A separate package of Beckhoff for .NET; aioads and tc-otel | B for topics and discovery. O for the payload: both have the AMS header without the six bytes of AMS/TCP. They contradict each other on the topic of an answer | No | **First step: broker, server and client of Beckhoff in containers**, from its published example. Its traffic answers the open question. Then aioads as a client | `--mqtt` | L | v0.21.0, a module of its own |
+| G14 | ADS over MQTT, with TLS and discovery (`transport.mqtt`, `mqtt-tls`, `discovery.mqtt`, `enable-route`) | A separate package of Beckhoff for .NET; aioads and tc-otel | B for topics and discovery. O for the payload: both have the AMS header without the six bytes of AMS/TCP. They contradict each other on the topic of an answer | No | **First step: broker, server and client of Beckhoff in containers**, from its published example. Its traffic answers the open question. Then aioads as a client | `--mqtt` | L | v0.22.0, a module of its own |
 | G16 | AMS over a serial line (`transport.ams-serial`) | None. PLC4X describes the frame | B | No | No reference has it | – | M | On demand |
 
 ## 2. Not taken over
@@ -125,6 +125,8 @@ What is missing for each. Reports and recordings that fill a line are welcome, s
 | Network adapters of a device (`service.net-info`), GUID of a project | What the fields mean. One answer with the adapters is recorded, and no reference reads it. The name of the computer is there |
 | The symbol and type tables in parts (`symbol.upload-chunked`) | What the index offset of 0xF00B and 0xF00E means. RuneRoven takes it for a position in bytes, did not see it work on TwinCAT 2, and nobody else uses it |
 | Bit fields of more than one bit | How TwinCAT places them |
+| The status of one file (134, `service.file-stat`) | Which layout is right: that of ads-async is shifted by 4 bytes, see [ADR 0013](adr/0013-services-of-the-system.md). `Files.Stat` has the same facts from the search |
+| Secure ADS with a pre-shared key (part of `transport.secure-ads`) | Nothing about ADS: `crypto/tls` of Go has no such keys, and this module has no other TLS |
 | Earlier names of a type or a member (`type-table.refactor-info`) | The layout behind the flag. No reference reads it |
 | To clear and exchange the process image, and its watchdog (`symbol.image-clear`, `image-exchange`, `image-watchdog`) | What data the requests have. The references have the numbers, and so does go-ads |
 | A `VARIANT` in a structure | How its bytes there relate to its value. .NET refuses it too |
@@ -171,7 +173,7 @@ Read for it: [adstool](https://github.com/Beckhoff/ADS/tree/86429369ae9ab01c51ab
 |---|---|---|---|---|---|
 | W1 | **Persistent variables**: save, look into, compare, check against a device, restore | TwinCatAdsTool | Parts: the flag for persistent symbols, types, sums, the check for a changed program | Parts | A file format, and what happens when the program has changed since |
 | W2 | **Boot project**: back up, look into, compare, check, restore | janwilmans/beckhoff, as a ZIP | Parts: `BootFiles`, uploads that are verified, states, `Session.Restart` | Parts: `file --boot`, `restart` | Going through directories, a manifest with a checksum for each file, a report of what was not done. Making a directory: only AdsLib's flag at opening a file is known, see section 3 |
-| W3 | **All commands of adstool** | adstool | The library has the services with v0.20.0 | Without registry, licences, latency, shared cores, PCI search, EtherCAT, clocks, starting a program, raw ReadWrite | The commands. `netid` is `adsctl discover` with an address |
+| W3 | **All commands of adstool** | adstool | The library has the services with v0.20.0 | Comes with v0.16.0 and v0.17.0 | Keys in hardware, see W8 |
 | W4 | **A recording explained**: what is in a pcap, who talks to whom, errors, times between request and answer | TF6010; Wireshark for single frames | The decoders. Reading a pcap is for our tests only | No | A reader for users, on the code of O7 |
 | W5 | **Trace of one's own traffic** while a program runs | TF6010 | Statistics and events without content | Statistics in part | A hook with the decoded request and answer, without credentials and without the values unless asked for |
 | W6 | **Sequences of commands** with conditions, to test a device | TF6010 | Any Go program | Any shell, with JSON and exit codes | A format, if someone needs more than a script |

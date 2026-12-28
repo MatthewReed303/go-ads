@@ -5,6 +5,7 @@ package client
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -15,9 +16,9 @@ import (
 // its own: the error of the methods below is for the command as a whole, and
 // the caller has to look at [adscodec.SumResult.Err] of every item as well.
 //
-// The command is never divided or sent again, except by [Device.SumReadAll]: more
-// items than [Limits].SumItems give [ErrLimit], and a device without sum commands answers
-// with an error, usually [adscodec.CodeServiceNotSupported].
+// The command is never divided or sent again, except by [Device.SumReadAll] and
+// [Device.SumWriteAll]: more items than [Limits].SumItems give [ErrLimit], and a device
+// without sum commands answers with an error, usually [adscodec.CodeServiceNotSupported].
 
 // SumRead reads several index groups and offsets with one command (0xF080).
 // The results are in the order of the items. No items give no results, and
@@ -44,23 +45,11 @@ func (d *Device) SumRead(ctx context.Context, items []adscodec.ReadRequest) ([]a
 // from different moments, so they need not belong together.
 //
 // When a command fails, there are no results. An item too long for any command
-// gives [ErrLimit] before the first one is sent. There is no such method for
-// writes: when one of several commands fails, the others were carried out.
+// gives [ErrLimit] before the first one is sent.
 func (d *Device) SumReadAll(ctx context.Context, items []adscodec.ReadRequest) ([]adscodec.SumResult, error) {
-	limit := d.c.cfg.limits
-	var parts []int // how many items each command has
-	var size, answer uint64
-	for i, r := range items {
-		// 16 and 8 bytes go in front of the items and of their answers.
-		if 16+12 > uint64(limit.FrameData) || 8+4+uint64(r.Length) > uint64(limit.FrameData) {
-			return nil, fmt.Errorf("sum read %s: %w: %w: item %d of %d bytes, a frame has %d", d.addr, ErrNotSent, ErrLimit, i, r.Length, limit.FrameData)
-		}
-		size, answer = size+12, answer+4+uint64(r.Length)
-		if len(parts) == 0 || parts[len(parts)-1] == limit.SumItems || 16+size > uint64(limit.FrameData) || 8+answer > uint64(limit.FrameData) {
-			parts = append(parts, 0)
-			size, answer = 12, 4+uint64(r.Length)
-		}
-		parts[len(parts)-1]++
+	parts, err := d.parts("sum read", len(items), func(i int) (uint64, uint64) { return 12, 4 + uint64(items[i].Length) })
+	if err != nil {
+		return nil, err
 	}
 	results := make([]adscodec.SumResult, 0, len(items))
 	for _, n := range parts {
@@ -71,6 +60,29 @@ func (d *Device) SumReadAll(ctx context.Context, items []adscodec.ReadRequest) (
 		results, items = append(results, part...), items[n:]
 	}
 	return results, nil
+}
+
+// parts returns how many of n items each command has within [Limits], in their order. size
+// gives the bytes of an item in the request and in the answer.
+func (d *Device) parts(op string, n int, size func(i int) (request, answer uint64)) ([]int, error) {
+	limit := d.c.cfg.limits
+	frame := uint64(limit.FrameData)
+	var parts []int
+	var request, answer uint64
+	for i := range n {
+		q, a := size(i)
+		// 16 and 8 bytes go in front of the items and of their answers.
+		if 16+q > frame || 8+a > frame {
+			return nil, fmt.Errorf("%s %s: %w: %w: item %d takes %d bytes to send and %d to receive, a frame has %d", op, d.addr, ErrNotSent, ErrLimit, i, 16+q, 8+a, frame)
+		}
+		request, answer = request+q, answer+a
+		if len(parts) == 0 || parts[len(parts)-1] == limit.SumItems || 16+request > frame || 8+answer > frame {
+			parts = append(parts, 0)
+			request, answer = q, a
+		}
+		parts[len(parts)-1]++
+	}
+	return parts, nil
 }
 
 // SumReadEx is [Device.SumRead] with a command that tells how many bytes the
@@ -132,6 +144,62 @@ func (d *Device) SumWrite(ctx context.Context, items []adscodec.WriteRequest) ([
 	}, 4*uint64(len(items)), func(b []byte) ([]adscodec.SumResult, error) {
 		return adscodec.ParseSumWriteAnswer(b, len(items))
 	})
+}
+
+// SumWriteAll is [Device.SumWrite] for any number of items: it sends as many commands as
+// [Limits] ask for, one after the other and none of them twice. **Some items can be written
+// when others are not**, and the device can run with the first ones before the last are
+// there. Use it only for values that do not depend on each other.
+//
+// An item that the device refuses does not stop the others: its code is in the results. A
+// command that fails as a whole does. The error is then an [*ItemsError] with an entry for
+// each item: nil for what is written, the code for what was refused, the error of the
+// command for all of its items, and [ErrSkipped] for those that were not sent. The results
+// are those of the commands before. It also stops after a command in which an item was refused
+// because the PLC program changed ([adscodec.CodeSymbolVersionInvalid]).
+//
+// When nothing was sent, or there was only one command, the error is that of
+// [Device.SumWrite]. An item too long for any command gives [ErrLimit] before the first one
+// is sent.
+func (d *Device) SumWriteAll(ctx context.Context, items []adscodec.WriteRequest) ([]adscodec.SumResult, error) {
+	const op = "sum write"
+	parts, err := d.parts(op, len(items), func(i int) (uint64, uint64) { return 12 + uint64(len(items[i].Data)), 4 })
+	if err != nil {
+		return nil, err
+	}
+	results := make([]adscodec.SumResult, 0, len(items))
+	for k, n := range parts {
+		at := len(results)
+		part, err := d.SumWrite(ctx, items[at:at+n])
+		if err == nil {
+			results = append(results, part...)
+			changed := slices.ContainsFunc(part, func(r adscodec.SumResult) bool { return r.Code == adscodec.CodeSymbolVersionInvalid })
+			if !changed || k == len(parts)-1 {
+				continue
+			}
+			at, n, part = at+n, 0, nil
+			err = fmt.Errorf("%s %s: %w: an item before it was refused: %s", op, d.addr, ErrNotSent, adscodec.CodeSymbolVersionInvalid.Error())
+		} else if err = noAnswer(err); at == 0 && (len(parts) == 1 || errors.Is(err, ErrNotSent)) {
+			return part, err
+		}
+		errs := make([]error, len(items))
+		for i, r := range results {
+			errs[i] = r.Err()
+		}
+		of, some := errors.AsType[*ItemsError](err) // with WithSingleRequests
+		for i := at; i < len(items); i++ {
+			switch {
+			case i < at+n && some:
+				errs[i] = of.Errors[i-at]
+			case i < at+n && !errors.Is(err, ErrNotSent):
+				errs[i] = err
+			default:
+				errs[i] = &skipped{err}
+			}
+		}
+		return append(results, part...), &ItemsError{errs}
+	}
+	return results, nil
 }
 
 // SumReadWrite carries out several ReadWrite requests with one command

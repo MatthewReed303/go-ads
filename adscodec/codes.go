@@ -99,6 +99,9 @@ const (
 	// The same, looked at in the context of the task that the value belongs to.
 	TransCyclicInContext   TransMode = 5
 	TransOnChangeInContext TransMode = 6
+	// TransCyclicContext is every cycle in the context of task 0. The modes up to 31 are for
+	// tasks 1 to 15; see [Symbol.Context]. Beckhoff's .NET package has these numbers.
+	TransCyclicContext TransMode = 16
 )
 
 // ReturnCode is an ADS or AMS return code. Every value but 0 is an error, and

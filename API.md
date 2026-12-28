@@ -15,6 +15,7 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `Device.SumSubscribe`, `Device.SumUnsubscribe`, `SubscribeItem`, `SubscribeResult` | Add and remove several subscriptions in one command (0xF085, 0xF086), with a result for each |
 | `Device.SumReadEx`, `Device.SumReadEx2` | Sum reads (0xF083, 0xF084) that tell how many bytes the device had for each item |
 | `Device.SumReadAll` | Any number of reads, in as many commands as they need. The values are then not from one moment |
+| `Device.SumWriteAll` | The same for writes that do not depend on each other. Some can be written when others are not, and the error says which |
 | `Device.Routes`, `Device.AddRoute`, `Device.RemoveRoute` | The route table of a TwinCAT device, through its system service (`adscodec.PortSystemService`) |
 | `Device.Symbols`, `Device.Symbol` | The symbol table, or one entry |
 | `Device.ReadAddress`, `Device.WriteAddress` | The bytes at an address of the PLC, such as `%MW10`, `%IX0.3` or `%QD4`, without a symbol. A bit is one byte, 0 or 1 |
@@ -192,12 +193,14 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 |---|---|
 | `New`, `Server` | One ADS device |
 | `WithRoute`, `InsecureAllowAnyClient` | Who may connect; without either, nobody |
-| `AddSymbol`, `Symbol`, `SymbolGroup`, `Value`, `SetValue` | Symbols, all in one index group; a client can write those with `Writable` only |
+| `AddSymbol`, `Symbol`, `SymbolGroup`, `Value`, `SetValue` | Symbols, all in one index group; a client can write those with `Writable` only. One that is a part of another symbol has its bytes there |
+| `AddSymbols` | The symbols of a description, such as a `.tmc` file or the symbol table of another device: all, or none |
 | `AddArea`, `ValueAt`, `SetValueAt` | Memory and process image by address: `%M`, `%I`, `%Q` and the retain and data areas. Clients reach the bits too |
 | `HandleSymbol` | A symbol whose value the application gives, without bytes in the memory: a property, or the element of an oversampling array that stands for all samples |
 | `SetVariant`, `Variant` | The value of a symbol that is a `VARIANT` |
 | `AddTypes` | Describe the types of symbols, before the symbols are added: a type that would change what an existing symbol says is refused. Clients can then convert structures, and reach a part such as `Main.motors[1].speed` by name |
 | `HandleRead`, `HandleChange`, `HandleControl`, `Handler`, `Request` | Application code for index groups and for WriteControl |
+| `Publish` | The value that clients subscribed to an address in such an index group get |
 | `HandleMethod`, `MethodHandler`, `Call`, `Result` | Application code for a method of a symbol whose type lists it |
 | `SetState`, `State` | The ADS state |
 | `ListenAndServe`, `Serve`, `Close`, `Done`, `Wait` | Lifecycle; `DefaultAddress` is on loopback |
@@ -221,6 +224,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | Identifier | Purpose |
 |---|---|
 | `Server.ServeComputer`, `ComputerService`, `ProgramStart`, `ShutDownRequest`, `SharedCoresRequest`, `SetTimeRequest` | Name, version, description and clock of a computer; programs, shutdown and shared cores as requests to your functions |
+| `Server.ServeRoutes`, `RouteService` | The route table over ADS, as functions of yours. It says nothing about who may connect: `WithRoute` does |
 | `Server.ServeRegistry`, `Registry`, `NewRegistry`, `RegistryOptions`, `Registry.SetValue`, `Registry.Keys`, `Registry.Values`, `Registry.DeleteKey` | A registry in memory, with limits. Clients can write and delete only when the options say so |
 | `Server.ServeRealtime`, `RealtimeService`, `Server.ServeTask`, `TaskService` | The real-time system and a task |
 | `Server.ServeRouterInfo`, `RouterInfo` | The state of a router. It says nothing of the `Router` by itself |
@@ -253,7 +257,7 @@ The system service of a device on UDP port 48899.
 | `Search`, `Broadcasts` | Every device that answers; the broadcast addresses of this machine's networks |
 | `AddRoute`, `Route`, `InsecureSendPasswordInClear` | Ask a device to add a route, with a user name and password in clear |
 | `WithTimeout`, `WithLocalAddress`, `WithMaxDevices` | Options (`Option`) |
-| `NewResponder`, `Responder`, `Info`, `RouteHandler`, `RouteRequest` | The other side: answers for one device |
+| `NewResponder`, `Responder`, `Info`, `RouteHandler`, `RouteRequest` | The other side: answers for one device, also with its full host name, description and fingerprint |
 | `Responder.ListenAndServe`, `Serve`, `Close`, `DefaultAddress`, `DefaultPort` | Its lifecycle; `DefaultAddress` is on loopback |
 | `ErrPasswordInClear`, `ErrNotSent`, `ErrOutcomeUnknown`, `ErrTimeout`, `ErrInvalidAnswer`, `ErrLimit`, `ErrClosed` | See [ERRORS.md](ERRORS.md) |
 
@@ -305,7 +309,7 @@ The data of the ADS commands. It does no I/O.
 | `CodePage`, `CodePageWindows1252`, `CodePageUTF8`, `CodePageASCII`, `CodePageUnknown`, `CodePage.ParseSymbol`, `CodePage.ParseSymbols`, `CodePage.ParseDataType`, `CodePage.ParseDataTypes`, `CodePage.AppendSymbol`, `CodePage.AppendDataType`, `CodePage.EncodeName`, `CodePage.DecodeName` | Names, comments and attributes in the code page of the device |
 | `ServiceMessage`, `ServiceMessage.Append`, `ServiceMessage.Tag`, `ParseServiceMessage`, `ServiceMessageLen`, `ServiceIdentify`, `ServiceAddRoute`, `ServiceAnswer` | The datagrams of the system service |
 | `ServiceTag`, `ServiceTag.Text`, `TextTag`, `TagID`, `OSVersion`, `ParseOSVersion` | Their tags; the IDs are the `Tag` constants |
-| `RouteEntry`, `RouteEntry.Append`, `ParseRouteEntry`, `AppendRouteName`, `RouteTransportTCP`, `RouteFlags`, `RouteFlags.Names`, `RouteFlagTemporary`, `RouteFlagUnidirectional`, `RouteFlagVirtual` | An entry of the route table |
+| `RouteEntry`, `RouteEntry.Append`, `ParseRouteEntry`, `AppendRouteName`, `ParseRouteName`, `RouteTransportTCP`, `RouteFlags`, `RouteFlags.Names`, `RouteFlagTemporary`, `RouteFlagUnidirectional`, `RouteFlagVirtual` | An entry of the route table |
 | `GroupAddRoute`, `GroupRemoveRoute`, `GroupListRoutes`, `PortSystemService` | Where the route table is |
 | `GroupFileOpen`, `GroupFileClose`, `GroupFileRead`, `GroupFileWrite`, `GroupFileDelete`, `GroupFileRename`, `GroupFileFind` | Index groups of files |
 | `FileMode`, `FileMode.WithRoot`, `FileMode.Root`, `FileModeRead`, `FileModeWrite`, `FileModeAppend`, `FileModePlus`, `FileModeBinary`, `FileModeText`, `FileModeEnsureDir`, `FileModeEnableDir`, `FileModeOverwrite` | The index offset of a request for a file |

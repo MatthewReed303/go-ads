@@ -12,7 +12,7 @@
 - Earlier names of a type or a member (refactoring), which the entries of newer devices can have. They are read over.
 - **The server has no answers of its own for JSON** (0xF070 to 0xF074). `HandleRead` and `HandleChange` take these groups. Beckhoff documents requests and answers by example, and not the errors, nor how a time, an enumeration or a name that does not exist looks.
 - `SumSubscribe` and `SumUnsubscribe` send one command and nothing else: a device without it answers with an error, as TwinCAT 2 is reported to do, and the subscriptions are not made one by one unless the client has `WithSingleRequests`. A sample that arrives before the answer is dropped. No TwinCAT was asked.
-- Notifications "in context" in the server: it refuses these modes. `Device.Subscribe` sends them, and no device was tested.
+- Notifications "in context" in the server: it refuses these modes. `Device.Subscribe` sends them, also with the number of a task (`adscodec.TransCyclicContext`), and no device was tested.
 - Removing a route over UDP, and route requests with an encrypted password ([docs/STANDARDS.md](docs/STANDARDS.md#discovery-and-routes)). Over ADS, `client.Device.RemoveRoute` removes a route.
 - In `server.Router`: forwarding to devices on other machines. The services on AMS port 1 are there when the application gives them, with `ServeRouterInfo`.
 - In `connect.Dial`: a login with Secure ADS. It adds a route over UDP only, with the password in clear. For Secure ADS, call `client.RegisterSecure` first.
@@ -93,7 +93,10 @@
 - A TwinCAT 2 was recorded that sends samples with four bytes too many in front. They are dropped and counted as malformed, as nothing tells where the sample starts.
 - The server refuses a subscription whose sample does not fit one frame: `server.Limits.FrameData` less 28 bytes.
 - `SumRead` does not say how many bytes the device had for an item. A recorded controller with TwinCAT 3 puts what was in its buffer behind a value that is shorter, and reports a success. A value shorter than asked for is filled up, so ask for the size of the symbol, or use `SumReadEx` or `SumReadEx2`. No independent server has 0xF084.
-- `SumReadAll` sends several commands for a long list, so its values are not all from one moment. There is no such function for writes: a part of them could succeed.
+- `SumReadAll` sends several commands for a long list, so its values are not all from one moment. `SumWriteAll` does so for writes. A part of them can succeed, so it is only for values that do not depend on each other, and nothing writes the others back.
+- `Server.Publish` samples a value like a symbol: a client gets the newest one in each cycle, and not each. An address cannot be taken away again.
+- `Server.AddSymbols` gives no values: a `.tmc` file has the start values of a project in another form, which `tmc` does not read. It refuses a list with a symbol that has no size, and one whose symbols contradict each other.
+- **Symbols share their bytes when a name is a part of another one**, such as `Main.motor.speed` in `Main.motor`. Variables that share an address for another reason, such as `AT %MW10` or `VAR_IN_OUT`, have bytes of their own in the server.
 - A date or a time has no time zone on the wire: a `time.Time` here is in UTC and shows the clock of the device. What is no such value is given as its number, a `uint64`: an `LTIME` of more than 292 years, a time of day of 24 hours or more, a `DATE` that is not at midnight, and an `LDATE` or `LDT` with the highest bit set. Beckhoff has two ranges for these, 1677 to 2262 and 1970 to 2554, so such a number can be a date before 1970 or after 2262; a write of such a date is refused.
 - A sum write is not atomic: an item that fails does not undo the others.
 - `SumWrite` with the index groups and offsets of symbols can write to other symbols after an online change. `SumWriteHandles` uses handles, which the device can refuse then. Neither protects a structure whose layout changed.
@@ -106,7 +109,7 @@
 - Devices were seen to answer a wrong password over UDP with a message that is not valid. `discovery.AddRoute` then returns `ErrOutcomeUnknown` with `ErrInvalidAnswer`, and only the text of the error speaks of the password. ads-async understands only that form, so it reports a timeout when `discovery.Responder` refuses it.
 - `discovery` ignores an answer that does not repeat the invoke ID of the request. Some devices are reported to send another one.
 - `discovery` uses IPv4 only, and texts in ASCII only.
-- `discovery.Responder` does not add routes to a `server.Server`, whose routes are fixed when it is made.
+- `discovery.Responder` and `Server.ServeRoutes` do not add routes to a `server.Server`: who may connect is fixed when it is made.
 - A device may confirm that it removed a route and keep it: list the routes to be sure.
 - `ams.ParseHeader` does not check the data length against the input or a limit; the caller must.
 

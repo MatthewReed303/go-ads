@@ -67,17 +67,25 @@ Done, but for what section 3 of the gap analysis names.
 | Needs | ads-interop: AdsLib and ads-async as clients for them |
 | Done when | AdsLib reads the registry, licences, load, I/O devices and EtherCAT slaves from the server here. The recorded requests to these services are answered byte for byte where the content is the same. The comparison lists nothing of the client as lacking but for ADS over MQTT, and section 2 and 3 of the gap analysis |
 
-### v0.21.0: the union
+### v0.21.0: what the server lacked
 
 | | |
 |---|---|
-| Deliverables | G53, what the server still lacks. G14, **ADS over MQTT**, as a Go module of its own, so that the core has no dependency. An audit of the union |
+| Deliverables | G53: symbols from a description, routes, subscriptions to addresses of the application. Writes over several sums |
+| Needs | Nothing |
+| Done when | Two independent clients list, read and write the symbols of a server made from a file of TwinCAT |
+
+### v0.22.0: the union
+
+| | |
+|---|---|
+| Deliverables | A router that passes frames on to other machines, with an ADR about who may use it (G17). G14, **ADS over MQTT**, as a Go module of its own, so that the core has no dependency. An audit of the union |
 | Needs | ads-interop: Beckhoff's broker, server and client for MQTT, and a recording of what they send. Then an ADR |
 | Done when | ADS over MQTT works with Beckhoff's pair and aioads, in each direction. The audit has read the sources of all references again, in their newest version, and the comparison lists only what sections 2 and 3 of the gap analysis name, for client and server |
 
 This is the release where go-ads has the union. Neither the server nor MQTT is left out of that claim.
 
-### v0.22.0 and later: ahead of the others
+### Next to it and after it: ahead of the others
 
 What no reference has. It can start earlier where it shares code with a gap, and holds up none.
 
@@ -101,14 +109,14 @@ Then:
 | | |
 |---|---|
 | Deliverables | O2: Go code from a `.tmc` file. O4: a server from such a file, with values that change, methods, errors and restarts on demand, as a container. O7: recording and replay. O5: groups of values. O9: measurements, in a module of its own. O8: guides for those who come from pyads, AdsLib and .NET. O13: published benchmarks |
-| Needs | v0.21.0 |
+| Needs | v0.22.0 |
 | Done when | Generated code compiles and is the same each time, for every `.tmc` file in the tests. Every client in ads-interop reads and subscribes to symbols of a server that was made from a `.tmc` file. A recording gives the same result in each of 100 replays. Each guide is code that CI runs |
 
 ### v1.0.0: the API as it stays
 
 | Condition | Measured by |
 |---|---|
-| go-ads has the union of the references | The audit of v0.21.0, repeated |
+| go-ads has the union of the references | The audit of v0.22.0, repeated |
 | The API is the one to keep | Every exported name was read once, and what is there twice is gone. At least one release before in which nothing had to change |
 | It is confirmed by others | Every feature that at least one reference has in the other role is tested with one |
 | It holds for long | A run of eight hours with 100 connections, forced losses and 10,000 subscriptions ends with the goroutines, memory and handles that it had after the first ten minutes |
@@ -127,7 +135,7 @@ Until v1.0.0 they keep the mark "experimental", because their API may still chan
 
 ## References to add
 
-tcads-rs, aioads and kevinherron/beckhoff-secure-ads, each with an adapter in ads-interop and its results in the matrix. aioads comes with v0.21.0.
+tcads-rs, aioads and kevinherron/beckhoff-secure-ads, each with an adapter in ads-interop and its results in the matrix. aioads comes with v0.22.0.
 
 ## After v1.0.0
 

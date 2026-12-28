@@ -29,19 +29,22 @@ func (t *table) member(name string) (entry, bool) {
 			continue
 		}
 		if i, ok := t.byName[strings.ToLower(name[:end])]; ok {
-			return t.walk(t.entries[i], name[end:])
+			e, r := t.walk(t.entries[i], name[end:])
+			return e, r == inside
 		}
 	}
 	return entry{}, false
 }
 
-func (t *table) walk(e entry, path string) (entry, bool) {
+// walk follows the rest of a name from a symbol to a part of it. When there is none with a
+// place in the symbol, the relation says why.
+func (t *table) walk(e entry, path string) (entry, relation) {
 	item := adscodec.DataType{Type: e.Type}
 	e.Flags |= t.types.AddressFlags(item)
 	for path != "" {
 		typ, ok := t.types.Composed(item)
 		if !ok {
-			return entry{}, false
+			return entry{}, t.noParts(item)
 		}
 		var part adscodec.DataType
 		var name string
@@ -49,7 +52,7 @@ func (t *table) walk(e entry, path string) (entry, bool) {
 		case '[':
 			var indices string
 			if indices, path, ok = strings.Cut(path[1:], "]"); !ok {
-				return entry{}, false
+				return entry{}, contradicts
 			}
 			part, name, ok = element(typ, indices)
 		case '.':
@@ -58,20 +61,26 @@ func (t *table) walk(e entry, path string) (entry, bool) {
 			if n < 0 {
 				n = len(path)
 			}
-			part, ok = memberOf(typ, path[:n])
+			if strings.HasSuffix(path[:n], "^") {
+				return entry{}, elsewhere
+			}
+			var r relation
+			if part, r = memberOf(typ, path[:n]); r != inside {
+				return entry{}, r
+			}
 			name, path = "."+part.Name, path[n:]
 		default:
-			return entry{}, false
+			return entry{}, contradicts
 		}
 		if !ok || len(e.Name)+len(name) > math.MaxUint16 {
-			return entry{}, false
+			return entry{}, contradicts
 		}
 		bit, isBit := int(part.Offset%8), part.Flags&adscodec.TypeFlagBitValues != 0
 		if isBit {
 			part.Offset, part.Size = part.Offset/8, 1
 		}
 		if uint64(part.Offset)+uint64(part.Size) > uint64(e.Size) {
-			return entry{}, false
+			return entry{}, contradicts
 		}
 		item = part
 		e.Flags |= t.types.AddressFlags(item) // also for what is inside
@@ -88,19 +97,50 @@ func (t *table) walk(e entry, path string) (entry, bool) {
 			e.Flags |= adscodec.SymbolFlagBitValue
 		}
 	}
-	return e, true
+	return e, inside
 }
 
-func memberOf(typ adscodec.DataType, name string) (adscodec.DataType, bool) {
+// noParts says why a type has no parts.
+func (t *table) noParts(item adscodec.DataType) relation {
+	if t.types.AddressFlags(item) != 0 {
+		return elsewhere
+	}
+	name := item.Type
+	for range 16 { // aliases
+		upper := strings.ToUpper(strings.TrimSpace(name))
+		if strings.HasPrefix(upper, "POINTER TO ") || strings.HasPrefix(upper, "REFERENCE TO ") {
+			return elsewhere
+		}
+		e, ok := t.types.Lookup(name)
+		if !ok {
+			break
+		}
+		name = e.Type
+	}
+	if _, err := t.types.SizeOf(name); err != nil {
+		return undescribed
+	}
+	return contradicts
+}
+
+func memberOf(typ adscodec.DataType, name string) (adscodec.DataType, relation) {
 	if len(typ.Dimensions) > 0 {
-		return typ, false
+		return typ, contradicts
 	}
 	for _, m := range typ.Members {
 		if strings.EqualFold(m.Name, name) {
-			return m, m.Offset != adscodec.OffsetNone && m.Size > 0 && m.Flags&(adscodec.TypeFlagStatic|adscodec.TypeFlagProperty) == 0 && (m.Flags&adscodec.TypeFlagBitValues == 0 || m.Size == 1)
+			switch {
+			case m.Offset == adscodec.OffsetNone, m.Flags&(adscodec.TypeFlagStatic|adscodec.TypeFlagProperty) != 0:
+				return m, elsewhere
+			case m.Flags&adscodec.TypeFlagBitValues != 0 && m.Size != 1:
+				return m, undescribed // see LIMITATIONS.md
+			case m.Size == 0:
+				return m, contradicts
+			}
+			return m, inside
 		}
 	}
-	return typ, false
+	return typ, contradicts
 }
 
 func element(typ adscodec.DataType, indices string) (adscodec.DataType, string, bool) {

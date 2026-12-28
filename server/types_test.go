@@ -102,7 +102,7 @@ func TestMembers(t *testing.T) {
 		for i := range data {
 			data[i] = byte(i)
 		}
-		for _, s := range []server.Symbol{{Name: "M.o", Type: "out", Data: data, Writable: true}, {Name: "M.o.g.c", Type: "INT"}, {Name: "M.fixed", Type: "in"}} {
+		for _, s := range []server.Symbol{{Name: "M.o", Type: "out", Data: data, Writable: true}, {Name: "M.fixed", Type: "in"}} {
 			if err := b.AddSymbol(s); err != nil {
 				t.Fatal(err)
 			}
@@ -130,8 +130,8 @@ func TestMembers(t *testing.T) {
 		if v, err := client.Read[any](ctx, d, "M.o.g[-1,1].a"); err != nil || v != int64(0x0909) {
 			t.Error(v, err)
 		}
-		if s, err := d.Symbol(ctx, "M.o.g.c"); err != nil || s.Name != "M.o.g.c" {
-			t.Errorf("a symbol with a longer name: %+v, %v", s, err)
+		if err := b.AddSymbol(server.Symbol{Name: "M.o.g.c", Type: "INT"}); !errors.Is(err, server.ErrSymbol) {
+			t.Errorf("a part that the type does not have: %v", err)
 		}
 		code(t, "a member of a read-only symbol", client.Write[any](ctx, d, "M.fixed.a", 1), adscodec.CodeInvalidAccess)
 		for _, name := range []string{"M.o.", "M.o.nope", "M.o[0]", "M.o.g[0]", "M.o.g[0,4]", "M.o.g[-2,1]", "M.o.g[1,1]", "M.o.g[0,x]", "M.o.g[0,2", "M.o.g[0,2]b", "M.o.g[0,2]..b",

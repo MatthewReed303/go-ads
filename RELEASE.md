@@ -2,6 +2,38 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.21.0
+
+**Date:** 2026-12-28
+**Previous release:** v0.20.0
+
+A server can be made from the description of a real program, and does more by itself for which it needed handlers of the application.
+
+### Breaking
+
+- **A symbol that is a part of another one has its bytes there**: with `Main.motor` and `Main.motor.speed`, a write to one changes both, as in a PLC, and each client that subscribed gets it. Before, `AddSymbol` gave the second one bytes of its own. It is now refused when its type or size is not that of the member, when the type of the structure has no such member or is not described, and when the structure comes after its member. `AddSymbols` takes both in any order.
+- The innermost symbol says whether clients can write a byte. A read-only member stops a write to its structure as a whole, and a member can be writable in a structure that is not.
+- A name with a method stands for the same instance for good. A call with an old handle never gets 0x711 for another one.
+
+### Added, in the server
+
+- **`Server.AddSymbols`** adds the symbols of a `.tmc` file or of the symbol table of another device, all or none. Beckhoff's .NET client and ads-client list, read and write the symbols of a server made from the file of a TwinCAT project.
+- **`Server.Publish`** gives a value to clients that subscribe to an address in an index group of the application. Such a subscription was refused before.
+- **`Server.ServeRoutes`** serves the route table over ADS with functions of yours: list, add and remove. It does not change who may connect.
+- **`Symbol.Persistent`** says that a value outlives a restart.
+- `discovery.Info` has `FQDN`, `Description` and `Fingerprint`, which the `Responder` sends. Nothing proves a fingerprint that came in a datagram.
+
+### Added, in the client
+
+- **`Device.SumWriteAll`** writes any number of items, in as many commands as they need. It sends nothing twice, and stops after a command that fails as a whole. Some items can be written when others are not: the error has what is known about each.
+- `adscodec.TransCyclicContext`: a subscription in the context of a task by its number. `adscodec.ParseRouteName`.
+
+### Evidence
+
+- The value behind a reference is read and written by the name of the reference, and that behind a pointer with `^`. Both have tests now. The upstream tests of ads-client expect the same of a PLC.
+
+---
+
 ## v0.20.0
 
 **Date:** 2026-12-28

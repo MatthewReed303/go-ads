@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,8 @@ type Server struct {
 	shutDown Handler // for the control commands with that state
 	log      logger
 	files    *served
+
+	published map[[2]uint32][]byte // for subscriptions; by index group and offset
 
 	table table
 }
@@ -126,7 +129,7 @@ func (s *Server) HandleSymbol(name, typ string, read, change Handler) error {
 	if change == nil {
 		flags |= adscodec.SymbolFlagReadOnly
 	}
-	e := entry{adscodec.Symbol{Name: name, Type: typ, Group: adscodec.GroupProperty, Size: uint32(size), DataType: id, Flags: flags}, change != nil}
+	e := entry{Symbol: adscodec.Symbol{Name: name, Type: typ, Group: adscodec.GroupProperty, Size: uint32(size), DataType: id, Flags: flags}, writable: change != nil, whole: -1}
 	if _, err := t.page.AppendSymbol(nil, e.Symbol); err != nil {
 		return fail(err.Error())
 	}
@@ -153,12 +156,54 @@ func (s *Server) HandleSymbol(name, typ string, read, change Handler) error {
 		t.supplied = map[string]*supplied{}
 	}
 	t.supplied[key] = v
+	t.beginsLocked(key)
 	return nil
 }
 
 // jsonGroup reports whether an index group is one of JSON. Beckhoff does not document enough
 // for the server to answer them itself, so they are for handlers.
 func jsonGroup(id uint32) bool { return id >= adscodec.GroupJSON && id <= adscodec.GroupJSONLength }
+
+// maxPublished is how many addresses a server can publish. Nothing removes one.
+const maxPublished = 1 << 16
+
+// Publish gives the value that clients subscribed to an address of the application get,
+// in an index group that [Server.HandleRead] could have. Without it, a subscription there is
+// refused. The first call makes the address, and data has the same size in each later one.
+//
+// The server samples the value with the cycle of each subscription, as TwinCAT does: a
+// client gets the newest, and not each. Reads and writes of the address go to the handlers
+// as before, so a handler for reads has to return the same value.
+func (s *Server) Publish(indexGroup, indexOffset uint32, data []byte) error {
+	fail := func(why string) error { return fmt.Errorf("ads: publish %#x:%#x: %s", indexGroup, indexOffset, why) }
+	if len(data) == 0 || len(data)+adscodec.NotificationOverhead > s.table.frame {
+		return fail(fmt.Sprintf("size %d", len(data)))
+	}
+	if err := s.setGroup(indexGroup, func(*group) {}); err != nil {
+		return err
+	}
+	data = slices.Clone(data)
+	s.deviceMu.Lock()
+	defer s.deviceMu.Unlock()
+	at := [2]uint32{indexGroup, indexOffset}
+	old, ok := s.published[at]
+	switch {
+	case ok && len(old) != len(data):
+		return fail(fmt.Sprintf("size %d, was %d", len(data), len(old)))
+	case !ok && len(s.published) == maxPublished:
+		return fail("too many addresses")
+	case s.published == nil:
+		s.published = map[[2]uint32][]byte{}
+	}
+	s.published[at] = data
+	return nil
+}
+
+func (s *Server) publishedAt(group, offset uint32) []byte {
+	s.deviceMu.Lock()
+	defer s.deviceMu.Unlock()
+	return s.published[[2]uint32{group, offset}] // never changed, only replaced
+}
 
 func (s *Server) setGroup(id uint32, set func(*group)) error {
 	imageCommand := id == adscodec.GroupInputClear || id == adscodec.GroupOutputClear || id == adscodec.GroupImageExchange || id == adscodec.GroupImageWatchdog

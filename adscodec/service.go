@@ -260,6 +260,16 @@ func ParseRouteEntry(b []byte) (RouteEntry, error) {
 	}, nil
 }
 
+// ParseRouteName decodes the data of a [GroupRemoveRoute] request. It ignores what follows
+// the zero byte.
+func ParseRouteName(b []byte) (string, error) {
+	name := untilZero(b)
+	if name == "" {
+		return "", malformed("route name of %d bytes", len(b))
+	}
+	return name, nil
+}
+
 // AppendRouteName appends the data of a [GroupRemoveRoute] request to b.
 func AppendRouteName(b []byte, name string) ([]byte, error) {
 	t, err := serviceText(name)

@@ -3,9 +3,10 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"math"
-	"reflect"
+	"math/bits"
 	"slices"
 	"sort"
 	"strings"
@@ -29,6 +30,8 @@ type Symbol struct {
 	Size int
 	// Writable lets clients write the symbol, by name and by address.
 	Writable bool
+	// Persistent tells clients that the value outlives a restart. The server only says so.
+	Persistent bool
 	// Attributes of the declaration, such as TcEncoding. Clients read them with the
 	// symbol; the server does nothing with them.
 	Attributes []adscodec.Attribute
@@ -53,17 +56,18 @@ const maxMemory = math.MaxUint32 / 8
 
 // table holds the symbols and their memory.
 type table struct {
-	mu       sync.RWMutex
-	frame    int // the limit of the server or its router
-	entries  []entry
-	byName   map[string]int // lower case
+	mu    sync.RWMutex
+	frame int // the limit of the server or its router
+	symbols
+	byName   map[string]int  // lower case
+	begins   map[string]bool // what the names of symbols begin with; see beginsLocked
+	parts    map[int][]int   // the symbols with their bytes in another one, by its index
 	mem      []byte
 	areas    [len(areaKinds)]area // the first is that of the symbols, and not used
 	streams  map[string]*stream   // of each VARIANT; by its name in lower case
 	supplied map[string]*supplied // symbols of the application; by name in lower case
 	utf8     bool                 // every STRING is
 	page     adscodec.CodePage
-	upload   []byte
 	version  uint8
 
 	types      *adscodec.Types
@@ -71,12 +75,24 @@ type table struct {
 	methods    map[methodKey]method // with a handler
 }
 
-type entry struct {
-	adscodec.Symbol
-	writable bool
+// symbols is what grows with each symbol, at the end only.
+type symbols struct {
+	entries []entry
+	owners  []int // the entries with bytes of their own, in the order of their offsets
+	upload  []byte
 }
 
-func (e entry) same(other entry) bool { return reflect.DeepEqual(e, other) }
+type entry struct {
+	adscodec.Symbol
+	writable  bool
+	whole     int    // the entry that it is a part of, or less than 0
+	inherited uint32 // flags for being a part
+}
+
+// same reports whether two entries are the same variable.
+func (e entry) same(other entry) bool {
+	return e.Type == other.Type && e.DataType == other.DataType && e.region() == other.region()
+}
 
 // region returns where the bytes of the symbol are.
 func (e *entry) region() region {
@@ -92,74 +108,82 @@ const reserved = "#\x00"
 
 // AddSymbol adds a symbol. It may be called while the server runs. A name with
 // "#" is refused: that is for methods.
+//
+// A symbol whose name is a part of another one, such as "Main.motor.speed" next to
+// "Main.motor", has its bytes there, as in a PLC: a write to one of them changes both. Its
+// type and size have to be those of the member or element, and Data replaces these bytes. It
+// is refused when the type of the other one has no such part or is not described. A static
+// member, a property, and what is behind a pointer have bytes of their own. The whole has to
+// come first, or both at once with [Server.AddSymbols].
+//
+// The innermost symbol says whether clients can write a byte: a read-only member stops a
+// write to its structure as a whole.
 func (s *Server) AddSymbol(sym Symbol) error {
-	fail := func(format string, args ...any) error {
-		return fmt.Errorf("%w %q: %s", ErrSymbol, sym.Name, fmt.Sprintf(format, args...))
-	}
 	t := &s.table
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if err := t.addLocked([]Symbol{sym}); err != nil {
+		return err
+	}
+	t.version++
+	return nil
+}
+
+// AddSymbols adds the symbols of a description, such as those of a module of
+// package tmc or of the symbol table of another device, after their types with
+// [Server.AddTypes]. All are added, or none. It takes the name, type, size, comment
+// and attributes, and from the flags whether a symbol is persistent. The addresses are
+// those of this server, and the values are zeros. A symbol without a size is refused. A
+// .tmc file can have one, for a variable of a structure without members: leave it out.
+//
+// A symbol that is a part of another one has its bytes there, in any order of the list: see
+// [Server.AddSymbol]. The names and types say so, and not the addresses in the description:
+// two variables that share an address for another reason, such as AT, do not share it here.
+//
+// writable lets clients write the symbols that are not read-only in the description. A
+// .tmc file does not say which are.
+func (s *Server) AddSymbols(list []adscodec.Symbol, writable bool) error {
+	t := &s.table
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	all := make([]Symbol, len(list))
+	for i, v := range list {
+		all[i] = Symbol{Name: v.Name, Type: v.Type, Comment: v.Comment, Size: int(v.Size), Attributes: v.Attributes,
+			Writable: writable && v.Flags&adscodec.SymbolFlagReadOnly == 0, Persistent: v.Flags&adscodec.SymbolFlagPersistent != 0}
+	}
+	if err := t.addLocked(all); err != nil {
+		return err
+	}
+	if len(list) != 0 {
+		t.version++
+	}
+	return nil
+}
+
+// entry checks a symbol, and returns it without its address.
+func (t *table) entry(sym Symbol) (entry, error) {
 	size, id, flags, err := describe(t.types, sym.Type)
 	switch {
 	case sym.Name == "" || strings.ContainsAny(sym.Name, reserved):
-		return fail("invalid name")
+		return entry{}, errors.New("invalid name")
 	case err == nil && sym.Size != 0 && sym.Size != size:
-		return fail("size %d, but %s has %d", sym.Size, sym.Type, size)
+		return entry{}, fmt.Errorf("size %d, but %s has %d", sym.Size, sym.Type, size)
 	case err != nil:
 		size = sym.Size
 	}
 	if size <= 0 || size > t.frame/2 {
-		return fail("size %d", size)
+		return entry{}, fmt.Errorf("size %d", size)
 	}
 	if sym.Data != nil && len(sym.Data) != size {
-		return fail("%d bytes of data, want %d", len(sym.Data), size)
+		return entry{}, fmt.Errorf("%d bytes of data, want %d", len(sym.Data), size)
 	}
-
-	key := strings.ToLower(sym.Name)
-	if _, ok := t.byName[key]; ok || t.supplied[key] != nil {
-		return fail("exists")
-	}
-	if uint64(len(t.mem))+uint64(size) > maxMemory {
-		return fail("the symbols are too large")
-	}
-	e := entry{adscodec.Symbol{Name: sym.Name, Type: sym.Type, Comment: sym.Comment, Group: SymbolGroup, Offset: uint32(len(t.mem)), Size: uint32(size), DataType: id, Attributes: slices.Clone(sym.Attributes)}, sym.Writable}
-	e.Flags = flags
 	if !sym.Writable {
-		e.Flags |= adscodec.SymbolFlagReadOnly
+		flags |= adscodec.SymbolFlagReadOnly
 	}
-	upload, err := t.page.AppendSymbol(t.upload, e.Symbol)
-	if err != nil {
-		return fail("%v", err)
+	if sym.Persistent {
+		flags |= adscodec.SymbolFlagPersistent
 	}
-	if len(upload) > t.frame/2 {
-		return fail("the symbol table is too large for a frame")
-	}
-	if t.byName == nil {
-		t.byName = map[string]int{}
-	}
-	t.byName[key] = len(t.entries)
-	t.entries = append(t.entries, e)
-	if err := t.methodsHoldLocked(); err != nil {
-		delete(t.byName, key)
-		t.entries = t.entries[:len(t.entries)-1]
-		return fail("%v", err)
-	}
-	t.upload = upload
-	if t.types.IsVariant(sym.Type) {
-		if t.streams == nil {
-			t.streams = map[string]*stream{}
-		}
-		empty, _ := t.types.EncodeVariant(adscodec.Variant{})
-		t.streams[key] = &stream{value: empty, writable: sym.Writable}
-		t.entries[len(t.entries)-1].writable = false // the address, not the value
-	}
-	if sym.Data != nil {
-		t.mem = append(t.mem, sym.Data...)
-	} else {
-		t.mem = append(t.mem, make([]byte, size)...)
-	}
-	t.version++
-	return nil
+	return entry{Symbol: adscodec.Symbol{Name: sym.Name, Type: sym.Type, Comment: sym.Comment, Group: SymbolGroup, Size: uint32(size), DataType: id, Flags: flags, Attributes: slices.Clone(sym.Attributes)}, writable: sym.Writable, whole: -1}, nil
 }
 
 // describe returns what a symbol says about its type. Clients that do not read
@@ -188,7 +212,7 @@ func (t *table) symbolsHoldLocked() error {
 		if err != nil {
 			size = int(e.Size) // the table does not describe the type
 		}
-		if uint64(size) != uint64(e.Size) || id != e.DataType || flags != e.Flags&^adscodec.SymbolFlagReadOnly {
+		if uint64(size) != uint64(e.Size) || id != e.DataType || flags|e.inherited != e.Flags&^(adscodec.SymbolFlagReadOnly|adscodec.SymbolFlagPersistent) {
 			return fmt.Errorf("it changes the type %s of the symbol %s: add types before their symbols", e.Type, e.Name)
 		}
 	}
@@ -340,13 +364,18 @@ func (t *table) write(r region, data []byte) adscodec.ReturnCode {
 		t.setLocked(r, data)
 		return adscodec.CodeOK
 	}
-	end := uint64(r.offset) + uint64(len(data))
-	first := sort.Search(len(t.entries), func(i int) bool { return t.entries[i].Offset > r.offset }) - 1
-	for _, e := range t.entries[first:] {
-		if uint64(e.Offset) >= end {
+	from, to := 8*uint64(r.offset), 8*(uint64(r.offset)+uint64(len(data)))
+	if r.mask != 0 {
+		from += uint64(bits.TrailingZeros8(r.mask))
+		to = from + 1
+	}
+	first := sort.Search(len(t.owners), func(i int) bool { return t.entries[t.owners[i]].Offset > r.offset }) - 1
+	for _, i := range t.owners[first:] {
+		a, b := t.entries[i].bits()
+		if a >= to {
 			break
 		}
-		if !e.writable {
+		if !t.writable(i, max(a, from), min(b, to)) {
 			return adscodec.CodeInvalidAccess
 		}
 	}

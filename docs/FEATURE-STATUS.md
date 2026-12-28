@@ -16,7 +16,7 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | State of the device by notification (0xF100) | tested | tested |
 | `STRING` in UTF-8 for a whole program | tested | independently verified, with the .NET client |
 | Names and comments in UTF-8 | tested | independently verified |
-| Notifications in context | sent, not tested with a device | refused |
+| Notifications in context, also of a task by its number | sent, not tested with a device | refused |
 | Allow list of clients | n/a | independently verified for clients with a route; refusal tested |
 | Sum read without results (0xF080, offset 0) | not offered: it hides which item failed | tested |
 | Sum read (0xF080) | independently verified; with a failing item against recorded answers of devices only | independently verified, with a failing item too |
@@ -32,6 +32,9 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Reading and writing nested structures, and arrays with two dimensions | independently verified | independently verified |
 | Values as Go types: structures, arrays and nested ones | independently verified | n/a |
 | Several variables by name or open, with a result for each | tested; the sum commands below it independently verified | n/a |
+| More reads or writes than one sum command takes | tested; each command independently verified | n/a |
+| Types and symbols from a `.tmc` file | tested, with files of three projects | independently verified for one project, with .NET and ads-client: names, types and sizes of all symbols, and values of some |
+| Subscriptions to an address in an index group of the application | independently verified, as any other | tested |
 | Search for symbols, members and elements by pattern | independently verified for a member | n/a |
 | Handle, size and type in one request (long answer of 0xF003) | tested | independently verified, with ads-client |
 | Reading unions, bit members, subranges and addresses | tested, with recorded types | unions and bits independently verified, with .NET and ads-client; subranges and addresses tested |
@@ -56,11 +59,12 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | A restart of the device while the connection stays; restart and wait | tested | with handlers of the application |
 | Delete notifications of an earlier connection | tested | n/a |
 | Connect with an address only, and add a route | tested; the steps independently verified | n/a |
-| Names of route flags and system flags; description and full host name of a device | tested | n/a |
+| Names of route flags and system flags | tested | n/a |
+| Description, full host name and fingerprint in the identification | tested | tested |
 | Identification (UDP) | independently verified | independently verified |
 | Search by broadcast (UDP) | tested on loopback | tested on loopback |
 | Adding a route with a password (UDP) | independently verified, refusal too | independently verified, refusal too |
-| Route table over ADS: list, add, remove | the list independently verified, with Beckhoff's package SystemServer; add and remove tested | with handlers of the application only |
+| Route table over ADS: list, add, remove | the list independently verified, with Beckhoff's package SystemServer; add and remove tested | tested |
 | Files, experimental: open, read, close | independently verified, with one file that never changes | independently verified, also what is on the disk |
 | Files, experimental: write a whole file, append, delete | tested, with the file server of ads-interop, whose files are our own code; AdsLib reads the content back | independently verified, also what is on the disk |
 | Files, experimental: rename, with and without replacing | the same | independently verified with AdsLib, also what is on the disk |
@@ -82,7 +86,7 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Secure ADS, experimental: shared CA | independently verified, with Beckhoff's .NET router | independently verified, with Beckhoff's .NET router and AdsLib |
 | Secure ADS, experimental: fingerprint | independently verified as far as the test target of AdsLib goes: the handshake, the identification and the state | independently verified, with Beckhoff's .NET router and AdsLib |
 | Secure ADS, experimental: a login that adds a route | tested; no independent server that accepts one is known | independently verified, with AdsLib and Beckhoff's .NET router |
-| Secure ADS: pre-shared key | not implemented | not implemented |
+| Secure ADS: pre-shared key | not implemented: `crypto/tls` of Go has no external keys | not implemented |
 | ADS over MQTT | not implemented | not implemented |
 
 ## Recorded devices
