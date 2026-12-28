@@ -9,7 +9,7 @@ Each release gets a section here before it is made. The Release workflow publish
 
 ### Added
 
-- **`client.Device.SwitchRoute`** enables or disables a route over MQTT of a TwinCAT device, for good or until its restart, as Beckhoff documents it. `server.RouteService.Switch` is the other side. Tested between the two only, and **not with a TwinCAT device**.
+- **`client.Device.SwitchRoute`** enables or disables a route over MQTT of a TwinCAT device, for good or until its restart, as Beckhoff documents it. `server.RouteService.Switch` is the other side. The server was tested with aioads, a client by others. No server by others has the service, so `SwitchRoute` was tested with the server here only, and **neither with a TwinCAT device**.
 
 ---
 
