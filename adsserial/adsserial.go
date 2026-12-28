@@ -46,6 +46,12 @@ func Dial(ctx context.Context, open Open, cfg Config, opts ...client.Option) (*c
 
 // DialSession is [Dial] for a [client.Session], which opens the port again after an error.
 // It sends no request again.
+//
+// A line does not tell the device that the client began again. What the earlier connection
+// subscribed to stays at the device, so after each reconnect one more notification is there
+// and its samples come as well, up to the limits of the device. [client.WithPruning] deletes
+// them; it is not the default, because it is right only for a client that is the only user of
+// its AMS address.
 func DialSession(ctx context.Context, open Open, cfg Config, r client.Reconnect, opts ...client.Option) (*client.Session, error) {
 	opts, err := options(open, cfg, opts)
 	if err != nil {

@@ -41,7 +41,7 @@ The reason comes with the first two:
 | Error | Returned when |
 |---|---|
 | `client.ErrPortRefused` | The local router did not give the port, most likely because another program has it. It says no reason |
-| `client.ErrRouterStopped` | The local router said that it stops. It comes with `client.ErrConnectionLost` |
+| `client.ErrRouterStopped` | The local router said that it stops. It comes with `client.ErrConnectionLost`. A client whose own write failed first has `client.ErrConnectionLost` alone |
 | `client.ErrNoRestartCounter` | The device does not count its starts, so a restart could not be seen. `Restart` sent nothing then |
 
 `Subscription.Err` also gives:

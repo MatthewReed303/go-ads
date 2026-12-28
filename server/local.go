@@ -200,6 +200,8 @@ const (
 //
 // When the router closes, it tells each program so before the connection ends. A client
 // of go-ads then has the error client.ErrRouterStopped, and a [Server] [ErrRouterStopped].
+// A client that was writing at that moment can have client.ErrConnectionLost alone: its own
+// write failed before it read the word of the router.
 // A program that does not read holds up Close for a second at most.
 //
 // A program knows its clients by address only. So while one connection uses an address
