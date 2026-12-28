@@ -5,6 +5,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -41,7 +42,13 @@ func still(t *testing.T, opts ...Option) (*forwarding, *link) {
 // ask queues a request of a client.
 func (f *forwarding) ask(t *testing.T, l *link, from ams.Addr, cmd uint16, data []byte) adscodec.ReturnCode {
 	t.Helper()
-	h := ams.Header{Source: from, Target: ams.Addr{NetID: farNet, Port: 851}, Command: cmd, StateFlags: adscodec.FlagCommand, Length: uint32(len(data))}
+	return f.askAt(t, l, from, 851, cmd, data)
+}
+
+// askAt is ask for a port of the device.
+func (f *forwarding) askAt(t *testing.T, l *link, from ams.Addr, port, cmd uint16, data []byte) adscodec.ReturnCode {
+	t.Helper()
+	h := ams.Header{Source: from, Target: ams.Addr{NetID: farNet, Port: port}, Command: cmd, StateFlags: adscodec.FlagCommand, Length: uint32(len(data))}
 	b := append(h.Append(nil), data...)
 	q, err := takeApart(h, b[ams.HeaderLen:], 500)
 	if err != nil {
@@ -360,6 +367,32 @@ func TestForwardLimitCountsForConnection(t *testing.T) {
 	counts("the clients ended", 0, 0)
 	f.sent() // what the router releases at the device
 
+	// Files and listings at the device have one limit for the connection, too.
+	file, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupFileOpen, ReadLength: 4, Data: []byte("a")}.Append(nil)
+	l.files.Store(maxGuestFiles - 1)
+	if a, b := f.askAt(t, l, from(7), adscodec.PortSystemService, adscodec.CmdReadWrite, file), f.askAt(t, l, from(8), adscodec.PortSystemService, adscodec.CmdReadWrite, file); a != 0 || b != adscodec.CodeNoMoreHandles {
+		t.Error("files:", a, b)
+	}
+	// A sum is taken as a whole or not at all: what it took of one kind goes back.
+	item := func(group uint32) []byte {
+		b := binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(make([]byte, 0, 16), group), 0)
+		return binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(b, 4), 2)
+	}
+	both := slices.Concat(item(adscodec.GroupHandleByName), item(adscodec.GroupFileOpen), []byte("x\x00"), []byte("x\x00"))
+	sum, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupSumReadWrite, Offset: 2, ReadLength: 24, Data: both}.Append(nil)
+	l.handles.Store(1)
+	if c := f.askAt(t, l, from(7), adscodec.PortSystemService, adscodec.CmdReadWrite, sum); c != adscodec.CodeNoMoreHandles || l.handles.Load() != 1 {
+		t.Error("a sum of a handle and a file without room for the file:", c, l.handles.Load())
+	}
+	l.handles.Store(0)
+	f.sent()
+	f.h.mu.Lock()
+	f.trunk.pruneLocked(time.Now().Add(2 * waitingAge))
+	f.h.mu.Unlock()
+	if n := l.files.Swap(0); n != maxGuestFiles-1 {
+		t.Error(n, "files are counted after a request without an answer")
+	}
+
 	// What the clients have when the connection to the device ends.
 	if a, b := open(1), add(1); a != 0 || b != 0 {
 		t.Fatal(a, b)
@@ -393,13 +426,41 @@ func TestEndedSubscriptionsAreBounded(t *testing.T) {
 		f.h.mu.Unlock()
 	}
 	other := ams.Addr{NetID: nearID.NetID, Port: 1}
-	for i := range uint32(maxEnded/2 + 10) {
-		cycle(nearID, i)
-		cycle(other, i)
+	for i := range uint32(10) {
+		cycle(other, 1<<24+i)
+	}
+	// Sums of notifications, made and deleted: 500 with each pair of requests.
+	const items = 500
+	for round := range uint32(maxEnded/items + 1) {
+		add, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupSumAddNotification, Offset: items, ReadLength: items * 8, Data: make([]byte, items*adscodec.AddNotificationLen)}.Append(nil)
+		if c := f.ask(t, l, nearID, adscodec.CmdReadWrite, add); c != 0 {
+			t.Fatal(c)
+		}
+		made := binary.LittleEndian.AppendUint32(make([]byte, 4, 8+items*8), items*8)
+		for i := range uint32(items) {
+			made = binary.LittleEndian.AppendUint32(append(made, 0, 0, 0, 0), round*items+i)
+		}
+		if !f.reply(t, f.sent()[0], made) {
+			t.Fatal("no answer")
+		}
+		var numbers []byte
+		for _, u := range f.guests[guestKey{l, nearID}].subs {
+			numbers = binary.LittleEndian.AppendUint32(numbers, u.number)
+		}
+		end, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupSumDeleteNotification, Offset: items, ReadLength: items * 4, Data: numbers}.Append(nil)
+		if c := f.ask(t, l, nearID, adscodec.CmdReadWrite, end); c != 0 || len(numbers) != items*4 {
+			t.Fatal(c, len(numbers))
+		}
+		if !f.reply(t, f.sent()[0], binary.LittleEndian.AppendUint32(make([]byte, 4, 8+items*4), items*4)[:8+items*4]) {
+			t.Fatal("no answer")
+		}
 	}
 	a, b := f.guests[guestKey{l, nearID}], f.guests[guestKey{l, other}]
 	if n := len(a.ended) + len(b.ended); n != maxEnded || l.ended != maxEnded {
 		t.Errorf("%d are remembered, and %d counted: want %d", n, l.ended, maxEnded)
+	}
+	if l.subs.Load() != 0 {
+		t.Error(l.subs.Load(), "subscriptions are counted")
 	}
 	// From then on no sample waits for an answer: it could be one of a subscription before.
 	if c := f.ask(t, l, nearID, adscodec.CmdAddNotification, make([]byte, 40)); c != 0 {

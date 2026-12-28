@@ -64,24 +64,16 @@ type guest struct {
 	ended   map[atPort]bool // subscriptions that it had: a late sample is none of a new one
 }
 
-// counter returns the count of the connection that a kind of handle belongs to, or nil:
-// [Limits] has Handles and Subscriptions for each connection, all its clients together.
-func (g *guest) counter(kind holds) *atomic.Int32 {
-	switch kind {
-	case aSymbol:
-		return &g.link.handles
-	case aSubscription:
-		return &g.link.subs
-	}
-	return nil
+// counted returns the counts of a connection for each kind of handle: the limits are for
+// the connection, all its clients together, and not for each of its addresses.
+func (c *link) counted() [kinds]*atomic.Int32 {
+	return [kinds]*atomic.Int32{aSymbol: &c.handles, aSubscription: &c.subs, aFile: &c.files}
 }
 
 // fewer is for handles of a kind that the client has not any more, or does not get.
 func (g *guest) fewer(kind holds, n int) {
 	g.count[kind] -= n
-	if of := g.counter(kind); of != nil {
-		of.Add(-some32(n))
-	}
+	g.link.counted()[kind].Add(-some32(n))
 }
 
 // forgetEnded forgets the subscriptions that the client had, which its connection counts.
@@ -238,17 +230,21 @@ func (f *forwarding) admitLocked(who party, h ams.Header, q *apart, b []byte, re
 	}
 	// The connection has its limits for all its clients together, here and at the devices
 	// of the process: an address is no client of its own for them.
-	if !takeSome(&who.link.handles, makes[aSymbol], limits[aSymbol]) {
-		return adscodec.CodeNoMoreHandles
+	counters := who.link.counted()
+	giveBack := func(until int) {
+		for kind := range until {
+			counters[kind].Add(-some32(makes[kind]))
+		}
 	}
-	if !takeSome(&who.link.subs, makes[aSubscription], limits[aSubscription]) {
-		who.link.handles.Add(-some32(makes[aSymbol]))
-		return adscodec.CodeNoMoreHandles
+	for kind, n := range makes {
+		if !takeSome(counters[kind], n, limits[kind]) {
+			giveBack(kind)
+			return adscodec.CodeNoMoreHandles
+		}
 	}
 	if g == nil {
 		if g = f.newGuestLocked(who, h.Source); g == nil {
-			who.link.handles.Add(-some32(makes[aSymbol]))
-			who.link.subs.Add(-some32(makes[aSubscription]))
+			giveBack(int(kinds))
 			return adscodec.CodeNoMemory
 		}
 	}
@@ -291,7 +287,8 @@ func frameOf(h ams.Header, body []byte) []byte {
 	return append(h.Append(nil), body...)
 }
 
-// maxGuestFiles is how many files and searches a client can have at the device.
+// maxGuestFiles is how many files and searches the clients of a connection can have at
+// devices on other machines, all together.
 const maxGuestFiles = 256
 
 // numbersLeft reports whether there are n more numbers for handles, with those on their

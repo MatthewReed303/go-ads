@@ -36,9 +36,11 @@ type link struct {
 
 	conns         map[owner]*conn // h.mu guards it; nil when the connection has ended
 	handles, subs atomic.Int32    // of all clients and devices, for the limits
+	files         atomic.Int32    // open files and listings of its clients at devices on other machines
 	held          atomic.Int64    // memory of the samples in all batches
 	ended         int             // subscriptions that its clients had at devices on other machines; h.mu guards it
 	local         *local          // of a program on this machine, or to its router; nil without
+	uses          uses            // what its clients with a route have at programs; h.mu guards it
 
 	// The numbers of the last symbol and notification handle. They go on when a
 	// device leaves and another one comes, so what a client kept from the first
