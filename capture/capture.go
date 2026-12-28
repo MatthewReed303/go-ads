@@ -35,7 +35,8 @@ import (
 // MaxFile is the size of the largest file that is read.
 const MaxFile = capture.MaxFile
 
-// MaxItems is how many parts of sum commands a [Recording] keeps.
+// MaxItems is how many parts of sum commands and subscriptions a [Recording] keeps, both
+// together.
 const MaxItems = 1 << 20
 
 // ErrFormat reports a file that is no recording, or a damaged one.
@@ -77,7 +78,7 @@ type Quality struct {
 	Unrequested int // answers without a request here
 	Malformed   int // messages that are not as their command says
 	Unknown     int // samples for a subscription from before the recording
-	LeftOut     int // parts of sum commands over [MaxItems]
+	LeftOut     int // parts of sum commands, subscriptions and their samples over [MaxItems]
 	Dropped     int // frames that a [Recorder] had no more room for
 }
 

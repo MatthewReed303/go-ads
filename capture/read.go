@@ -172,13 +172,22 @@ func (r *reader) release(e *Exchange, q adscodec.WriteRequest) {
 	}
 }
 
-// add keeps a part of a sum command, as far as there is room.
-func (r *reader) add(e *Exchange, group, offset uint32, data []byte) {
+// room takes the place of one part of a sum command or of one subscription: both are small
+// in a file and larger here. Without room it counts what is left out.
+func (r *reader) room() bool {
 	if r.items == 0 {
 		r.r.Quality.LeftOut++
-		return
+		return false
 	}
 	r.items--
+	return true
+}
+
+// add keeps a part of a sum command, as far as there is room.
+func (r *reader) add(e *Exchange, group, offset uint32, data []byte) {
+	if !r.room() {
+		return
+	}
 	e.Items = append(e.Items, Item{Group: group, Offset: offset, Name: r.name(e, group, offset, data)})
 }
 
@@ -312,6 +321,9 @@ func (r *reader) subscribed(e *Exchange, n uint32, q adscodec.AddNotificationReq
 	k := handle{e.Client, e.Device, n}
 	i, ok := r.watched[k]
 	if !ok || r.r.Subscriptions[i].Requested || r.r.Subscriptions[i].Frame < e.Frame {
+		if !r.room() {
+			return
+		}
 		i = len(r.r.Subscriptions)
 		r.watched[k] = i
 		r.r.Subscriptions = append(r.r.Subscriptions, Subscription{Client: e.Client, Device: e.Device, Handle: n})
@@ -338,6 +350,9 @@ func (r *reader) samples(m *capture.Message) {
 		k := handle{client, device, s.Handle}
 		i, ok := r.watched[k]
 		if !ok {
+			if !r.room() {
+				continue
+			}
 			i = len(r.r.Subscriptions)
 			r.watched[k] = i
 			r.r.Subscriptions = append(r.r.Subscriptions, Subscription{Client: client, Device: device, Handle: s.Handle, Frame: m.Frame})
