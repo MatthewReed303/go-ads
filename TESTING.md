@@ -31,6 +31,8 @@ The files in [tmc/testdata](tmc/testdata/README.md) are `.tmc` files of public p
 
 `TestRestoreCut` of `snapshot` ends the connection at each request of a restore in turn, once before the device has it, and once after the device carried it out, so that only the answer is lost. It compares what the result says of each variable with what the device then has. `FuzzRead` checks that a file that is accepted is written the same again.
 
+The test of the same name in `bootproject` does this for each request of a restore of files, and also looks for files that nobody named.
+
 `internal/transaction/model` has model-based tests, a pattern for other protocols with states. They test the model in Go, not a PLC:
 
 - A sequence of steps is a string of bytes, one byte for each step and its argument. Steps are requests, repeated and lost messages, late answers, cycles, online changes, crashes, restarts and changes of the generation.

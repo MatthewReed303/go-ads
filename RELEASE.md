@@ -9,6 +9,7 @@ Each release gets a section here before it is made. The Release workflow publish
 
 ### Added
 
+- **Package `bootproject`** (experimental) keeps the boot project of a device in a ZIP with a manifest and SHA-256 checksums, compares it with another one or with a device, and puts it back, as [ADR 0017](docs/adr/0017-boot-project-archives.md) describes it. A restore checks all files before the first change, hands over those that it is about to replace, and says for each whether it was written, not written, not sent, or is unknown. It deletes nothing and never starts or stops TwinCAT. A directory that the device does not have stops it, because no request that makes one is published. Tested with the server here only, and **not with a TwinCAT device**.
 - **`client.Device.SwitchRoute`** enables or disables a route over MQTT of a TwinCAT device, for good or until its restart, as Beckhoff documents it. `server.RouteService.Switch` is the other side. The server was tested with aioads, a client by others. No server by others has the service, so `SwitchRoute` was tested with the server here only, and **neither with a TwinCAT device**.
 
 ---

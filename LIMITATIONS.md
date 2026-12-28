@@ -131,6 +131,11 @@
 - `snapshot.Take` and `Validate` read by address and check the revision of the program before and after. `Restore` writes by handle. With `ByAddress` and a device without handles it writes by address, and an online change between the last check and the write can put a value into another variable.
 - A sum command does not say how many bytes the device had for a value. Only a single read shows `snapshot` a value that is too short.
 - `Snapshot.Restore` was not tested with a TwinCAT device. It writes values, and does not make them last: TwinCAT writes persistent data to disk when it stops, or when the program asks for it.
+- **An archive of `bootproject` is not from one moment.** The files are read one after the other. The directories are listed again at the end, and a change that leaves size and time as they were is not noticed.
+- **`Archive.Restore` cannot make a directory**, because no request for it is published. When the device does not have one, make it on the device first. It deletes nothing either: a file that only the device has stays, and can matter for the next start.
+- `Archive.Restore` is not atomic, and was not tested with a TwinCAT device. When it is cut off, the directory has files of two projects. The files have the time at which they were written, and not the one in the archive.
+- The checksums of an archive find damage, and do not prove who made it. It can have know-how and secrets of a plant, and is not encrypted.
+- `bootproject` looks at the state of TwinCAT before each file, and not while one is written. A start in that moment can still find files of two projects.
 - The check before each write of a restore cannot be one step with the write. A program that changes in between is not noticed until the next one.
 
 ## Secure ADS

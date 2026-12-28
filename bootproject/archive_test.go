@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: MIT
+
+package bootproject
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/otfabric/go-ads/ams"
+)
+
+var (
+	netID = ams.NetID{192, 0, 2, 10, 1, 1}
+	day   = time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+)
+
+func file(path, data string) File {
+	return File{Path: path, Modified: day, Data: []byte(data), SHA256: sha256.Sum256([]byte(data))}
+}
+
+func archive(files ...File) *Archive {
+	return &Archive{Taken: Taken{By: "test", Begin: day, End: day.Add(time.Second)}, Device: Device{netID, "PLC", "3.1.4024"}, Files: files, Directories: []string{"Plc"}}
+}
+
+func written(t *testing.T, a *Archive) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if err := a.Write(&b); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func read(b []byte) (*Archive, error) { return Read(bytes.NewReader(b), int64(len(b))) }
+
+func TestArchive(t *testing.T) {
+	a := archive(file("CurrentConfig.xml", "<x/>"), file("Plc/Port_851.app", "program"), file("Plc/empty", ""))
+	got, err := read(written(t, a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Files[2].Data == nil || !got.Complete() {
+		t.Errorf("%+v", got)
+	}
+	if !reflect.DeepEqual(got, a) {
+		t.Errorf("got  %+v\nwant %+v", got, a)
+	}
+
+	a.Files[0] = File{Path: "CurrentConfig.xml", Modified: day, Missing: "busy"}
+	a.Taken.Changed = []string{"Plc/Port_851.app: changed"}
+	if got, err = read(written(t, a)); err != nil || got.Complete() || !reflect.DeepEqual(got, a) {
+		t.Errorf("%+v, %v", got, err)
+	}
+}
+
+func TestArchiveRefused(t *testing.T) {
+	many := make([]File, MaxFiles+1)
+	for name, tt := range map[string]struct {
+		a    *Archive
+		want error
+	}{
+		"parent":            {archive(file("../x", "")), ErrArchive},
+		"absolute":          {archive(file("/x", "")), ErrArchive},
+		"drive":             {archive(file("C:/x", "")), ErrArchive},
+		"backslash":         {archive(file(`Plc\x`, "")), ErrArchive},
+		"dot at the end":    {archive(file("Plc/x.", "")), ErrArchive},
+		"pattern":           {archive(file("*", "")), ErrArchive},
+		"deep":              {archive(file(strings.Repeat("a/", maxDepth)+"x", "")), ErrArchive},
+		"twice":             {archive(file("a", ""), file("A", "")), ErrArchive},
+		"no directory":      {archive(file("Other/x", "")), ErrArchive},
+		"file as directory": {archive(file("plc", "")), ErrArchive},
+		"checksum":          {archive(File{Path: "a", Data: []byte("x")}), ErrArchive},
+		"missing, content":  {archive(File{Path: "a", Data: []byte("x"), Missing: "why"}), ErrArchive},
+		"missing twice":     {archive(File{Path: "a", Missing: "why"}, File{Path: "a", Missing: "why"}), ErrArchive},
+		"directory twice":   {&Archive{Directories: []string{"a", "A"}}, ErrArchive},
+		"directory in none": {&Archive{Directories: []string{"a/b"}}, ErrArchive},
+		"directory path":    {&Archive{Directories: []string{".."}}, ErrArchive},
+		"time":              {&Archive{Taken: Taken{Begin: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}}, ErrArchive},
+		"many files":        {archive(many...), ErrLimit},
+	} {
+		if err := tt.a.Write(io.Discard); !errors.Is(err, tt.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	big := make([]byte, MaxBytes/8+1) // the same bytes in each file
+	a, sum := archive(), sha256.Sum256(big)
+	for i := range 8 {
+		a.Files = append(a.Files, File{Path: fmt.Sprint(i), Data: big, SHA256: sum})
+	}
+	if err := a.check(); !errors.Is(err, ErrLimit) {
+		t.Error("many bytes:", err)
+	}
+	full := errors.New("disk full")
+	if err := archive(file("a", "x")).Write(failing{full}); !errors.Is(err, full) {
+		t.Error(err)
+	}
+}
+
+type failing struct{ err error }
+
+func (f failing) Write([]byte) (int, error) { return 0, f.err }
+
+// entry1 is a file of a ZIP.
+type entry1 struct{ name, data string }
+
+func zipped(t testing.TB, entries ...entry1) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	for _, e := range entries {
+		w, err := z.Create(e.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, e.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// index is a manifest with one file "a" that has the content "x".
+func index() string {
+	return fmt.Sprintf(`{"format":%q,"version":1,"complete":true,"taken":{"begin":"2026-12-28T10:00:00Z","end":"2026-12-28T10:00:00Z"},"device":{"netId":"192.0.2.10.1.1"},"directories":[],"files":[{"path":"a","size":1,"modified":"2026-12-28T10:00:00Z","sha256":"%x"}]}`, format, sha256.Sum256([]byte("x")))
+}
+
+func TestReadRefused(t *testing.T) {
+	a := entry1{folder + "a", "x"}
+	change := func(old, now string) []byte {
+		s := strings.Replace(index(), old, now, 1)
+		if s == index() {
+			t.Fatal("no", old)
+		}
+		return zipped(t, entry1{manifest, s}, a)
+	}
+	good := zipped(t, entry1{manifest, index()}, a)
+	if _, err := read(good); err != nil {
+		t.Fatal(err)
+	}
+	damaged := bytes.Clone(good)
+	damaged[bytes.LastIndex(good, []byte("PK\x03\x04"))+30+len(folder)+1] ^= 0x55
+	unknown := bytes.Clone(good) // a method of compression that nobody has
+	unknown[bytes.LastIndex(good, []byte("PK\x01\x02"))+10] = 77
+	many := make([]entry1, MaxFiles+2)
+	for i := range many {
+		many[i].name = fmt.Sprint(i)
+	}
+	for name, tt := range map[string]struct {
+		b    []byte
+		want error
+	}{
+		"no ZIP":            {[]byte("no"), ErrArchive},
+		"cut":               {good[:len(good)-1], ErrArchive},
+		"damaged":           {damaged, ErrArchive},
+		"method":            {unknown, ErrArchive},
+		"no manifest":       {zipped(t, a), ErrArchive},
+		"no JSON":           {zipped(t, entry1{manifest, "x"}, a), ErrArchive},
+		"more JSON":         {zipped(t, entry1{manifest, index() + "{}"}, a), ErrArchive},
+		"unknown field":     {change(`"complete"`, `"extra":1,"complete"`), ErrArchive},
+		"other format":      {change(format, "other"), ErrArchive},
+		"other version":     {change(`"version":1`, `"version":2`), ErrArchive},
+		"NetID":             {change("192.0.2.10.1.1", "x"), ErrArchive},
+		"not complete":      {change("true", "false"), ErrArchive},
+		"size too large":    {change(`"size":1`, `"size":2`), ErrArchive},
+		"size too small":    {change(`"size":1`, `"size":0`), ErrArchive},
+		"size negative":     {change(`"size":1`, `"size":-1`), ErrLimit},
+		"size over limit":   {change(`"size":1`, `"size":999999999`), ErrLimit},
+		"checksum":          {change(`"sha256":"2`, `"sha256":"3`), ErrArchive},
+		"no checksum":       {change(`"sha256":"2`, `"sha256":"z`), ErrArchive},
+		"missing with size": {change(`"size":1`, `"missing":"why","size":1`), ErrArchive},
+		"no file":           {zipped(t, entry1{manifest, index()}), ErrArchive},
+		"file too many":     {zipped(t, entry1{manifest, index()}, a, entry1{folder + "b", ""}), ErrArchive},
+		"file twice":        {zipped(t, entry1{manifest, index()}, a, a), ErrArchive},
+		"many":              {zipped(t, many...), ErrLimit},
+	} {
+		if got, err := read(tt.b); !errors.Is(err, tt.want) || got != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Whatever is read can be written, and is the same when it is read again.
+func FuzzRead(f *testing.F) {
+	f.Add(zipped(f, entry1{manifest, index()}, entry1{folder + "a", "x"}))
+	f.Add([]byte("PK"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		a, err := read(b)
+		if err != nil {
+			return
+		}
+		again, err := read(written(t, a))
+		if err != nil || len(again.Files) != len(a.Files) || again.Complete() != a.Complete() {
+			t.Fatalf("%v: %+v, then %+v", err, a, again)
+		}
+	})
+}
+
+func TestDiff(t *testing.T) {
+	gone := func(path string) File { return File{Path: path, Modified: day, Missing: "busy"} }
+	old := archive(file("a", "1"), file("b", "2"), file("c", "3"), file("d", "4"), gone("e"))
+	now := archive(file("A", "1"), file("b", "22"), file("e", "5"), file("f", "6"), gone("d"))
+	one := func(n int64) Version { return Version{n, day} }
+	want := []Difference{
+		{"a", Same, "", one(1), one(1)}, {"b", Differs, "", one(1), one(2)}, {"c", Missing, "", one(1), Version{}},
+		{"d", Unreadable, "busy", one(1), one(0)}, {"e", NoContent, "busy", one(0), one(1)}, {"f", OnlyThere, "", Version{}, one(1)},
+	}
+	if got := Diff(old, now); !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}

@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: MIT
+
+// Package bootproject keeps the boot project of a TwinCAT device in an archive, compares
+// such archives, and puts them back. It is experimental: the API and the form of the
+// archive can still change.
+//
+// An archive is never a state of one moment: the files are read one after the other. A
+// restore replaces the program that a machine runs after its next start. ADR 0017 has the
+// rules.
+package bootproject
+
+import (
+	"archive/zip"
+	"bytes"
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/ams"
+)
+
+// Errors of this package. Match them with [errors.Is].
+var (
+	// ErrArchive reports a file that is no archive, is damaged, or contradicts itself, and an
+	// [Archive] in memory that no file could have.
+	ErrArchive = errors.New("bootproject: invalid archive")
+	// ErrLimit reports more files or bytes than this package takes.
+	ErrLimit = errors.New("bootproject: over the limit")
+	// ErrNotFound reports a path to leave out that the archive or the device does not have.
+	ErrNotFound = errors.New("bootproject: no such file")
+)
+
+// Limits of an archive. A file is input from a stranger. All of it is kept in memory.
+const (
+	MaxBytes = 512 << 20 // of all files together
+	MaxFiles = 10_000    // and as many directories
+	maxDepth = 16
+	maxIndex = 32 << 20 // of manifest.json
+)
+
+const (
+	format   = "otfabric-ads-boot-project"
+	version  = 1
+	manifest = "manifest.json"
+	folder   = "boot/"
+)
+
+// Archive is what the boot directory of a device had.
+type Archive struct {
+	Taken  Taken
+	Device Device
+	// Files are sorted by their paths.
+	Files []File
+	// Directories are all directories below the boot directory, sorted.
+	Directories []string
+}
+
+// Taken says how the files were read.
+type Taken struct {
+	By         string // the program, such as "adsctl v0.20.0"
+	Begin, End time.Time
+	// Changed has what was new, gone or different when the directories were listed again at
+	// the end, such as "Plc/Port_851.app: changed".
+	Changed []string
+}
+
+// Device is where the files are from.
+type Device struct {
+	NetID   ams.NetID
+	Name    string // of its system service, when it has one
+	Version string
+}
+
+// File is one file of the boot directory.
+type File struct {
+	Path     string // below the boot directory, with "/"
+	Modified time.Time
+	SHA256   [sha256.Size]byte
+	Data     []byte
+	// Missing says why it has no content: it could not be read, or was left out.
+	Missing string
+}
+
+// Complete reports whether every file has its content, and none changed meanwhile.
+func (a *Archive) Complete() bool {
+	return len(a.Taken.Changed) == 0 && !slices.ContainsFunc(a.Files, func(f File) bool { return f.Missing != "" })
+}
+
+// The manifest has names of its own, so that a change of the API does not change it.
+type (
+	manifestJSON struct {
+		Format      string     `json:"format"`
+		Version     int        `json:"version"`
+		Complete    bool       `json:"complete"`
+		Taken       takenJSON  `json:"taken"`
+		Device      deviceJSON `json:"device"`
+		Directories []string   `json:"directories"`
+		Files       []fileJSON `json:"files"`
+	}
+	takenJSON struct {
+		By      string    `json:"by,omitempty"`
+		Begin   time.Time `json:"begin"`
+		End     time.Time `json:"end"`
+		Changed []string  `json:"changed,omitempty"`
+	}
+	deviceJSON struct {
+		NetID   string `json:"netId"`
+		Name    string `json:"name,omitempty"`
+		Version string `json:"version,omitempty"`
+	}
+	fileJSON struct {
+		Path     string    `json:"path"`
+		Size     int       `json:"size"`
+		Modified time.Time `json:"modified"`
+		SHA256   string    `json:"sha256,omitempty"`
+		Missing  string    `json:"missing,omitempty"`
+	}
+)
+
+func invalid(form string, args ...any) error {
+	return fmt.Errorf("%w: %w", ErrArchive, fmt.Errorf(form, args...))
+}
+
+// checkPath takes what can be a path below the boot directory on every device.
+func checkPath(p string) error {
+	if err := adscodec.CheckFilePath(p, false); err != nil {
+		return err
+	}
+	if strings.ContainsAny(p, `\:<>|"`) {
+		return fmt.Errorf("%w: a character that Windows has no file names with", adscodec.ErrValue)
+	}
+	parts := strings.Split(p, "/")
+	if len(parts) > maxDepth {
+		return fmt.Errorf("%w: more than %d levels", adscodec.ErrValue, maxDepth)
+	}
+	for _, s := range parts {
+		// Windows drops a dot and a blank at the end, so two paths could be one file.
+		if s == "" || strings.HasSuffix(s, ".") || strings.HasSuffix(s, " ") {
+			return fmt.Errorf("%w: %q as a part of a path", adscodec.ErrValue, s)
+		}
+	}
+	return nil
+}
+
+// fold makes the paths equal that are one file for Windows. Paths are ASCII.
+func fold(p string) string { return strings.ToLower(p) }
+
+func parent(p string) string { return p[:max(0, strings.LastIndexByte(p, '/'))] }
+
+// check reports what no archive can have. A missing file can have any path: it may be missing
+// because of it.
+func (a *Archive) check() error {
+	if len(a.Files) > MaxFiles || len(a.Directories) > MaxFiles {
+		return fmt.Errorf("%w: %d files and %d directories, %d of each at most", ErrLimit, len(a.Files), len(a.Directories), MaxFiles)
+	}
+	dirs, seen, missing, total := map[string]bool{"": true}, map[string]bool{}, map[string]bool{}, 0
+	for _, d := range a.Directories {
+		if err := checkPath(d); err != nil {
+			return invalid("directory %q: %w", d, err)
+		}
+		if dirs[fold(d)] {
+			return invalid("directory %q is there twice", d)
+		}
+		dirs[fold(d)] = true
+	}
+	for _, d := range a.Directories {
+		if !dirs[fold(parent(d))] {
+			return invalid("directory %q is in none", d)
+		}
+	}
+	for _, f := range a.Files {
+		if f.Missing != "" {
+			if f.Data != nil || f.SHA256 != [sha256.Size]byte{} {
+				return invalid("file %q is missing and has content", f.Path)
+			}
+			if missing[f.Path] {
+				return invalid("file %q is there twice", f.Path)
+			}
+			missing[f.Path] = true
+			continue
+		}
+		if err := checkPath(f.Path); err != nil {
+			return invalid("file %q: %w", f.Path, err)
+		}
+		switch k := fold(f.Path); {
+		case seen[k]:
+			return invalid("file %q is there twice", f.Path)
+		case dirs[k]:
+			return invalid("%q is a file and a directory", f.Path)
+		case !dirs[fold(parent(f.Path))]:
+			return invalid("file %q is in no directory", f.Path)
+		case sha256.Sum256(f.Data) != f.SHA256:
+			return invalid("file %q does not have its checksum", f.Path)
+		default:
+			seen[k] = true
+		}
+		if total += len(f.Data); total > MaxBytes {
+			return fmt.Errorf("%w: more than %d bytes", ErrLimit, MaxBytes)
+		}
+	}
+	return nil
+}
+
+// Write writes the archive as a ZIP. It refuses one that [Read] would not take.
+func (a *Archive) Write(w io.Writer) error {
+	if err := a.check(); err != nil {
+		return err
+	}
+	m := manifestJSON{
+		Format: format, Version: version, Complete: a.Complete(), Directories: a.Directories,
+		Taken:  takenJSON{a.Taken.By, a.Taken.Begin, a.Taken.End, a.Taken.Changed},
+		Device: deviceJSON{a.Device.NetID.String(), a.Device.Name, a.Device.Version},
+	}
+	for _, f := range a.Files {
+		j := fileJSON{Path: f.Path, Size: len(f.Data), Modified: f.Modified, Missing: f.Missing}
+		if f.Missing == "" {
+			j.SHA256 = hex.EncodeToString(f.SHA256[:])
+		}
+		m.Files = append(m.Files, j)
+	}
+	index, err := json.MarshalIndent(m, "", " ")
+	if err != nil {
+		return invalid("%w", err)
+	}
+	z := zip.NewWriter(w)
+	add := func(name string, modified time.Time, b []byte) error {
+		e, err := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate, Modified: modified})
+		if err == nil {
+			_, err = e.Write(b)
+		}
+		return err
+	}
+	err = add(manifest, a.Taken.End, append(index, '\n'))
+	for _, f := range a.Files {
+		if err == nil && f.Missing == "" {
+			err = add(folder+f.Path, f.Modified, f.Data)
+		}
+	}
+	if err = cmp.Or(err, z.Close()); err != nil {
+		return fmt.Errorf("write the archive: %w", err)
+	}
+	return nil
+}
+
+// Read reads an archive, and checks that it is whole and does not contradict itself. It can
+// be from anybody: nothing in it proves who made it. Nothing is written to a disk.
+func Read(r io.ReaderAt, size int64) (*Archive, error) {
+	z, err := zip.NewReader(r, size)
+	if err != nil {
+		return nil, invalid("%w", err)
+	}
+	if len(z.File) > MaxFiles+1 {
+		return nil, fmt.Errorf("%w: %d files", ErrLimit, len(z.File))
+	}
+	entries := map[string]*zip.File{}
+	for _, f := range z.File {
+		if entries[f.Name] != nil {
+			return nil, invalid("%q is there twice", f.Name)
+		}
+		entries[f.Name] = f
+	}
+	index, err := unpack(entries, manifest, maxIndex)
+	if err != nil {
+		return nil, err
+	}
+	var m manifestJSON
+	d := json.NewDecoder(bytes.NewReader(index))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&m); err != nil {
+		return nil, invalid("%s: %w", manifest, err)
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return nil, invalid("%s has something behind its end", manifest)
+	}
+	if m.Format != format || m.Version != version {
+		return nil, invalid("format %q, version %d; want %q, version %d", m.Format, m.Version, format, version)
+	}
+	a := &Archive{Taken: Taken(m.Taken), Directories: m.Directories, Device: Device{Name: m.Device.Name, Version: m.Device.Version}}
+	if a.Device.NetID, err = ams.ParseNetID(m.Device.NetID); err != nil {
+		return nil, invalid("%w", err)
+	}
+	left := MaxBytes
+	for _, j := range m.Files {
+		f := File{Path: j.Path, Modified: j.Modified, Missing: j.Missing}
+		if j.Missing == "" {
+			if j.Size < 0 || j.Size > left {
+				return nil, fmt.Errorf("%w: file %q has %d bytes", ErrLimit, j.Path, j.Size)
+			}
+			left -= j.Size
+			if f.Data, err = unpack(entries, folder+j.Path, j.Size); err != nil {
+				return nil, err
+			}
+			sum, err := hex.DecodeString(j.SHA256)
+			if err != nil || len(sum) != len(f.SHA256) || len(f.Data) != j.Size {
+				return nil, invalid("file %q does not have its size, or no checksum", j.Path)
+			}
+			f.SHA256 = [sha256.Size]byte(sum)
+		} else if j.Size != 0 || j.SHA256 != "" {
+			return nil, invalid("file %q is missing and has content", j.Path)
+		}
+		a.Files = append(a.Files, f)
+	}
+	if len(entries) > 0 {
+		return nil, invalid("%d files that %s does not have", len(entries), manifest)
+	}
+	if err := a.check(); err != nil {
+		return nil, err
+	}
+	if m.Complete != a.Complete() {
+		return nil, invalid("it says that complete is %t", m.Complete)
+	}
+	return a, nil
+}
+
+// unpack takes a file out of entries and returns its content, of limit bytes at most.
+func unpack(entries map[string]*zip.File, name string, limit int) ([]byte, error) {
+	e := entries[name]
+	if e == nil {
+		return nil, invalid("no %q", name)
+	}
+	delete(entries, name)
+	r, err := e.Open()
+	if err != nil {
+		return nil, invalid("%q: %w", name, err)
+	}
+	defer func() { _ = r.Close() }()
+	b, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	switch {
+	case err != nil:
+		return nil, invalid("%q: %w", name, err)
+	case len(b) > limit:
+		return nil, invalid("%q has more than %d bytes", name, limit)
+	}
+	return b, nil
+}
+
+// Status says how a file of an archive compares with another archive or a device.
+type Status string
+
+// The states of a file.
+const (
+	Same       Status = "same"
+	Differs    Status = "differs"
+	Missing    Status = "missing"            // the other side does not have it
+	OnlyThere  Status = "only there"         // the archive does not have it
+	NoContent  Status = "not in the archive" // it is listed there as missing
+	LeftOut    Status = "left out"           // by the caller
+	Unreadable Status = "unreadable"         // the device has it and did not give its content
+	// NoDirectory is for a file whose directory the device does not have. No request that
+	// makes one is published, so a restore cannot.
+	NoDirectory Status = "no directory"
+	// OtherKind is for a path that is a file on one side and a directory on the other.
+	OtherKind Status = "file and directory"
+)
+
+// Difference is what is known about one path.
+type Difference struct {
+	Path   string
+	Status Status
+	Detail string // in words, what else there is to say
+	// Old and New are the sizes, with the times of the last change.
+	Old, New Version
+}
+
+// Version is a file on one side. It is zero when that side does not have it.
+type Version struct {
+	Size     int64
+	Modified time.Time
+}
+
+// Diff compares two archives by the content of their files, without a device. The result has
+// every file of both, sorted by path.
+func Diff(old, now *Archive) []Difference {
+	other := map[string]File{}
+	for _, f := range now.Files {
+		other[fold(f.Path)] = f
+	}
+	var out []Difference
+	for _, f := range old.Files {
+		x := Difference{Path: f.Path, Old: f.version()}
+		g, ok := other[fold(f.Path)]
+		delete(other, fold(f.Path))
+		switch x.New = g.version(); {
+		case f.Missing != "":
+			x.Status, x.Detail = NoContent, f.Missing
+		case !ok:
+			x.Status = Missing
+		case g.Missing != "":
+			x.Status, x.Detail = Unreadable, g.Missing
+		case f.SHA256 == g.SHA256:
+			x.Status = Same
+		default:
+			x.Status = Differs
+		}
+		out = append(out, x)
+	}
+	for _, g := range other {
+		out = append(out, Difference{Path: g.Path, Status: OnlyThere, Detail: g.Missing, New: g.version()})
+	}
+	sortByPath(out)
+	return out
+}
+
+func (f File) version() Version { return Version{int64(len(f.Data)), f.Modified} }
+
+func sortByPath(d []Difference) {
+	slices.SortFunc(d, func(a, b Difference) int { return cmp.Compare(a.Path, b.Path) })
+}

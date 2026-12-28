@@ -19,6 +19,7 @@ A Go implementation of ADS (Automation Device Specification) and AMS, the protoc
 - `secure`: who is trusted with Secure ADS (experimental), for the client and the server
 - `tmc`: reads the types and symbols of a TwinCAT project from its `.tmc` file
 - `snapshot`: keeps the persistent variables of a device in a file, compares them, and restores them (experimental)
+- `bootproject`: keeps the boot project of a device in an archive with checksums, compares it, and puts it back (experimental)
 - `adscodec` and `ams`: the wire format, without I/O
 - [`adsmqtt`](adsmqtt/README.md): ADS over MQTT (experimental), a module of its own with its own version and dependencies
 

@@ -427,3 +427,34 @@ if err == nil && !r.Complete() {
 ```
 
 **The backup is the duty of the caller.** `Restore` hands over the values that it is about to replace, and does not look at what becomes of them. Write them to a disk and read them back before the function returns.
+
+## Package `bootproject`
+
+**Experimental.** Keeps the boot directory of a device in a ZIP with a manifest and checksums, compares such archives with each other and with a device, and puts them back. [ADR 0017](docs/adr/0017-boot-project-archives.md) has the rules and the reasons.
+
+| Identifier | Purpose |
+|---|---|
+| `Backup`, `Options` | Reads all files of the boot directory, without those of `Except`. Writes nothing |
+| `Archive`, `Taken`, `Device`, `File` | What was read, where and when. `Complete` reports whether every file has its content and none changed meanwhile |
+| `Archive.Write`, `Read` | The file. `Read` checks all of it, and writes nothing to a disk |
+| `Diff`, `Difference`, `Version`, `Status` | Compares two archives by content, without a device |
+| `Archive.Validate`, `Plan`, `Plan.Problems` | Compares an archive with a device, and writes nothing |
+| `Archive.Restore`, `RestoreOptions`, `NoBackup` | Writes what differs or is missing. Every risk needs a consent of its own |
+| `Result`, `Write`, `Outcome`, `ProblemsError` | What happened to each file. Only `Result.Complete` says that all of it is written and was read back |
+| `ErrArchive`, `ErrLimit`, `ErrNotFound`, `ErrNotRestorable`, `ErrOtherDevice`, `ErrState`, `ErrBackup`, `ErrChanged` | See [ERRORS.md](ERRORS.md#boot-projects) |
+| `MaxBytes`, `MaxFiles` | What an archive can have. All of it is kept in memory |
+
+```go
+system := c.SystemService(netID)
+a, err := bootproject.Backup(ctx, system, bootproject.Options{})
+err = a.Write(file)
+
+r, err := a.Restore(ctx, system, bootproject.RestoreOptions{
+	Backup: func(ctx context.Context, before *bootproject.Archive) error { return keep(before) }, // yours: there is no undo
+})
+if err != nil && r != nil {
+	// The directory has files of two projects: see r.Writes. Do not start TwinCAT.
+}
+```
+
+**A restore replaces the program that the machine runs after its next start.** It never starts or stops TwinCAT, deletes nothing, and stops before the first change when the device does not have a directory that the archive has files for.
