@@ -269,7 +269,7 @@ The system service of a device on UDP port 48899.
 | `Identify`, `Device`, `Version` | Who a device says it is |
 | `Search`, `Broadcasts` | Every device that answers; the broadcast addresses of this machine's networks |
 | `AddRoute`, `Route`, `InsecureSendPasswordInClear` | Ask a device to add a route, with a user name and password in clear |
-| `WithTimeout`, `WithLocalAddress`, `WithMaxDevices` | Options (`Option`) |
+| `WithTimeout`, `WithLocalAddress`, `WithMaxDevices` | Options (`Option`). A search keeps at most 4 KiB of answers for each device of `WithMaxDevices`, and an answer with more than 64 tags is an invalid one |
 | `NewResponder`, `Responder`, `Info`, `RouteHandler`, `RouteRequest` | The other side: answers for one device, also with its full host name, description and fingerprint |
 | `Responder.ListenAndServe`, `Serve`, `Close`, `DefaultAddress`, `DefaultPort` | Its lifecycle; `DefaultAddress` is on loopback |
 | `ErrPasswordInClear`, `ErrNotSent`, `ErrOutcomeUnknown`, `ErrTimeout`, `ErrInvalidAnswer`, `ErrLimit`, `ErrClosed` | See [ERRORS.md](ERRORS.md) |
