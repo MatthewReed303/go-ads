@@ -163,17 +163,32 @@ func (c *link) close(reason error) {
 			c.cancel()
 			_ = c.t.Close()
 		}
-		c.h.mu.Lock()
-		delete(c.h.links, c)
-		conns := c.h.endLinkLocked(c)
-		c.h.mu.Unlock()
-		for _, d := range conns {
+		for _, d := range c.h.forget(c) {
 			d.releaseFiles()
 		}
 		cause := causeOf(reason)
 		c.h.event(Event{Kind: ConnectionClosed, ConnID: c.id, Remote: c.remote, Identity: c.identity, Cause: cause, Reason: reason.Error()})
 		c.h.log(slogInfo, "connection closed", slog.Uint64("conn", c.id), slog.String("remote", c.remote.String()), slog.String("cause", cause.String()))
 	})
+}
+
+// controlHandler returns the handler for a control command with a state.
+func (s *Server) controlHandler(state adscodec.State) Handler {
+	s.deviceMu.Lock()
+	defer s.deviceMu.Unlock()
+	if state == adscodec.StateShutdown && s.shutDown != nil {
+		return s.shutDown
+	}
+	return s.control
+}
+
+// forget takes a connection out of what the host has. The caller releases the files of
+// what it returns.
+func (h *host) forget(c *link) []*conn {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.links, c)
+	return h.endLinkLocked(c)
 }
 
 func (c *link) write() {
@@ -469,6 +484,9 @@ func (c *link) route(h ams.Header, from *program) error {
 func (c *link) device(addr, client ams.Addr) (*conn, adscodec.ReturnCode) {
 	c.h.mu.Lock()
 	defer c.h.mu.Unlock()
+	if c.h.mu.probe != nil {
+		c.h.mu.probe()
+	}
 	s := c.h.devices[addr]
 	if s == nil {
 		if c.h.ports != nil && addr.NetID == c.h.ports.id { // the machine of the router, also without a device
@@ -576,13 +594,7 @@ func (c *conn) command(h ams.Header, body []byte, verdicts []adscodec.ReturnCode
 	case adscodec.CmdWriteControl:
 		var r adscodec.WriteControlRequest
 		if r, err = adscodec.ParseWriteControlRequest(body); err == nil {
-			c.s.deviceMu.Lock()
-			handler := c.s.control
-			if r.ADSState == adscodec.StateShutdown && c.s.shutDown != nil {
-				handler = c.s.shutDown
-			}
-			c.s.deviceMu.Unlock()
-			return c.handle(h, handler, adscodec.CodeServiceNotSupported, true, Request{ADSState: r.ADSState, DeviceState: r.DeviceState, Data: r.Data})
+			return c.handle(h, c.s.controlHandler(r.ADSState), adscodec.CodeServiceNotSupported, true, Request{ADSState: r.ADSState, DeviceState: r.DeviceState, Data: r.Data})
 		}
 	case adscodec.CmdAddNotification:
 		var r adscodec.AddNotificationRequest
@@ -821,10 +833,7 @@ func (c *conn) readWriteRequest(h ams.Header, r adscodec.ReadWriteRequest, verdi
 		c.unsubscribeSum(h, r, verdicts)
 		return false
 	case adscodec.GroupValueByHandle:
-		c.handleMu.Lock()
-		to := c.handles[r.Offset].method
-		c.handleMu.Unlock()
-		if to != nil {
+		if to := c.methodOf(r.Offset); to != nil {
 			return c.call(h, r, to)
 		}
 	}

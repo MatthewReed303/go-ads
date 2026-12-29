@@ -253,7 +253,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `Router.Add`, `Remove`, `Devices` | Its devices, each a `Server` with an address of its own |
 | `Router.Forward`, `StopForwarding`, `Forwarding`, `ForwardRule`, `Access`, `Observe`, `Full` | **Experimental.** Lets named clients reach a device on another machine, over one connection. See [ARCHITECTURE.md](ARCHITECTURE.md#forwarding) and [SECURITY.md](SECURITY.md#forwarding) |
 | `WithTLS`, `DefaultSecureAddress` | **Experimental.** Secure ADS, on loopback without another address. See [Package `secure`](#package-secure) |
-| `Stats`, `WithEvents`, `Event`, `EventKind`, `Cause` | See [OBSERVABILITY.md](OBSERVABILITY.md). `Cause` says why a connection ended or something was refused, as a value to compare: `CauseNoRoute`, `CauseLogin`, `CauseCertificate`, `CauseAuthorizer`, `CauseConnectionLimit` and the others |
+| `Stats`, `WithEvents`, `Event`, `EventKind`, `Cause` | See [OBSERVABILITY.md](OBSERVABILITY.md). `Cause` says why a connection ended or something was refused, as a value to compare: `CauseNoRoute`, `CauseLogin`, `CauseCertificate`, `CauseAuthorizer`, `CauseConnectionLimit` and the others. `CauseFault` is a connection that a panic of the server ended; `Stats.Faults` counts the one after which the server closes, because it came while the server changed what all connections share |
 | `WithInfo`, `WithLimits`, `WithHandlerTimeout`, `WithFrameTimeout`, `WithMinCycle` | Options (`Option`, `Limits`) |
 | `WithUTF8Strings`, `WithUTF8Names` | Say that every `STRING` is UTF-8; write names and comments in UTF-8 |
 | `WithCompatibility`, `Compatibility`, `DotNetAddNotification` | Accept a known deviation |

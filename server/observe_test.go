@@ -516,3 +516,52 @@ func TestRefusedRequestsFlood(t *testing.T) {
 		}
 	})
 }
+
+// A panic of the server while it holds its mutex leaves the mutex free, and the server
+// closes: nothing can say what its state is worth. It is counted and logged, and the
+// connection that it happened on has the cause.
+func TestFaultUnderLock(t *testing.T) {
+	var log logged
+	run(t, []server.Option{server.WithLogger(log.logger())}, func(t *testing.T, b *bench) {
+		d, other := dial(t, b), dial(t, b)
+		if _, err := other.State(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		b.FailNextRequest()
+		if _, err := d.State(t.Context()); err == nil {
+			t.Error("an answer")
+		}
+		synctest.Wait()
+		// Nothing waits for the mutex, and the server has closed.
+		select {
+		case <-b.Done():
+		default:
+			t.Fatal("the server goes on")
+		}
+		if _, err := other.State(t.Context()); err == nil {
+			t.Error("an answer after the fault")
+		}
+		if _, err := b.ln.Dialer("192.0.2.20:6000")(t.Context(), "", ""); err == nil {
+			t.Error("it accepts")
+		}
+		if st := b.Stats(); st.Panics != 1 || st.Faults != 1 || st.Connections != 0 || len(b.Clients()) != 0 {
+			t.Errorf("%+v", st)
+		}
+		causes := map[server.Cause]int{}
+		b.mu.Lock()
+		for _, e := range b.events {
+			if e.Kind == server.ConnectionClosed {
+				causes[e.Cause]++
+			}
+		}
+		b.mu.Unlock()
+		if causes[server.CauseFault] != 1 || causes[server.CauseClosed] != 1 {
+			t.Error(causes)
+		}
+		records, text := log.records(t)
+		if with(records, "ads server: fault in the state of the server: it closes", map[string]any{"level": "ERROR"}) == nil ||
+			with(records, "ads server: callback panicked", map[string]any{"callback": "connection"}) == nil {
+			t.Error(text)
+		}
+	})
+}

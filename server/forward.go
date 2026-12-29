@@ -173,19 +173,24 @@ func (h *host) ownLocked(id ams.NetID) bool {
 
 // StopForwarding ends what [Router.Forward] began, with the connection to the device.
 func (r *Router) StopForwarding(target ams.NetID) error {
-	r.mu.Lock()
-	f := r.forwards[target]
-	if f == nil {
-		r.mu.Unlock()
-		return fmt.Errorf("%w to %s: there is none", ErrForwarding, target)
-	}
-	delete(r.forwards, target)
-	t := f.trunk
-	r.mu.Unlock()
+	t, err := r.forgetForward(target)
 	if t != nil {
 		t.end(errors.New("StopForwarding"))
 	}
-	return nil
+	return err
+}
+
+// forgetForward takes the forwarding to a device out, and returns its connection, if it
+// has one.
+func (r *Router) forgetForward(target ams.NetID) (*trunk, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f := r.forwards[target]
+	if f == nil {
+		return nil, fmt.Errorf("%w to %s: there is none", ErrForwarding, target)
+	}
+	delete(r.forwards, target)
+	return f.trunk, nil
 }
 
 type permission struct {
@@ -277,6 +282,13 @@ func (c *link) refused(h ams.Header, code adscodec.ReturnCode, reason string) {
 	c.refusal(Event{Kind: ForwardRefused, Reason: reason, Source: h.Source, Target: h.Target, InvokeID: h.InvokeID, Command: h.Command, Code: code})
 }
 
+// admit is admitLocked with the mutex of the host.
+func (f *forwarding) admit(who party, h ams.Header, q *apart, b []byte, reserved int64) adscodec.ReturnCode {
+	f.h.mu.Lock()
+	defer f.h.mu.Unlock()
+	return f.admitLocked(who, h, q, b, reserved)
+}
+
 // forwardOut sends a request on to a device on another machine.
 func (c *link) forwardOut(f *forwarding, h ams.Header, from *program) error {
 	who := party{c, from}
@@ -327,10 +339,7 @@ func (c *link) forwardOut(f *forwarding, h ams.Header, from *program) error {
 			return drop(code, "")
 		}
 	}
-	c.h.mu.Lock()
-	code = f.admitLocked(who, h, q, b, reserved)
-	c.h.mu.Unlock()
-	if code != adscodec.CodeOK {
+	if code = f.admit(who, h, q, b, reserved); code != adscodec.CodeOK {
 		reason = ""
 		if code == adscodec.CodeAccessDenied {
 			reason = notYours

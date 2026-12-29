@@ -329,10 +329,13 @@ func (c *conn) classify(h ams.Header, body []byte) (one AccessRequest, items []A
 }
 
 // calls reports whether a handle of the client is that of a method.
-func (c *conn) calls(handle uint32) bool {
+func (c *conn) calls(handle uint32) bool { return c.methodOf(handle) != nil }
+
+// methodOf returns the method that a handle of the client stands for, or nil.
+func (c *conn) methodOf(handle uint32) *callee {
 	c.handleMu.Lock()
 	defer c.handleMu.Unlock()
-	return c.handles[handle].method != nil
+	return c.handles[handle].method
 }
 
 // allows asks the authorizer about one request, and reports whether it is carried out.
@@ -424,13 +427,7 @@ func (c *link) decide(asked []AccessRequest) []adscodec.ReturnCode {
 	ctx, cancel := context.WithTimeout(c.ctx, h.cfg.authorizerTimeout)
 	defer cancel()
 	results := make(chan decision, len(asked)) // has room: nobody may wait for them any more
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		<-h.deciding
-		return rest(0, CauseClosed, ErrDecisionEnded)
-	}
-	h.goLocked(false, func() {
+	if !h.goApplication(func() {
 		defer func() {
 			<-h.deciding
 			close(results)
@@ -441,8 +438,10 @@ func (c *link) decide(asked []AccessRequest) []adscodec.ReturnCode {
 			}
 			results <- h.ask(ctx, q)
 		}
-	})
-	h.mu.Unlock()
+	}) {
+		<-h.deciding
+		return rest(0, CauseClosed, ErrDecisionEnded)
+	}
 	for i := range asked {
 		var d decision
 		select {

@@ -55,3 +55,14 @@ func (s *Server) FilesOfLinks() (n [2]int) {
 	}
 	return n
 }
+
+// FailNextRequest makes the server panic with its mutex held, on the goroutine of the
+// connection that has the next request for a device.
+func (h *host) FailNextRequest() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.mu.probe = func() {
+		h.mu.probe = nil
+		panic("a fault of the test")
+	}
+}

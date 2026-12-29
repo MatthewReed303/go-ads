@@ -41,11 +41,12 @@ const (
 	CauseSubscriptionLimit       // [Limits].Subscriptions
 	CauseRouteLimit              // the routes that logins can add
 	CauseApplication             // a call of the application: [Server.ReleaseClient], [Router.Remove] and the like
+	CauseFault                   // the server panicked on the connection, which it ended
 	causes
 )
 
 var causeNames = [causes]string{"none", "closed", "connection limit", "handshake limit", "no route", "handshake", "certificate", "login", "first frame", "malformed", "foreign source",
-	"transport", "authorizer", "authorizer failed", "handler limit", "memory limit", "client limit", "handle limit", "subscription limit", "route limit", "application"}
+	"transport", "authorizer", "authorizer failed", "handler limit", "memory limit", "client limit", "handle limit", "subscription limit", "route limit", "application", "fault"}
 
 // String returns the name of the cause.
 func (c Cause) String() string {
@@ -94,16 +95,20 @@ func (c *link) refusal(e Event) {
 	if h.events == nil {
 		return
 	}
-	c.refusalMu.Lock()
-	c.refusals.Most = maxRequestEvents
-	ok, suppressed := c.refusals.Allow(time.Now())
-	c.refusalMu.Unlock()
+	ok, suppressed := c.passes()
 	if !ok {
 		h.stats.requestsSuppressed.Add(1)
 		return
 	}
 	e.ConnID, e.Remote, e.Suppressed = c.id, c.remote, suppressed
 	h.event(e)
+}
+
+func (c *link) passes() (bool, uint64) {
+	c.refusalMu.Lock()
+	defer c.refusalMu.Unlock()
+	c.refusals.Most = maxRequestEvents
+	return c.refusals.Allow(time.Now())
 }
 
 // WithLogger sets where a server or a router logs: its start and end, connections, and
@@ -207,6 +212,8 @@ func causeOf(err error) Cause {
 		return known.cause
 	case errors.Is(err, ErrClosed):
 		return CauseClosed
+	case errors.Is(err, errPanic):
+		return CauseFault
 	case errors.Is(err, errFirstFrame):
 		return CauseFirstFrame
 	case errors.Is(err, errNoRoute):
