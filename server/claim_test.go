@@ -205,12 +205,7 @@ func TestForeignLocalAddress(t *testing.T) {
 // A program can get requests as soon as it has its port, and not before it knows it.
 func TestPortBeforeRequests(t *testing.T) {
 	const programs = 300
-	ended := make(chan struct{}, programs+4) // the connections that the router has closed
-	r, err := server.NewRouter(server.WithEvents(func(e server.Event) {
-		if e.Kind == server.ConnectionClosed {
-			ended <- struct{}{}
-		}
-	}))
+	r, err := server.NewRouter()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,16 +261,16 @@ func TestPortBeforeRequests(t *testing.T) {
 	}
 	code(t, "after the last program", err, adscodec.CodeTargetPortNotFound)
 	// A program gives its port back before it closes its connection, so a free port
-	// does not say that the router has seen the end of the connection. Its event does.
-	late := time.After(30 * time.Second) // only so that a lost event fails the test
-	for i := range programs {
-		select {
-		case <-ended:
-		case <-late:
-			t.Fatalf("the router closed %d connections of %d: %+v", i, programs, r.Stats())
+	// does not say that the router has seen the end of the connection. Its statistics do,
+	// and not its events: of one address, which all of these have, 48 can wait at most.
+	st := r.Stats()
+	for range 30_000 { // only so that a connection that stays fails the test
+		if st = r.Stats(); st.Connections == 4 {
+			break
 		}
+		time.Sleep(time.Millisecond)
 	}
-	if st := r.Stats(); st.Malformed != 0 || st.Connections != 4 {
+	if st.Malformed != 0 || st.Connections != 4 || st.Accepted != programs+4 {
 		t.Errorf("%+v", st)
 	}
 }
