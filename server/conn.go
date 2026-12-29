@@ -16,6 +16,7 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/events"
 	"github.com/otfabric/go-ads/internal/transport"
 	"github.com/otfabric/go-ads/secure"
 )
@@ -52,6 +53,9 @@ type link struct {
 	uses             uses // what its clients with a route have at programs; h.mu guards it
 
 	first *time.Timer // of the first frame, until it came; only read uses it
+
+	refusalMu sync.Mutex
+	refusals  events.Window // of the events of its refused requests
 
 	// The numbers of the last symbol and notification handle. They go on when a
 	// device leaves and another one comes, so what a client kept from the first

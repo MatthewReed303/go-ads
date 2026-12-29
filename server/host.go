@@ -655,10 +655,15 @@ type Stats struct {
 	FirstFrameLate   uint64 `json:"firstFrameLate"`  // connections ended because of [WithFirstFrameTimeout]
 	RoutesForgotten  uint64 `json:"routesForgotten"` // routes of logins that made room for a newer one
 	RefusedUnlisted  uint64 `json:"refusedUnlisted"` // refused connections without an event of their own: more than 32 in a second
+	// RequestsUnlisted counts the refused requests without an event of their own: more
+	// than 32 of one connection in a second.
+	RequestsUnlisted uint64 `json:"requestsUnlisted"`
 	// What the function of [WithEvents] did not get, for each class of events: the
-	// changes of clients, the refused connections, and all others.
+	// changes of clients, the refused connections, the refused requests with the limits
+	// that were reached, and all others.
 	EventsDropped         uint64 `json:"eventsDropped"`
 	RefusedEventsDropped  uint64 `json:"refusedEventsDropped"`
+	RequestEventsDropped  uint64 `json:"requestEventsDropped"`
 	SecurityEventsDropped uint64 `json:"securityEventsDropped"`
 	LogDropped            uint64 `json:"logDropped"`  // records lost because the logger of [WithLogger] was slow or panicked
 	Connections           int    `json:"connections"` // now
@@ -670,6 +675,7 @@ type Stats struct {
 type counters struct {
 	accepted, refused, requests, malformed, notifications, delayed, unrouted, compatibility, busy, late atomic.Uint64
 	unauthorized, failedDecisions, panics, limits, firstFrame, routesForgotten, refusedSuppressed       atomic.Uint64
+	requestsSuppressed                                                                                  atomic.Uint64
 }
 
 // Stats is [Server.Stats] and [Router.Stats].
@@ -682,6 +688,7 @@ func (h *host) Stats() Stats {
 		Notifications: h.stats.notifications.Load(), Delayed: h.stats.delayed.Load(), Unrouted: h.stats.unrouted.Load(), Compatibility: h.stats.compatibility.Load(), HandlersBusy: h.stats.busy.Load(), HandlersLate: h.stats.late.Load(),
 		Unauthorized: h.stats.unauthorized.Load(), AuthorizerFailed: h.stats.failedDecisions.Load(), Panics: h.stats.panics.Load() + h.events.Panics(), LimitsReached: h.stats.limits.Load(),
 		FirstFrameLate: h.stats.firstFrame.Load(), RoutesForgotten: h.stats.routesForgotten.Load(), RefusedUnlisted: h.stats.refusedSuppressed.Load(),
+		RequestsUnlisted: h.stats.requestsSuppressed.Load(), RequestEventsDropped: h.events.Dropped(classRequest),
 		EventsDropped: h.events.Dropped(classChange), RefusedEventsDropped: h.events.Dropped(classRefused), SecurityEventsDropped: h.events.Dropped(classSecurity), LogDropped: h.logs.Dropped(),
 		Connections: conns, Handlers: len(h.handlers), Authorizers: len(h.deciding), Memory: h.memory.Load(),
 	}

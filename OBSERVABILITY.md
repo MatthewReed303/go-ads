@@ -51,7 +51,9 @@ Every call that asks for a request counts in exactly one of `deviceErrors`, `tim
 | `refusedUnlisted` | Refused connections without an event of their own, because more than 32 were refused in that second. The next event has their number |
 | `eventsDropped` | Events of changes (`ChangeDone`, `ChangeRefused`, `ChangeUnknown`) lost because the function of `WithEvents` was slow, or that came after the last goroutine of the server had ended |
 | `refusedEventsDropped` | The same for `ConnectionRefused` |
-| `securityEventsDropped` | The same for every other event |
+| `requestEventsDropped` | The same for the events of refused requests (`RequestRefused`, `ForwardRefused`, `ProgramRefused`) and for `LimitReached` |
+| `securityEventsDropped` | The same for every other event: connections, routes, programs and devices |
+| `requestsUnlisted` | Refused requests without an event of their own, because more than 32 of that connection were refused in that second. The next such event of the connection has their number |
 | `logDropped` | Log records lost because the logger was slow |
 | `connections`, `handlers`, `authorizers`, `memory` | Now |
 
@@ -134,7 +136,7 @@ An event has `Cause`, a value that says why: `server.CauseNoRoute`, `CauseLogin`
 
 `adscodec.CommandName` gives the name of the `Command` of an event. Neither an event nor a log record has the certificate itself, a key, a user or a password.
 
-The events have three classes, each with its own room in the queue and its own counter of losses: changes (512), refused connections (128), and everything else (384). Refused connections are also limited to 32 events in a second; `Suppressed` of the next one and the counter `refusedUnlisted` have the rest. So somebody without a route cannot push out the events of admitted clients, nor those of refusals and limits.
+The events have four classes, each with its own room in the queue and its own counter of losses: changes (512), refused connections (128), refused requests and limits (128: `RequestRefused`, `ForwardRefused`, `ProgramRefused`, `LimitReached`), and everything else (384: connections, routes, programs and devices). Refused connections are also limited to 32 events in a second; `Suppressed` of the next one and the counter `refusedUnlisted` have the rest. Refused requests are limited to 32 events in a second for each connection; `Suppressed` of the next such event of that connection and the counter `requestsUnlisted` have the rest. `LimitReached` comes at most once a second for each limit. So somebody without a route cannot push out the events of admitted clients, and a client that was let in cannot push out the events of connections and routes, however many of its requests are refused: what it can lose is events of refused requests, its own and those of others, and `requestEventsDropped` counts them.
 
 A function of `WithEvents` that panics loses that event and gets the next one; the counter `panics` has it.
 

@@ -233,8 +233,9 @@ Every bound that a peer can reach, with its default, where it is set, and what h
 | Time of one frame | 10 s | `server.WithFrameTimeout` | The connection ends. It is also the time of a TLS handshake |
 | Time to the first frame of a connection | none | `server.WithFirstFrameTimeout` | The connection ends, `LimitReached`, `Stats.FirstFrameLate` |
 | Shortest cycle of a notification | 10 ms | `server.WithMinCycle` | A shorter one that is asked for becomes this one |
-| Events that wait: connections, refusals, changes | 512, 128, 384 | fixed | Dropped, counted for each class in `Stats` |
-| Events of refused requests | 32 a second | fixed | Counted, and the next event says how many were left out |
+| Events that wait: changes, refused connections, refused requests and limits, all others | 512, 128, 128, 384 | fixed | Dropped, counted for each class in `Stats` |
+| Events of refused connections | 32 a second | fixed | Counted in `Stats.RefusedUnlisted`, and the next event says how many were left out |
+| Events of refused requests of a connection | 32 a second | fixed | Counted in `Stats.RequestsUnlisted`, and the next such event of the connection says how many were left out |
 | Log records that wait | 256 | fixed | Dropped, counted in `Stats.LogDropped` |
 | Routes that logins of Secure ADS added | 1024 | fixed | The one that was used longest ago and has no connection goes; without one, the login is refused |
 | Certificates that logins added for one NetID | 8 | fixed | The one that was used longest ago goes |

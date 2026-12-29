@@ -60,14 +60,19 @@ const (
 	classChange  = iota // what admitted clients do: any number of them
 	classRefused        // connections that were refused: any stranger can make them
 	classSecurity
+	classRequest // requests that were refused: as many as a client that was let in likes to send
 	classes
 )
 
 // eventRoom is how many events of each class wait for the function of [WithEvents].
-var eventRoom = [classes]int{classChange: 512, classRefused: 128, classSecurity: 384}
+var eventRoom = [classes]int{classChange: 512, classRefused: 128, classSecurity: 384, classRequest: 128}
 
 // maxRefusedEvents is how many refused connections are reported in a second.
 const maxRefusedEvents = 32
+
+// maxRequestEvents is how many refused requests of one connection are reported in a
+// second.
+const maxRequestEvents = 32
 
 func (k EventKind) class() int {
 	switch k {
@@ -75,8 +80,30 @@ func (k EventKind) class() int {
 		return classChange
 	case ConnectionRefused:
 		return classRefused
+	case RequestRefused, ForwardRefused, ProgramRefused, LimitReached:
+		return classRequest
 	}
 	return classSecurity
+}
+
+// refusal reports that a request on the connection was refused. A client decides how
+// many of these there are, so a limited number passes in a second for each connection:
+// the next one has in Suppressed how many did not.
+func (c *link) refusal(e Event) {
+	h := c.h
+	if h.events == nil {
+		return
+	}
+	c.refusalMu.Lock()
+	c.refusals.Most = maxRequestEvents
+	ok, suppressed := c.refusals.Allow(time.Now())
+	c.refusalMu.Unlock()
+	if !ok {
+		h.stats.requestsSuppressed.Add(1)
+		return
+	}
+	e.ConnID, e.Remote, e.Suppressed = c.id, c.remote, suppressed
+	h.event(e)
 }
 
 // WithLogger sets where a server or a router logs: its start and end, connections, and

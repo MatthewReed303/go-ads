@@ -404,7 +404,7 @@ func (c *link) decide(asked []AccessRequest) []adscodec.ReturnCode {
 			h.stats.failedDecisions.Add(1)
 			h.warn(slogWarn, "authorizer failed", cause, c)
 		}
-		h.event(Event{Kind: RequestRefused, ConnID: c.id, Remote: c.remote, Identity: c.identity, Cause: cause, Reason: err.Error(), Operation: q.Operation,
+		c.refusal(Event{Kind: RequestRefused, Identity: c.identity, Cause: cause, Reason: err.Error(), Operation: q.Operation,
 			Source: q.Source, Target: q.Target, InvokeID: q.InvokeID, Command: q.Command, Group: q.Group, Offset: q.Offset, Code: code})
 	}
 	rest := func(from int, cause Cause, err error) []adscodec.ReturnCode {

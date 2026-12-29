@@ -224,18 +224,23 @@ func WithMinCycle(d time.Duration) Option {
 
 // WithEvents sets a function that gets the security-relevant events. It is
 // called on a goroutine of its own, one event at a time and in order, through a
-// queue of 1024. When it is slow, events are dropped and counted; it cannot delay
+// queue of 1152. When it is slow, events are dropped and counted; it cannot delay
 // or change an answer, and neither can a panic in it, which is counted in
 // [Stats].Panics.
 //
-// The queue has room for three classes of events, so that many of one class
+// The queue has room for four classes of events, so that many of one class
 // cannot push out the others: 512 for the changes of clients that were let in
 // (ChangeDone, ChangeRefused, ChangeUnknown), 128 for connections that were
-// refused, which anybody who reaches the port can cause, and 384 for everything
-// else. [Stats] counts what each class lost: EventsDropped,
-// RefusedEventsDropped and SecurityEventsDropped. Of the refused connections, 32
-// are reported in a second; the next event of that kind says in Suppressed how
-// many were left out.
+// refused, which anybody who reaches the port can cause, 128 for requests that
+// were refused, which a client that was let in can send as often as it likes
+// (RequestRefused, ForwardRefused, ProgramRefused, LimitReached), and 384 for
+// everything else: the connections, the routes, the programs and the devices.
+// [Stats] counts what each class lost: EventsDropped, RefusedEventsDropped,
+// RequestEventsDropped and SecurityEventsDropped. Of the refused connections, 32
+// are reported in a second, and of the refused requests 32 for each connection;
+// the next event of that kind, for requests on that connection, says in
+// Suppressed how many were left out, and [Stats] counts them in RefusedUnlisted
+// and RequestsUnlisted.
 func WithEvents(fn func(Event)) Option {
 	return func(c *config) { c.events, c.ofHost = fn, append(c.ofHost, "WithEvents") }
 }
@@ -285,7 +290,9 @@ const (
 	DeviceLost
 	// RequestRefused: the [Authorizer] refused a request, or failed, and the request was
 	// answered with Code and not carried out or passed on. Operation is its class, Cause
-	// tells a refusal from a failure, and Reason is the error.
+	// tells a refusal from a failure, and Reason is the error. At most 32 for a connection
+	// in a second, together with its ForwardRefused and ProgramRefused; Suppressed has how
+	// many were left out.
 	RequestRefused
 	// LimitReached: something was refused because of the limit that Cause names. At most
 	// one for each limit in a second; Suppressed has how many were left out.
@@ -317,8 +324,10 @@ type Event struct {
 	// RouteAdded: the NetID of its router, and what identifies its certificate. In a
 	// ConnectionRefused it is what the peer presented and the server did not accept, as
 	// far as the handshake came. It is zero in every other event: join them by ConnID.
-	Secure     secure.Connection
-	Suppressed uint64 // events of this kind that were left out before this one
+	Secure secure.Connection
+	// Suppressed is how many events were left out before this one: of this kind, and for
+	// a request that was refused, of the refused requests of its connection.
+	Suppressed uint64
 
 	// Of a request.
 	Source        ams.Addr // claimed by the client; with TLS, its NetID was verified

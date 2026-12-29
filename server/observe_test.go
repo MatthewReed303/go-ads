@@ -458,3 +458,61 @@ func TestFirstFrameTimeout(t *testing.T) {
 		t.Error("a negative time")
 	}
 }
+
+// Requests that are refused have room of their own among the events, and so many of one
+// connection in a second have one event: a client that was let in cannot push out the
+// events of connections and routes, however many requests it sends.
+func TestRefusedRequestsFlood(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var events []server.Event
+		gate := make(chan struct{})
+		ln := pipe.Listen("192.0.2.10:48898")
+		s, err := server.New(plc, server.WithRoute(clientID, clientIP), server.WithAuthorizer(refuseAll), server.WithEvents(func(e server.Event) {
+			<-gate
+			mu.Lock()
+			defer mu.Unlock()
+			events = append(events, e)
+		}))
+		must(t, err)
+		go func() { _ = s.Serve(ln) }()
+		b := &bench{Server: s, ln: ln}
+		ctx := t.Context()
+		first := dial(t, b) // its event is with the function, which does not return
+		flood := func(d *client.Device, n int) {
+			for range n {
+				code(t, "refused", d.Write(ctx, server.SymbolGroup, 0, []byte{1, 2}), adscodec.CodeAccessDenied)
+			}
+		}
+		flood(first, 1000)
+		// Other connections do the same, and are still told of.
+		for range 6 {
+			flood(dial(t, b), 100)
+		}
+		st := s.Stats()
+		// 32 of each connection pass, and 128 of them have room.
+		if st.Unauthorized != 1600 || st.RequestsUnlisted != 1600-7*32 || st.RequestEventsDropped != 7*32-128 || st.SecurityEventsDropped != 0 || st.EventsDropped != 0 || st.RefusedEventsDropped != 0 {
+			t.Errorf("%+v", st)
+		}
+		close(gate)
+		time.Sleep(time.Second)
+		flood(first, 1) // the next event of the connection has how many were left out
+		synctest.Wait()
+		must(t, s.Close())
+		<-s.Done()
+		mu.Lock()
+		defer mu.Unlock()
+		kinds, suppressed := map[server.EventKind]int{}, uint64(0)
+		for _, e := range events {
+			kinds[e.Kind]++
+			if e.Kind == server.RequestRefused && e.ConnID == 1 {
+				suppressed += e.Suppressed
+			} else if e.Suppressed != 0 {
+				t.Errorf("%+v", e)
+			}
+		}
+		if kinds[server.ConnectionAccepted] != 7 || kinds[server.RequestRefused] != 129 || suppressed != 1000-32 {
+			t.Errorf("%v, %d suppressed", kinds, suppressed)
+		}
+	})
+}

@@ -367,7 +367,7 @@ func (c *link) register(port uint16) *program {
 	}
 	addr := ams.Addr{NetID: h.ports.id, Port: port}
 	if reason != "" {
-		h.event(Event{Kind: ProgramRefused, ConnID: c.id, Remote: c.remote, Source: addr, Reason: reason})
+		c.refusal(Event{Kind: ProgramRefused, Source: addr, Reason: reason})
 		return nil
 	}
 	// Before anybody can send a request to the program.
