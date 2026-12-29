@@ -204,7 +204,13 @@ func TestForeignLocalAddress(t *testing.T) {
 
 // A program can get requests as soon as it has its port, and not before it knows it.
 func TestPortBeforeRequests(t *testing.T) {
-	r, err := server.NewRouter()
+	const programs = 300
+	ended := make(chan struct{}, programs+4) // the connections that the router has closed
+	r, err := server.NewRouter(server.WithEvents(func(e server.Event) {
+		if e.Kind == server.ConnectionClosed {
+			ended <- struct{}{}
+		}
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +239,7 @@ func TestPortBeforeRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = asker.Close(); <-asker.Done() }()
-	for i := range 300 {
+	for i := range programs {
 		s := device(t, helper, byte(i))
 		reg, err := s.Register(ctx, ln.Addr().String())
 		if err != nil {
@@ -259,6 +265,16 @@ func TestPortBeforeRequests(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	code(t, "after the last program", err, adscodec.CodeTargetPortNotFound)
+	// A program gives its port back before it closes its connection, so a free port
+	// does not say that the router has seen the end of the connection. Its event does.
+	late := time.After(30 * time.Second) // only so that a lost event fails the test
+	for i := range programs {
+		select {
+		case <-ended:
+		case <-late:
+			t.Fatalf("the router closed %d connections of %d: %+v", i, programs, r.Stats())
+		}
+	}
 	if st := r.Stats(); st.Malformed != 0 || st.Connections != 4 {
 		t.Errorf("%+v", st)
 	}
