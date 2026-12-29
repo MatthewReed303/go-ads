@@ -6,6 +6,7 @@ package transport
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -183,3 +184,16 @@ func (t *TCP) MaxData() int { return int(t.max) }
 
 // Close implements [Conn].
 func (t *TCP) Close() error { return t.conn.Close() }
+
+// CloseContext is Close for an orderly end that has until ctx ends: a connection that
+// waits for application code when it closes, as that of package adsmqtt does, waits no
+// longer than that.
+func (t *TCP) CloseContext(ctx context.Context) error { return CloseContext(ctx, t.conn) }
+
+// CloseContext closes c, with its CloseContext if it has one.
+func CloseContext(ctx context.Context, c io.Closer) error {
+	if within, ok := c.(interface{ CloseContext(context.Context) error }); ok && ctx != nil {
+		return within.CloseContext(ctx)
+	}
+	return c.Close()
+}

@@ -606,15 +606,16 @@ func (h *host) closing() (first bool, links []*link) {
 	return first, slices.Collect(maps.Keys(h.links))
 }
 
-// drain stops to accept connections.
-func (h *host) drain() {
+// drain stops to accept connections. A listener that waits for application code when
+// it closes has until ctx ends for that.
+func (h *host) drain(ctx context.Context) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !h.closed && !h.draining {
 		h.draining = true
 		h.stopping.Store(true)
 		for ln := range h.listeners {
-			_ = (*ln).Close()
+			_ = transport.CloseContext(ctx, *ln)
 		}
 		h.log(slogInfo, "shutting down")
 	}
@@ -638,7 +639,7 @@ func (h *host) idleLinks() (idle []*link, left int) {
 
 // Shutdown is [Server.Shutdown] and [Router.Shutdown].
 func (h *host) Shutdown(ctx context.Context) error {
-	h.drain()
+	h.drain(ctx)
 	tick := time.NewTicker(2 * time.Millisecond)
 	defer tick.Stop()
 	for {

@@ -69,11 +69,18 @@ type Config struct {
 	// connection always has room. A panic in it is counted and loses that event.
 	//
 	// Close of a connection or a listener returns after the function has returned for its
-	// last event, which is [Lost], and the function is never called after a Close has
-	// returned. A Close waits [EventsPatience] for it at most: for a function that has
-	// not returned by then, it returns [ErrEventsRunning], and that one call may still
-	// run. The function may close the connection or the listener itself: that Close
-	// does not wait for it, and no further event is delivered.
+	// last event, which is [Lost], and neither the function nor the logger is called
+	// after a Close has returned. A Close waits [EventsPatience] for them at most: for a
+	// call that has not returned by then, it returns [ErrEventsRunning], and that one call
+	// may still run. An end in order waits no longer than its context: the connection and
+	// the listener have a method CloseContext(ctx) for it, with which Shutdown of a
+	// client and of a server close. [ErrEventsRunning] is what Close and CloseContext
+	// of the listener of [Listen] return. Close and Shutdown of the client of [Dial]
+	// do not return it, and neither do Shutdown of a server and [Serve]: with them, what
+	// was not delivered is counted in [Stats].EventsDropped and nothing else tells it.
+	// The function may close the connection or the listener itself: that Close does not
+	// wait for it, and no further event is delivered. It may also close the connection
+	// of one peer of a listener, which goes on with its events.
 	Events func(Event)
 	// Logger, when set, gets a record for what Events is told, with fixed messages that
 	// OBSERVABILITY.md of the core module lists. None has a value, a login or a text that

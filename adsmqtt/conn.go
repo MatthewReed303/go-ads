@@ -18,9 +18,10 @@ import (
 // conn is a connection for the packages client and server. It carries frames of AMS/TCP, each
 // of which is one message at the broker.
 type conn struct {
-	s     *station
-	peer  ams.NetID    // who is at the other end; zero for that of a client, which has many
-	close func() error // for the owner; it is called once
+	accepted bool // of a listener: one of its peers, and not the connection to the broker
+	s        *station
+	peer     ams.NetID    // who is at the other end; zero for that of a client, which has many
+	close    func() error // for the owner; it is called once
 
 	mu     sync.Mutex
 	frames [][]byte
@@ -214,12 +215,24 @@ func (c *conn) end(err error) {
 func (c *conn) Close() error {
 	c.end(net.ErrClosed)
 	if c.s.notes.inside() {
+		if c.accepted {
+			// The function of Events of a listener closes the connection of one
+			// peer: the listener goes on, and so do its events.
+			return nil
+		}
 		// The function of Events closes its own connection: another goroutine
 		// that has ended it may wait for that function.
 		return c.s.notes.wait(0)
 	}
 	<-c.closed
 	return c.left
+}
+
+// CloseContext is Close that waits for the function of Events no longer than until
+// ctx ends: [ErrEventsRunning] comes then at once. Shutdown of a client closes with it.
+func (c *conn) CloseContext(ctx context.Context) error {
+	defer context.AfterFunc(ctx, c.s.notes.hurry)()
+	return c.Close()
 }
 
 // gone is the end by the other side.

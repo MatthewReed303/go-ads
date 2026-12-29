@@ -45,6 +45,7 @@ type Client struct {
 	once     sync.Once
 	sent     chan struct{} // closed when the first request is on the connection as a whole
 	conn     transport.Conn
+	within   context.Context // of Shutdown: until then the connection may take to close
 	cfg      config
 	local    ams.Addr
 	remote   string
@@ -348,11 +349,11 @@ func (c *Client) fail(err error) {
 	if len(c.subs)+c.changing > 0 {
 		c.kept = cmp.Or(c.kept, fmt.Errorf("the connection ended before they were removed: %w", err))
 	}
-	calls, subs := c.pending, c.subs
+	calls, subs, within := c.pending, c.subs, c.within
 	c.pending, c.subs = map[uint32]*call{}, map[subKey]*Subscription{}
 	giveBack := c.registered != nil && !c.broken.Load()
 	if giveBack { // write does it, and read ends when the answer is there
-		c.hangUp = time.AfterFunc(transport.GiveBack, func() { _ = c.conn.Close() })
+		c.hangUp = time.AfterFunc(transport.GiveBack, func() { _ = transport.CloseContext(within, c.conn) })
 	}
 	close(c.dead)
 	for _, call := range calls {
@@ -361,7 +362,7 @@ func (c *Client) fail(err error) {
 	c.mu.Unlock()
 
 	if !giveBack {
-		_ = c.conn.Close()
+		_ = transport.CloseContext(within, c.conn)
 	}
 	for _, call := range calls {
 		call.result <- result{err: call.failed(err)}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"testing"
 	"time"
 
@@ -119,4 +120,59 @@ func TestSettleAfterTheFunctionReturned(t *testing.T) {
 	if err := n.settle(); err != nil {
 		t.Error(err)
 	}
+}
+
+// The function of Events of a listener closes the connection of one peer. The
+// listener goes on, and the function is told what happens to it afterwards.
+func TestEventsAfterTheFunctionClosedAPeer(t *testing.T) {
+	s := testStation()
+	told := 0
+	var peer *conn
+	s.cfg.Events = func(Event) {
+		if told++; told == 1 {
+			if err := peer.Close(); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	s.notes = newNotes(s.cfg)
+	peer = newConn(s, ams.NetID{2}, func() error { return nil })
+	peer.accepted = true
+	for range 3 {
+		s.notes.put(note{Event: Event{Kind: Dropped}})
+	}
+	s.notes.stop()
+	if err := s.notes.wait(time.Minute); err != nil || told != 3 {
+		t.Errorf("the function was told %d of 3 events: %v", told, err)
+	}
+	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) {
+		t.Error(err)
+	}
+}
+
+// A connection closes with a context as a listener does: the function of Events has
+// until the context ends, and the patience of a Close at most.
+func TestCloseContextOfAConnection(t *testing.T) {
+	s := testStation()
+	release := make(chan struct{})
+	entered := make(chan struct{})
+	s.cfg.Events = func(Event) {
+		close(entered)
+		<-release
+	}
+	s.notes = newNotes(s.cfg)
+	s.notes.put(note{Event: Event{Kind: Connected}})
+	<-entered
+	c := newConn(s, ams.NetID{2}, func() error { return s.notes.wait(time.Hour) })
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := c.CloseContext(ctx); !errors.Is(err, ErrEventsRunning) {
+		t.Error(err)
+	}
+	if err := c.CloseContext(t.Context()); !errors.Is(err, ErrEventsRunning) { // again: it does not wait again
+		t.Error(err)
+	}
+	close(release)
+	s.notes.stop()
+	<-s.notes.done
 }

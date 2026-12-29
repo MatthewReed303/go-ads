@@ -72,6 +72,8 @@ type notes struct {
 	cfg    Config
 	done   chan struct{} // every function has returned
 	runner atomic.Uint64 // the goroutine that calls them
+	rush   chan struct{} // closed when a Close has no more time for them
+	rushed sync.Once
 
 	mu     sync.Mutex
 	ch     chan note
@@ -91,7 +93,7 @@ const (
 )
 
 func newNotes(cfg Config) *notes {
-	n := &notes{cfg: cfg, done: make(chan struct{}), ch: make(chan note, noteRoom+noteReserve), last: map[string]time.Time{}, left: map[string]uint64{}}
+	n := &notes{cfg: cfg, done: make(chan struct{}), rush: make(chan struct{}), ch: make(chan note, noteRoom+noteReserve), last: map[string]time.Time{}, left: map[string]uint64{}}
 	go n.run()
 	return n
 }
@@ -140,17 +142,31 @@ func (n *notes) run() {
 	defer close(n.done)
 	n.runner.Store(goroutine())
 	for e := range n.ch {
-		n.mu.Lock()
-		quiet := n.quiet
-		n.mu.Unlock()
-		if quiet {
+		// The logger and the function are asked one after the other, and a Close can
+		// have given up in between: neither is called after that.
+		if n.silent() {
 			n.cfg.Counters.add(&n.cfg.Counters.eventsDropped)
 			continue
 		}
 		n.log(e)
+		if n.silent() {
+			n.cfg.Counters.add(&n.cfg.Counters.eventsDropped)
+			continue
+		}
 		n.tell(e.Event)
 	}
 }
+
+// silent reports whether a Close has ended the calls. A call that begins after it said
+// no has begun before that Close returned: settle takes the same lock.
+func (n *notes) silent() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.quiet
+}
+
+// hurry ends the time that a Close gives the function: its context has ended.
+func (n *notes) hurry() { n.rushed.Do(func() { close(n.rush) }) }
 
 // EventsPatience is how long a Close waits for the function of [Config].Events, and for
 // the logger, to return.
@@ -162,18 +178,19 @@ const EventsPatience = 5 * time.Second
 var ErrEventsRunning = errors.New("ads over mqtt: closed, and the function of Events has not returned")
 
 // wait returns when every event was given to the application and its function has
-// returned, and after patience at the latest, with ErrEventsRunning. Called from the
+// returned, and after patience or with hurry at the latest, with ErrEventsRunning. Called from the
 // function itself, it does not wait for it. In both cases the function is not called
 // again, so none is called after wait has returned: a call that still runs then is
 // the one that was waited for.
 func (n *notes) wait(patience time.Duration) error {
-	if !n.inside() {
+	if !n.inside() && !n.silent() { // a Close that comes later does not wait again
 		t := time.NewTimer(patience)
 		defer t.Stop()
 		select {
 		case <-n.done:
 			return nil
 		case <-t.C:
+		case <-n.rush:
 		}
 	}
 	return n.settle()

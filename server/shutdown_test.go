@@ -5,6 +5,7 @@ package server_test
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -193,4 +194,67 @@ func TestShutdownRouter(t *testing.T) {
 			t.Error(err)
 		}
 	})
+}
+
+// timed is a listener that waits for something when it closes, as that of package
+// adsmqtt does for application code, and takes a context for how long.
+type timed struct {
+	net.Listener
+	with chan context.Context
+}
+
+func (l timed) CloseContext(ctx context.Context) error {
+	select {
+	case l.with <- ctx:
+	default:
+	}
+	return l.Listener.Close()
+}
+
+// Shutdown closes such a listener with its context, so that the end in order takes
+// no longer than that. Close has no context, and closes it as any other.
+func TestShutdownClosesListenerWithItsContext(t *testing.T) {
+	type key struct{}
+	for name, end := range map[string]func(*server.Server) error{
+		"Shutdown": func(s *server.Server) error {
+			return s.Shutdown(context.WithValue(t.Context(), key{}, "of Shutdown"))
+		},
+		"Close": (*server.Server).Close,
+	} {
+		s, err := server.New(plc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inner, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln := timed{inner, make(chan context.Context, 1)}
+		served := make(chan error, 1)
+		go func() { served <- s.Serve(ln) }()
+		c, err := net.Dial("tcp", inner.Addr().String()) // it serves when this is taken
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = c.Close()
+		for st := s.Stats(); st.Accepted+st.Refused == 0; st = s.Stats() {
+			time.Sleep(time.Millisecond)
+		}
+		if err := end(s); err != nil {
+			t.Error(name, err)
+		}
+		if err := <-served; !errors.Is(err, server.ErrClosed) {
+			t.Error(name, err)
+		}
+		select {
+		case ctx := <-ln.with:
+			if name != "Shutdown" || ctx.Value(key{}) == nil {
+				t.Errorf("%s closed the listener with %v", name, ctx)
+			}
+		default:
+			if name == "Shutdown" {
+				t.Error("Shutdown closed the listener without its context")
+			}
+		}
+	}
 }

@@ -1005,3 +1005,52 @@ func TestRequestOutcomes(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// timed is a connection that waits for something when it closes, as that of package
+// adsmqtt does for application code, and takes a context for how long.
+type timed struct {
+	net.Conn
+	with chan context.Context
+}
+
+func (c timed) CloseContext(ctx context.Context) error {
+	c.with <- ctx
+	return c.Conn.Close()
+}
+
+// Shutdown closes such a connection with its context, so that the end in order takes
+// no longer than that. Close has no context, and closes it as any other.
+func TestShutdownClosesWithItsContext(t *testing.T) {
+	type key struct{}
+	for name, end := range map[string]func(*Client) error{
+		"Shutdown": func(c *Client) error { return c.Shutdown(context.WithValue(t.Context(), key{}, "of Shutdown")) },
+		"Close":    (*Client).Close,
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			a, b := pipe.Conns("192.0.2.20:1", "192.0.2.10:48898")
+			conn := timed{a, make(chan context.Context, 4)}
+			c, err := Dial(t.Context(), "192.0.2.10", WithDialer(func(context.Context, string, string) (net.Conn, error) { return conn, nil }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := end(c); err != nil {
+				t.Error(name, err)
+			}
+			<-c.Done()
+			_ = b.Close()
+			select {
+			case ctx := <-conn.with:
+				if name != "Shutdown" || ctx.Value(key{}) == nil {
+					t.Errorf("%s closed the connection with %v", name, ctx)
+				}
+			default:
+				if name == "Shutdown" {
+					t.Error("Shutdown closed the connection without its context")
+				}
+			}
+			if _, err := a.Write([]byte{0}); err == nil {
+				t.Error(name, "left the connection open")
+			}
+		})
+	}
+}

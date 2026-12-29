@@ -497,6 +497,9 @@ func (s *Subscription) Unsubscribe(ctx context.Context) error {
 // more than once and from multiple goroutines.
 func (c *Client) Shutdown(ctx context.Context) error {
 	err := c.unsubscribeAll(ctx)
+	c.mu.Lock()
+	c.within = ctx // a connection that waits for application code when it closes has until then
+	c.mu.Unlock()
 	_ = c.Close()
 	if err != nil {
 		return fmt.Errorf("shutdown: a device may have kept subscriptions: %w", err)
