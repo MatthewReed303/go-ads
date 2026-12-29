@@ -289,7 +289,7 @@ func (n *notes) log(e note) {
 	}
 	// What peers cause comes once a second for each kind, with the number of those between.
 	if e.Kind == Dropped || e.Kind == PeerGone {
-		now := time.Now()
+		now := n.cfg.clock()
 		if at, ok := n.last[msg+kind]; ok && now.Sub(at) < time.Second {
 			n.left[msg+kind]++
 			return

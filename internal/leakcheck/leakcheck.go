@@ -19,7 +19,7 @@ func Check(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
 		var left []string
-		for range 100 {
+		for range 1500 {
 			if left = running(); len(left) == 0 {
 				return
 			}

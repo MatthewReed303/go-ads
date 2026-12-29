@@ -122,6 +122,7 @@ type Responder struct {
 	stopping bool // Shutdown: nothing new is read
 	conns    map[net.PacketConn]struct{}
 	limit    events.Limiter[string]
+	now      func() time.Time // for the log; a test has its own
 }
 
 // NewResponder returns a responder for a device. h may be nil.
@@ -133,7 +134,7 @@ func NewResponder(i Info, h RouteHandler, opts ...ResponderOption) (*Responder, 
 	if i.NetID == (ams.NetID{}) || len(i.Name) > 255 {
 		return nil, fmt.Errorf("ads: %w: no NetID, or a name longer than 255 bytes", adscodec.ErrValue)
 	}
-	r := &Responder{source: ams.Addr{NetID: i.NetID, Port: adscodec.PortSystemService}, handler: h, conns: map[net.PacketConn]struct{}{}, timeout: 5 * time.Second, slot: make(chan struct{}, 1)}
+	r := &Responder{now: time.Now, source: ams.Addr{NetID: i.NetID, Port: adscodec.PortSystemService}, handler: h, conns: map[net.PacketConn]struct{}{}, timeout: 5 * time.Second, slot: make(chan struct{}, 1)}
 	for _, o := range opts {
 		o(r)
 	}
@@ -305,7 +306,7 @@ func (r *Responder) Stats() ResponderStats {
 func (r *Responder) allow(kind string) (bool, uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.limit.Allow(kind, time.Now())
+	return r.limit.Allow(kind, r.now())
 }
 
 func (r *Responder) log(level slog.Level, msg string, attrs ...slog.Attr) {

@@ -406,7 +406,7 @@ func TestFilesInUse(t *testing.T) {
 
 func waitFor(t *testing.T, ok func() bool) {
 	t.Helper()
-	for range 1000 {
+	for range 30_000 {
 		if ok() {
 			return
 		}

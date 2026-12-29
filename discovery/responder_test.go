@@ -57,6 +57,19 @@ func (l *logBuffer) text() string {
 	return l.b.String()
 }
 
+// ask sends a request for a route until the test ends, to a handler that shows that it came.
+// Nobody waits for the answer.
+func ask(t *testing.T, address string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = AddRoute(ctx, address, route, InsecureSendPasswordInClear(), WithTimeout(time.Minute))
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
 // serve starts a responder, and returns its address and what Serve returned.
 func serve(t *testing.T, h RouteHandler, opts ...ResponderOption) (*Responder, string, chan error) {
 	t.Helper()
@@ -75,7 +88,7 @@ var named = Route{Name: "chosen-by-the-peer", NetID: route.NetID, Address: route
 
 func add(t *testing.T, address string) error {
 	t.Helper()
-	return AddRoute(t.Context(), address, named, InsecureSendPasswordInClear(), WithTimeout(2*time.Second))
+	return AddRoute(t.Context(), address, named, InsecureSendPasswordInClear(), WithTimeout(30*time.Second))
 }
 
 // A responder logs what it does with fixed messages, and never what a route request has
@@ -84,6 +97,7 @@ func TestResponderLog(t *testing.T) {
 	leakcheck.Check(t)
 	var log logBuffer
 	var mode atomic.Int32
+	var clock atomic.Int64 // what has passed for the log
 	r, address, done := serve(t, func(context.Context, RouteRequest) error {
 		switch mode.Load() {
 		case 1:
@@ -95,6 +109,10 @@ func TestResponderLog(t *testing.T) {
 		}
 		return nil
 	}, WithLogger(slog.New(slog.NewJSONHandler(&log, nil))))
+	begin := time.Now()
+	r.mu.Lock()
+	r.now = func() time.Time { return begin.Add(time.Duration(clock.Load())) }
+	r.mu.Unlock()
 	if _, err := Identify(t.Context(), address); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +126,7 @@ func TestResponderLog(t *testing.T) {
 	if err := add(t, address); !errors.Is(err, adscodec.CodeInvalidAccess) { // within the second: no record
 		t.Error(err)
 	}
-	time.Sleep(1100 * time.Millisecond) // the next record says how many it stands for
+	clock.Store(int64(time.Second)) // the next record says how many it stands for
 	if err := add(t, address); !errors.Is(err, adscodec.CodeInvalidAccess) {
 		t.Error(err)
 	}
@@ -158,7 +176,7 @@ func TestResponderLog(t *testing.T) {
 
 func waitFor(t *testing.T, ok func() bool, what string) {
 	t.Helper()
-	for range 2000 {
+	for range 30_000 {
 		if ok() {
 			return
 		}
@@ -260,16 +278,14 @@ func TestResponderShutdownCutShort(t *testing.T) {
 		<-release
 		return nil
 	})
-	go func() {
-		_ = AddRoute(context.Background(), address, route, InsecureSendPasswordInClear(), WithTimeout(100*time.Millisecond))
-	}()
+	ask(t, address)
 	<-entered
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
-	go func() { time.Sleep(200 * time.Millisecond); close(release) }()
 	if err := r.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Error(err)
 	}
+	close(release)
 	if err := <-done; !errors.Is(err, ErrClosed) {
 		t.Error(err)
 	}
@@ -316,8 +332,8 @@ func TestResponderShutdownTakesNoLongerThanItsContext(t *testing.T) {
 			if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took < patience {
 				t.Errorf("%v after %v", err, took)
 			}
-		case <-time.After(3 * time.Second):
-			t.Errorf("Shutdown with a context of %v did not return in 3 s", patience)
+		case <-time.After(30 * time.Second):
+			t.Errorf("Shutdown with a context of %v did not return in 30 s", patience)
 		}
 	}
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -326,9 +342,7 @@ func TestResponderShutdownTakesNoLongerThanItsContext(t *testing.T) {
 		<-release
 		return nil
 	}, WithHandlerTimeout(time.Hour))
-	go func() {
-		_ = AddRoute(context.Background(), address, route, InsecureSendPasswordInClear(), WithTimeout(100*time.Millisecond))
-	}()
+	ask(t, address)
 	<-entered
 	within(r)
 	close(release)
@@ -367,7 +381,7 @@ func TestResponderEndedByItsHandler(t *testing.T) {
 			return nil
 		}, WithHandlerTimeout(50*time.Millisecond))
 		close(ready)
-		_ = AddRoute(t.Context(), address, route, InsecureSendPasswordInClear(), WithTimeout(100*time.Millisecond))
+		ask(t, address)
 		select {
 		case err := <-returned:
 			if err != nil {

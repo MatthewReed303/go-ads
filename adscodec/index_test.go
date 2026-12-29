@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 	"unicode"
+
+	"github.com/otfabric/go-ads/internal/measure"
 )
 
 func table(t testing.TB, entries ...DataType) *Types {
@@ -147,14 +149,12 @@ func longArray(t testing.TB, n uint32, name int) (*Types, []byte) {
 	return table(t, entries...), make([]byte, n)
 }
 
-// fastest returns the shortest time of some runs, to leave out what else the
-// machine does.
+// fastest returns the least work of some runs: the time of the processor, so that
+// a machine that does something else meanwhile changes nothing.
 func fastest(run func()) time.Duration {
 	best := time.Duration(math.MaxInt64)
-	for range 7 {
-		start := time.Now()
-		run()
-		best = min(best, time.Since(start))
+	for range 3 {
+		best = min(best, measure.CPU(run))
 	}
 	return best
 }

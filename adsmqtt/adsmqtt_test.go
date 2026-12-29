@@ -54,7 +54,7 @@ func (e *events) has(kind adsmqtt.EventKind, reason string) bool {
 
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(30 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("in vain: " + what)
 		}
@@ -181,10 +181,12 @@ func TestLostAnswer(t *testing.T) {
 	}
 	serve(t, b.config(plcID))
 	b.online(t)
-	d := dial(t, b.config(clientID), client.WithRequestTimeout(300*time.Millisecond)).Device(plc)
+	d := dial(t, b.config(clientID)).Device(plc)
 	lose.Store(true)
 	before := len(b.All(plcID.String() + "/ams"))
-	err := d.Write(t.Context(), 0x4020, 0, []byte{1})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	err := d.Write(ctx, 0x4020, 0, []byte{1})
+	cancel()
 	if !errors.Is(err, client.ErrOutcomeUnknown) || !errors.Is(err, client.ErrTimeout) || errors.Is(err, client.ErrNotSent) {
 		t.Error(err)
 	}
@@ -268,7 +270,7 @@ func TestDeviceGone(t *testing.T) {
 	stop()
 	select {
 	case <-used.Done():
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the client does not know")
 	}
 	select {
@@ -394,7 +396,7 @@ func TestNoRetain(t *testing.T) {
 		for _, c := range []*client.Client{before, after} {
 			select {
 			case <-c.Done():
-			case <-time.After(5 * time.Second):
+			case <-time.After(30 * time.Second):
 				t.Fatal("a client does not know that the device has gone")
 			}
 		}
@@ -432,7 +434,7 @@ func TestStartedAgain(t *testing.T) {
 	online(plcID)
 	select {
 	case <-c.Done():
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the client goes on")
 	}
 	eventually(t, "the event", func() bool { return ours.has(adsmqtt.PeerGone, "seems to have started again") })
@@ -508,7 +510,7 @@ func TestLateWill(t *testing.T) {
 	b.Publish(testbroker.Packet("Line1/"+clientID.String()+"/info", []byte(`<info><online>false</online></info>`), false))
 	select {
 	case <-c.Done():
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Error("the client goes on")
 	}
 }

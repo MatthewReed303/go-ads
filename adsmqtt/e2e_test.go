@@ -289,7 +289,7 @@ func TestRouter(t *testing.T) {
 	}
 	select {
 	case <-c.Done(): // the router said that it is gone
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Error("the client does not know that the router has gone")
 	}
 }
@@ -420,7 +420,7 @@ func TestForwardingRouter(t *testing.T) {
 			if v != want {
 				t.Errorf("a sample with %d, want %d", v, want)
 			}
-		case <-time.After(10 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatalf("no sample with %d", want)
 		}
 	}

@@ -56,7 +56,7 @@ func TestCloseContextWithEventsThatDoNotReturn(t *testing.T) {
 	if err := ln.Close(); !errors.Is(err, adsmqtt.ErrEventsRunning) { // again: it does not wait again
 		t.Error(err)
 	}
-	// With a context that has ended, it does not wait for the broker either.
+	// With a context that has ended, it does not wait for the function either.
 	again, err := adsmqtt.Listen(t.Context(), other)
 	if err != nil {
 		t.Fatal(err)
@@ -64,13 +64,10 @@ func TestCloseContextWithEventsThatDoNotReturn(t *testing.T) {
 	eventually(t, "the first event of the second listener", func() bool { return told.Load() == 2 })
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
-	start := time.Now()
-	if err := again.(interface{ CloseContext(context.Context) error }).CloseContext(ended); !errors.Is(err, adsmqtt.ErrEventsRunning) {
-		t.Error(err)
-	}
-	if took := time.Since(start); took > 200*time.Millisecond {
-		t.Errorf("CloseContext with a context that has ended took %v", took)
-	}
+	// Neither ends by itself before release, so that it returns says that it did not wait.
+	within("CloseContext with a context that has ended", func(context.Context) error {
+		return again.(interface{ CloseContext(context.Context) error }).CloseContext(ended)
+	}, adsmqtt.ErrEventsRunning)
 	close(release)
 	eventually(t, "their ends, which are not delivered", func() bool { return m.Stats().EventsDropped == 2 })
 	if n := told.Load(); n != 2 {

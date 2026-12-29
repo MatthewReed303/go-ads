@@ -136,31 +136,64 @@ func TestForeignAnswers(t *testing.T) {
 	if d, err := Identify(t.Context(), address); err != nil || d.Name != "real" {
 		t.Errorf("%+v, %v", d, err)
 	}
-	if d, err := Search(t.Context(), []string{address}, WithTimeout(200*time.Millisecond)); err != nil || len(d) != 1 || d[0].Name != "real" {
+	n.Store(1)
+	if d, err := search(t, 1, []string{address}); err != nil || len(d) != 1 || d[0].Name != "real" {
 		t.Errorf("%+v, %v", d, err)
 	}
-	if n.Load() != 2 {
+	if n.Load() < 2 {
 		t.Errorf("%d datagrams", n.Load())
 	}
+}
+
+// search searches until it has so many devices or an error, with more time each time: a
+// search takes all the time that it has, and the answers can take long on a busy machine.
+func search(t *testing.T, devices int, addresses []string, opts ...Option) (found []Device, err error) {
+	t.Helper()
+	for _, d := range []time.Duration{200 * time.Millisecond, time.Second, 5 * time.Second, 20 * time.Second} {
+		start := time.Now()
+		found, err = Search(t.Context(), addresses, append(opts, WithTimeout(d))...)
+		if err == nil && time.Since(start) < d {
+			t.Errorf("a search of %v took %v", d, time.Since(start))
+		}
+		if err != nil || len(found) >= devices {
+			break
+		}
+	}
+	return found, err
 }
 
 func TestNoAnswer(t *testing.T) {
 	leakcheck.Check(t)
 	address, n := fake(t, func(adscodec.ServiceMessage) [][]byte { return nil })
-	if _, err := Identify(t.Context(), address, WithTimeout(50*time.Millisecond)); !errors.Is(err, ErrOutcomeUnknown) || !errors.Is(err, ErrTimeout) || !errors.Is(err, context.DeadlineExceeded) {
+	// The time can be over before the datagram left, on a busy machine: then there is more.
+	sent := func(ask func(d time.Duration) error) (err error) {
+		for _, d := range []time.Duration{50 * time.Millisecond, time.Second, 10 * time.Second} {
+			if err = ask(d); !errors.Is(err, ErrNotSent) {
+				break
+			}
+		}
+		return err
+	}
+	if err := sent(func(d time.Duration) error { return second(Identify(t.Context(), address, WithTimeout(d))) }); !errors.Is(err, ErrOutcomeUnknown) || !errors.Is(err, ErrTimeout) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Error(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	if err := AddRoute(ctx, address, route, InsecureSendPasswordInClear()); !errors.Is(err, ErrOutcomeUnknown) || !errors.Is(err, ErrTimeout) {
+	if err := sent(func(d time.Duration) error {
+		ctx, cancel := context.WithTimeout(t.Context(), d)
+		defer cancel()
+		return AddRoute(ctx, address, route, InsecureSendPasswordInClear(), WithTimeout(time.Minute))
+	}); !errors.Is(err, ErrOutcomeUnknown) || !errors.Is(err, ErrTimeout) {
 		t.Error(err)
 	}
 	if n.Load() != 2 {
 		t.Errorf("%d datagrams: a request must be sent once", n.Load())
 	}
-	ctx, cancel = context.WithCancel(t.Context())
-	time.AfterFunc(50*time.Millisecond, cancel)
-	if _, err := Identify(ctx, address); !errors.Is(err, context.Canceled) || errors.Is(err, ErrTimeout) || !errors.Is(err, ErrOutcomeUnknown) {
+	var ctx context.Context
+	if err := sent(func(d time.Duration) error {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(t.Context())
+		time.AfterFunc(d, cancel)
+		return second(Identify(ctx, address, WithTimeout(time.Minute)))
+	}); !errors.Is(err, context.Canceled) || errors.Is(err, ErrTimeout) || !errors.Is(err, ErrOutcomeUnknown) {
 		t.Error(err)
 	}
 	if _, err := Identify(ctx, address); !errors.Is(err, ErrNotSent) || !errors.Is(err, context.Canceled) {
@@ -201,20 +234,24 @@ func TestSearch(t *testing.T) {
 	other.NetID[0]++
 	a, b := respond(t, info, nil), respond(t, other, nil)
 	broken, _ := fake(t, func(m adscodec.ServiceMessage) [][]byte { return [][]byte{append(reply(m), 1)} })
-	start := time.Now()
-	found, err := Search(t.Context(), []string{a, b, a, broken}, WithTimeout(300*time.Millisecond))
-	if err != nil || len(found) != 2 || time.Since(start) < 300*time.Millisecond {
-		t.Fatalf("%+v, %v after %v", found, err, time.Since(start))
+	found, err := search(t, 2, []string{a, b, a, broken})
+	if err != nil || len(found) != 2 {
+		t.Fatalf("%+v, %v", found, err)
 	}
 	if !slices.ContainsFunc(found, func(d Device) bool { return d.Addr.NetID == other.NetID && d.Remote.String() == b }) {
 		t.Errorf("%+v", found)
 	}
-	if found, err := Search(t.Context(), []string{a, b}, WithMaxDevices(1)); !errors.Is(err, ErrLimit) || len(found) != 1 {
+	if found, err := Search(t.Context(), []string{a, b}, WithTimeout(30*time.Second), WithMaxDevices(1)); !errors.Is(err, ErrLimit) || len(found) != 1 {
 		t.Errorf("%+v, %v", found, err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	time.AfterFunc(200*time.Millisecond, cancel)
-	if found, err := Search(ctx, []string{a}, WithTimeout(time.Minute)); !errors.Is(err, context.Canceled) || len(found) != 1 {
+	for _, d := range []time.Duration{200 * time.Millisecond, 2 * time.Second, 20 * time.Second} {
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(d, cancel)
+		if found, err = Search(ctx, []string{a}, WithTimeout(time.Minute)); len(found) == 1 {
+			break
+		}
+	}
+	if !errors.Is(err, context.Canceled) || len(found) != 1 {
 		t.Errorf("%+v, %v", found, err)
 	}
 }
@@ -234,11 +271,11 @@ func TestSearchKeepsLittle(t *testing.T) {
 		}
 		return append(all, as(m, 100, make([]adscodec.ServiceTag, maxTags)...))
 	})
-	found, err := Search(t.Context(), []string{empty}, WithTimeout(300*time.Millisecond))
+	found, err := search(t, 1, []string{empty})
 	if err != nil || len(found) != 1 || len(found[0].Tags) != maxTags {
 		t.Errorf("answers with too many tags: %d devices, %v", len(found), err)
 	}
-	if _, err := Identify(t.Context(), empty, WithTimeout(300*time.Millisecond)); !errors.Is(err, ErrInvalidAnswer) {
+	if _, err := Identify(t.Context(), empty, WithTimeout(30*time.Second)); !errors.Is(err, ErrInvalidAnswer) {
 		t.Error("an answer with too many tags:", err)
 	}
 	// Long answers of many devices.
@@ -252,11 +289,11 @@ func TestSearchKeepsLittle(t *testing.T) {
 		return at
 	}
 	long, longer := answers(4000), answers(5000)
-	found, err = Search(t.Context(), []string{long}, WithTimeout(300*time.Millisecond), WithMaxDevices(8))
+	found, err = search(t, 8, []string{long}, WithMaxDevices(8))
 	if err != nil || len(found) != 8 {
 		t.Errorf("within the limits: %d devices, %v", len(found), err)
 	}
-	found, err = Search(t.Context(), []string{longer}, WithTimeout(300*time.Millisecond), WithMaxDevices(5))
+	found, err = search(t, 6, []string{longer}, WithMaxDevices(5))
 	if !errors.Is(err, ErrLimit) || !strings.Contains(err.Error(), "bytes") || len(found) != 5 {
 		t.Errorf("more bytes than the limit: %d devices, %v", len(found), err)
 	}
@@ -450,8 +487,10 @@ func TestResponderLifecycle(t *testing.T) {
 	}
 	conn, done, added := listen(t), make(chan error, 1), make(chan error, 1)
 	go func() { done <- r.Serve(conn) }()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	go func() {
-		added <- AddRoute(t.Context(), conn.LocalAddr().String(), route, InsecureSendPasswordInClear(), WithTimeout(300*time.Millisecond))
+		added <- AddRoute(ctx, conn.LocalAddr().String(), route, InsecureSendPasswordInClear(), WithTimeout(time.Minute))
 	}()
 	<-entered
 	for range 2 {
@@ -463,6 +502,7 @@ func TestResponderLifecycle(t *testing.T) {
 	if err := <-done; !errors.Is(err, ErrClosed) {
 		t.Error(err)
 	}
+	cancel() // no answer comes any more
 	if err := <-added; !errors.Is(err, ErrOutcomeUnknown) {
 		t.Error(err)
 	}

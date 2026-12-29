@@ -705,11 +705,23 @@ func testRestart(t *testing.T) {
 	if st := a.Stats(); st.Connections < 2 {
 		t.Errorf("%+v", st)
 	}
-	// The .NET server does not connect again by itself: that is no-reconnect in ads-interop.
+	// The .NET server does not always connect again by itself: that is no-reconnect in
+	// ads-interop. Its new start goes unnoticed in the 5 seconds after a station came, and so
+	// does the session come, again and again while nobody answers: see the README.
+	quiet, connections := time.Now(), b.Stats().Connections
+	eventually(t, "no station comes for 6 seconds", func() bool {
+		if n := b.Stats().Connections; n != connections {
+			quiet, connections = time.Now(), n
+		}
+		return time.Since(quiet) > 6*time.Second
+	})
+	for len(otherGaps) > 0 { // it had connected again: that gap is of the broker
+		<-otherGaps
+	}
 	docker(t, "restart", "-t", "2", reference)
 	select {
 	case <-otherGaps:
-	case <-time.After(60 * time.Second):
+	case <-time.After(afterGap):
 		t.Fatalf("no gap with the .NET server: %+v", b.Stats())
 	}
 	next(t, within(t, afterGap), others, nil)

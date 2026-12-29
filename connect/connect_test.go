@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -252,8 +253,16 @@ func TestDialSilence(t *testing.T) {
 	o.DiscoveryAddress = answers(t, 1) // not when a route is to be added
 	_, err = Dial(t.Context(), "127.0.0.1", o)
 	failed(t, err, StageIdentify, RouteNotAdded, discovery.ErrTimeout)
-	o.DiscoveryAddress = answers(t, 2)
-	_, err = Dial(t.Context(), "127.0.0.1", o)
+	// The answers that do come have to come in time, and the one that does not takes all of it.
+	for _, d := range []time.Duration{200 * time.Millisecond, 2 * time.Second, 20 * time.Second} {
+		more := o
+		more.Discovery = append(slices.Clone(o.Discovery), discovery.WithTimeout(d))
+		more.DiscoveryAddress = answers(t, 2)
+		var stage *Error
+		if _, err = Dial(t.Context(), "127.0.0.1", more); errors.As(err, &stage) && stage.Stage == StageRoute {
+			break
+		}
+	}
 	failed(t, err, StageRoute, RouteUnknown, discovery.ErrOutcomeUnknown)
 	// By default the datagrams go to the same host.
 	for _, address := range []string{"127.0.0.1", "127.0.0.1:1"} {

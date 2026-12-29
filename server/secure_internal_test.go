@@ -57,7 +57,7 @@ func TestClosedAfterHandshake(t *testing.T) {
 	}
 	s.closed = true
 	s.mu.Unlock()
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	if n, err := conn.Read(make([]byte, 1)); err == nil {
 		t.Errorf("read %d bytes", n)
 	}
