@@ -85,8 +85,6 @@ SOAKTIME ?= 2m
 SOAK_TEST := GOWORK=$(CURDIR)/.soak.work go test -tags soak -count=1 -race -timeout 0 -v -run '^TestSoak'
 
 soak: ## Client and server under load for SOAKTIME in each module, watching memory, goroutines and files
-	@for m in adsmqtt adsserial; do tail -n +6 $$m/internal/soak/soak.go | cmp - internal/soak/soak.go || \
-	  { echo "$$m/internal/soak/soak.go is no copy of internal/soak/soak.go"; exit 1; }; done
 	@rm -f .soak.work .soak.work.sum
 	@printf 'go 1.26.0\n\nuse (\n\t.\n\t./adsmqtt\n\t./adsserial\n)\n' > .soak.work
 	@status=0; export ADS_SOAK_DURATION=$(SOAKTIME); \

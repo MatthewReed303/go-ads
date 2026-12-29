@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otfabric/go-ads/adsserial/internal/soak"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/internal/leakcheck"
+	"github.com/otfabric/go-ads/internal/soak"
 	"github.com/otfabric/go-ads/server"
 )
 

@@ -4,9 +4,13 @@ The tags of this module are `adsserial/vX.Y.Z`. It needs the version of go-ads i
 
 ## v0.2.1
 
-**Status:** draft
+**Date:** 2026-12-30
 
 **Previous release:** v0.2.0
+
+### Changed
+
+- Requires go-ads v0.29.0. Its breaking changes apply to a program that uses it: see its release notes.
 
 ### Fixed
 
