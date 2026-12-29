@@ -84,6 +84,10 @@ func serverOf(t testing.TB, adapter string) string {
 	return use
 }
 
+// ownStand reports whether the adapter otfabric serves in place of the .NET one. It has none
+// of the known deviations of that server, so the tests of them expect what is right instead.
+func ownStand() bool { return !chosen.Has(stand) && chosen.Has(Own) }
+
 // clientOf skips a test whose client was not selected.
 func clientOf(t testing.TB, adapter string) string {
 	t.Helper()
@@ -545,8 +549,13 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 		if _, err := c.Device(ams.Addr{NetID: target.NetID, Port: target.Port + 1}).State(ctx); err == nil || !errors.Is(err, adscodec.CodeTargetPortNotFound) {
 			t.Logf("a port that does not exist: %v", err) // what a router does is not specified here
 		}
-		// This server has no sum commands.
-		if _, err := d.SumRead(ctx, []adscodec.ReadRequest{{Group: e.Group, Offset: e.Offset, Length: 4}}); !errors.Is(err, adscodec.CodeServiceNotSupported) {
+		// The .NET server has no sum commands.
+		sum, err := d.SumRead(ctx, []adscodec.ReadRequest{{Group: e.Group, Offset: e.Offset, Length: 4}})
+		if ownStand() {
+			if err != nil || len(sum) != 1 || sum[0].Code != 0 || !bytes.Equal(sum[0].Data, []byte{1, 2, 3, 4}) {
+				t.Errorf("%+v, %v", sum, err)
+			}
+		} else if !errors.Is(err, adscodec.CodeServiceNotSupported) {
 			t.Error(err)
 		}
 		if s := c.Stats(); s.Malformed != 0 || s.Handles != 0 {
@@ -554,6 +563,8 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 		}
 	})
 
+	// The .NET server says a wrong length in a notification, and a client without the
+	// option for it takes none of its samples. That of this module has no such error.
 	watch := func(t *testing.T, opts ...client.Option) (*client.Client, chan client.Sample) {
 		c, d, ctx := connect(t, opts...)
 		h, err := d.Open(ctx, "Main.watched")
@@ -566,10 +577,9 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 			t.Fatal(err)
 		}
 		data := make([]byte, h.Symbol().Size)
-		data[0] = 0x5A
+		data[0] = 0x5A + byte(len(opts)) // another value for each of the two tests
 		// The first sample has to be there before the value changes.
-		if len(opts) > 0 {
-			data[0]++
+		if len(opts) > 0 || ownStand() {
 			select {
 			case <-got:
 			case <-ctx.Done():
@@ -581,7 +591,7 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 		if err := h.Write(ctx, data); err != nil {
 			t.Fatal(err)
 		}
-		if len(opts) > 0 {
+		if len(opts) > 0 || ownStand() {
 			select {
 			case s := <-got:
 				if !bytes.Equal(s.Data, data) || time.Since(s.Time).Abs() > time.Hour {
@@ -790,10 +800,10 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// This server keeps the subscriptions of the connections before. Their samples
+		// The .NET server keeps the subscriptions of the connections before. Their samples
 		// arrive on the new one, and are dropped.
-		// A router in between has ended them.
-		if !net.forwarded {
+		// A router in between has ended them, and so has the server of this module.
+		if !net.forwarded && !ownStand() {
 			eventually(t, "a sample of an old subscription", func() bool { return c.Stats().Unmatched > 0 })
 		}
 		back(3)
@@ -808,7 +818,7 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 		}
 	})
 	t.Run("notifications/compatible", func(t *testing.T) {
-		if c, _ := watch(t, client.WithCompatibility(client.DotNetNotificationLength)); c.Stats().Compatibility < 2 && !net.forwarded || c.Stats().Malformed != 0 {
+		if c, _ := watch(t, client.WithCompatibility(client.DotNetNotificationLength)); (c.Stats().Compatibility < 2) != (net.forwarded || ownStand()) || c.Stats().Malformed != 0 {
 			t.Errorf("%+v", c.Stats())
 		}
 	})

@@ -123,8 +123,8 @@ func testGoTypes(t *testing.T, ctx context.Context, d *client.Device, types *cli
 	if found, err := types.Find(ctx, "types.*.*.small"); err != nil || len(found) != 1 || found[0].Name != "Types.outer.inner.small" {
 		t.Error(found, err)
 	}
-	// This server has no sum commands, and nothing is sent in another way instead.
-	if _, err := client.ReadMany[any](ctx, types, []string{"Types.int", "Types.uint"}); !errors.Is(err, adscodec.CodeServiceNotSupported) {
+	// The .NET server has no sum commands, and nothing is sent in another way instead.
+	if _, err := client.ReadMany[any](ctx, types, []string{"Types.int", "Types.uint"}); ownStand() && err != nil || !ownStand() && !errors.Is(err, adscodec.CodeServiceNotSupported) {
 		t.Error(err)
 	}
 }

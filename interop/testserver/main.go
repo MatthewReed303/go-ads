@@ -337,6 +337,9 @@ func settings(cert, ca, pin, login string, peers []ams.NetID) (s secure.Server, 
 	}
 	s.NetID = ams.NetID{192, 0, 2, 9, 1, 1}
 	if login != "" {
+		// With a login it is that of the device of the fixture, as at a controller: a client that
+		// asks for a route compares the two.
+		s.NetID = ams.NetID{192, 0, 2, 10, 1, 1}
 		user, password, _ := strings.Cut(login, ":")
 		s.Login = func(_ context.Context, r secure.LoginRequest) bool {
 			return r.Login.Is(user, password)
