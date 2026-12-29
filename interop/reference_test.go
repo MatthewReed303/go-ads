@@ -746,8 +746,32 @@ func statsOf(t *testing.T, d *client.Device) (s server.Stats) {
 	return s
 }
 
+// subscribed returns how many subscriptions the connections of the test server have
+// together.
+func subscribed(t *testing.T, d *client.Device) (n int) {
+	t.Helper()
+	b, err := d.Read(t.Context(), statsGroup, 1, 100)
+	if err := errors.Join(err, json.Unmarshal(b, &n)); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 // testBatches has a client take several samples from each frame.
+//
+// The frames are those of the connection of this client: each part has a test server of
+// its own, the connection of the test has no subscription, and the count starts when no
+// connection has one, so that nothing of an earlier client that ended without giving its
+// subscription back is in it.
+//
+// The server goes on sending until the request to end the subscription arrives, which
+// is after the client counted its samples: 42 frames were counted when that took
+// more than two cycles for a client whose cycle is the shortest of the server, 10 ms.
+// These frames have later samples. A frame has one sample at least, so the samples
+// of the client came in no more frames than there are samples, and no more than were
+// counted.
 func testBatches(t *testing.T, r *report, p peer, d *client.Device) {
+	eventually(t, "no connection has a subscription", func() bool { return subscribed(t, d) == 0 })
 	before := statsOf(t, d).Notifications
 	a := p.run(t, "subscribe", "--symbol", "Types.uint", "--mode", "cyclic", "--cycle-ms", "20", "--max-delay-ms", "200", "--count", "40")
 	_, times := samplesOf(a)
@@ -755,7 +779,7 @@ func testBatches(t *testing.T, r *report, p peer, d *client.Device) {
 		r.check(t, "batches", a.String(), false)
 		return
 	}
-	apart, frames := median(times[1:]), statsOf(t, d).Notifications-before
+	apart, frames := median(times[1:]), min(statsOf(t, d).Notifications-before, uint64(len(times)))
 	r.check(t, "batches", fmt.Sprintf("every %d ms, %d frames", apart.Milliseconds(), frames), apart > 15*time.Millisecond && apart < 30*time.Millisecond && frames >= 4 && frames <= 10)
 }
 
