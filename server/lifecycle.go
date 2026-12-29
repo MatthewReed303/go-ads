@@ -45,7 +45,8 @@ func (s *Server) Close() error { return s.host.Close() }
 // requests that ran then get no answer.
 //
 // Shutdown is safe to call more than once and from multiple goroutines, and together
-// with Close, which wins. A handler must not call it: it would wait for itself.
+// with Close, which wins. A handler must not call it, and no function that a listener
+// waits for when it closes: it would wait for itself.
 func (s *Server) Shutdown(ctx context.Context) error { return s.host.Shutdown(ctx) }
 
 // Done returns a channel that is closed when the server is closed and the last

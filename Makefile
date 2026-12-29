@@ -3,7 +3,7 @@
 # A go build that writes a binary uses -o bin/<name>, also from a nested module (GO-013).
 
 .DEFAULT_GOAL := help
-.PHONY: help check fmt fmt-check vet lint lint-ci vuln test test-386 test-large test-slow coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt serial mqtt-interop examples
+.PHONY: help check fmt fmt-check vet lint lint-ci vuln test test-386 test-large test-slow soak coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt serial mqtt-interop examples
 
 help: ## This help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -18,7 +18,7 @@ GOFMT_CI = $(shell GOTOOLCHAIN=go$(GO_MOD_VERSION).0 go env GOROOT)/bin/gofmt
 TEST_PKGS := $(shell go list ./... | grep -v '/examples')
 # Coverage counts production packages only. Exclusions are justified in
 # TESTING.md ("Coverage policy"); never exclude production code.
-COVER_PKGS := $(shell go list ./... | grep -v -e '/examples' -e '/internal/cmd' -e '/e2e' -e '/interop' -e '/internal/leakcheck' -e '/internal/measure' -e '/internal/pipe' -e '/internal/testcert' -e '/internal/simplc' | paste -sd, -)
+COVER_PKGS := $(shell go list ./... | grep -v -e '/examples' -e '/internal/cmd' -e '/e2e' -e '/interop' -e '/internal/leakcheck' -e '/internal/soak' -e '/internal/measure' -e '/internal/pipe' -e '/internal/testcert' -e '/internal/simplc' | paste -sd, -)
 COVER_MIN := 90
 # Per-package floor (TEST-012); needs -coverpkg coverage.out from `make coverage`.
 COVER_PKG_MIN := 80
@@ -78,6 +78,23 @@ test-slow: ## Tests on a quarter of a processor, to find those that need a fast 
 	@$(SLOW_TEST) -skip 'Memory$$' $(SLOW_PKGS)
 	@cd adsmqtt && $(SLOW_TEST) . ./internal/...
 	@cd adsserial && $(SLOW_TEST) .
+
+# How long each of the three modules repeats its rounds. A workspace gives the nested modules
+# the core of this commit. ADS_SOAK_REPORT is a directory for the samples (TESTING.md).
+SOAKTIME ?= 2m
+SOAK_TEST := GOWORK=$(CURDIR)/.soak.work go test -tags soak -count=1 -race -timeout 0 -v -run '^TestSoak'
+
+soak: ## Client and server under load for SOAKTIME in each module, watching memory, goroutines and files
+	@for m in adsmqtt adsserial; do tail -n +6 $$m/internal/soak/soak.go | cmp - internal/soak/soak.go || \
+	  { echo "$$m/internal/soak/soak.go is no copy of internal/soak/soak.go"; exit 1; }; done
+	@rm -f .soak.work .soak.work.sum
+	@printf 'go 1.26.0\n\nuse (\n\t.\n\t./adsmqtt\n\t./adsserial\n)\n' > .soak.work
+	@status=0; export ADS_SOAK_DURATION=$(SOAKTIME); \
+	$(SOAK_TEST) ./e2e & core=$$!; \
+	(cd adsmqtt && $(SOAK_TEST) .) & mqtt=$$!; \
+	(cd adsserial && $(SOAK_TEST) .) & serial=$$!; \
+	for p in $$core $$mqtt $$serial; do wait $$p || status=1; done; \
+	rm -f .soak.work .soak.work.sum; exit $$status
 
 e2e: ## Client against server on loopback TCP (part of make test)
 	@go test -count=1 -race ./e2e

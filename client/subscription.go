@@ -516,8 +516,7 @@ func (s *Subscription) Unsubscribe(ctx context.Context) error {
 // more than once and from multiple goroutines.
 func (c *Client) Shutdown(ctx context.Context) error {
 	err := c.unsubscribeAll(ctx)
-	c.closeWithin(ctx)
-	c.fail(ErrClosed)
+	c.failWith(ErrClosed, func() error { return c.conn.CloseContext(ctx) })
 	// The connection can be closing already, by its reader or by a Close elsewhere, and
 	// that waits for as long as a Close does: closing it again with ctx gives this call
 	// the time of ctx, and it waits no longer for what the other one waits for.
@@ -667,14 +666,6 @@ func (c *Client) askedBack() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.hangUp != nil
-}
-
-// closeWithin gives a connection that waits for application code when it closes until ctx
-// ends.
-func (c *Client) closeWithin(ctx context.Context) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.within = ctx
 }
 
 // remaining returns the subscriptions that are left to remove, and a channel that is

@@ -74,7 +74,7 @@ const (
 type Limits struct {
 	File      int // bytes: DefaultFile, and MaxFile at most, MaxFile32 where an address has 32 bits
 	Variables int // DefaultVariables, and MaxVariables at most
-	Types     int // types with the members of each: DefaultTypes, and MaxTypes at most
+	Types     int // types with the members of each, inherited ones included: DefaultTypes, and MaxTypes at most
 }
 
 // within returns the limits to read with. Limits above the most are refused: no caller
@@ -781,7 +781,9 @@ func (l limits) snapshot(c contentOf[variableRead], variables []byte) (*Snapshot
 		}
 		list = append(list, entry)
 	}
-	if s.Types, err = adscodec.NewTypes(list, adscodec.TypeLimits{Depth: maxDepth, Bytes: maxBytes}); err != nil {
+	if s.Types, err = adscodec.NewTypes(list, adscodec.TypeLimits{Depth: maxDepth, Bytes: maxBytes, Entries: l.types}); errors.Is(err, adscodec.ErrTypeLimit) {
+		return nil, fmt.Errorf("%w: %w: %w", ErrFile, ErrLimit, err)
+	} else if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrFile, err)
 	}
 	switch c.Strings {

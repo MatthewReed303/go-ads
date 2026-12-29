@@ -3,6 +3,7 @@
 package events
 
 import (
+	"net/netip"
 	"runtime"
 	"slices"
 	"strings"
@@ -184,5 +185,32 @@ func TestText(t *testing.T) {
 	// The text that is kept, and what puts it together.
 	if n := testing.AllocsPerRun(10, func() { Text(long) }); n > 2 {
 		t.Errorf("%v allocations for a long text", n)
+	}
+}
+
+// The first event of a source passes also after another one has used the second up, and the
+// numbers of those that did not pass add up.
+func TestFair(t *testing.T) {
+	source := func(i int) netip.Addr { return netip.AddrFrom4([4]byte{192, 0, 2, byte(i)}) }
+	f := Fair{Window: Window{Most: 3}}
+	now := time.Unix(100, 0)
+	for i, tt := range []struct {
+		from  int
+		after time.Duration
+		ok    bool
+		n     uint64
+	}{
+		{1, 0, true, 0}, {1, 0, true, 0}, {1, 0, true, 0}, {1, 0, false, 0}, {1, 0, false, 0},
+		{2, 0, true, 2}, {2, 0, false, 0}, {3, 0, true, 1}, // three sources had one
+		{4, 0, false, 0}, {1, 0, false, 0},
+		{4, time.Second, true, 2}, {4, 0, true, 0}, {4, 0, true, 0}, {4, 0, false, 0}, {1, 0, true, 1},
+	} {
+		now = now.Add(tt.after)
+		if ok, n := f.Allow(source(tt.from), now); ok != tt.ok || n != tt.n {
+			t.Errorf("event %d: %v with %d, want %v with %d", i, ok, n, tt.ok, tt.n)
+		}
+		if len(f.told) > f.Most {
+			t.Errorf("%d sources are kept", len(f.told))
+		}
 	}
 }

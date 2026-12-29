@@ -457,8 +457,12 @@ func TestMethodMemory(t *testing.T) {
 		if s := b.Stats(); s.Memory != open || s.Handlers != 0 {
 			t.Errorf("%d bytes and %d handlers left", s.Memory, s.Handlers)
 		}
-		if err := d.Write(t.Context(), adscodec.GroupReleaseHandle, 0, h); err != nil || b.Stats().Memory != 0 {
-			t.Errorf("%v, %d bytes left", err, b.Stats().Memory)
+		if err := d.Write(t.Context(), adscodec.GroupReleaseHandle, 0, h); err != nil {
+			t.Error(err)
+		}
+		synctest.Wait() // the memory of a request is given back behind its answer
+		if n := b.Stats().Memory; n != 0 {
+			t.Errorf("%d bytes left", n)
 		}
 	})
 }

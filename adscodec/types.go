@@ -38,6 +38,10 @@ type TypeLimits struct {
 	// limit changes: the entries that it returns take at most 1 MiB and eight times
 	// the bytes of the table, where a recorded table takes 3.4 times.
 	Memory int
+	// Entries bounds the types of a table and the members of each, together, with the
+	// members that a type has from those that it extends. 0 is no bound but Memory: a
+	// device can have large function blocks that many others extend.
+	Entries int
 }
 
 // Types is a type table, ready to convert values. It does not change, and any
@@ -151,7 +155,7 @@ func (c *conversion) leaf(v any, err error) (any, error) {
 // fine. A type that no entry describes is no error: it matters only for the
 // values that have it.
 func NewTypes(types []DataType, limits TypeLimits) (*Types, error) {
-	if limits.Depth < 0 || limits.Values < 0 || limits.Bytes < 0 || limits.Memory < 0 {
+	if limits.Depth < 0 || limits.Values < 0 || limits.Bytes < 0 || limits.Memory < 0 || limits.Entries < 0 {
 		return nil, fmt.Errorf("%w: %+v", ErrTypeLimit, limits)
 	}
 	if limits.Depth == 0 {

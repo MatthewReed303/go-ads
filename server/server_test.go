@@ -997,6 +997,9 @@ func FuzzServer(f *testing.F) {
 		}
 		_ = c.Close()
 		_ = s.Close()
+		if err := s.Wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		if m := s.Stats().Memory; m != 0 {
 			t.Fatalf("%d bytes still counted", m)
 		}

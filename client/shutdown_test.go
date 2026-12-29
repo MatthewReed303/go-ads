@@ -422,3 +422,103 @@ func TestShutdownAfterASlowClose(t *testing.T) {
 		<-c.Done()
 	})
 }
+
+// lingers is a connection that ends at once when it is closed, while the first Close
+// takes five seconds to return and the ones after it no time, as with crypto/tls.
+type lingers struct {
+	net.Conn
+	closed *atomic.Bool
+}
+
+func (c lingers) Close() error {
+	if c.closed.Swap(true) {
+		return net.ErrClosed
+	}
+	_ = c.Conn.Close()
+	time.Sleep(5 * time.Second)
+	return nil
+}
+
+// Close and Shutdown return when the connection has been closed, whoever closes it: Close
+// waits for that, and Shutdown until its context ends.
+func TestEveryEndWaitsForTheConnection(t *testing.T) {
+	const long, short = time.Minute, time.Second
+	shutdown := func(within time.Duration) func(*Client) error {
+		return func(c *Client) error {
+			ctx, cancel := context.WithTimeout(context.Background(), within)
+			defer cancel()
+			return c.Shutdown(ctx)
+		}
+	}
+	for _, tt := range []struct {
+		name          string
+		first, second func(*Client) error
+		took          time.Duration // of the second
+		want          error
+	}{
+		{"Close and Close", (*Client).Close, (*Client).Close, 5 * time.Second, nil},
+		{"Close and Shutdown", (*Client).Close, shutdown(long), 5 * time.Second, nil},
+		{"Close and a short Shutdown", (*Client).Close, shutdown(short), short + 200*time.Millisecond, transport.ErrClosing},
+		{"Shutdown and Close", shutdown(long), (*Client).Close, 5 * time.Second, nil},
+		{"Shutdown and Shutdown", shutdown(long), shutdown(long), 5 * time.Second, nil},
+		{"a short Shutdown and Shutdown", shutdown(short), shutdown(long), 5 * time.Second, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				near, far := net.Pipe()
+				go answerAll(far, silence)
+				c, err := Dial(t.Context(), "192.0.2.10", WithLocalAddr(localAddr),
+					WithDialer(func(context.Context, string, string) (net.Conn, error) { return lingers{near, new(atomic.Bool)}, nil }))
+				if err != nil {
+					t.Fatal(err)
+				}
+				go func() { _ = tt.first(c) }()
+				synctest.Wait()
+				start := time.Now()
+				if err := tt.second(c); !errors.Is(err, tt.want) || (err == nil) != (tt.want == nil) || time.Since(start) != tt.took {
+					t.Errorf("%v after %v, want %v after %v", err, time.Since(start), tt.want, tt.took)
+				}
+				<-c.Done()
+				if took := time.Since(start); took != 5*time.Second {
+					t.Error("Done after", took)
+				}
+			})
+		})
+	}
+}
+
+// waits is a connection that closes in the time that a context leaves it.
+type waits struct{ net.Conn }
+
+func (c waits) CloseContext(ctx context.Context) error {
+	_ = c.Close()
+	<-ctx.Done()
+	return nil
+}
+
+// The Shutdown that ends the connection closes it with its own context, also when there is
+// another one with more time.
+func TestShutdownClosesWithNoOtherContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		near, far := net.Pipe()
+		go answerAll(far, silence)
+		c, err := Dial(t.Context(), "192.0.2.10", WithLocalAddr(localAddr),
+			WithDialer(func(context.Context, string, string) (net.Conn, error) { return waits{near}, nil }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all sync.WaitGroup
+		start := time.Now()
+		for _, within := range []time.Duration{time.Minute, time.Second, time.Hour} {
+			all.Go(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), within)
+				defer cancel()
+				if _ = c.Shutdown(ctx); time.Since(start) > within {
+					t.Errorf("Shutdown with %v took %v", within, time.Since(start))
+				}
+			})
+		}
+		all.Wait()
+		<-c.Done()
+	})
+}

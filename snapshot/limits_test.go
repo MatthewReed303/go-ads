@@ -335,3 +335,49 @@ func textOf(t *testing.T, data []byte, typ string, left *texts) error {
 	}
 	return nil
 }
+
+// The members that types inherit count for the limit of types, whether a file lists them or
+// not, and a file with too many of them is refused before they are made.
+func TestInheritedMembersCount(t *testing.T) {
+	const members, heirs = 1000, 900 // as few as 2801 types and members in the file
+	var types strings.Builder
+	types.WriteString(`{"name":"Base","size":1000,"dataType":65,"members":[`)
+	for i := range members {
+		if i > 0 {
+			types.WriteString(",")
+		}
+		fmt.Fprintf(&types, `{"name":"m%d","type":"BYTE","dataType":17,"size":1,"offset":%d}`, i, i)
+	}
+	types.WriteString("]}")
+	file := func(heirs int) string {
+		text := types.String()
+		for i := range heirs {
+			text += fmt.Sprintf(`,{"name":"H%d","type":"Base","size":1001,"dataType":65,"members":[{"name":"own","type":"BYTE","dataType":17,"size":1,"offset":1000}]}`, i)
+		}
+		content := fmt.Sprintf(`{"complete":true,%s,"types":[%s],"variables":[]}`, valuesHead, text)
+		return `{"format":"` + format + `","version":1,"sha256":"` + sum(compacted(content)) + `","content":` + content + `}`
+	}
+	few := file(2)
+	const total = 3 + members + 2*(members+1)
+	s, err := ReadWithin(strings.NewReader(few), Limits{Types: total})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := s.Types.Lookup("H1"); len(e.Members) != members+1 {
+		t.Errorf("%d members", len(e.Members))
+	}
+	if _, err := ReadWithin(bytes.NewReader(written(t, s)), Limits{Types: total}); err != nil {
+		t.Errorf("with all of them listed: %v", err)
+	}
+	if _, err := ReadWithin(strings.NewReader(few), Limits{Types: total - 1}); !errors.Is(err, ErrLimit) || !errors.Is(err, ErrFile) {
+		t.Error("one more:", err)
+	}
+	many := file(heirs)
+	took := measure.Of(func() any { _, err = Read(strings.NewReader(many)); return nil })
+	if !errors.Is(err, ErrLimit) {
+		t.Error(err)
+	}
+	if took.Peak > 4<<20 { // the limit of the memory alone lets more of the 900,000 be made: 4.8 MB
+		t.Errorf("%d bytes in use at one time", took.Peak)
+	}
+}

@@ -2,6 +2,22 @@
 
 The tags of this module are `adsserial/vX.Y.Z`. It needs the version of go-ads in its `go.mod`.
 
+## v0.2.1
+
+**Status:** draft
+
+**Previous release:** v0.2.0
+
+### Fixed
+
+- A `Close` of a listener during another one returns when the port has been closed.
+
+### Documentation
+
+- [README.md](README.md) says what happens when the line loses the reset with which a connection begins: the first request fails, is not carried out, and the next connection works. A new test shows it.
+
+---
+
 ## v0.2.0
 
 **Date:** 2026-12-29

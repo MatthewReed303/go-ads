@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
@@ -102,7 +103,7 @@ func Listen(ctx context.Context, open Open, cfg Config, peer ams.NetID) (net.Lis
 	if err != nil {
 		return nil, fmt.Errorf("ads over a serial line: open the port: %w", err)
 	}
-	l := &listener{open: open, cfg: cfg, peer: peer, first: port, came: &numbers{}}
+	l := &listener{closed: make(chan struct{}), open: open, cfg: cfg, peer: peer, first: port, came: &numbers{}}
 	l.ctx, l.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	return l, nil
 }
@@ -113,6 +114,10 @@ type listener struct {
 	peer   ams.NetID
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	begun  atomic.Bool   // there was a Close
+	closed chan struct{} // closed when the first one is done
+	left   error         // of that one; closed guards it
 
 	mu    sync.Mutex
 	first io.ReadWriteCloser // the port that Listen opened, until it is used
@@ -147,12 +152,19 @@ func (l *listener) Accept() (net.Conn, error) {
 	return l.last, nil
 }
 
+// Close ends an Accept that waits, and closes the port that no connection has. Every call
+// returns when that is done.
 func (l *listener) Close() error {
-	l.cancel() // it ends an Accept that waits
-	if port := l.unused(); port != nil {
-		return port.Close() // without the mutex: the port is of the application
+	l.cancel()
+	if !l.begun.CompareAndSwap(false, true) {
+		<-l.closed
+		return l.left
 	}
-	return nil
+	defer close(l.closed)
+	if port := l.unused(); port != nil {
+		l.left = port.Close() // without the mutex: the port is of the application
+	}
+	return l.left
 }
 
 // unused takes the first port, when no Accept has it.

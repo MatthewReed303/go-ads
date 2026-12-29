@@ -12,6 +12,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -280,4 +281,57 @@ func FuzzNext(f *testing.F) {
 			}
 		}
 	})
+}
+
+// lingers is a connection that ends at once when it is closed, while the first Close takes
+// five seconds to return and the ones after it no time, as with crypto/tls.
+type lingers struct {
+	net.Conn
+	closed *atomic.Bool
+	fail   func() // at the end of the first Close
+}
+
+func (l lingers) Close() error {
+	if l.closed.Swap(true) {
+		return net.ErrClosed
+	}
+	time.Sleep(5 * time.Second)
+	l.fail()
+	return nil
+}
+
+// Every Close returns after the first one, in which the connection ends, also when that
+// one does not return as it should.
+func TestCloseWaitsForTheFirst(t *testing.T) {
+	for name, fail := range map[string]func(){
+		"returns":            func() {},
+		"panics":             func() { panic("of the connection") },
+		"ends its goroutine": runtime.Goexit,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := NewTCP(lingers{nil, new(atomic.Bool), fail}, 1000, time.Second)
+				start := time.Now()
+				go func() {
+					defer func() { _ = recover() }()
+					_ = c.Close()
+				}()
+				synctest.Wait()
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				if err := c.CloseContext(ctx); !errors.Is(err, ErrClosing) || time.Since(start) != time.Second+closePatience {
+					t.Errorf("with a context: %v after %v", err, time.Since(start))
+				}
+				for range 2 {
+					if err := c.Close(); !errors.Is(err, net.ErrClosed) || time.Since(start) != 5*time.Second {
+						t.Errorf("%v after %v", err, time.Since(start))
+					}
+				}
+				synctest.Wait() // the other calls return at the same time
+				if c.Closing() {
+					t.Error("closing after every Close has returned")
+				}
+			})
+		})
+	}
 }

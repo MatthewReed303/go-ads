@@ -1,9 +1,9 @@
 name: Nightly
 run-name: "Nightly (${{ github.event_name }}) on ${{ github.ref_name }}"
 
-# Long fuzzing: too slow for every push. An input that fails is kept as an
-# artifact; commit it under the target's testdata/fuzz so that every test run
-# checks it.
+# Long fuzzing and the soak test: too slow for every push. An input that fails
+# is kept as an artifact; commit it under the target's testdata/fuzz so that
+# every test run checks it.
 on:
   schedule:
     - cron: "23 1 * * *"
@@ -13,6 +13,10 @@ on:
         description: "How long each target runs (a Go duration)"
         required: false
         default: "5m"
+      soaktime:
+        description: "How long the soak test repeats its rounds (a Go duration, 5h at most)"
+        required: false
+        default: "2h"
 
 permissions:
   contents: read
@@ -53,6 +57,48 @@ jobs:
           name: fuzz-failures
           path: "**/testdata/fuzz/**"
           if-no-files-found: ignore
+
+  # Client and server under load in each of the three modules, over TCP with and
+  # without TLS, over MQTT and over a serial line that loses frames. It fails
+  # when a round leaves a goroutine or a file open, or when memory grows.
+  soak:
+    name: Soak
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Soak
+        shell: bash
+        env:
+          SOAKTIME: ${{ inputs.soaktime || '2h' }}
+          ADS_SOAK_REPORT: ${{ runner.temp }}/soak
+        run: |
+          if ! [[ "$SOAKTIME" =~ ^[0-9]+(s|m|h)$ ]]; then
+            echo "::error::soaktime must be a Go duration such as 30m or 2h"
+            exit 1
+          fi
+          mkdir -p "$ADS_SOAK_REPORT"
+          make soak SOAKTIME="$SOAKTIME" 2>&1 | tee "$RUNNER_TEMP/soak.log"
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '```text'
+            grep -E ' rounds and |^(ok|FAIL|--- FAIL)|grew|left something open' "$RUNNER_TEMP/soak.log" || echo "no result"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the samples
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak
+          path: |
+            ${{ runner.temp }}/soak
+            ${{ runner.temp }}/soak.log
 
   # The constants of Beckhoff's current header against the copy in this
   # repository, adscodec/testdata/beckhoff.

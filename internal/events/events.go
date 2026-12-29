@@ -272,6 +272,30 @@ func (w *Window) Left() uint64 {
 	return n
 }
 
+// Fair is a [Window] that also lets the first event of a source through when others have
+// used the second up, until Most sources had an event in it: so fewer than twice Most
+// events pass in a second. It is not safe for concurrent use.
+type Fair struct {
+	Window
+	told map[netip.Addr]struct{} // the sources with an event in this second; Most at most
+}
+
+// Allow is that of [Window], for an event of a source: see [Source].
+func (f *Fair) Allow(from netip.Addr, now time.Time) (bool, uint64) {
+	before := f.start
+	ok, n := f.Window.Allow(now)
+	if f.told == nil || f.start != before {
+		f.told = map[netip.Addr]struct{}{}
+	}
+	if _, known := f.told[from]; !ok && !known && len(f.told) < f.Most {
+		ok, n = true, f.Left()-1 // it is no longer one of those that did not pass
+	}
+	if ok {
+		f.told[from] = struct{}{}
+	}
+	return ok, n
+}
+
 // MaxText is how many bytes [Text] returns at most.
 const MaxText = 256
 

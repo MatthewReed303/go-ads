@@ -243,7 +243,7 @@ A datagram has the magic number 0x71146603, an invoke ID, a service, an AMS addr
 
 **Not decoded, though a request was seen or named:** the network adapters (701) and the size of the screen (900), whose fields nobody describes; the versions in the binary form of Windows (700, offset 3); and the GUID of the project (700, offsets 5 and 6).
 
-**Named by tcads-rs only, and not here:** position in a file, copy, and making and removing a directory (124, 125, 130, 136, 138, 139). It puts the root of a path in the lower half of the offset for these and for a rename. AdsLib has the flags of a rename there. One of the two is wrong, or the requests differ, and removing the wrong directory is no way to find out.
+**Named by tcads-rs only, and not here:** position in a file, copy, and making and removing a directory (124, 125, 130, 136, 138, 139). It puts the root of a path in the lower half of the offset for these and for a rename. AdsLib has the flags of a rename there. One of the two is wrong, or the requests differ, and removing the wrong directory is no way to find out. A router that forwards refuses these index groups, all of 124 to 130 and 135 to 139.
 
 ## Observed
 

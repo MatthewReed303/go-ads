@@ -68,6 +68,8 @@ jobs:
       - run: go vet -tags captures ./...
       # The files with as much as each limit allows, and with one more, on amd64.
       - run: make test-large
+      # A short soak: the nightly run repeats it for hours, and finds out here that it still works.
+      - run: make soak SOAKTIME=10s
       # The programs under examples/, built and run with their tests.
       - run: make examples
 

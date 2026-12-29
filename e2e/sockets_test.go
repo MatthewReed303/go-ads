@@ -282,12 +282,25 @@ type relay struct {
 	target string
 	mu     sync.Mutex
 	conns  []*net.TCPConn
+	over   bool
 	wg     sync.WaitGroup
 }
 
 func startRelay(t *testing.T, target string) *relay {
 	t.Helper()
-	r := &relay{ln: listen(t), target: target}
+	r := startLine(t, target)
+	t.Cleanup(r.end)
+	return r
+}
+
+// startLine is startRelay for a relay that the caller ends.
+func startLine(t *testing.T, target string) *relay {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &relay{ln: ln, target: target}
 	r.wg.Go(func() {
 		for {
 			in, err := r.ln.Accept()
@@ -301,17 +314,25 @@ func startRelay(t *testing.T, target string) *relay {
 			}
 			r.mu.Lock()
 			r.conns = append(r.conns, in.(*net.TCPConn), out.(*net.TCPConn))
+			over := r.over
 			r.mu.Unlock()
+			if over { // end did not see these
+				r.reset()
+			}
 			r.wg.Go(func() { _, _ = io.Copy(out, in); _ = out.Close() })
 			r.wg.Go(func() { _, _ = io.Copy(in, out); _ = in.Close() })
 		}
 	})
-	t.Cleanup(func() {
-		_ = r.ln.Close()
-		r.reset()
-		r.wg.Wait()
-	})
 	return r
+}
+
+func (r *relay) end() {
+	_ = r.ln.Close()
+	r.mu.Lock()
+	r.over = true
+	r.mu.Unlock()
+	r.reset()
+	r.wg.Wait()
 }
 
 // reset ends every connection with a TCP reset, as a network that fails does: neither end

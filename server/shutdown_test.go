@@ -12,6 +12,7 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/internal/pipe"
 	"github.com/otfabric/go-ads/server"
 )
 
@@ -256,5 +257,59 @@ func TestShutdownClosesListenerWithItsContext(t *testing.T) {
 				t.Error("Shutdown closed the listener without its context")
 			}
 		}
+	}
+}
+
+// patient is a listener that has stopped at once when it is closed, and that has something
+// to wait for until then.
+type patient struct {
+	*pipe.Listener
+	over chan struct{}
+}
+
+func (l patient) CloseContext(ctx context.Context) error {
+	err := l.Close()
+	select {
+	case <-l.over:
+	case <-ctx.Done():
+	}
+	return err
+}
+
+// Another Shutdown waits for the one that closes the listeners, until its own context
+// ends or Close is called.
+func TestShutdownWaitsForTheListenersOfAnother(t *testing.T) {
+	for name, tt := range map[string]struct {
+		within, took time.Duration
+		closes       bool
+	}{
+		"in time":     {time.Minute, 5 * time.Second, false},
+		"not in time": {time.Second, time.Second, false}, // no request is cut short: no error
+		"closed":      {time.Minute, 2 * time.Second, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, err := server.New(plc)
+				must(t, err)
+				ln := patient{pipe.Listen("192.0.2.10:48898"), make(chan struct{})}
+				go func() { _ = s.Serve(ln) }()
+				synctest.Wait()
+				time.AfterFunc(5*time.Second, func() { close(ln.over) })
+				start := time.Now()
+				first := make(chan error, 1)
+				go func() { first <- s.Shutdown(context.Background()) }()
+				synctest.Wait()
+				if tt.closes {
+					time.AfterFunc(2*time.Second, func() { _ = s.Close() })
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), tt.within)
+				defer cancel()
+				if err := s.Shutdown(ctx); err != nil || time.Since(start) != tt.took {
+					t.Errorf("%v after %v, want %v", err, time.Since(start), tt.took)
+				}
+				must(t, <-first)
+				<-s.Done()
+			})
+		})
 	}
 }

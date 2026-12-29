@@ -17,6 +17,7 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/internal/leakcheck"
+	"github.com/otfabric/go-ads/internal/measure"
 	"github.com/otfabric/go-ads/server"
 )
 
@@ -848,4 +849,78 @@ func TestRestoreWithoutTheTexts(t *testing.T) {
 		t.Error(r, err)
 	}
 	holds(t, s, "M.v0", dint(7))
+}
+
+// Validate goes through a type once, however many variables have it, and says the same of
+// each of them.
+func TestValidateGoesThroughATypeOnce(t *testing.T) {
+	const members, variables = 2000, 300
+	of := func(name string) adscodec.DataType {
+		d := adscodec.DataType{Name: name, DataType: 65, Size: 4 * members}
+		for i := range members {
+			d.Members = append(d.Members, adscodec.DataType{Name: fmt.Sprint("m", i), Type: "DINT", DataType: 3, Size: 4, Offset: uint32(4 * i)})
+		}
+		return d
+	}
+	hole := of("ST_Hole")
+	hole.Members = slices.Delete(hole.Members, members-2, members-1) // bytes that nothing describes
+	types := table(t, of("ST_Whole"), hole)
+	c := &checked{types: types}
+	ask := func(from int) {
+		for i := range variables {
+			for typ, whole := range map[string]bool{"ST_Whole": true, "ST_Hole": false} {
+				v := adscodec.Symbol{Name: fmt.Sprint("Main.v", from+i), Type: typ, DataType: 65, Size: 4 * members}
+				if err := c.check(v); (err == nil) != whole || err != nil && !errors.Is(err, adscodec.ErrUnsupportedType) {
+					t.Errorf("%s: %v", typ, err)
+				}
+			}
+		}
+	}
+	ask(0)
+	took := measure.Sum(func() any { ask(variables); return nil })
+	if took.Allocated > 1<<20 { // going through them each time takes 130 MB
+		t.Errorf("%d bytes allocated for types that are known", took.Allocated)
+	}
+	for _, v := range []adscodec.Symbol{
+		{Name: "Main.a", Type: "ST_Hole", DataType: 65, Size: 4 * members},
+		{Name: "Main.b", Type: "ST_Whole", DataType: 65, Size: 4 * members, Flags: adscodec.SymbolFlagReference},
+		{Name: "Main.c", Type: "ST_Whole", DataType: 65, Size: 4 * members, Flags: adscodec.SymbolFlagReference},
+		{Name: "Main.d", Type: "Nothing", DataType: 65, Size: 4},
+		{Name: "Main.e", Type: "NOTHING", DataType: 65, Size: 4},
+		{Name: "Main.f", Type: "Nothing", DataType: 3, Size: 4}, // a number, as its data type says
+		{Name: "Main.g", Type: "Nothing", DataType: 3, Size: 5},
+	} {
+		if got, want := fmt.Sprint(c.check(v)), fmt.Sprint(types.CheckBytes(v)); got != want {
+			t.Errorf("%s: %s, want %s", v.Name, got, want)
+		}
+	}
+}
+
+// The same through Validate: many variables of a large type take about as much as one.
+func TestValidateManyOfALargeType(t *testing.T) {
+	const members, variables = 2000, 200
+	s, d := connect(t)
+	machine(t, s, 0)
+	typ := adscodec.DataType{Name: "ST_Large", DataType: 65, Size: members}
+	for i := range members {
+		typ.Members = append(typ.Members, adscodec.DataType{Name: fmt.Sprint("m", i), Type: "BYTE", DataType: 17, Size: 1, Offset: uint32(i)})
+	}
+	if err := s.AddTypes(typ); err != nil {
+		t.Fatal(err)
+	}
+	for i := range variables {
+		if err := s.AddSymbol(server.Symbol{Name: fmt.Sprint("M.v", i), Type: "ST_Large", Persistent: true, Writable: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap := take(t, d, Options{})
+	var p *Plan
+	var err error
+	took := measure.Sum(func() any { p, err = snap.Validate(t.Context(), d, nil); return nil })
+	if err != nil || len(p.Variables) != variables || len(p.Problems()) != 0 {
+		t.Fatal(p, err)
+	}
+	if took.Allocated > 10<<20 {
+		t.Errorf("%d bytes allocated", took.Allocated)
+	}
 }

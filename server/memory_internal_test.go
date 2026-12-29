@@ -18,6 +18,7 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/measure"
 	"github.com/otfabric/go-ads/secure"
 )
 
@@ -643,5 +644,56 @@ func TestNameIndexMemory(t *testing.T) {
 func add(n *names, all []string) {
 	for i, name := range all {
 		n.add(name, i)
+	}
+}
+
+// The entry of a symbol or a type is made when there is room for it: a client that asks for
+// less, or a server without memory, costs nothing but the answer that says so.
+func TestEntryIsMadeWhenThereIsRoom(t *testing.T) {
+	s, err := New(ams.Addr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment := strings.Repeat("c", 60_000)
+	big := adscodec.DataType{Name: "ST", Size: 40}
+	for i := range 20 {
+		big.Members = append(big.Members, adscodec.DataType{Name: fmt.Sprint("m", i), Type: "INT", Size: 2, Offset: uint32(2 * i), Comment: comment})
+	}
+	if err := errors.Join(s.AddTypes(big), s.AddSymbol(Symbol{Name: "Main.x", Type: "ST", Comment: comment})); err != nil {
+		t.Fatal(err)
+	}
+	c := newConn(&link{h: s.host, frame: s.cfg.limits.FrameData, ctx: t.Context()}, s, ams.Addr{})
+	for group, name := range map[uint32]string{adscodec.GroupTypeByName: "ST", adscodec.GroupInfoByNameEx: "Main.x"} {
+		ask := func(room uint32) (adscodec.ReturnCode, []byte, int) {
+			var f outFrame
+			took := measure.Sum(func() any {
+				o, _ := c.readWriteOwn(adscodec.ReadWriteRequest{Group: group, ReadLength: room, Data: []byte(name)})
+				f = c.dataFrame(ams.Header{}, o.size, room, o.add)
+				return nil
+			})
+			c.h.memory.Add(-f.reserved)
+			code, rest, err := adscodec.SplitResult(f.b[ams.HeaderLen:])
+			if err != nil {
+				t.Fatal(err)
+			}
+			return code, rest, took.Allocated
+		}
+		code, answer, _ := ask(1 << 24)
+		if code != adscodec.CodeOK || len(answer) < len(comment) {
+			t.Fatalf("%#x: %v with %d bytes", group, code, len(answer))
+		}
+		size := len(answer) - 4
+		if code, _, _ := ask(uint32(size)); code != adscodec.CodeOK {
+			t.Errorf("%#x, with room for just that: %v", group, code)
+		}
+		if code, _, allocated := ask(uint32(size - 1)); code != adscodec.CodeInvalidSize || allocated > 10_000 {
+			t.Errorf("%#x, with too little room: %v, and %d bytes allocated", group, code, allocated)
+		}
+		full := int64(s.cfg.limits.Memory) - s.memory.Load()
+		s.memory.Add(full)
+		if code, _, allocated := ask(uint32(size)); code != adscodec.CodeNoMemory || allocated > 10_000 {
+			t.Errorf("%#x, without memory: %v, and %d bytes allocated", group, code, allocated)
+		}
+		s.memory.Add(-full)
 	}
 }

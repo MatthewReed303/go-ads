@@ -173,7 +173,7 @@ A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to t
 | `adscodec.ErrUnsupportedType` | The type cannot be converted: it is not described, extends a type that is not, or `Types.Encode` cannot write it safely. Also a `STRING` that is not ASCII when its encoding is not clear |
 | `adscodec.ErrValue` | The value does not fit the type or is outside its subrange, or a member or an element is missing |
 | `adscodec.ErrMapping` | The Go type cannot hold the values of the type of the symbol, or a field or a member has no counterpart. The text names each. The client returns it with `client.ErrNotSent`, before anything is read or written. Also for a write of a struct with `ads:",partial"` |
-| `adscodec.ErrTypeLimit` | Types nest too deeply, a value has too many parts or bytes, or a type table would take more memory than its size allows (`ParseDataTypes`, and `NewTypes` with `TypeLimits.Memory`); `Device.Types` returns it with `client.ErrLimit` |
+| `adscodec.ErrTypeLimit` | Types nest too deeply, a value has too many parts or bytes, or a type table would take more memory than its size allows (`ParseDataTypes`, and `NewTypes` with `TypeLimits.Memory`), or has more types and members than `TypeLimits.Entries`; `Device.Types` returns it with `client.ErrLimit` |
 | `adscodec.ErrNoMethod` | The type does not list the method |
 | `ams.ErrInvalidAddress` | The text is not a canonical AMS NetID or `<NetID>:<port>` address |
 | `ams.ErrShortHeader` | Fewer than `ams.HeaderLen` bytes were given |
@@ -183,7 +183,7 @@ A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to t
 | Error | Returned when |
 |---|---|
 | `snapshot.ErrFile` | The file is no snapshot, was damaged or changed, or contradicts itself. Also for a `Snapshot` in memory that no file could have, such as one with a value of the wrong length |
-| `snapshot.ErrLimit` | The file or the snapshot is larger than the package takes |
+| `snapshot.ErrLimit` | The file or the snapshot is larger than the package takes. Together with `snapshot.ErrFile` when its types nest too deeply or inherit too many members |
 | `snapshot.ErrNotFound` | A pattern matches no variable |
 | `snapshot.ErrNotRestorable` | Some variables cannot be restored, and were not left out. `*snapshot.ProblemsError` has each with its reason. `NoHandle` is for one that the device does not open by its name |
 | `snapshot.ErrOtherDevice` | The snapshot is of another AMS address, NetID or port |

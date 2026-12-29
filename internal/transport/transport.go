@@ -38,6 +38,8 @@ type Conn interface {
 	// Write sends one frame, header included. It does not keep it. With an
 	// error, n says how many bytes may have left.
 	Write(frame []byte) (n int, err error)
+	// Close ends the connection. It returns after the first Close has returned, which is
+	// the one in which the connection ends.
 	Close() error
 	// CloseContext is Close for an orderly end that has until ctx ends; see [CloseContext].
 	CloseContext(ctx context.Context) error
@@ -63,7 +65,9 @@ type TCP struct {
 	timeout time.Duration
 	left    uint32 // unread bytes of the body
 	control func(kind uint16, data []byte) error
-	closing atomic.Int32 // calls of Close that have not returned
+	closing atomic.Int32  // calls of Close that have not returned
+	begun   atomic.Bool   // there was a Close
+	ended   chan struct{} // closed when the first one has returned
 }
 
 // NewTCP returns a [Conn] on c. A frame with more than maxData bytes after its
@@ -71,7 +75,7 @@ type TCP struct {
 // timeout, and one to send has to leave within it; waiting for a frame to
 // begin has no limit.
 func NewTCP(c net.Conn, maxData uint32, timeout time.Duration) *TCP {
-	return &TCP{head: tcpHeaderLen, conn: c, r: bufio.NewReaderSize(c, readBuffer), max: maxData, timeout: timeout}
+	return &TCP{head: tcpHeaderLen, conn: c, r: bufio.NewReaderSize(c, readBuffer), max: maxData, timeout: timeout, ended: make(chan struct{})}
 }
 
 // NewBare is NewTCP for frames without the AMS/TCP header, as Secure ADS has them:
@@ -199,12 +203,21 @@ func (t *TCP) Closing() bool { return t.closing.Load() > 0 }
 // ending is the end of a TCP, which counts the calls that go on.
 type ending struct{ t *TCP }
 
+// Close closes the connection below. That can take long, as with crypto/tls and a peer that
+// reads nothing, and the next Close of the same connection returns at once: so each of
+// them waits for the first.
 func (e ending) Close() error {
 	if _, ok := e.t.conn.(contextCloser); !ok {
 		e.t.closing.Add(1)
 		defer e.t.closing.Add(-1)
 	}
-	return e.t.conn.Close()
+	if e.t.begun.CompareAndSwap(false, true) {
+		defer close(e.t.ended)
+		return e.t.conn.Close()
+	}
+	err := e.t.conn.Close()
+	<-e.t.ended
+	return err
 }
 
 type contextCloser interface{ CloseContext(context.Context) error }

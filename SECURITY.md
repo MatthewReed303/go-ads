@@ -81,7 +81,7 @@ A decision keeps one of `Limits.Handlers` places (32) until the function returns
 
 - Nothing is forwarded without a rule that names the target, the clients and the ports. There are no wildcards. A client without a rule gets the same answer as for a device that does not exist.
 - `Observe` permits a list of operations and refuses all others, also index groups that the package does not know. **It is no guarantee that the device stays as it is**: handles and subscriptions take up room there, and what a read does is up to the device.
-- Port 10000 (`adscodec.PortSystemService`) has the files, the registry and the start of programs. Name it in a rule only for clients that may do all of that.
+- Port 10000 (`adscodec.PortSystemService`) has the files, the registry and the start of programs. Name it in a rule only for clients that may do all of that. The router refuses the index groups of files whose form is not known, as it does not know where they have the handle of a file: see [LIMITATIONS.md](LIMITATIONS.md).
 - The rules hold as long as a client cannot reach the device by itself. That is for the firewall to prevent.
 - Whoever controls the router controls the devices behind it, and sees every value. Secure ADS on both sides is not end-to-end.
 - A client of plain ADS is known by its NetID and IP address, which can be forged. `ForwardRule.SecureOnly` asks for a certificate.

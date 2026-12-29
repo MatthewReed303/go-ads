@@ -135,26 +135,34 @@ func (t DataType) enumType() (string, bool) {
 // and TypeFlagDataItem in the members.
 func (t DataType) Append(b []byte) ([]byte, error) { return t.append(b, 0, 0, 0) }
 
+// known reports why the entry cannot be written, whatever its texts are.
+func (t DataType) known(nesting int) error {
+	if nesting > maxTypeNesting {
+		return malformed("members of %q nest more than %d levels", t.Name, maxTypeNesting)
+	}
+	if t.Flags&TypeFlagCopyMask != 0 {
+		return fmt.Errorf("%s: %w", t.Name, unsupported("its copy mask is not known"))
+	}
+	if t.ExtendedFlags == ExtendedFlagsUnknown || t.Flags&TypeFlagTargets != 0 && t.Targets == nil {
+		return fmt.Errorf("%s: %w", t.Name, unsupported("its extended flags or its targets could not be read"))
+	}
+	if t.Flags&TypeFlagMethods != 0 && t.Methods == nil {
+		return fmt.Errorf("%s: %w", t.Name, unsupported("its methods could not be read"))
+	}
+	if t.Flags&TypeFlagAttributes != 0 && t.Attributes == nil {
+		return fmt.Errorf("%s: %w", t.Name, unsupported("its attributes could not be read"))
+	}
+	return nil
+}
+
 // append appends the entry. index is its place among the members of its type.
 func (t DataType) append(b []byte, index uint32, nesting int, page CodePage) ([]byte, error) {
-	if nesting > maxTypeNesting {
-		return nil, malformed("members of %q nest more than %d levels", t.Name, maxTypeNesting)
+	if err := t.known(nesting); err != nil {
+		return nil, err
 	}
 	dimensions, members, methodCount, names, targets := len(t.Dimensions), len(t.Members), len(t.Methods), len(t.Enum), len(t.Targets)
 	if dimensions > math.MaxUint16 || members > math.MaxUint16 || methodCount > math.MaxUint16 || names > math.MaxUint16 || targets > math.MaxUint16 {
 		return nil, malformed("type %q has more than 65535 dimensions, members, methods, names or targets", t.Name)
-	}
-	if t.Flags&TypeFlagCopyMask != 0 {
-		return nil, fmt.Errorf("%s: %w", t.Name, unsupported("its copy mask is not known"))
-	}
-	if t.ExtendedFlags == ExtendedFlagsUnknown || t.Flags&TypeFlagTargets != 0 && t.Targets == nil {
-		return nil, fmt.Errorf("%s: %w", t.Name, unsupported("its extended flags or its targets could not be read"))
-	}
-	if t.Flags&TypeFlagMethods != 0 && t.Methods == nil {
-		return nil, fmt.Errorf("%s: %w", t.Name, unsupported("its methods could not be read"))
-	}
-	if t.Flags&TypeFlagAttributes != 0 && t.Attributes == nil {
-		return nil, fmt.Errorf("%s: %w", t.Name, unsupported("its attributes could not be read"))
 	}
 	methods := t.Flags&TypeFlagMethods != 0 || len(t.Methods) > 0
 	flags := t.Flags &^ typeFlagsData
@@ -170,7 +178,7 @@ func (t DataType) append(b []byte, index uint32, nesting int, page CodePage) ([]
 	if len(t.Enum) > 0 {
 		flags |= TypeFlagEnum
 	}
-	if slices.ContainsFunc(t.Enum, func(e EnumValue) bool { return e.Comment != "" || len(e.Attributes) > 0 }) {
+	if slices.ContainsFunc(t.Enum, EnumValue.described) {
 		flags |= TypeFlagEnumInfo
 	}
 	if t.Flags&TypeFlagExtended != 0 || t.ExtendedFlags != 0 {
@@ -275,6 +283,9 @@ func (t DataType) appendEnum(b []byte, count uint16, page CodePage) ([]byte, err
 	}
 	return b, nil
 }
+
+// described reports whether there is more to say about a name than its value.
+func (e EnumValue) described() bool { return e.Comment != "" || len(e.Attributes) > 0 }
 
 // appendInfo writes the comment and the attributes of a name: the length of all that,
 // that of the comment, the number of attributes, and then the two.

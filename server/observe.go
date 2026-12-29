@@ -73,7 +73,8 @@ const (
 // eventRoom is how many events of each class wait for the function of [WithEvents].
 var eventRoom = [classes]int{classChange: 512, classRefused: 128, classSecurity: 384, classRequest: 128}
 
-// maxRefusedEvents is how many refused connections are reported in a second.
+// maxRefusedEvents is how many refused connections are reported in a second. The first one
+// of a source is reported beyond that, until as many sources had one: see [events.Fair].
 const maxRefusedEvents = 32
 
 // maxRequestEvents is how many refused requests of one connection are reported in a

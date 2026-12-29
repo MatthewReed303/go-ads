@@ -9,3 +9,5 @@
 /adsserial/coverage.out
 /coverage.html
 .DS_Store
+/.soak.work
+/.soak.work.sum

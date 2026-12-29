@@ -27,7 +27,7 @@ type Limits struct {
 	Handles       int // symbol handles for each connection, in the same way; 4096
 	SumItems      int // items of a sum command; 500, the most Beckhoff specifies
 	Handlers      int // handlers running at once, abandoned ones and those whose answer waits for a slow client included; 32
-	Memory        int // bytes in requests, answers, subscriptions, handles of methods and the converted values of method calls, of every connection together; 64 MiB
+	Memory        int // bytes in requests, answers, subscriptions, handles of methods and the converted values of method calls, of every connection together; 64 MiB. Handles of methods have an eighth of it for one connection and a quarter for one source
 }
 
 func (l Limits) withDefaults() (Limits, error) {
@@ -236,7 +236,8 @@ func WithMinCycle(d time.Duration) Option {
 // everything else: the connections, the routes, the programs and the devices.
 // [Stats] counts what each class lost: EventsDropped, RefusedEventsDropped,
 // RequestEventsDropped and SecurityEventsDropped. Of the refused connections, 32
-// are reported in a second, and of the refused requests 32 for each connection;
+// are reported in a second, and beyond those the first of each source until 32
+// sources had one; of the refused requests, 32 for each connection;
 // the next event of that kind, for requests on that connection, says in
 // Suppressed how many were left out, and [Stats] counts them in RefusedUnlisted
 // and RequestsUnlisted.

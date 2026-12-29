@@ -83,6 +83,7 @@ func (s *Snapshot) Validate(ctx context.Context, d *client.Device, except []stri
 	p := &Plan{Device: device(d, info), Program: program(types.Revision()), Variables: make([]Difference, len(s.Variables)), symbols: make([]adscodec.Symbol, len(s.Variables)), types: types}
 	find := finder(types.Table(), symbols)
 	both := &tables{a: s.Types, b: types.Table()}
+	whole := &checked{types: types.Table()}
 	now := make([]Variable, len(s.Variables))
 	for i, v := range s.Variables {
 		x := &p.Variables[i]
@@ -107,7 +108,7 @@ func (s *Snapshot) Validate(ctx context.Context, d *client.Device, except []stri
 			}
 			continue
 		}
-		if err := types.Table().CheckBytes(y); err != nil {
+		if err := whole.check(y); err != nil {
 			x.Status, x.Detail = TypeUnknown, err.Error()
 			continue
 		}
@@ -125,6 +126,36 @@ func (s *Snapshot) Validate(ctx context.Context, d *client.Device, except []stri
 		return nil, err
 	}
 	return p, types.Check(ctx)
+}
+
+// checked remembers what [adscodec.Types.CheckBytes] said about a type: that holds for every
+// variable that has it, so a type is gone through once.
+type checked struct {
+	types *adscodec.Types
+	known map[ofType]error
+}
+
+// check is that of CheckBytes, with the same errors.
+func (c *checked) check(s adscodec.Symbol) error {
+	if s.Flags&(adscodec.SymbolFlagReference|adscodec.SymbolFlagInterfacePointer|adscodec.SymbolFlagMethodDeref) != 0 {
+		return c.types.CheckBytes(s) // the flag of the variable is why, and its name is in the error
+	}
+	key := ofType{s.Type, s.DataType, s.Size}
+	err, ok := c.known[key]
+	if !ok {
+		if c.known == nil {
+			c.known = map[ofType]error{}
+		}
+		err = c.types.CheckBytes(s)
+		c.known[key] = err
+	}
+	return err
+}
+
+// ofType is what CheckBytes looks at in a variable that is no address.
+type ofType struct {
+	name     string
+	id, size uint32
 }
 
 // compare compares the value of a variable whose type is the same.

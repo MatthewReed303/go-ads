@@ -302,6 +302,38 @@ func TestLostConfirmation(t *testing.T) {
 	})
 }
 
+// Nothing confirms the reset with which a connection begins. When it is lost, the other end
+// goes on with the numbers of the connection before: it does not take the first request, or
+// takes it for the last one of that connection, confirms it and throws it away. The request
+// fails and is not carried out, and the next connection works. The client does not send the
+// reset again with the request, which could have been carried out by then.
+func TestLostReset(t *testing.T) {
+	for before, want := range map[int]error{1: client.ErrTimeout, 2: ErrNoAcknowledge} {
+		run(t, Config{}, func(t *testing.T, b *bench) {
+			c, d := b.dial(t, Config{})
+			for range before {
+				works(t, "write", d.Write(t.Context(), 0x100, 0, nil))
+			}
+			works(t, "close", c.Close())
+
+			b.set(drop(1, cookieReset, 1))
+			c, d = b.dial(t, Config{Repeats: 3})
+			if err := d.Write(t.Context(), 0x100, 0, nil); !errors.Is(err, want) || errors.Is(err, client.ErrNotSent) {
+				t.Errorf("after %d requests: %v, want %v", before, err, want)
+			}
+			_ = c.Close()
+			if b.writes != before {
+				t.Errorf("%d writes, want %d", b.writes, before)
+			}
+			_, d = b.dial(t, Config{Repeats: 3})
+			works(t, "write", d.Write(t.Context(), 0x100, 0, nil))
+			if b.writes != before+1 {
+				t.Errorf("%d writes, want %d", b.writes, before+1)
+			}
+		})
+	}
+}
+
 // loses loses the first confirmation that each side sends.
 func loses() func(int, []byte) []byte {
 	left := [2]int{1, 1}
@@ -711,4 +743,34 @@ func TestRefused(t *testing.T) {
 			t.Errorf("%+v: %v", cfg, err)
 		}
 	}
+}
+
+// slowPort is a port that takes five seconds to close.
+type slowPort struct{ io.ReadWriteCloser }
+
+func (p slowPort) Close() error {
+	time.Sleep(5 * time.Second)
+	return errors.Join(p.ReadWriteCloser.Close(), errBroken)
+}
+
+// Every Close of a listener returns when the port is closed, and says how that went.
+func TestListenerClosedTogether(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLine()
+		ln, err := Listen(t.Context(), func(ctx context.Context) (io.ReadWriteCloser, error) {
+			p, err := l.side(0)(ctx)
+			return slowPort{p}, err
+		}, Config{}, clientID)
+		works(t, "listen", err)
+		start := time.Now()
+		var all sync.WaitGroup
+		for range 3 {
+			all.Go(func() {
+				if err := ln.Close(); !errors.Is(err, errBroken) || time.Since(start) != 5*time.Second {
+					t.Errorf("%v after %v", err, time.Since(start))
+				}
+			})
+		}
+		all.Wait()
+	})
 }

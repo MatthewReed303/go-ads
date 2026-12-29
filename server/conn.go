@@ -44,6 +44,7 @@ type link struct {
 	handles, subs atomic.Int32    // of all clients and devices, for the limits
 	files         atomic.Int32    // open files and listings of its clients at devices on other machines
 	held          atomic.Int64    // memory of the samples in all batches
+	methods       int64           // memory of the handles of methods, for its share; h.shareMu guards it
 	ended         int             // subscriptions that its clients had at devices on other machines; h.mu guards it
 	local         *local          // of a program on this machine, or to its router; nil without
 	// For Shutdown: the reader has a request, handlers of this connection hold a slot,
@@ -677,6 +678,15 @@ func bytesOutcome(data []byte) outcome {
 	return outcome{size: len(data), add: func(b []byte) []byte { return append(b, data...) }}
 }
 
+// entryOutcome is an entry of the symbol or type table with size bytes. It is made when
+// there is room for it in the answer and in the memory of the server.
+func entryOutcome(size uint64, appendTo func(b []byte) ([]byte, error)) outcome {
+	return outcome{size: int(min(size, math.MaxInt32)), add: func(b []byte) []byte {
+		b, _ = appendTo(b) // whoever has the size has seen that it can be written
+		return b
+	}}
+}
+
 func (c *conn) regionOutcome(r region) outcome {
 	return outcome{size: int(r.size), add: func(b []byte) []byte { return c.s.table.appendTo(b, r) }}
 }
@@ -841,6 +851,7 @@ func (c *conn) writeOwn(h ams.Header, r adscodec.WriteRequest) (adscodec.ReturnC
 		if to, ok := c.handles[handle]; err == nil && ok {
 			delete(c.handles, handle)
 			c.h.memory.Add(-to.reserved)
+			c.releasesMethod(to.reserved)
 			c.link.handles.Add(-1)
 			code = adscodec.CodeOK
 		}
@@ -931,11 +942,11 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		if !ok {
 			return failed(adscodec.CodeSymbolNotFound), true
 		}
-		b, err := page.AppendDataType(nil, e)
+		size, err := page.DataTypeLen(e)
 		if err != nil { // AddTypes has checked it
 			return failed(adscodec.CodeDeviceError), true
 		}
-		return bytesOutcome(b), true
+		return entryOutcome(size, func(b []byte) ([]byte, error) { return page.AppendDataType(b, e) }), true
 	}
 	name, ok := c.s.table.nameOf(r.Data, r.Group == adscodec.GroupHandleByName)
 	if !ok {
@@ -976,11 +987,11 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		b = binary.LittleEndian.AppendUint32(b, e.Offset)
 		return bytesOutcome(binary.LittleEndian.AppendUint32(b, e.Size)), true
 	case adscodec.GroupInfoByNameEx:
-		b, err := page.AppendSymbol(nil, e.Symbol)
+		size, err := page.SymbolLen(e.Symbol)
 		if err != nil { // AddSymbol has checked it; a part has what its whole has
 			return failed(adscodec.CodeDeviceError), true
 		}
-		return bytesOutcome(b), true
+		return entryOutcome(size, func(b []byte) ([]byte, error) { return page.AppendSymbol(b, e.Symbol) }), true
 	}
 	// With room for more than the handle, the answer has the size and the type too.
 	info := adscodec.AppendHandle(nil, 0)
@@ -1004,7 +1015,12 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 	if c.handles == nil { // the device left the router
 		return failed(adscodec.CodeNoMoreHandles), true
 	}
+	if !c.keepsMethod(held.n) {
+		c.h.limitReached(CauseMemoryLimit, c.link)
+		return failed(adscodec.CodeNoMemory), true
+	}
 	if !take(&c.link.handles, c.h.cfg.limits.Handles) {
+		c.releasesMethod(held.n)
 		c.h.limitReached(CauseHandleLimit, c.link)
 		return failed(adscodec.CodeNoMoreHandles), true
 	}

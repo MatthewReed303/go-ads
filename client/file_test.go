@@ -26,6 +26,7 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/internal/measure"
 	"github.com/otfabric/go-ads/internal/pipe"
 	"github.com/otfabric/go-ads/server"
 )
@@ -408,45 +409,48 @@ var faults = []struct {
 func TestFileFaults(t *testing.T) {
 	t.Parallel()
 	for _, op := range changes {
-		requests := 1
-		for at := 0; at < requests; at++ {
-			for _, fault := range faults {
-				var group uint32
-				name := fmt.Sprintf("%s/%d/%s", op.name, at, fault.name)
-				t.Run(name, func(t *testing.T) {
-					withRelay(t, func(t *testing.T, r *relay) {
-						if op.before != "-" {
-							r.put(t, "target", op.before)
-						}
-						r.set(nil)
-						if at == 0 { // count the requests of a good run
-							if _, err := op.do(t.Context(), r.files); err != nil || r.content("target") != op.after {
-								t.Fatal(err)
-							}
-							requests = len(r.trace)
-							_ = os.Remove(filepath.Join(r.dir, "target"))
-							_ = os.Remove(filepath.Join(r.dir, "other"))
+		t.Run(op.name, func(t *testing.T) {
+			t.Parallel()
+			requests := 1
+			for at := 0; at < requests; at++ {
+				for _, fault := range faults {
+					var group uint32
+					name := fmt.Sprintf("%d/%s", at, fault.name)
+					t.Run(name, func(t *testing.T) {
+						withRelay(t, func(t *testing.T, r *relay) {
 							if op.before != "-" {
 								r.put(t, "target", op.before)
 							}
-						}
-						r.set(func(n int, q server.Request, pass passing) ([]byte, error) {
-							if n != at {
-								return pass(q)
+							r.set(nil)
+							if at == 0 { // count the requests of a good run
+								if _, err := op.do(t.Context(), r.files); err != nil || r.content("target") != op.after {
+									t.Fatal(err)
+								}
+								requests = len(r.trace)
+								_ = os.Remove(filepath.Join(r.dir, "target"))
+								_ = os.Remove(filepath.Join(r.dir, "other"))
+								if op.before != "-" {
+									r.put(t, "target", op.before)
+								}
 							}
-							group = q.Group
-							return fault.do(r, q, pass)
-						})
-						rep, err := op.do(t.Context(), r.files)
-						synctest.Wait()
-						check(t, r, op, group, rep, err)
-					}, smallBlocks)
-				})
+							r.set(func(n int, q server.Request, pass passing) ([]byte, error) {
+								if n != at {
+									return pass(q)
+								}
+								group = q.Group
+								return fault.do(r, q, pass)
+							})
+							rep, err := op.do(t.Context(), r.files)
+							synctest.Wait()
+							check(t, r, op, group, rep, err)
+						}, smallBlocks)
+					})
+				}
 			}
-		}
-		if requests < 3 {
-			t.Errorf("%s: %d requests", op.name, requests)
-		}
+			if requests < 3 {
+				t.Errorf("%s: %d requests", op.name, requests)
+			}
+		})
 	}
 }
 
@@ -784,7 +788,11 @@ func (p *pattern) Read(b []byte) (int, error) {
 // A file of 64 MiB is written, verified, read and added to without holding more
 // than a few blocks.
 func TestLargeFileMemory(t *testing.T) {
-	const size, most = 64 << 20, 16 << 20
+	const most = 16 << 20
+	size := int64(64 << 20)
+	if measure.Race { // half as much, which is still twice what may be in use
+		size = 32 << 20
+	}
 	heap := func() int64 {
 		var m runtime.MemStats
 		runtime.GC()
