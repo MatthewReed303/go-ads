@@ -165,7 +165,13 @@ func TestLearnedRoutes(t *testing.T) {
 			if !b.Learn(id(i), ip, true) {
 				t.Fatal(i)
 			}
+			// One address has 48 places among the events that wait: the function gets
+			// those that are there before more are made, so each route has its event.
+			if i%32 == 0 {
+				synctest.Wait()
+			}
 		}
+		synctest.Wait()
 		if !b.Allowed(id(1), ip) || !b.Allowed(id(2), ip) { // used now: the third is the oldest
 			t.Fatal("no route")
 		}
@@ -197,17 +203,21 @@ func TestLearnedRoutes(t *testing.T) {
 		if len(gone) != 2 || gone[0].Source.NetID != id(3) || gone[0].Remote != netip.AddrPortFrom(ip, 0) || gone[0].Cause != server.CauseRouteLimit || gone[1].Source.NetID != id(4) {
 			t.Errorf("%+v", gone)
 		}
-		added := uint64(0)
-		for _, e := range b.events {
-			if e.Remote.Addr() == ip && (e.Kind == server.RouteAdded || e.Kind == server.LimitReached && e.Cause == server.CauseEventLimit) {
-				added += e.Suppressed
-				if e.Kind == server.RouteAdded {
-					added++
-				}
+		added := 0
+		for _, e := range b.of(server.RouteAdded) {
+			if e.Remote.Addr() == ip {
+				added++
 			}
 		}
+		b.mu.Lock()
+		for _, e := range b.events {
+			if e.Suppressed != 0 || e.Cause == server.CauseEventLimit {
+				t.Errorf("an event was left out: %+v", e)
+			}
+		}
+		b.mu.Unlock()
 		if added != server.MaxLearned-1 {
-			t.Errorf("told of %d routes from %v, want %d", added, ip, server.MaxLearned-1)
+			t.Errorf("%d events for the routes from %v, want %d", added, ip, server.MaxLearned-1)
 		}
 		// Routes whose handshakes still run are not taken, so there can be none to take.
 		for i := 0; i < server.MaxLearned; i++ {

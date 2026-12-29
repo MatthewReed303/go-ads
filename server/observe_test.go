@@ -479,7 +479,8 @@ func TestRefusedRequestsFlood(t *testing.T) {
 		go func() { _ = s.Serve(ln) }()
 		b := &bench{Server: s, ln: ln}
 		ctx := t.Context()
-		first := dial(t, b) // its event is with the function, which does not return
+		first := dial(t, b)
+		synctest.Wait() // its event is with the function, which does not return
 		flood := func(d *client.Device, n int) {
 			for range n {
 				code(t, "refused", d.Write(ctx, server.SymbolGroup, 0, []byte{1, 2}), adscodec.CodeAccessDenied)
@@ -678,15 +679,19 @@ func TestEventsOfOneSourceLeaveRoom(t *testing.T) {
 func TestEventsOfProgramLeaveRoom(t *testing.T) {
 	var mu sync.Mutex
 	var events []server.Event
-	gate := make(chan struct{})
+	// The channel is made by the first one that needs it, which is in the bubble of the
+	// test: only then does synctest.Wait see the function wait.
+	gate := sync.OnceValue(func() chan struct{} { return make(chan struct{}) })
 	gated := server.WithEvents(func(e server.Event) {
-		<-gate
+		<-gate()
 		mu.Lock()
 		defer mu.Unlock()
 		events = append(events, e)
 	})
 	withLocal(t, []server.Option{gated}, func(t *testing.T, r localRouter) {
+		gate := gate()
 		p := play(t, r.conn(t))
+		synctest.Wait() // the function has the event of this connection, and does not return
 		const churn = 300
 		for range churn {
 			at := p.port(26000)
