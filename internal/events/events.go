@@ -5,9 +5,13 @@
 package events
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Queue delivers values to one function, in order, on a goroutine of its own.
@@ -177,19 +181,25 @@ func NewShared[T any](room []int, fn func(T), ended func()) *Shared[T] {
 
 // Put adds v to the room of its class, or drops and counts it for that class
 // when the room is taken or the queue stopped. A nil queue ignores it.
-func (s *Shared[T]) Put(class int, v T) {
+func (s *Shared[T]) Put(class int, v T) { s.Offer(class, v) }
+
+// Offer is Put, and reports whether the queue took the value: fn is called
+// with it then, unless fn does not return from a value before it.
+func (s *Shared[T]) Offer(class int, v T) bool {
 	if s == nil {
-		return
+		return false
 	}
 	if s.used[class].Add(1) > s.room[class] {
 		s.used[class].Add(-1)
 		s.dropped[class].Add(1)
-		return
+		return false
 	}
 	if !s.q.put(classed[T]{class, v}) { // stopped: the channel has the room of all classes
 		s.used[class].Add(-1)
 		s.dropped[class].Add(1)
+		return false
 	}
+	return true
 }
 
 // Dropped returns the number of values of a class that were not taken. Those
@@ -239,4 +249,54 @@ func (w *Window) Allow(now time.Time) (bool, uint64) {
 	n := w.suppressed
 	w.suppressed = 0
 	return true, n
+}
+
+// Left returns how many events did not pass since the last one that did, and
+// forgets them: for the one who says so in another way than with the next
+// event.
+func (w *Window) Left() uint64 {
+	n := w.suppressed
+	w.suppressed = 0
+	return n
+}
+
+// MaxText is how many bytes [Text] returns at most.
+const MaxText = 256
+
+// Text makes a text fit to be kept and shown: the text of an error can quote
+// what a peer sent, and be as long as the peer likes. What it returns has no
+// control character, nothing that changes the direction of text and no bytes
+// that are no UTF-8, but their escapes, and MaxText bytes at most.
+func Text(s string) string {
+	plain := len(s) <= MaxText
+	for _, r := range s {
+		plain = plain && r != utf8.RuneError && unicode.IsPrint(r)
+	}
+	if plain {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(MaxText) // and no more: the text is kept
+	for i, r := range s {
+		if b.Len() > MaxText-len("\\U0010ffff")-len("…") {
+			b.WriteString("…")
+			break
+		}
+		switch {
+		case r == utf8.RuneError:
+			_, size := utf8.DecodeRuneInString(s[i:])
+			if size != 1 { // the character itself, and no broken byte
+				b.WriteString(`\ufffd`)
+				continue
+			}
+			fmt.Fprintf(&b, `\x%02x`, s[i])
+		case unicode.IsPrint(r):
+			b.WriteRune(r)
+		case r < 0x10000:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			fmt.Fprintf(&b, `\U%08x`, r)
+		}
+	}
+	return b.String()
 }

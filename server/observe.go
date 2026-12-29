@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"time"
 
 	"github.com/otfabric/go-ads/internal/events"
@@ -42,11 +43,12 @@ const (
 	CauseRouteLimit              // the routes that logins can add
 	CauseApplication             // a call of the application: [Server.ReleaseClient], [Router.Remove] and the like
 	CauseFault                   // the server panicked on the connection, which it ended
+	CauseEventLimit              // the events of one source that wait for the function of [WithEvents]
 	causes
 )
 
 var causeNames = [causes]string{"none", "closed", "connection limit", "handshake limit", "no route", "handshake", "certificate", "login", "first frame", "malformed", "foreign source",
-	"transport", "authorizer", "authorizer failed", "handler limit", "memory limit", "client limit", "handle limit", "subscription limit", "route limit", "application", "fault"}
+	"transport", "authorizer", "authorizer failed", "handler limit", "memory limit", "client limit", "handle limit", "subscription limit", "route limit", "application", "fault", "event limit"}
 
 // String returns the name of the cause.
 func (c Cause) String() string {
@@ -75,6 +77,19 @@ const maxRefusedEvents = 32
 // second.
 const maxRequestEvents = 32
 
+// sourceRoom is how many events of the class of connections one source can have in the
+// queue: an eighth of the room. A source is an address; the connections without one, of
+// programs on a Unix socket and of a [PeerConn], are one source together, and so are the
+// events that are of no connection.
+const sourceRoom = 384 / 8
+
+// ofSource is what the queue has of the events of one source, and how many more there
+// were that no event has told of yet.
+type ofSource struct {
+	waits int
+	left  uint64
+}
+
 func (k EventKind) class() int {
 	switch k {
 	case ChangeDone, ChangeRefused, ChangeUnknown:
@@ -101,14 +116,169 @@ func (c *link) refusal(e Event) {
 		return
 	}
 	e.ConnID, e.Remote, e.Suppressed = c.id, c.remote, suppressed
-	h.event(e)
+	h.offer(e, c.owe)
 }
 
+// passes reports whether an event of a refused request may pass now, and how many were
+// left out that no event has told of.
 func (c *link) passes() (bool, uint64) {
 	c.refusalMu.Lock()
 	defer c.refusalMu.Unlock()
 	c.refusals.Most = maxRequestEvents
-	return c.refusals.Allow(time.Now())
+	ok, suppressed := c.refusals.Allow(time.Now())
+	if ok {
+		suppressed, c.owed = suppressed+c.owed, 0
+	}
+	return ok, suppressed
+}
+
+// owe keeps a number of events that were left out for the next event of the connection.
+func (c *link) owe(n uint64) {
+	c.refusalMu.Lock()
+	defer c.refusalMu.Unlock()
+	c.owed += n
+}
+
+// leftOut returns how many events of refused requests were left out and not told of, for
+// the event that tells the end of the connection.
+func (c *link) leftOut() uint64 {
+	c.refusalMu.Lock()
+	defer c.refusalMu.Unlock()
+	n := c.owed + c.refusals.Left()
+	c.owed = 0
+	return n
+}
+
+// owe keeps a number of events of a kind that were left out for the next one of the kind.
+func (h *host) owe(kind string, n uint64) {
+	h.limitMu.Lock()
+	defer h.limitMu.Unlock()
+	if h.owed == nil {
+		h.owed = map[string]uint64{}
+	}
+	h.owed[kind] += n
+}
+
+// owedOf returns what owe kept, and forgets it.
+func (h *host) owedOf(kind string) uint64 {
+	h.limitMu.Lock()
+	defer h.limitMu.Unlock()
+	n := h.owed[kind]
+	delete(h.owed, kind)
+	return n
+}
+
+// event gives an event to the queue. One that the queue does not take is counted.
+func (h *host) event(e Event) { h.offer(e, nil) }
+
+// offer is event. When the queue does not take the event, back gets the number of events
+// that it stood for, itself and those in Suppressed, to keep for the next: so a number of
+// events that were left out is told when an event with it is delivered, and not before.
+//
+// An event of the class of connections takes one of the places of its source. A source
+// that has all its places gets no more: its events are counted, and the next one that
+// has a place has the number in Suppressed. When the last one of a source is delivered
+// and some are still not told of, a LimitReached with [CauseEventLimit] follows it.
+func (h *host) offer(e Event, back func(n uint64)) {
+	if h.events == nil {
+		return
+	}
+	e.Time, e.Reason = time.Now(), events.Text(e.Reason)
+	e.Secure.Hostname, e.Secure.Name = events.Text(e.Secure.Hostname), events.Text(e.Secure.Name)
+	e.Secure.CommonName, e.Secure.SerialNumber = events.Text(e.Secure.CommonName), events.Text(e.Secure.SerialNumber)
+	class := e.Kind.class()
+	if class != classSecurity {
+		if !h.events.Offer(class, e) && back != nil {
+			back(e.Suppressed + 1)
+		}
+		return
+	}
+	source := e.Remote.Addr()
+	if !h.place(source, &e) {
+		h.stats.sourceSuppressed.Add(1)
+		return
+	}
+	if !h.events.Offer(class, e) {
+		h.placeBack(source, e.Suppressed+1)
+	}
+}
+
+// place takes a place in the queue for an event of a source, and gives the event the
+// number of those that had none. Without a place, it counts the event with them.
+func (h *host) place(source netip.Addr, e *Event) bool {
+	h.sourceMu.Lock()
+	defer h.sourceMu.Unlock()
+	w := h.sources[source]
+	if w == nil {
+		if h.sources == nil {
+			h.sources = map[netip.Addr]*ofSource{}
+		}
+		w = new(ofSource)
+		h.sources[source] = w
+	}
+	if w.waits >= sourceRoom {
+		w.left += e.Suppressed + 1
+		return false
+	}
+	w.waits++
+	e.Suppressed, w.left = e.Suppressed+w.left, 0
+	return true
+}
+
+// placeBack gives a place back for an event that the queue did not take: the room of the
+// class was full, or the queue has ended. Nothing of the source may be in the queue then,
+// so the number goes to all sources together, for the next event that is delivered.
+func (h *host) placeBack(source netip.Addr, n uint64) {
+	h.sourceMu.Lock()
+	defer h.sourceMu.Unlock()
+	w := h.sources[source]
+	if w.waits--; w.waits > 0 {
+		w.left += n
+		return
+	}
+	h.unplaced += n + w.left
+	delete(h.sources, source)
+}
+
+// delivered gives the place of an event back when the function of the application gets
+// it, and returns the events that tell what was left out: of its source, when this was
+// its last event in the queue, and of the sources that have none in it.
+func (h *host) delivered(e Event) (after []Event) {
+	if e.Kind.class() != classSecurity {
+		return nil
+	}
+	h.sourceMu.Lock()
+	defer h.sourceMu.Unlock()
+	source := e.Remote.Addr()
+	summary := func(of netip.Addr, n uint64) {
+		s := Event{Kind: LimitReached, Time: time.Now(), Cause: CauseEventLimit, Reason: CauseEventLimit.String(), Suppressed: n}
+		if of.IsValid() {
+			s.Remote = netip.AddrPortFrom(of, 0)
+		}
+		after = append(after, s)
+	}
+	if w := h.sources[source]; w != nil {
+		if w.waits--; w.waits == 0 {
+			if w.left > 0 {
+				summary(source, w.left)
+			}
+			delete(h.sources, source)
+		}
+	}
+	if h.unplaced > 0 {
+		summary(netip.Addr{}, h.unplaced)
+		h.unplaced = 0
+	}
+	return after
+}
+
+// deliver calls the function of the application with an event, on the goroutine of the
+// queue, and with the events that tell what was left out behind it.
+func (h *host) deliver(e Event) {
+	for _, s := range h.delivered(e) {
+		defer h.cfg.events(s)
+	}
+	h.cfg.events(e)
 }
 
 // WithLogger sets where a server or a router logs: its start and end, connections, and
@@ -188,7 +358,7 @@ func (h *host) limitReached(cause Cause, c *link) {
 	if !ok {
 		return
 	}
-	e := Event{Kind: LimitReached, Cause: cause, Reason: cause.String(), Suppressed: suppressed}
+	e := Event{Kind: LimitReached, Cause: cause, Reason: cause.String(), Suppressed: suppressed + h.owedOf("limit "+cause.String())}
 	attrs := []slog.Attr{slog.String("cause", cause.String())}
 	if c != nil {
 		e.ConnID, e.Remote, e.Identity = c.id, c.remote, c.identity
@@ -197,7 +367,7 @@ func (h *host) limitReached(cause Cause, c *link) {
 	if suppressed > 0 {
 		attrs = append(attrs, slog.Uint64("suppressed", suppressed))
 	}
-	h.event(e)
+	h.offer(e, func(n uint64) { h.owe("limit "+cause.String(), n) })
 	h.log(slogWarn, "limit reached", attrs...)
 }
 
@@ -255,7 +425,7 @@ func (h *host) newQueues() {
 	if h.cfg.events != nil {
 		h.running++
 		h.observers++
-		h.events = events.NewShared(eventRoom[:], h.cfg.events, h.goroutineEnded)
+		h.events = events.NewShared(eventRoom[:], h.deliver, h.goroutineEnded)
 	}
 	if l := h.cfg.logger; l != nil {
 		h.running++

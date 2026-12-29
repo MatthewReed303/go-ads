@@ -451,6 +451,7 @@ func endPartyLocked(u *uses) {
 
 // endLinkLocked ends everybody on a connection that has ended.
 func (h *host) endLinkLocked(c *link) []*conn {
+	h.at("end")
 	var left []*conn
 	if c.local != nil {
 		for _, p := range c.local.programs {
@@ -559,7 +560,8 @@ func (c *link) forward(h ams.Header, from *program, to *program) error {
 		c.send(f)
 		return nil
 	}
-	b, reserved, err := c.h.wholeFrame(c.t, h)
+	b, held, err := c.h.wholeFrame(c.t, h)
+	defer held.free()
 	if err != nil {
 		return err
 	}
@@ -567,10 +569,15 @@ func (c *link) forward(h ams.Header, from *program, to *program) error {
 		return refuse(adscodec.CodeNoMemory)
 	}
 	if c.h.cfg.authorizer != nil {
-		q, _ := takeApart(h, b[ams.HeaderLen:], c.h.cfg.limits.SumItems) // nil for what the router cannot read
-		if code, ok := c.allowsApart(h, q, len(b)-ams.HeaderLen, false); !ok {
-			c.h.memory.Add(-reserved)
-			return refuse(code)
+		// The router does not change the frames of a program, so no item can be left out:
+		// a sum with a refused item is refused. What the router cannot read is not passed on.
+		q, err := takeApart(h, b[ams.HeaderLen:], c.h.cfg.limits.SumItems)
+		qs := questionsApart(h, q, err, len(b)-ams.HeaderLen)
+		if r := c.rule(qs, nil); r.code != adscodec.CodeOK {
+			if qs.malformed {
+				c.h.stats.malformed.Add(1)
+			}
+			return refuse(r.code)
 		}
 	}
 	// All with the mutex: nothing of a client may come to the program after the frame that
@@ -579,22 +586,20 @@ func (c *link) forward(h ams.Header, from *program, to *program) error {
 		c.h.mu.Lock()
 		defer c.h.mu.Unlock()
 		if who.gone() {
-			c.h.memory.Add(-reserved)
 			return adscodec.CodeOK, true
 		}
+		c.h.at("program")
 		code := to.admit(who, h, b[ams.HeaderLen:])
 		if code == adscodec.CodeOK {
 			sent := h
 			sent.InvokeID = to.next
 			sent.Append(b[:0])
-			if !to.link.put(outFrame{b: b, reserved: reserved, of: to}) {
+			if !to.link.put(outFrame{b: b, reserved: held.pass(), of: to}) {
 				to.takeBack(to.next)
 				code = adscodec.CodeBusy
 			} else {
 				to.clients[h.Source].used = true
 			}
-		} else {
-			c.h.memory.Add(-reserved)
 		}
 		return code, false
 	}()
@@ -751,7 +756,8 @@ func (p *program) admit(who party, h ams.Header, body []byte) adscodec.ReturnCod
 
 // forwardAnswer gives the answer of a program to who asked, if that one is still there.
 func (c *link) forwardAnswer(p *program, h ams.Header) error {
-	b, reserved, err := c.h.wholeFrame(c.t, h)
+	b, held, err := c.h.wholeFrame(c.t, h)
+	defer held.free()
 	if err != nil {
 		return err
 	}
@@ -768,7 +774,6 @@ func (c *link) forwardAnswer(p *program, h ams.Header) error {
 		return w, ok
 	}()
 	if !ok || w.gone() {
-		c.h.memory.Add(-reserved)
 		c.h.stats.unrouted.Add(1)
 		return nil
 	}
@@ -776,7 +781,7 @@ func (c *link) forwardAnswer(p *program, h ams.Header) error {
 		h.InvokeID = w.header.InvokeID
 		h.Append(b[:0])
 	}
-	c.pass(b, reserved, w.party)
+	c.pass(b, &held, w.party)
 	return nil
 }
 
@@ -802,7 +807,8 @@ func (w waiting) answered(h ams.Header, body []byte) {
 // forwardNotification does the same for samples. When the client is not there, the
 // frame goes back with an error, as the router of the .NET packages does.
 func (c *link) forwardNotification(p *program, h ams.Header) error {
-	b, reserved, err := c.h.wholeFrame(c.t, h)
+	b, held, err := c.h.wholeFrame(c.t, h)
+	defer held.free()
 	if err != nil {
 		return err
 	}
@@ -823,11 +829,10 @@ func (c *link) forwardNotification(p *program, h ams.Header) error {
 		return who, mine
 	}()
 	if !mine {
-		c.h.memory.Add(-reserved)
 		c.h.stats.unrouted.Add(1)
 		return nil
 	}
-	c.pass(b, reserved, who.party)
+	c.pass(b, &held, who.party)
 	return nil
 }
 
@@ -847,26 +852,26 @@ func (c *claim) invalid(body []byte) {
 
 // pass sends a frame of wholeFrame to somebody else. When there is no room for it, it is
 // dropped: the other one does not read.
-func (c *link) pass(b []byte, reserved int64, to party) {
-	if b == nil || !to.link.put(outFrame{b: b, reserved: reserved, of: to.of()}) {
+func (c *link) pass(b []byte, held *lease, to party) {
+	if b == nil || !to.link.put(outFrame{b: b, reserved: held.pass(), of: to.of()}) {
 		c.h.stats.unrouted.Add(1)
 	}
 }
 
 // wholeFrame reads a frame to pass on, with its header. It returns nil when the memory
-// limit has no room for it.
-func (h *host) wholeFrame(from transport.Conn, head ams.Header) ([]byte, int64, error) {
-	reserved := forwardOverhead + ams.HeaderLen + int64(head.Length)
-	if !h.reserve(reserved) {
-		return nil, 0, nil
+// limit has no room for it. The caller defers free of the lease in every case, and
+// passes it on with the frame.
+func (h *host) wholeFrame(from transport.Conn, head ams.Header) ([]byte, lease, error) {
+	held, ok := h.held(forwardOverhead + ams.HeaderLen + int64(head.Length))
+	if !ok {
+		return nil, held, nil
 	}
 	b := head.Append(make([]byte, 0, ams.HeaderLen+int(head.Length)))
 	body, err := from.Body()
 	if err != nil {
-		h.memory.Add(-reserved)
-		return nil, 0, err
+		return nil, held, err
 	}
-	return append(b, body...), reserved, nil
+	return append(b, body...), held, nil
 }
 
 // put adds a frame to the queue, and takes over its memory. It returns false, and drops

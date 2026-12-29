@@ -40,8 +40,7 @@ const DefaultSecureAddress = "127.0.0.1:8016"
 type guard struct {
 	sync.Mutex
 	once  sync.Once
-	fault func()             // without the mutex, on the goroutine that panicked
-	probe func(where string) // of a test: called in two sections, with a request and with Close
+	fault func() // without the mutex, on the goroutine that panicked
 }
 
 // Unlock releases the mutex. It has to be deferred by the function that locked: only
@@ -91,13 +90,20 @@ type host struct {
 	shareMu  sync.Mutex
 	shares   map[netip.Addr]*quota // of the places in deciding, for each source address that uses or waits for one
 
+	probe   atomic.Pointer[func(where string)] // of a test: see at
 	limitMu sync.Mutex
-	limit   events.Limiter[string] // of the records and events that can come often
-	refusal events.Window          // of the events of refused connections
-	ctx     context.Context
-	cancel  context.CancelFunc
-	done    chan struct{}
-	wg      sync.WaitGroup // what Close waits for
+	owed    map[string]uint64 // events of a kind that were left out and not told of: see owe
+	// The events of the class of connections that wait in the queue, by their source, and
+	// how many were left out for sources that have none in it: see offer.
+	sourceMu sync.Mutex
+	sources  map[netip.Addr]*ofSource
+	unplaced uint64
+	limit    events.Limiter[string] // of the records and events that can come often
+	refusal  events.Window          // of the events of refused connections
+	ctx      context.Context
+	cancel   context.CancelFunc
+	done     chan struct{}
+	wg       sync.WaitGroup // what Close waits for
 
 	mu        guard
 	closed    bool
@@ -287,39 +293,47 @@ func (h *host) admit(nc net.Conn, local bool, remote netip.AddrPort, source ams.
 // shake does the handshake of Secure ADS on a connection, and starts to answer it.
 func (h *host) shake(id uint64, remote netip.AddrPort, nc net.Conn) {
 	var learned *route // what this handshake keeps in use
-	known := false     // it was there before
+	told := false      // the refusal is counted and reported
+	refused := func(about secure.Connection, err error) {
+		cause := causeOf(err)
+		if cause == CauseTransport || cause == CauseMalformed { // before a connection is one
+			cause = CauseHandshake
+		}
+		told = true
+		h.refused(Event{ConnID: id, Remote: remote, Cause: cause, Reason: err.Error(), Secure: about})
+	}
 	// Close ends h.ctx, and with it the handshake.
-	c, about, err := h.tls.Accept(h.ctx, nc, h.cfg.ioTimeout, func(netID ams.NetID, login bool) error {
+	c, about, err := h.tls.Accept(h.ctx, nc, h.cfg.ioTimeout, handshake.Asked{Refusing: refused, Allowed: func(about secure.Connection, login bool) error {
+		netID := about.Router
 		r := route{netID, remote.Addr()}
 		if h.allowed(netID, remote.Addr()) {
 			// A route from a login must not make room for another one between here
 			// and the connection that keeps it.
 			if learned == nil && h.hold(r) {
-				learned, known = &r, true
+				learned = &r
 			}
 			return nil
 		}
 		if !login {
 			return errNoRoute
 		}
-		if !h.learn(r) {
+		if !h.learn(r, id, about) {
 			return errRouteLimit
 		}
 		learned = &r
 		return nil
-	})
+	}})
 	if learned != nil {
 		defer h.settled(*learned) // after the connection is there, which keeps the route
 	}
-	late, err := h.shaken(id, remote, c, about, err, learned, known)
+	late, err := h.shaken(id, remote, c, about, err)
 	if err != nil {
-		cause := causeOf(err)
-		if cause == CauseTransport || cause == CauseMalformed { // before a connection is one
-			cause = CauseHandshake
+		// A refusal that the other side was told is counted and reported before that, as
+		// in accept: the other side may look as soon as it sees it. What is left failed
+		// without an answer, or is for shake to close.
+		if !told {
+			refused(about, err)
 		}
-		// First the event, as in accept: the other side may look as soon as it sees
-		// the end of the connection.
-		h.refused(Event{ConnID: id, Remote: remote, Cause: cause, Reason: err.Error(), Secure: about})
 		if late {
 			_ = nc.Close()
 		}
@@ -329,7 +343,7 @@ func (h *host) shake(id uint64, remote netip.AddrPort, nc net.Conn) {
 // shaken starts to answer a connection after its handshake, unless that failed with err
 // or the server closed meanwhile: late says that it did, and the connection is then
 // for shake to close, after the refusal is counted.
-func (h *host) shaken(id uint64, remote netip.AddrPort, c *handshake.Conn, about secure.Connection, err error, learned *route, known bool) (late bool, _ error) {
+func (h *host) shaken(id uint64, remote netip.AddrPort, c *handshake.Conn, about secure.Connection, err error) (late bool, _ error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.shaking--
@@ -338,10 +352,6 @@ func (h *host) shaken(id uint64, remote netip.AddrPort, c *handshake.Conn, about
 	}
 	if err != nil {
 		return false, err
-	}
-	if learned != nil && !known {
-		h.event(Event{Kind: RouteAdded, ConnID: id, Remote: netip.AddrPortFrom(remote.Addr(), 0), Source: ams.Addr{NetID: learned.netID}, Identity: IdentityVerified, Secure: about})
-		h.log(slogInfo, "route added", slog.Uint64("conn", id), slog.String("remote", remote.Addr().String()), slog.String("netid", learned.netID.String()), slog.String("fingerprint", about.Fingerprint.String()))
 	}
 	router := about.Router
 	h.linkLocked(&link{id: id, remote: remote, t: transport.NewBare(c, h.cfg.limits.frame(), h.cfg.ioTimeout), router: &router, identity: IdentityVerified, secure: about})
@@ -361,8 +371,8 @@ func (h *host) refused(e Event) {
 		h.stats.refusedSuppressed.Add(1)
 		return
 	}
-	e.Kind, e.Suppressed = ConnectionRefused, suppressed
-	h.event(e)
+	e.Kind, e.Suppressed = ConnectionRefused, suppressed+h.owedOf("refused")
+	h.offer(e, func(n uint64) { h.owe("refused", n) })
 }
 
 // passes reports whether an event of a kind that is limited may pass now, and how many
@@ -460,7 +470,12 @@ type learnt struct {
 // takes the place of the one that was used longest ago and has no connection; it returns
 // false when all of them have one. The route counts as in use until settled is called
 // for it.
-func (h *host) learn(r route) bool {
+//
+// A route and what tells of it are one step: the RouteAdded of a new route is made here,
+// with the mutex that the route is added with, and so is the RouteForgotten of the one
+// that made room. The route is there from now on, whatever becomes of the connection
+// that logged in, with number id and what about has: the application accepted the login.
+func (h *host) learn(r route, id uint64, about secure.Connection) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.learnedMu.Lock()
@@ -479,6 +494,8 @@ func (h *host) learn(r route) bool {
 		h.learned = map[route]*learnt{}
 	}
 	h.learned[r] = &learnt{used: h.learnSeq, pending: 1}
+	h.event(Event{Kind: RouteAdded, ConnID: id, Remote: netip.AddrPortFrom(r.ip, 0), Source: ams.Addr{NetID: r.netID}, Identity: IdentityVerified, Secure: about})
+	h.log(slogInfo, "route added", slog.Uint64("conn", id), slog.String("remote", r.ip.String()), slog.String("netid", r.netID.String()), slog.String("fingerprint", about.Fingerprint.String()))
 	return true
 }
 
@@ -502,6 +519,8 @@ func (h *host) forgetLearnedLocked() bool {
 	}
 	delete(h.learned, *oldest)
 	h.stats.routesForgotten.Add(1)
+	h.event(Event{Kind: RouteForgotten, Remote: netip.AddrPortFrom(oldest.ip, 0), Source: ams.Addr{NetID: oldest.netID}, Cause: CauseRouteLimit, Reason: CauseRouteLimit.String()})
+	h.log(slogInfo, "route forgotten", slog.String("remote", oldest.ip.String()), slog.String("netid", oldest.netID.String()))
 	for r := range h.learned {
 		if r.netID == oldest.netID {
 			return true // another address still has this NetID
@@ -591,9 +610,7 @@ func (h *host) Close() error {
 func (h *host) closing() (first bool, links []*link) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.mu.probe != nil {
-		h.mu.probe("close")
-	}
+	h.at("close")
 	first = !h.closed
 	if first {
 		h.closed = true
@@ -706,10 +723,37 @@ func (h *host) Wait(ctx context.Context) error {
 	}
 }
 
-func (h *host) event(e Event) {
-	if h.events != nil {
-		e.Time = time.Now()
-		h.events.Put(e.Kind.class(), e)
+// lease is memory that a function has reserved for the frame in its hands. The function
+// defers free where it reserves, so what nobody took over is given back however the
+// function ends: a panic that ends the connection alone leaves nothing in the count.
+// pass is for who has the frame from then on, a queue or a handler, and gives it back
+// later.
+type lease struct {
+	h *host
+	n int64
+}
+
+// held reserves n bytes, or reports that there is no room for them.
+func (h *host) held(n int64) (lease, bool) {
+	if !h.reserve(n) {
+		return lease{h: h}, false
+	}
+	return lease{h, n}, true
+}
+
+func (l *lease) free() { l.h.memory.Add(-l.pass()) }
+
+// pass returns what the lease has, which is of the caller now.
+func (l *lease) pass() int64 {
+	n := l.n
+	l.n = 0
+	return n
+}
+
+// at is a place where a test can make the server fail: see probe.
+func (h *host) at(where string) {
+	if fail := h.probe.Load(); fail != nil {
+		(*fail)(where)
 	}
 }
 
@@ -756,6 +800,9 @@ type Stats struct {
 	// RequestsUnlisted counts the refused requests without an event of their own: more
 	// than 32 of one connection in a second.
 	RequestsUnlisted uint64 `json:"requestsUnlisted"`
+	// SourceEventsUnlisted counts the events about connections, programs and routes without
+	// an event of their own: their source had 48 in the queue.
+	SourceEventsUnlisted uint64 `json:"sourceEventsUnlisted"`
 	// What the function of [WithEvents] did not get, for each class of events: the
 	// changes of clients, the refused connections, the refused requests with the limits
 	// that were reached, and all others.
@@ -773,7 +820,7 @@ type Stats struct {
 type counters struct {
 	accepted, refused, requests, malformed, notifications, delayed, unrouted, compatibility, busy, late atomic.Uint64
 	unauthorized, failedDecisions, panics, limits, firstFrame, routesForgotten, refusedSuppressed       atomic.Uint64
-	requestsSuppressed, faults, busyDecisions, waitedDecisions                                          atomic.Uint64
+	requestsSuppressed, faults, busyDecisions, waitedDecisions, sourceSuppressed                        atomic.Uint64
 }
 
 func (h *host) connections() int {
@@ -790,7 +837,7 @@ func (h *host) Stats() Stats {
 		Notifications: h.stats.notifications.Load(), Delayed: h.stats.delayed.Load(), Unrouted: h.stats.unrouted.Load(), Compatibility: h.stats.compatibility.Load(), HandlersBusy: h.stats.busy.Load(), HandlersLate: h.stats.late.Load(),
 		Unauthorized: h.stats.unauthorized.Load(), AuthorizerFailed: h.stats.failedDecisions.Load(), Panics: h.stats.panics.Load() + h.events.Panics(), LimitsReached: h.stats.limits.Load(),
 		FirstFrameLate: h.stats.firstFrame.Load(), RoutesForgotten: h.stats.routesForgotten.Load(), RefusedUnlisted: h.stats.refusedSuppressed.Load(),
-		RequestsUnlisted: h.stats.requestsSuppressed.Load(), Faults: h.stats.faults.Load(),
+		RequestsUnlisted: h.stats.requestsSuppressed.Load(), Faults: h.stats.faults.Load(), SourceEventsUnlisted: h.stats.sourceSuppressed.Load(),
 		AuthorizerBusy: h.stats.busyDecisions.Load(), AuthorizerWaited: h.stats.waitedDecisions.Load(), RequestEventsDropped: h.events.Dropped(classRequest),
 		EventsDropped: h.events.Dropped(classChange), RefusedEventsDropped: h.events.Dropped(classRefused), SecurityEventsDropped: h.events.Dropped(classSecurity), LogDropped: h.logs.Dropped(),
 		Connections: conns, Handlers: len(h.handlers), Authorizers: len(h.deciding), Memory: h.memory.Load(),

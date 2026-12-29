@@ -6,7 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
+	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
@@ -46,12 +49,13 @@ func TestNoCallsAfterClose(t *testing.T) {
 	calls := 0
 	s := newTest(t, WithAuthorizer(func(context.Context, AccessRequest) error { calls++; return nil }))
 	l := &link{h: s.host, ctx: t.Context()}
-	if code, ok := l.allows(AccessRequest{}); !ok || code != adscodec.CodeOK {
-		t.Fatal(code)
+	one := questions{asked: []AccessRequest{{}}}
+	if r := l.rule(one, nil); r.code != adscodec.CodeOK || !r.asked {
+		t.Fatal(r.code)
 	}
 	_ = s.Close()
-	if code, ok := l.allows(AccessRequest{}); ok || code != adscodec.CodeAccessDenied || calls != 1 {
-		t.Error(code, ok, calls)
+	if r := l.rule(one, nil); r.code != adscodec.CodeAccessDenied || calls != 1 {
+		t.Error(r.code, calls)
 	}
 	if s.goApplication(func() { calls++ }) {
 		t.Error("it began")
@@ -73,12 +77,28 @@ func TestHandleOfDeviceThatLeft(t *testing.T) {
 	}
 }
 
-// A request that a router cannot read is a write for the authorizer: the class that an
-// application is most careful with.
-func TestClassOfUnreadable(t *testing.T) {
+// A request that cannot be read, and one that nothing can be asked about, is refused
+// without a question, whatever it is for.
+func TestRuleOfUnreadable(t *testing.T) {
+	calls := 0
+	s := newTest(t, WithAuthorizer(func(context.Context, AccessRequest) error { calls++; return nil }))
+	l := &link{h: s.host, ctx: t.Context()}
 	h := ams.Header{Target: ams.Addr{Port: 851}, Command: adscodec.CmdRead, InvokeID: 4}
-	if q := classifyApart(h, nil, 3); len(q) != 1 || q[0].Operation != OperationWrite || !q[0].Forwarded || q[0].Length != 3 || q[0].InvokeID != 4 {
-		t.Errorf("%+v", q)
+	for want, err := range map[adscodec.ReturnCode]error{
+		adscodec.CodeInvalidSize: adscodec.ErrMalformed, adscodec.CodeServiceNotSupported: errCommand, adscodec.CodeAccessDenied: errInside,
+	} {
+		if r := l.rule(questionsApart(h, nil, err, 3), nil); r.code != want || r.asked {
+			t.Errorf("%v: %+v", err, r)
+		}
+	}
+	if qs := questionsApart(h, nil, errSumItems, 3); qs.code != adscodec.CodeInvalidSize || qs.malformed {
+		t.Errorf("%+v", qs)
+	}
+	if r := l.rule(questionsApart(h, nil, nil, 3), nil); r.code != adscodec.CodeInvalidSize {
+		t.Errorf("nothing taken apart: %+v", r)
+	}
+	if r := l.rule(questions{}, nil); r.code != adscodec.CodeAccessDenied || r.asked || calls != 0 {
+		t.Errorf("no question: %+v, %d calls", r, calls)
 	}
 }
 
@@ -104,4 +124,49 @@ func TestVerdictOfUndecidedItems(t *testing.T) {
 	if c := newConn(&link{h: newTest(t).host, ctx: t.Context()}, s, ams.Addr{}); c.verdict(nil, 0, 2) != ok {
 		t.Error("without one")
 	}
+}
+
+// An event that the queue does not take, of a source that has others in it, is told with
+// the last of those: its number is not lost with it.
+func TestEventNotTakenIsToldLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var got []Event
+		gate := make(chan struct{})
+		s, err := New(ams.Addr{Port: 851}, WithEvents(func(e Event) {
+			<-gate
+			mu.Lock()
+			defer mu.Unlock()
+			got = append(got, e)
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := s.host
+		from := netip.MustParseAddrPort("192.0.2.50:1")
+		for range 3 {
+			h.event(Event{Kind: ConnectionAccepted, Remote: from})
+		}
+		synctest.Wait() // the function has the first one, and two wait
+		_ = s.Close()   // the queue takes nothing more, and gives what it has
+		synctest.Wait()
+		h.event(Event{Kind: ConnectionClosed, Remote: from, Suppressed: 4})
+		h.event(Event{Kind: ConnectionClosed, Remote: netip.MustParseAddrPort("192.0.2.51:1")}) // of a source with nothing in the queue
+		close(gate)
+		<-s.Done()
+		synctest.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		told := map[netip.Addr]uint64{}
+		for _, e := range got {
+			if e.Kind == LimitReached && e.Cause == CauseEventLimit {
+				told[e.Remote.Addr()] += e.Suppressed
+			}
+		}
+		// The event and the four that it stood for; and the one of the other source, which
+		// is told with no address.
+		if len(got) != 5 || told[from.Addr()] != 5 || told[netip.Addr{}] != 1 || h.events.Dropped(classSecurity) != 2 {
+			t.Errorf("%d events, told of %v, %d dropped", len(got), told, h.events.Dropped(classSecurity))
+		}
+	})
 }

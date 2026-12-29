@@ -98,14 +98,22 @@ func (m ServiceMessage) Tag(id TagID) (ServiceTag, bool) {
 	return ServiceTag{}, false
 }
 
-// Append appends the encoded message to b.
-func (m ServiceMessage) Append(b []byte) ([]byte, error) {
+// Append appends the encoded message to b. A tag of more than 65535 bytes, and more tags
+// than their number of 32 bits can say, are an error with [ErrMalformed].
+func (m ServiceMessage) Append(b []byte) ([]byte, error) { return m.append(b, uint64(len(m.Tags))) }
+
+// append is Append for a message of n tags.
+func (m ServiceMessage) append(b []byte, n uint64) ([]byte, error) {
+	tags, err := fits32(n, "tags")
+	if err != nil {
+		return nil, err
+	}
 	b = le.AppendUint32(b, serviceMagic)
 	b = le.AppendUint32(b, m.InvokeID)
 	b = le.AppendUint32(b, m.Service)
 	b = append(b, m.Source.NetID[:]...)
 	b = le.AppendUint16(b, m.Source.Port)
-	b = le.AppendUint32(b, uint32(min(uint64(len(m.Tags)), math.MaxUint32)))
+	b = le.AppendUint32(b, tags)
 	for _, t := range m.Tags {
 		n := len(t.Data)
 		if n > math.MaxUint16 {

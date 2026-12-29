@@ -22,6 +22,7 @@ import (
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/internal/pipe"
+	"github.com/otfabric/go-ads/internal/transport"
 	"github.com/otfabric/go-ads/secure"
 	"github.com/otfabric/go-ads/server"
 )
@@ -502,17 +503,30 @@ func TestRefusedRequestsFlood(t *testing.T) {
 		<-s.Done()
 		mu.Lock()
 		defer mu.Unlock()
-		kinds, suppressed := map[server.EventKind]int{}, uint64(0)
+		// Every refused request is told of: with an event of its own, or in the number of a
+		// later event of its connection, the one that says its end at last. That holds for
+		// those whose event the queue had no room for, too.
+		kinds, told := map[server.EventKind]int{}, map[uint64]uint64{}
 		for _, e := range events {
 			kinds[e.Kind]++
-			if e.Kind == server.RequestRefused && e.ConnID == 1 {
-				suppressed += e.Suppressed
-			} else if e.Suppressed != 0 {
-				t.Errorf("%+v", e)
+			switch e.Kind {
+			case server.RequestRefused:
+				told[e.ConnID] += 1 + e.Suppressed
+			case server.ConnectionClosed:
+				told[e.ConnID] += e.Suppressed
+			default:
+				if e.Suppressed != 0 {
+					t.Errorf("%+v", e)
+				}
 			}
 		}
-		if kinds[server.ConnectionAccepted] != 7 || kinds[server.RequestRefused] != 129 || suppressed != 1000-32 {
-			t.Errorf("%v, %d suppressed", kinds, suppressed)
+		if kinds[server.ConnectionAccepted] != 7 || kinds[server.ConnectionClosed] != 7 || kinds[server.RequestRefused] != 129 || told[1] != 1001 {
+			t.Errorf("%v, told %v", kinds, told)
+		}
+		for id := uint64(2); id <= 7; id++ {
+			if told[id] != 100 {
+				t.Errorf("connection %d: told of %d refused requests, want 100", id, told[id])
+			}
 		}
 	})
 }
@@ -583,6 +597,128 @@ func TestFaultUnderLockAndInClose(t *testing.T) {
 		case <-b.Done():
 			t.Error("it closed")
 		default:
+		}
+	})
+}
+
+// One address that makes and ends connections as fast as it can takes its share of the
+// room for the events of connections, and no more: the connections of others are told of,
+// and so is the number of its own that were not.
+func TestEventsOfOneSourceLeaveRoom(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var events []server.Event
+		gate := make(chan struct{})
+		ln := pipe.Listen("192.0.2.10:48898")
+		s, err := server.New(plc, server.InsecureAllowAnyClient(), server.WithEvents(func(e server.Event) {
+			<-gate
+			mu.Lock()
+			defer mu.Unlock()
+			events = append(events, e)
+		}))
+		must(t, err)
+		go func() { _ = s.Serve(ln) }()
+		from := func(address string) {
+			c, err := ln.Dialer(address)(t.Context(), "", "")
+			must(t, err)
+			synctest.Wait()
+			_ = c.Close()
+			synctest.Wait()
+		}
+		const churn = 600
+		for range churn {
+			from("192.0.2.66:1")
+		}
+		others := map[netip.Addr]int{}
+		for i := range 10 {
+			address := netip.AddrFrom4([4]byte{192, 0, 2, byte(100 + i)})
+			others[address] = 0
+			from(netip.AddrPortFrom(address, 1).String())
+		}
+		// The first event is with the function: 48 more of the address wait, and 2 of each other.
+		if st := s.Stats(); st.Accepted != churn+10 || st.SecurityEventsDropped != 0 || st.SourceEventsUnlisted != 2*churn-49 {
+			t.Errorf("%+v", st)
+		}
+		close(gate)
+		synctest.Wait()
+		must(t, s.Close())
+		<-s.Done()
+		mu.Lock()
+		defer mu.Unlock()
+		told, summaries := uint64(0), 0
+		for _, e := range events {
+			switch address := e.Remote.Addr(); {
+			case address == netip.MustParseAddr("192.0.2.66"):
+				told += 1 + e.Suppressed
+				if e.Kind == server.LimitReached {
+					told-- // it is no event of a connection itself
+					if summaries++; e.Cause != server.CauseEventLimit || e.Reason != "event limit" || e.Remote.Port() != 0 || e.Suppressed == 0 {
+						t.Errorf("%+v", e)
+					}
+				}
+			case e.Suppressed != 0:
+				t.Errorf("%+v", e)
+			default:
+				others[address]++
+			}
+		}
+		if told != 2*churn || summaries != 1 {
+			t.Errorf("told of %d events of the address, want %d; %d events for those left out", told, 2*churn, summaries)
+		}
+		for address, n := range others {
+			if n != 2 {
+				t.Errorf("%v: %d events, want its connection and the end of it", address, n)
+			}
+		}
+	})
+}
+
+// A program of the machine that takes a port and gives it back as fast as it can is one
+// source too: the connection of a client is told of all the same.
+func TestEventsOfProgramLeaveRoom(t *testing.T) {
+	var mu sync.Mutex
+	var events []server.Event
+	gate := make(chan struct{})
+	gated := server.WithEvents(func(e server.Event) {
+		<-gate
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, e)
+	})
+	withLocal(t, []server.Option{gated}, func(t *testing.T, r localRouter) {
+		p := play(t, r.conn(t))
+		const churn = 300
+		for range churn {
+			at := p.port(26000)
+			p.control(transport.KindPortClose, transport.Port(at.Port)...)
+		}
+		c := r.client(t)
+		if _, err := c.Device(plc).State(t.Context()); err != nil {
+			t.Error(err)
+		}
+		if st := r.Stats(); st.SecurityEventsDropped != 0 || st.SourceEventsUnlisted != 2*churn+1-49 {
+			t.Errorf("%+v", st)
+		}
+		close(gate)
+		shut(t, c)
+		_ = p.Close()
+		synctest.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		told, client := uint64(0), 0
+		for _, e := range events {
+			if e.Remote.Addr() == clientIP {
+				client++
+				continue
+			}
+			if told += e.Suppressed; e.Kind != server.LimitReached {
+				told++
+			}
+		}
+		// The connection of the program, each port and each end of one; and of the client its
+		// connection and the end of it.
+		if told != 2*churn+2 || client != 2 {
+			t.Errorf("told of %d events of the program and %d of the client", told, client)
 		}
 	})
 }

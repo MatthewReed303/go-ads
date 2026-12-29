@@ -29,6 +29,15 @@ func size32(b []byte) (uint32, error) {
 	return uint32(len(b)), nil
 }
 
+// fits32 returns a number of things for a 32-bit field that says how many follow, or an
+// error: an encoder writes the number that is true, or nothing.
+func fits32(n uint64, what string) (uint32, error) {
+	if n > math.MaxUint32 {
+		return 0, malformed("%d %s do not fit a 32-bit number", n, what)
+	}
+	return uint32(n), nil
+}
+
 // ReadRequest is the data of a Read request.
 type ReadRequest struct {
 	Group, Offset uint32

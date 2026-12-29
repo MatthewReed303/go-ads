@@ -120,7 +120,8 @@ func (l *logger) after(c *logCursor) (e adscodec.LogEntry, lost uint64, ok bool)
 // fitLog encodes a message in at most size bytes.
 func fitLog(e adscodec.LogEntry, size int) []byte {
 	e.Text = e.Text[:min(len(e.Text), size-minLogSample)]
-	return e.Append(nil)
+	b, _ := e.Append(nil) // the text fits a frame
+	return b
 }
 
 // logLine gives a line to the application. It returns true when that has the body.

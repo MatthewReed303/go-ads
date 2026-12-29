@@ -5,7 +5,6 @@ package adscodec
 import (
 	"bytes"
 	"fmt"
-	"math"
 	"time"
 )
 
@@ -66,16 +65,24 @@ func ParseLogEntry(b []byte) (LogEntry, error) {
 }
 
 // Append appends the encoded entry, the text with a zero byte that its length does not count. A longer name of
-// the sender is cut.
-func (e LogEntry) Append(b []byte) []byte {
+// the sender is cut. A text of more bytes than its length of 32 bits can say is an error,
+// with [ErrMalformed], and nothing is appended.
+func (e LogEntry) Append(b []byte) ([]byte, error) { return e.append(b, uint64(len(e.Text))) }
+
+// append is Append for a text of n bytes.
+func (e LogEntry) append(b []byte, n uint64) ([]byte, error) {
+	size, err := fits32(n, "bytes of text")
+	if err != nil {
+		return nil, err
+	}
 	b = le.AppendUint64(b, fileTime(e.Time))
 	b = le.AppendUint32(b, uint32(e.Kind))
 	b = le.AppendUint32(b, uint32(e.Port))
 	var sender [logSenderLen]byte
 	copy(sender[:logSenderLen-1], e.Sender)
 	b = append(b, sender[:]...)
-	b = le.AppendUint32(b, uint32(min(uint64(len(e.Text)), math.MaxUint32)))
-	return append(append(b, e.Text...), 0)
+	b = le.AppendUint32(b, size)
+	return append(append(b, e.Text...), 0), nil
 }
 
 // LogLine is a message for the logger to take. It goes to the logger as a

@@ -271,12 +271,20 @@ func NewServer(s secure.Server) (*Server, error) {
 	return v, nil
 }
 
-// Accept makes the connection on nc within ctx and limit. allowed tells whether the
-// router with a Net ID, whose certificate was verified, may send requests, or why not;
-// login is true when it gets a route now. Accept closes nc when it fails. What it
-// returns about the other side is as far as it came: in an error, nothing of it was
-// accepted.
-func (s *Server) Accept(ctx context.Context, nc net.Conn, limit time.Duration, allowed func(id ams.NetID, login bool) error) (*Conn, secure.Connection, error) {
+// Asked is what Accept asks about one connection.
+type Asked struct {
+	// Allowed tells whether the router whose certificate was verified, with the Net ID
+	// about.Router, may send requests, or why not; login is true when it gets a route now.
+	Allowed func(about secure.Connection, login bool) error
+	// Refusing is called, when it is set, with a refusal that the other side is told,
+	// before it is: what counts refusals has this one when the other side sees it.
+	Refusing func(about secure.Connection, err error)
+}
+
+// Accept makes the connection on nc within ctx and limit, and asks about the other side
+// what asked has. Accept closes nc when it fails. What it returns about the other side
+// is as far as it came: in an error, nothing of it was accepted.
+func (s *Server) Accept(ctx context.Context, nc net.Conn, limit time.Duration, asked Asked) (*Conn, secure.Connection, error) {
 	conn := newConn(nc, tls.Server, s.tls)
 	var about secure.Connection
 	err := conn.within(ctx, limit, func(ctx context.Context) error {
@@ -304,7 +312,7 @@ func (s *Server) Accept(ctx context.Context, nc net.Conn, limit time.Duration, a
 		case err != nil:
 			return err // not an identification: there is nothing to answer
 		default:
-			if why := allowed(request.netID, entering); why != nil {
+			if why := asked.Allowed(about, entering); why != nil {
 				err = fmt.Errorf("%w: AMS NetID %s: %w", secure.ErrRefused, request.netID, why)
 				break
 			}
@@ -312,6 +320,9 @@ func (s *Server) Accept(ctx context.Context, nc net.Conn, limit time.Duration, a
 			if entering {
 				s.trust(request.netID, about.Fingerprint)
 			}
+		}
+		if err != nil && asked.Refusing != nil {
+			asked.Refusing(about, err)
 		}
 		if _, failed := conn.Write(answer.append(nil)); err == nil && failed != nil {
 			err = fmt.Errorf("identification: %w", failed)
@@ -395,6 +406,14 @@ func (s *Server) ask(ctx context.Context, r secure.LoginRequest) string {
 	}
 }
 
+// known returns what is configured for a NetID, and the certificates that logins added.
+func (s *Server) known(id ams.NetID) (p secure.Peer, ok bool, learned []secure.Fingerprint) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok = s.peers[id]
+	return p, ok, slices.Clone(s.learned[id])
+}
+
 // trust adds the certificate of a peer that logged in, and makes it the first of its
 // NetID. It keeps MaxLearned of them: the one that was used longest ago goes.
 func (s *Server) trust(id ams.NetID, f secure.Fingerprint) {
@@ -476,10 +495,7 @@ func (s *Server) identify(request info, chain []*x509.Certificate) (string, erro
 	if request.error != 0 || request.flags&flagAllowed != 0 {
 		return "", malformed("a request has the error %d and the flags %#x", request.error, request.flags)
 	}
-	s.mu.Lock()
-	p, ok := s.peers[request.netID]
-	learned := slices.Clone(s.learned[request.netID])
-	s.mu.Unlock()
+	p, ok, learned := s.known(request.netID)
 	if !ok && len(learned) == 0 {
 		return refuse(secure.RefusedCertificate, fmt.Errorf("AMS NetID %s is no peer", request.netID))
 	}

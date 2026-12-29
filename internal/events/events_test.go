@@ -5,6 +5,7 @@ package events
 import (
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -123,5 +124,65 @@ func TestWindow(t *testing.T) {
 	}
 	if ok, _ := w.Allow(now.Add(-time.Hour)); !ok { // the clock went back
 		t.Error("a window that never ends")
+	}
+}
+
+// Offer says whether the queue took a value, and Left takes what a window left out.
+func TestOfferAndLeft(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate, ended := make(chan struct{}), make(chan struct{})
+		s := NewShared([]int{1}, func(int) { <-gate }, func() { close(ended) })
+		if !s.Offer(0, 1) {
+			t.Error("not taken")
+		}
+		synctest.Wait() // the function has the first
+		if !s.Offer(0, 2) || s.Offer(0, 3) || s.Dropped(0) != 1 {
+			t.Error("the room of one")
+		}
+		close(gate)
+		s.Stop()
+		<-ended
+		if s.Offer(0, 4) || (*Shared[int])(nil).Offer(0, 1) {
+			t.Error("taken after the end")
+		}
+	})
+	w := Window{Most: 1}
+	now := time.Now()
+	w.Allow(now)
+	w.Allow(now)
+	w.Allow(now)
+	if w.Left() != 2 || w.Left() != 0 {
+		t.Error("left")
+	}
+	if ok, n := w.Allow(now.Add(time.Second)); !ok || n != 0 {
+		t.Error(ok, n)
+	}
+}
+
+// A text is kept as it is when it is short and can be shown, and is otherwise cut and
+// written with escapes, in MaxText bytes at most.
+func TestText(t *testing.T) {
+	for in, want := range map[string]string{
+		"":              "",
+		"no route":      "no route",
+		"a\x00b\x1b[2J": `a\u0000b\u001b[2J`,
+		"\xff\u202e":    `\xff\u202e`,
+		"\ufffd":        `\ufffd`,
+		"\U000e0001":    `\U000e0001`,
+	} {
+		if got := Text(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	for _, in := range []string{strings.Repeat("x", MaxText), strings.Repeat("x", MaxText+1), strings.Repeat("x", 1<<20), strings.Repeat("\x00", 1<<20), strings.Repeat("\U000e0001", 1000)} {
+		got := Text(in)
+		if len(got) > MaxText || len(in) > MaxText && !strings.HasSuffix(got, "…") || len(in) <= MaxText && got != in {
+			t.Errorf("%d bytes of %.10q: %d bytes, %.20q", len(in), in, len(got), got)
+		}
+	}
+	long := strings.Repeat("x", 1<<20)
+	// The text that is kept, and what puts it together.
+	if n := testing.AllocsPerRun(10, func() { Text(long) }); n > 2 {
+		t.Errorf("%v allocations for a long text", n)
 	}
 }

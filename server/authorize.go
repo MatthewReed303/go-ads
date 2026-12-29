@@ -296,10 +296,77 @@ func about(h ams.Header, u unit, k knows, sum uint32) AccessRequest {
 	return AccessRequest{Operation: operationOf(u, k), Source: h.Source, Target: h.Target, InvokeID: h.InvokeID, Command: u.command, Group: u.group, Offset: u.offset, Length: u.length, Sum: sum}
 }
 
-// classify says what a request to this device is: one request, or for a sum each of its
-// items. It returns false for one that the device refuses whoever asks: it cannot be
-// read, or has no such command.
-func (c *conn) classify(h ams.Header, body []byte) (one AccessRequest, items []AccessRequest, ok bool) {
+// questions is a request as what an authorizer is asked about it. Each request for a
+// device, for a device on another machine or for a program becomes one of these, and
+// [link.rule] alone makes the decisions of it: there is no other way from a request to
+// what is carried out or passed on when a server has an authorizer.
+type questions struct {
+	asked []AccessRequest
+	// items is true for a sum whose items are asked about each, in the order of the sum.
+	items bool
+	// code is not CodeOK for a request that cannot be read: nothing is asked, nothing of it
+	// is carried out or passed on, and this is its answer.
+	code      adscodec.ReturnCode
+	malformed bool   // it counts as malformed
+	reason    string // for the event of a router
+	// Of a sum to a device that cannot be read and could change something: where the
+	// event of the change says that it was refused.
+	change        bool
+	group, offset uint32
+}
+
+// unread is the questions of a request that cannot be read.
+func unread(err error) questions {
+	switch {
+	case errors.Is(err, adscodec.ErrMalformed):
+		return questions{code: adscodec.CodeInvalidSize, malformed: true}
+	case errors.Is(err, errSumItems):
+		return questions{code: adscodec.CodeInvalidSize}
+	case errors.Is(err, errCommand):
+		return questions{code: adscodec.CodeServiceNotSupported, reason: err.Error()}
+	}
+	return questions{code: adscodec.CodeAccessDenied, reason: err.Error()}
+}
+
+// ruling is what was decided about a request.
+type ruling struct {
+	// code is not CodeOK when nothing of the request is carried out or passed on: it is
+	// the answer.
+	code adscodec.ReturnCode
+	// items has the code of each item of a sum that is carried out or passed on, CodeOK
+	// for those that are and another for those that are left out. It is nil without a sum.
+	items []adscodec.ReturnCode
+	// asked is false when the request was refused without a question.
+	asked bool
+}
+
+// rule decides about a request, and is the only place that does. One that cannot be
+// read, and one that nothing can be asked about, is refused. An item of a sum that is
+// refused is left out with leaveOut, which returns false when the sum cannot go on
+// without the item: then the sum is refused. Without leaveOut no sum can.
+func (c *link) rule(qs questions, leaveOut func(item int, code adscodec.ReturnCode) bool) ruling {
+	if qs.code != adscodec.CodeOK {
+		return ruling{code: qs.code}
+	}
+	if len(qs.asked) == 0 {
+		return ruling{code: adscodec.CodeAccessDenied}
+	}
+	codes := c.decide(qs.asked)
+	if !qs.items {
+		return ruling{code: codes[0], asked: true}
+	}
+	for i, code := range codes {
+		if code != adscodec.CodeOK && (leaveOut == nil || !leaveOut(i, code)) {
+			return ruling{code: code, asked: true}
+		}
+	}
+	return ruling{items: codes, asked: true}
+}
+
+// questions says what a request to this device is: one request, or for a sum each of its
+// items. One that the device cannot read, or that has no such command, has the code
+// that the device answers it with.
+func (c *conn) questions(h ams.Header, body []byte) questions {
 	k := knows{files: c.s.servedFiles() != nil, routes: true, method: c.calls, looks: func(group, offset uint32, data []byte) bool {
 		return c.s.group(group).onlyLooks(offset, data)
 	}}
@@ -307,47 +374,59 @@ func (c *conn) classify(h ams.Header, body []byte) (one AccessRequest, items []A
 	var err error
 	switch h.Command {
 	case adscodec.CmdReadDeviceInfo, adscodec.CmdReadState:
-		ok = len(body) == 0
+		if len(body) > 0 {
+			err = adscodec.ErrMalformed
+		}
 	case adscodec.CmdWriteControl:
 		_, err = adscodec.ParseWriteControlRequest(body)
-		ok = err == nil
 	case adscodec.CmdAddNotification:
 		var r adscodec.AddNotificationRequest
 		r, err = adscodec.ParseAddNotificationRequest(body, c.s.cfg.compatible&DotNetAddNotification != 0)
-		u.group, u.offset, ok = r.Group, r.Offset, err == nil
+		u.group, u.offset = r.Group, r.Offset
 	case adscodec.CmdDeleteNotification:
 		_, err = adscodec.ParseHandle(body)
-		ok = err == nil
 	case adscodec.CmdNotification:
-		ok = c.s.log.handler() != nil
+		if c.s.log.handler() == nil {
+			err = errCommand
+		}
 	case adscodec.CmdRead:
 		var r adscodec.ReadRequest
 		r, err = adscodec.ParseReadRequest(body)
-		u.group, u.offset, ok = r.Group, r.Offset, err == nil
+		u.group, u.offset = r.Group, r.Offset
 	case adscodec.CmdWrite:
 		var r adscodec.WriteRequest
 		r, err = adscodec.ParseWriteRequest(body)
-		u.group, u.offset, u.data, ok = r.Group, r.Offset, r.Data, err == nil
+		u.group, u.offset, u.data = r.Group, r.Offset, r.Data
 	case adscodec.CmdReadWrite:
 		var r adscodec.ReadWriteRequest
 		if r, err = adscodec.ParseReadWriteRequest(body); err != nil {
 			break
 		}
-		u.group, u.offset, u.data, ok = r.Group, r.Offset, r.Data, true
+		u.group, u.offset, u.data = r.Group, r.Offset, r.Data
 		if !sumGroup(r.Group) {
 			break
 		}
 		units, err := sumUnits(r)
-		if err != nil || len(units) > c.h.cfg.limits.SumItems {
-			return one, nil, false // the sum is refused as a whole, and nothing of it is carried out
+		if err == nil && len(units) > c.h.cfg.limits.SumItems {
+			err = errSumItems
 		}
-		items = make([]AccessRequest, len(units))
+		if err != nil {
+			qs := unread(err)
+			qs.change, qs.group, qs.offset = !readsOnly(r.Group), r.Group, r.Offset
+			return qs
+		}
+		items := make([]AccessRequest, len(units))
 		for i, u := range units {
 			items[i] = about(h, u, k, r.Group)
 		}
-		return one, items, true
+		return questions{asked: items, items: true}
+	default:
+		err = errCommand
 	}
-	return about(h, u, k, 0), nil, ok
+	if err != nil {
+		return unread(err)
+	}
+	return questions{asked: []AccessRequest{about(h, u, k, 0)}}
 }
 
 // calls reports whether a handle of the client is that of a method.
@@ -360,35 +439,15 @@ func (c *conn) methodOf(handle uint32) *callee {
 	return c.handles[handle].method
 }
 
-// allows asks the authorizer about one request, and reports whether it is carried out.
-// For one that is not, it returns the code of the answer, after the event. It waits on
-// the goroutine that reads the connection, without a lock.
-func (c *link) allows(q AccessRequest) (adscodec.ReturnCode, bool) {
-	code := c.decide([]AccessRequest{q})[0]
-	return code, code == adscodec.CodeOK
-}
-
-// allowsApart asks about a request that a router passes on, as far as the router can
-// read it: q is nil for one that it cannot read, which is a write. Each item of a sum
-// is asked about, and one that is refused is left out of what the device gets, with its
-// code in the answer. It returns false, with the code, when nothing is passed on: for a
-// request that is no sum, and for a sum whose items cannot be told apart in the answer
-// (one without return codes, and with apart false one for a program, whose frames the
-// router does not change).
-func (c *link) allowsApart(h ams.Header, q *apart, length int, apart bool) (adscodec.ReturnCode, bool) {
-	for i, code := range c.decide(classifyApart(h, q, length)) {
-		if code != adscodec.CodeOK && (!apart || q == nil || !q.refuse(i, code)) {
-			return code, false
+// questionsApart says what a request is that a router passes on, to a device on another
+// machine or to a program: the request, or each item of a sum. err is why the router
+// could not take it apart; q is what it found otherwise.
+func questionsApart(h ams.Header, q *apart, err error, length int) questions {
+	if err != nil || q == nil {
+		if err == nil {
+			err = adscodec.ErrMalformed
 		}
-	}
-	return adscodec.CodeOK, true
-}
-
-// classifyApart says what a request is that a router passes on, from what it can read of
-// it: the request, or each item of a sum. q is nil for one that it cannot read.
-func classifyApart(h ams.Header, q *apart, length int) []AccessRequest {
-	if q == nil {
-		return []AccessRequest{{Operation: OperationWrite, Source: h.Source, Target: h.Target, Forwarded: true, InvokeID: h.InvokeID, Command: h.Command, Length: length}}
+		return unread(err)
 	}
 	k := knows{reads: observedRead}
 	k.files = h.Target.Port == adscodec.PortSystemService
@@ -402,7 +461,7 @@ func classifyApart(h ams.Header, q *apart, length int) []AccessRequest {
 		asked[i] = about(h, u, k, q.sum)
 		asked[i].Forwarded = true
 	}
-	return asked
+	return questions{asked: asked, items: q.sum != 0}
 }
 
 // decision is what an authorizer said about one request.

@@ -58,6 +58,7 @@ type link struct {
 
 	refusalMu sync.Mutex
 	refusals  events.Window // of the events of its refused requests
+	owed      uint64        // such events that were left out and not told of: see owe
 
 	// The numbers of the last symbol and notification handle. They go on when a
 	// device leaves and another one comes, so what a client kept from the first
@@ -165,12 +166,16 @@ func (c *link) close(reason error) {
 			c.cancel()
 			_ = c.t.Close()
 		}
+		// Deferred: the connection has ended, and that is told also when the server fails
+		// while it ends what the connection had, and closes for it.
+		defer func() {
+			cause := causeOf(reason)
+			c.h.event(Event{Kind: ConnectionClosed, ConnID: c.id, Remote: c.remote, Identity: c.identity, Cause: cause, Reason: reason.Error(), Suppressed: c.leftOut()})
+			c.h.log(slogInfo, "connection closed", slog.Uint64("conn", c.id), slog.String("remote", c.remote.String()), slog.String("cause", cause.String()))
+		}()
 		for _, d := range c.h.forget(c) {
 			d.releaseFiles()
 		}
-		cause := causeOf(reason)
-		c.h.event(Event{Kind: ConnectionClosed, ConnID: c.id, Remote: c.remote, Identity: c.identity, Cause: cause, Reason: reason.Error()})
-		c.h.log(slogInfo, "connection closed", slog.Uint64("conn", c.id), slog.String("remote", c.remote.String()), slog.String("cause", cause.String()))
 	})
 }
 
@@ -343,12 +348,15 @@ func (c *conn) dataFrame(h ams.Header, size int, limit uint32, add func(b []byte
 	if int64(size) > int64(limit) || int64(size)+8 > int64(c.frame) {
 		return answerFrame(h, adscodec.CodeInvalidSize, nil)
 	}
-	if !c.h.reserve(int64(size)) {
+	held, ok := c.h.held(int64(size))
+	if !ok {
 		return answerFrame(h, adscodec.CodeNoMemory, nil)
 	}
+	defer held.free()
 	b := adscodec.AppendResult(answerHeader(h, 0, size+8), adscodec.CodeOK)
 	b = binary.LittleEndian.AppendUint32(b, count32(size))
-	return outFrame{b: add(b), reserved: int64(size)}
+	b = add(b)
+	return outFrame{b: b, reserved: held.pass()}
 }
 
 func (c *conn) counted(h ams.Header, data []byte, limit uint32) {
@@ -443,40 +451,49 @@ func (c *link) route(h ams.Header, from *program) error {
 		return nil
 	}
 	defer d.carriedOut()
-	reserved := int64(h.Length)
-	if !c.h.reserve(reserved) {
+	held, ok := c.h.held(int64(h.Length))
+	if !ok {
 		if h.Command != adscodec.CmdNotification { // it has no answer
 			d.answer(h, adscodec.CodeNoMemory, nil)
 		}
 		return nil
 	}
+	defer held.free()
 	body, err := c.t.Body()
 	if err != nil {
-		c.h.memory.Add(-reserved)
 		return err
 	}
 	var verdicts []adscodec.ReturnCode // of the items of a sum
 	if c.h.cfg.authorizer != nil {     // without one, nothing is made for the question
-		q, items, ok := d.classify(h, body)
-		switch {
-		case !ok:
-		case items != nil:
-			verdicts = c.decide(items)
-		default:
-			if code, ok := c.allows(q); !ok {
-				if h.Command != adscodec.CmdNotification { // it has no answer
-					d.answer(h, code, nil)
-				}
-				c.h.memory.Add(-reserved)
-				return nil
-			}
+		qs := d.questions(h, body)
+		// Each item of a sum to a device has its code in the answer; sumRequest refuses
+		// the form that has no codes.
+		r := c.rule(qs, func(int, adscodec.ReturnCode) bool { return true })
+		if r.code != adscodec.CodeOK {
+			d.refused(h, qs, r)
+			return nil
 		}
+		verdicts = r.items
 	}
-	if d.command(h, body, verdicts) { // a handler has the body now
-		return nil
+	c.h.at("command")
+	if d.command(h, body, verdicts) { // a handler has the body now, and gives its memory back
+		held.pass()
 	}
-	c.h.memory.Add(-reserved)
 	return nil
+}
+
+// refused answers a request that rule refused: as the device answers one that it cannot
+// read, or with the code of the decision.
+func (c *conn) refused(h ams.Header, qs questions, r ruling) {
+	if qs.malformed {
+		c.h.stats.malformed.Add(1)
+	}
+	if qs.change {
+		c.changeEvent(h, qs.group, qs.offset, r.code, "")
+	}
+	if h.Command != adscodec.CmdNotification || !r.asked { // a notification that was asked about has no answer
+		c.answer(h, r.code, nil)
+	}
 }
 
 // device returns what the device at addr keeps for a client of this connection, or
@@ -486,9 +503,7 @@ func (c *link) route(h ams.Header, from *program) error {
 func (c *link) device(addr, client ams.Addr) (*conn, adscodec.ReturnCode) {
 	c.h.mu.Lock()
 	defer c.h.mu.Unlock()
-	if c.h.mu.probe != nil {
-		c.h.mu.probe("request")
-	}
+	c.h.at("request")
 	s := c.h.devices[addr]
 	if s == nil {
 		if c.h.ports != nil && addr.NetID == c.h.ports.id { // the machine of the router, also without a device

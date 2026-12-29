@@ -4,6 +4,7 @@ package capture
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
 
 	"github.com/otfabric/go-ads/internal/capture"
@@ -15,7 +16,13 @@ type writer struct {
 	b          []byte
 	interfaces map[string]uint32
 	next       map[request]uint32 // the sequence number of a direction: id is 1 for the device
+	err        error              // why the file is not whole: nothing is added after it
+	room       uint64             // how many interfaces the file can have; a test has fewer
 }
+
+// maxInterfaces is how many interfaces a file can have: a packet names its own with a
+// number of 32 bits.
+const maxInterfaces = math.MaxUint32 + 1
 
 const about = "Reconstructed from the AMS frames that a go-ads client sent and received. This is not a recording of a network: " +
 	"the Ethernet, IP and TCP headers are made up, and the times were taken in the program. " +
@@ -42,7 +49,7 @@ const (
 var le, be = binary.LittleEndian, binary.BigEndian
 
 func newWriter() *writer {
-	w := &writer{interfaces: map[string]uint32{}, next: map[request]uint32{}}
+	w := &writer{interfaces: map[string]uint32{}, next: map[request]uint32{}, room: maxInterfaces}
 	body := le.AppendUint32(nil, 0x1A2B3C4D)
 	body = le.AppendUint16(le.AppendUint16(body, 1), 0)
 	body = le.AppendUint64(body, 1<<64-1) // the length of the section is not given
@@ -68,11 +75,23 @@ func (w *writer) block(kind uint32, body []byte) {
 	w.b = le.AppendUint32(append(w.b, body...), n)
 }
 
-// on returns the number of the interface of a transport.
-func (w *writer) on(transport string) uint32 {
+// number returns the number of the next interface when there are n, in a file with room
+// for so many: a packet gets the number of its own interface, or none.
+func number(n, room uint64) (uint32, error) {
+	if n >= room || n > math.MaxUint32 {
+		return 0, fmt.Errorf("ads: capture: one more than %d transports, and a file has room for %d", n, min(room, maxInterfaces))
+	}
+	return uint32(n), nil
+}
+
+// on returns the number of the interface of a transport, or false when the file has
+// no number left for it: w.err says so then.
+func (w *writer) on(transport string) (uint32, bool) {
 	n, ok := w.interfaces[transport]
 	if !ok {
-		n = uint32(min(uint64(len(w.interfaces)), math.MaxUint32))
+		if n, w.err = number(uint64(len(w.interfaces)), w.room); w.err != nil {
+			return 0, false
+		}
 		w.interfaces[transport] = n
 		body := le.AppendUint32([]byte{ethernet, 0, 0, 0}, 0) // no limit for the length of a packet
 		body = option(body, optionName, "go-ads "+transport)
@@ -80,21 +99,30 @@ func (w *writer) on(transport string) uint32 {
 		body = option(body, optionResolution, "\x09")
 		w.block(blockInterface, endOptions(body))
 	}
-	return n
+	return n, true
 }
 
-// frame adds an AMS frame, in as many packets as it needs.
-func (w *writer) frame(x *frame) {
+// frame adds an AMS frame, in as many packets as it needs. It reports whether it did:
+// after an error nothing is added.
+func (w *writer) frame(x *frame) bool {
+	if w.err != nil {
+		return false
+	}
+	at, ok := w.on(x.transport)
+	if !ok {
+		return false
+	}
 	all := le.AppendUint32(make([]byte, 2, 6+len(x.data)), uint32(len(x.data)))
 	all = append(all, x.data...)
 	for len(all) > 0 {
 		n := min(len(all), maxSegment)
-		w.segment(x, all[:n])
+		w.segment(x, at, all[:n])
 		all = all[n:]
 	}
+	return true
 }
 
-func (w *writer) segment(x *frame, data []byte) {
+func (w *writer) segment(x *frame, on uint32, data []byte) {
 	src, dst := request{x.of.connection, 0}, request{x.of.connection, 1}
 	srcIP, dstIP := [4]byte{127, 0, 0, 1}, [4]byte{127, 0, 0, 2}
 	srcPort, dstPort := uint16(firstPort+x.of.connection%(1<<14)), capture.PortTCP
@@ -105,7 +133,7 @@ func (w *writer) segment(x *frame, data []byte) {
 	size := min(len(data), maxSegment) // frame cuts it so
 	data = data[:size]
 	at := uint64(x.at.UnixNano())
-	b := le.AppendUint32(make([]byte, 0, 20+heads+size+3), w.on(x.transport))
+	b := le.AppendUint32(make([]byte, 0, 20+heads+size+3), on)
 	b = le.AppendUint32(le.AppendUint32(b, uint32(at>>32)), uint32(at&math.MaxUint32))
 	b = le.AppendUint32(le.AppendUint32(b, uint32(heads+size)), uint32(heads+size))
 	b = be.AppendUint16(append(b, make([]byte, 12)...), ipv4)

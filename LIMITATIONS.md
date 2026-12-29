@@ -228,7 +228,9 @@ Every bound that a peer can reach, with its default, where it is set, and what h
 | Subscriptions, symbol handles of a connection | 1024, 4096 | `Limits.Subscriptions`, `Limits.Handles` | The request is refused with a device code, `LimitReached` |
 | Items of a sum command | 500 | `Limits.SumItems` | Refused |
 | Name of a symbol, a type or a member | 65,535 bytes: what the 16 bits for the length of a name in an entry can say (`server.MaxNameLength`). TwinCAT sets no limit for an identifier | fixed | `AddSymbols`, `AddSymbol` and `AddTypes` refuse it |
-| Name in a request for a part of a symbol, or over a pointer | 4096 bytes | fixed | Not found. The symbol that the name begins with is found with one look for each `.`, `[` and `^` in the name, 4096 at most, whatever the names of the symbols are; each step behind it costs the same |
+| Name in a request for a part of a symbol, or over a pointer | 4096 bytes | fixed | Not found. The symbol that the name begins with is found with one look for each `.`, `[` and `^` in the name, 4096 at most, whatever the names of the symbols are; each step behind it costs the same, whatever its type has: the same allocations for a type of 2 and of 1000 members, and for a type name of 7 and of 60,000 bytes (`TestStepCostsTheSameForEachType`) |
+| Steps of such a name behind its symbol (members, indexes, pointers), and pointers among them | 64, 16. Beckhoff documents no limit; these are of this module | fixed | Not found. The costliest name that is found allocates 12 KB (measured: 51 allocations and 12,272 bytes for a name of 3920 bytes with 64 steps), and a test bounds it at 16 KiB: 8 MiB for a sum of 500 such names (`TestStepsOfNameHaveLimit`) |
+| Memory of the index of the names of symbols | 47 bytes for a piece of a name with one piece behind it, 103 for one of many behind the same piece (measured on 64 bits; a piece ends before each `.`, `[` and `^`) | fixed | A test bounds them at 64 and 128 bytes (`TestNameIndexMemory`). A name of 65,535 bytes has 65,535 pieces at most |
 | Handlers that run, abandoned ones included | 32 | `Limits.Handlers` | `CodeBusy`, counted in `Stats.HandlersBusy` |
 | Memory of requests, answers and subscriptions | 64 MiB | `Limits.Memory` | The request is refused with `CodeNoMemory` |
 | Time of a handler | 3 s | `server.WithHandlerTimeout` | `CodeTimeout` to the client; the handler keeps its slot until it returns (`Stats.HandlersLate`) |
@@ -238,11 +240,13 @@ Every bound that a peer can reach, with its default, where it is set, and what h
 | Time of one frame | 10 s | `server.WithFrameTimeout` | The connection ends. It is also the time of a TLS handshake |
 | Time to the first frame of a connection | none | `server.WithFirstFrameTimeout` | The connection ends, `LimitReached`, `Stats.FirstFrameLate` |
 | Shortest cycle of a notification | 10 ms | `server.WithMinCycle` | A shorter one that is asked for becomes this one |
-| Events that wait: changes, refused connections, refused requests and limits, all others | 512, 128, 128, 384 | fixed | Dropped, counted for each class in `Stats` |
-| Events of refused connections | 32 a second | fixed | Counted in `Stats.RefusedUnlisted`, and the next event says how many were left out |
-| Events of refused requests of a connection | 32 a second | fixed | Counted in `Stats.RequestsUnlisted`, and the next such event of the connection says how many were left out |
+| Events that wait: changes, refused connections, refused requests and limits, all others | 512, 128, 128, 384 | fixed | Dropped, counted for each class in `Stats`. The full queue of 1152 events holds 2 MiB at most (measured: 1.84 MB with every text of every event at its limit, `TestEventQueueMemory`) |
+| Text of an event: `Reason`, and each name in `Secure` | 256 bytes | fixed | Cut, with `…` at the end; control characters and bytes that are no UTF-8 are written as escapes |
+| Events about connections, programs and routes of one source address that wait | 48: an eighth of the 384 | fixed | Counted in `Stats.SourceEventsUnlisted`. The next event of that source says how many were left out, or a `LimitReached` with `CauseEventLimit` behind its last one. Connections without an address (programs on a Unix socket, a `PeerConn`) are one source |
+| Events of refused connections | 32 a second | fixed | Counted in `Stats.RefusedUnlisted`, and the next event says how many were left out. The number is kept until the queue takes an event that says it |
+| Events of refused requests of a connection | 32 a second | fixed | Counted in `Stats.RequestsUnlisted`, and the next such event of the connection says how many were left out. The number is kept until the queue takes an event that says it; the `ConnectionClosed` of the connection has what is left |
 | Log records that wait | 256 | fixed | Dropped, counted in `Stats.LogDropped` |
-| Routes that logins of Secure ADS added | 1024 | fixed | The one that was used longest ago and has no connection goes; without one, the login is refused |
+| Routes that logins of Secure ADS added | 1024 | fixed | The one that was used longest ago and has no connection goes, with a `RouteForgotten` event; without one, the login is refused |
 | Certificates that logins added for one NetID | 8 | fixed | The one that was used longest ago goes |
 | Calls of `secure.Server.Login` at a time | 8 | fixed | The login is refused |
 | Time of a call of `secure.Server.Login` | 5 s, or half of what the handshake has left | fixed | The login is refused; the call keeps its place until it returns |

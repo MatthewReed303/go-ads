@@ -283,10 +283,11 @@ func (c *link) refused(h ams.Header, code adscodec.ReturnCode, reason string) {
 }
 
 // admit is admitLocked with the mutex of the host.
-func (f *forwarding) admit(who party, h ams.Header, q *apart, b []byte, reserved int64) adscodec.ReturnCode {
+func (f *forwarding) admit(who party, h ams.Header, q *apart, b []byte, held *lease) adscodec.ReturnCode {
 	f.h.mu.Lock()
 	defer f.h.mu.Unlock()
-	return f.admitLocked(who, h, q, b, reserved)
+	f.h.at("forward")
+	return f.admitLocked(who, h, q, b, held)
 }
 
 // forwardOut sends a request on to a device on another machine.
@@ -309,37 +310,34 @@ func (c *link) forwardOut(f *forwarding, h ams.Header, from *program) error {
 	if code != adscodec.CodeOK {
 		return refuse(code, reason)
 	}
-	b, reserved, err := c.h.wholeFrame(c.t, h)
+	b, held, err := c.h.wholeFrame(c.t, h)
+	defer held.free()
 	if err != nil {
 		return err
 	}
 	if b == nil {
 		return refuse(adscodec.CodeNoMemory, "")
 	}
-	drop := func(code adscodec.ReturnCode, reason string) error {
-		c.h.memory.Add(-reserved)
-		return refuse(code, reason)
-	}
+	drop := refuse // the frame is not sent: its memory goes back when this returns
 	q, err := takeApart(h, b[ams.HeaderLen:], c.h.cfg.limits.SumItems)
+	qs := questionsApart(h, q, err, len(b)-ams.HeaderLen)
 	switch {
-	case errors.Is(err, adscodec.ErrMalformed):
-		c.h.stats.malformed.Add(1)
-		return drop(adscodec.CodeInvalidSize, "")
-	case errors.Is(err, errSumItems):
-		return drop(adscodec.CodeInvalidSize, "")
-	case errors.Is(err, errCommand):
-		return drop(adscodec.CodeServiceNotSupported, err.Error())
-	case err != nil:
-		return drop(adscodec.CodeAccessDenied, err.Error())
+	case qs.code != adscodec.CodeOK:
+		if qs.malformed {
+			c.h.stats.malformed.Add(1)
+		}
+		return drop(qs.code, qs.reason)
 	case p.access == Observe && !q.observes(p.groups):
 		return drop(adscodec.CodeAccessDenied, "more than the client may do")
 	}
 	if c.h.cfg.authorizer != nil {
-		if code, ok := c.allowsApart(h, q, len(b)-ams.HeaderLen, true); !ok {
-			return drop(code, "")
+		// An item that is refused is left out of what the device gets, with its code in
+		// the answer; a sum without return codes cannot say which, and is refused.
+		if r := c.rule(qs, q.refuse); r.code != adscodec.CodeOK {
+			return drop(r.code, "")
 		}
 	}
-	if code = f.admit(who, h, q, b, reserved); code != adscodec.CodeOK {
+	if code = f.admit(who, h, q, b, &held); code != adscodec.CodeOK {
 		reason = ""
 		if code == adscodec.CodeAccessDenied {
 			reason = notYours

@@ -86,6 +86,7 @@ type table struct {
 	version  uint8
 
 	types      *adscodec.Types
+	shapes     shapes // of types: see setTypes
 	typeUpload []byte // the entries of the application
 	// implied are entries for the elementary types that symbols and types name and the
 	// application has not described, and typeServed is typeUpload with these behind it.
@@ -440,13 +441,13 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 		return fmt.Errorf("%w: %w", ErrType, err)
 	}
 	before := t.types
-	t.types = all
+	t.setTypes(all)
 	err = t.symbolsHoldLocked()
 	if err == nil {
 		err = t.methodsHoldLocked()
 	}
 	if err != nil {
-		t.types = before
+		t.setTypes(before)
 		return fmt.Errorf("%w: %w", ErrType, err)
 	}
 	t.typeUpload, t.implied, t.typeServed = upload, implied, served
@@ -488,7 +489,7 @@ func (t *table) find(name string) (entry, bool) {
 
 func (t *table) findLocked(name string) (entry, bool) {
 	i, ok := t.byName[strings.ToLower(name)]
-	if t.points && (!ok || t.isReference(t.entries[i].Type)) {
+	if t.points && (!ok || t.shapeOf(t.entries[i].Type).reference) {
 		if e, followed, found := t.follow(name); followed {
 			return e, found
 		}

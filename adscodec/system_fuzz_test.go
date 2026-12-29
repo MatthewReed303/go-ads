@@ -58,7 +58,11 @@ func FuzzSystem(f *testing.F) {
 		again(t, b, adscodec.ParsePCIID, one)
 		again(t, b, adscodec.ParseLicenses, each)
 		if e, err := adscodec.ParseLogEntry(b); err == nil { // a sender without a zero byte gets one, and is shorter then
-			again(t, e.Append(nil), adscodec.ParseLogEntry, one)
+			encoded, err := e.Append(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again(t, encoded, adscodec.ParseLogEntry, func(e adscodec.LogEntry) ([]byte, error) { return e.Append(nil) })
 		}
 		again(t, b, adscodec.ParseSlaveStates, each)
 		again(t, b, adscodec.ParseSlaveIdentity, one)
