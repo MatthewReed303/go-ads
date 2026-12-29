@@ -58,6 +58,7 @@ func (s *Server) SetVariant(name string, value adscodec.Variant) error {
 			t.streams = map[string]*stream{}
 		}
 		t.streams[key] = v
+		longer(&t.longest.symbol, adscodec.VariantName(name))
 	}
 	return nil
 }
@@ -75,11 +76,11 @@ func (s *Server) Variant(name string) (adscodec.Variant, error) {
 	return t.types.DecodeVariant(v.value)
 }
 
-// stream finds the value of a VARIANT by its name on the wire.
-func (t *table) stream(name string) (*stream, bool) {
+// stream finds the value of a VARIANT by its name on the wire, in lower case.
+func (t *table) stream(lower string) (*stream, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	symbol, ok := strings.CutSuffix(strings.ToLower(name), adscodec.VariantName(""))
+	symbol, ok := strings.CutSuffix(lower, adscodec.VariantName(""))
 	v := t.streams[symbol]
 	return v, ok && v != nil
 }

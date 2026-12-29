@@ -268,6 +268,12 @@ func (t *table) setTypes(types *adscodec.Types) {
 	t.shapes.mu.Lock()
 	defer t.shapes.mu.Unlock()
 	t.types, t.shapes.byType, t.shapes.inner = types, nil, nil
+	for _, e := range types.List() {
+		longer(&t.longest.typ, e.Name)
+		for _, m := range e.Methods {
+			longer(&t.longest.method, m.Name)
+		}
+	}
 }
 
 // shapeOf returns the shape of a type by its name. t.mu is held.
@@ -367,7 +373,6 @@ func (t *table) targetOf(sh *shape) *shape {
 func (t *table) walk(e entry, path string) (entry, relation) {
 	if path == "" {
 		e.Flags |= t.shapeOf(e.Type).address
-		e.Attributes = slices.Clone(e.Attributes)
 		return e, inside
 	}
 	steps := maxSteps
@@ -378,13 +383,12 @@ func (t *table) walk(e entry, path string) (entry, relation) {
 	if r == inside {
 		to.Name = name.String()
 	}
-	to.Attributes = slices.Clone(to.Attributes)
 	return to, r
 }
 
 // walkShape is walk for an entry with its shape. It takes one of steps for each part, and
 // finds nothing behind the last. The attributes of what it returns are those of the type
-// table: a caller that gives the entry away copies them.
+// table, which nobody changes: a copy would cost a name what its type has of them.
 //
 // The name of what it finds is not in the entry: each step writes its part behind what
 // name has, and the caller makes the name of it once. A step that put its part behind

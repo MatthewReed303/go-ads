@@ -101,6 +101,7 @@ type target struct {
 	method   *callee   // nil for bytes
 	stream   *stream   // of a VARIANT, instead of the region
 	supplied *supplied // by the application, instead of the region
+	reserved int64     // of the memory limit, for the name of a method
 }
 
 type outFrame struct {
@@ -789,9 +790,7 @@ func (c *conn) application(group, offset uint32, b []byte) *supplied {
 		defer c.handleMu.Unlock()
 		return c.handles[offset].supplied
 	case adscodec.GroupValueByName:
-		if name, err := c.s.table.page.DecodeName(b); err == nil {
-			return c.s.table.application(name)
-		}
+		return c.s.table.applicationNamed(b)
 	}
 	return nil
 }
@@ -839,8 +838,9 @@ func (c *conn) writeOwn(h ams.Header, r adscodec.WriteRequest) (adscodec.ReturnC
 		handle, err := adscodec.ParseHandle(r.Data)
 		c.handleMu.Lock()
 		defer c.handleMu.Unlock()
-		if _, ok := c.handles[handle]; err == nil && ok {
+		if to, ok := c.handles[handle]; err == nil && ok {
 			delete(c.handles, handle)
+			c.h.memory.Add(-to.reserved)
 			c.link.handles.Add(-1)
 			code = adscodec.CodeOK
 		}
@@ -922,11 +922,11 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		return outcome{}, false
 	}
 	page := c.s.table.page
-	name, err := page.DecodeName(r.Data)
-	if err != nil {
-		return failed(adscodec.CodeSymbolNotFound), true
-	}
 	if r.Group == adscodec.GroupTypeByName {
+		name, ok := c.s.table.typeNameOf(r.Data)
+		if !ok {
+			return failed(adscodec.CodeSymbolNotFound), true
+		}
 		e, ok := c.s.table.typeByName(name)
 		if !ok {
 			return failed(adscodec.CodeSymbolNotFound), true
@@ -937,9 +937,13 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		}
 		return bytesOutcome(b), true
 	}
+	name, ok := c.s.table.nameOf(r.Data, r.Group == adscodec.GroupHandleByName)
+	if !ok {
+		return failed(adscodec.CodeSymbolNotFound), true
+	}
 	var method *callee
-	e, ok := c.s.table.find(name)
-	value, isValue := c.s.table.stream(name)
+	e, ok := c.s.table.findNamed(name)
+	value, isValue := c.s.table.stream(name.lower)
 	if isValue && r.Group == adscodec.GroupValueByName {
 		return c.s.table.readStream(value, r.ReadLength), true
 	}
@@ -947,7 +951,7 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		all := c.s.table.readStream(value, math.MaxUint32)
 		e.Type, e.Size, ok = adscodec.VariantType, count32(all.size), true
 	}
-	external := c.s.table.application(name)
+	external := c.s.table.application(name.lower)
 	if external != nil {
 		if r.Group == adscodec.GroupValueByName {
 			return outcome{}, false
@@ -955,7 +959,7 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		e, ok = external.entry, true
 	}
 	if !ok && r.Group == adscodec.GroupHandleByName {
-		if to, found := c.s.table.callee(name); found {
+		if to, found := c.s.table.callee(name.name); found {
 			method, ok = to, true
 		}
 	}
@@ -981,12 +985,18 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 	// With room for more than the handle, the answer has the size and the type too.
 	info := adscodec.AppendHandle(nil, 0)
 	if r.ReadLength > 4 {
+		var err error
 		if info, err = page.AppendHandleInfo(nil, adscodec.HandleInfo{Size: e.Size, Type: e.Type}); err != nil {
 			return failed(adscodec.CodeDeviceError), true // AddSymbol and AddTypes have checked it
 		}
 	}
 	if uint64(r.ReadLength) < uint64(len(info)) {
 		return failed(adscodec.CodeInvalidSize), true
+	}
+	held := lease{h: c.h}
+	defer held.free()
+	if method != nil && !held.more(method.memory()) {
+		return failed(adscodec.CodeNoMemory), true
 	}
 	c.handleMu.Lock()
 	defer c.handleMu.Unlock()
@@ -999,7 +1009,7 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		return failed(adscodec.CodeNoMoreHandles), true
 	}
 	handle := unused(&c.lastHandle, c.handles)
-	c.handles[handle] = target{e.region(), method, value, external}
+	c.handles[handle] = target{e.region(), method, value, external, held.pass()}
 	binary.LittleEndian.PutUint32(info, handle)
 	return bytesOutcome(info), true
 }

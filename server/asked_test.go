@@ -226,7 +226,8 @@ func TestFunctionThatDoesNotReturn(t *testing.T) {
 			if told != int(panics) {
 				t.Errorf("%s: %d records for %d: %s", how, told, panics, text)
 			}
-			if st := b.Stats(); st.Memory != 0 || st.Faults != 0 || st.Connections != 1 {
+			open := int64(len("Main.pump") + 256) // the handle of the method
+			if st := b.Stats(); st.Memory != open || st.Faults != 0 || st.Connections != 1 {
 				t.Errorf("%s: left %+v", how, st)
 			}
 		})

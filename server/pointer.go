@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 
 	"github.com/otfabric/go-ads/adscodec"
@@ -191,7 +190,6 @@ func (t *table) stepsShape(name string) (e entry, sh *shape, followed, found boo
 	}
 	if found = found && full.Len() <= math.MaxUint16; found {
 		e.Name = full.String()
-		e.Attributes = slices.Clone(e.Attributes)
 	}
 	return e, sh, followed, found
 }

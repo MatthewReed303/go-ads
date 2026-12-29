@@ -58,10 +58,21 @@ type supplied struct {
 	read, change Handler
 }
 
-func (t *table) application(name string) *supplied {
+// application returns the symbol of the application with a name in lower case, or nil.
+func (t *table) application(lower string) *supplied {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.supplied[strings.ToLower(name)]
+	return t.supplied[lower]
+}
+
+// applicationNamed is application for a name as a request has it. One that is longer than
+// those of all these symbols is not decoded.
+func (t *table) applicationNamed(raw []byte) *supplied {
+	w, ok := t.wireName(raw)
+	if !ok || w.characters > t.longestNames().supplied {
+		return nil
+	}
+	return t.application(strings.ToLower(w.decode()))
 }
 
 // maxMemory is how many bytes the symbols can have: each bit of them has an offset.
@@ -82,7 +93,8 @@ type table struct {
 	streams  map[string]*stream   // of each VARIANT; by its name in lower case
 	supplied map[string]*supplied // symbols of the application; by name in lower case
 	noMemory atomic.Bool          // clients see no %M, because an NC has its index groups
-	utf8     bool                 // every STRING is
+	longest  lengths
+	utf8     bool // every STRING is
 	page     adscodec.CodePage
 	version  uint8
 
@@ -110,11 +122,6 @@ type entry struct {
 	refusal   adscodec.ReturnCode // for a write when it is not writable
 	whole     int                 // the entry that it is a part of, or less than 0
 	inherited uint32              // flags for being a part
-}
-
-// same reports whether two entries are the same variable.
-func (e entry) same(other entry) bool {
-	return e.Type == other.Type && e.DataType == other.DataType && e.region() == other.region()
 }
 
 // region returns where the bytes of the symbol are.
@@ -483,16 +490,31 @@ func (s *Server) SetValue(name string, data []byte) error {
 }
 
 func (t *table) find(name string) (entry, bool) {
+	return t.findNamed(named{name, strings.ToLower(name)})
+}
+
+func (t *table) findNamed(a named) (entry, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	if t.probe != nil {
 		t.probe("table")
 	}
-	return t.findLocked(name)
+	return t.findNamedLocked(a)
 }
 
 func (t *table) findLocked(name string) (entry, bool) {
-	i, ok := t.byName[strings.ToLower(name)]
+	return t.findNamedLocked(named{name, strings.ToLower(name)})
+}
+
+func (t *table) findNamedLocked(a named) (entry, bool) {
+	i, ok := t.byName[a.lower]
+	// The small letters are looked up from here on, so that no piece is made of them again.
+	// They name the same, but for one character: the small letter of the capital I with a
+	// dot is an i for a symbol, and another name for a member.
+	name := a.lower
+	if strings.ContainsRune(a.name, '\u0130') {
+		name = a.name
+	}
 	if t.points && (!ok || t.shapeOf(t.entries[i].Type).reference) {
 		// Without a pointer on the way, it is the part that member finds, by the same
 		// steps: the name is not gone over twice.

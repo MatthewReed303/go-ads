@@ -83,7 +83,7 @@ func TestBoundsOfNames(t *testing.T) {
 	// measured below for 500, as one is less than the heap can tell.
 	cumulative, wall := allocated(func() { s.table.find(worst) })
 	t.Logf("one name of %d bytes and %d steps: %d bytes allocated, %d looks, %v", len(worst), steps, cumulative, looks, wall)
-	// Measured: 13,328 bytes allocated.
+	// Measured: 8192 bytes allocated.
 	if cumulative > perName {
 		t.Errorf("one name: %d bytes allocated, want at most %d", cumulative, perName)
 	}
@@ -104,7 +104,7 @@ func TestBoundsOfNames(t *testing.T) {
 	}
 	runtime.KeepAlive(entries)
 	t.Logf("500 such names: %d bytes allocated, %d kept at most, %d looks and %d steps, %v", cumulative, peak, items*looks, items*steps, wall)
-	// Measured: 6,660,016 bytes allocated; 2,121,744 kept at most, 4243 for a name: 500
+	// Measured: 4,096,000 bytes allocated; 2,121,744 kept at most, 4243 for a name: 500
 	// entries with their names.
 	if most := uint64(items * (maxMemberName + 512)); cumulative > perSum || peak > most || peak == 0 {
 		t.Errorf("500 names: %d bytes allocated and %d kept at most, want at most %d and %d", cumulative, peak, perSum, most)

@@ -33,20 +33,27 @@ type Result struct {
 // [adscodec.CodeDeviceError]. No code tells a client that nothing happened.
 type MethodHandler func(ctx context.Context, c Call) (Result, error)
 
-// callee is a method of one symbol, or of a part of one. The entry is that of
-// the instance: a handle and a handler belong together only when it is the same.
+// callee is a method of one symbol, or of a part of one. A handle and a handler belong
+// together only when the instance is the same: its name, type and bytes. It has no more of
+// the instance, as every handle keeps one.
 type callee struct {
-	instance entry
-	method   string // as the type lists it
+	name, typ string // of the instance
+	dataType  uint32
+	at        region
+	method    string // as the type lists it
 }
+
+// memory is what a handle for it takes of [Limits].Memory: the name, and what is kept
+// beside it.
+func (c *callee) memory() int64 { return int64(len(c.name)) + 256 }
 
 type methodKey struct{ instance, method string }
 
 func (c callee) same(other callee) bool {
-	return c.method == other.method && c.instance.same(other.instance)
+	return c.method == other.method && c.typ == other.typ && c.dataType == other.dataType && c.at == other.at
 }
 
-func (c callee) key() methodKey { return methodKey{strings.ToLower(c.instance.Name), c.method} }
+func (c callee) key() methodKey { return methodKey{strings.ToLower(c.name), c.method} }
 
 // method is a method with a handler.
 type method struct {
@@ -122,7 +129,7 @@ func (t *table) calleeLocked(address string) (callee, adscodec.Method, error) {
 		return callee{}, adscodec.Method{}, adscodec.ErrNoMethod
 	}
 	m, err := t.types.Method(e.Type, name)
-	return callee{e, m.Name}, m, err
+	return callee{e.Name, e.Type, e.DataType, e.region(), m.Name}, m, err
 }
 
 func (t *table) callee(address string) (*callee, bool) {
@@ -215,7 +222,7 @@ func (c *conn) call(h ams.Header, r adscodec.ReadWriteRequest, to *callee) bool 
 		return refuse(adscodec.CodeNoMemory)
 	}
 	defer more.free()
-	call := Call{Symbol: to.instance.Name, Method: to.method, Request: c.requestOf(h, r.Group, r.Offset, r.ReadLength, r.Data)}
+	call := Call{Symbol: to.name, Method: to.method, Request: c.requestOf(h, r.Group, r.Offset, r.ReadLength, r.Data)}
 	held := int64(h.Length) + memory
 	taken := c.run(h, call.Request.ReadLength, &held, event, func(ctx context.Context) (adscodec.ReturnCode, []byte) {
 		code, data, why := m.call(ctx, call)

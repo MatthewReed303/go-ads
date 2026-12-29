@@ -453,8 +453,12 @@ func TestMethodMemory(t *testing.T) {
 			t.Errorf("%v, %d calls", err, running)
 		}
 		synctest.Wait()
-		if s := b.Stats(); s.Memory != 0 || s.Handlers != 0 {
+		open := int64(len("Main.fb") + 256) // of the handle, until it is released
+		if s := b.Stats(); s.Memory != open || s.Handlers != 0 {
 			t.Errorf("%d bytes and %d handlers left", s.Memory, s.Handlers)
+		}
+		if err := d.Write(t.Context(), adscodec.GroupReleaseHandle, 0, h); err != nil || b.Stats().Memory != 0 {
+			t.Errorf("%v, %d bytes left", err, b.Stats().Memory)
 		}
 	})
 }
