@@ -323,9 +323,13 @@ func TestCloseWaitsForTheFirst(t *testing.T) {
 					t.Errorf("with a context: %v after %v", err, time.Since(start))
 				}
 				for range 2 {
-					if err := c.Close(); !errors.Is(err, net.ErrClosed) || time.Since(start) != 5*time.Second || c.Closing() {
-						t.Errorf("%v after %v, closing %t", err, time.Since(start), c.Closing())
+					if err := c.Close(); !errors.Is(err, net.ErrClosed) || time.Since(start) != 5*time.Second {
+						t.Errorf("%v after %v", err, time.Since(start))
 					}
+				}
+				synctest.Wait() // the other calls return at the same time
+				if c.Closing() {
+					t.Error("closing after every Close has returned")
 				}
 			})
 		})
