@@ -99,6 +99,11 @@ What is said here about other implementations comes from the interoperability su
 - `client`: the `reason` of a log record has escapes for control characters and for bytes that are no UTF-8, and 256 bytes at most. `adscodec`: the error for a text that is not in its code page quotes its first 32 bytes.
 - `server`: a connection that is refused because the server ended during its handshake is counted, and reported, before it is closed.
 - `client.Shutdown`, `server.Shutdown`: a connection or a listener that waits for application code when it closes, and has a method `CloseContext(ctx)`, is closed with the context of the `Shutdown`. Those of `adsmqtt` have it from its next version: an end in order then waits for a function of `Events` that does not return until its context ends, and not for 5 seconds.
+- `snapshot.Read`: the bytes of a variable are converted only to compare them with the text of its value in the file, with work for the bytes of that text. A variable with bytes and without the text is read as it is; before, it was `ErrFile` when its bytes had a value. Where an address has 32 bits, a file has 32 MiB at most.
+- `bootproject.Read`: an archive of more than `MaxArchive` bytes, and a ZIP directory with more entries or bytes than an archive has, are `ErrLimit` before the directory is read.
+- `client.Shutdown` and `Session.Shutdown` return when their context ends, also when the connection was closing before. `SessionStats.Total` has how a request ended that ended after its connection: every connection counts into it as it counts for itself. In `adsmqtt`, the time that a `Close` or a `CloseContext` has for the function of `Events` is that of the call, and no call of the function or the logger begins after a `Close` has returned.
+- `client`: the types of a symbol that are read one by one are decoded without their comments and methods (`adscodec.CodePage.ParseDataTypeLayout`), and `adscodec.DataType.Memory` counts the entry itself as the allocator rounds it.
+- `capture.Read`, `Recorder.Recording`: the lists of a recording have their size from a count, and what reading allocates in all is about half of what it was.
 - [LIMITATIONS.md](LIMITATIONS.md#files-and-recordings) has what reading a snapshot, an archive and a recording takes of memory, as bounds and as measured, and tests fail above the bounds.
 
 ---

@@ -411,7 +411,13 @@ func Read(r io.Reader) (*Snapshot, error) {
 	return most.read(r)
 }
 
-var most = limits{MaxFile, MaxVariables, MaxTypes, maxBytes}
+var most = limits{maxFile, MaxVariables, MaxTypes, maxBytes}
+
+// maxFile is the limit of a file on this platform: MaxFile, and an eighth of it where
+// an address has 32 bits. Reading a file of MaxFile has more in use at one time than
+// such a program can have: there it is refused for its size, as any file that is too
+// large, and not when its memory is gone.
+const maxFile = MaxFile >> (3 * (1 - ^uint(0)>>63))
 
 type limits struct{ file, variables, types, bytes int }
 

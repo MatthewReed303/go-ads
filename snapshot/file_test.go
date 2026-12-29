@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -373,7 +375,9 @@ func TestValuesTakeWorkOfTheirText(t *testing.T) {
 		runtime.GC()
 		runtime.ReadMemStats(&before)
 		steps := converted.Load()
-		s, err := Read(r)
+		var s *Snapshot
+		var err error
+		peak := inUse(func() { s, err = Read(r) })
 		steps = converted.Load() - steps
 		runtime.ReadMemStats(&after)
 		runtime.GC()
@@ -386,8 +390,12 @@ func TestValuesTakeWorkOfTheirText(t *testing.T) {
 		most := readMemory + readFactor*size + typeMemory*types + variableMemory*tt.variables + valueMemory*values
 		keeps := keptMemory + keptFactor*size + keptType*types + keptVariable*tt.variables
 		work := int64(8*values + 64*tt.variables)
-		t.Logf("%s: a file of %d bytes, %d of them the text of values: %d bytes allocated of %d (%.0f %%, %.1f for a byte of text), %d kept of %d, %d parts converted of %d",
-			name, size, values, made, most, 100*float64(made)/float64(most), float64(made-readFactor*size)/float64(max(values, 1)), kept, keeps, steps, work)
+		atOnce := keeps + peakFactor*size + partInUse*min(maxParts, 8*values/tt.variables+64)
+		t.Logf("%s: a file of %d bytes, %d of them the text of values: %d bytes allocated of %d (%.0f %%, %.1f for a byte of text), %d in use at one time of %d (%.0f %%), %d kept of %d, %d parts converted of %d",
+			name, size, values, made, most, 100*float64(made)/float64(most), float64(made-readFactor*size)/float64(max(values, 1)), peak, atOnce, 100*float64(peak)/float64(atOnce), kept, keeps, steps, work)
+		if peak > atOnce {
+			t.Errorf("%s: %d bytes in use at one time for a file of %d, and the bound is %d", name, peak, size, atOnce)
+		}
 		if made > most || kept > keeps || steps > work {
 			t.Errorf("%s: %d bytes allocated, %d kept and %d parts converted for a file of %d with %d of text: the bounds are %d, %d and %d", name, made, kept, steps, size, values, most, keeps, work)
 		}
@@ -595,5 +603,99 @@ func TestAppendValue(t *testing.T) {
 	}
 	if _, ok := appendValue([]byte("12"), true, 1); ok {
 		t.Error("more than it may write")
+	}
+}
+
+// peakFactor is how many times the bytes of a file are in use at one time while it is
+// read, beyond what the Snapshot keeps at the end: the bytes themselves, and what is
+// decoded of them before it is checked.
+const peakFactor = 8
+
+// And a value that is compared with its text is in use while it is: partInUse bytes for
+// each of its parts, of which it has eight for a byte of its text and maxParts at most,
+// the limit of package adscodec for one value. That is 366 MiB for the largest value.
+const (
+	partInUse = 384
+	maxParts  = 1_000_000
+)
+
+// inUse runs f, and returns the most memory that was in use at one time while it ran,
+// beyond what was in use before: another goroutine collects and looks every few
+// milliseconds, so it is what was reachable then, and no garbage.
+func inUse(f func()) int {
+	var before runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	stop, done := make(chan struct{}), make(chan uint64)
+	go func() {
+		var most uint64
+		var now runtime.MemStats
+		for {
+			select {
+			case <-stop:
+				done <- most
+				return
+			default:
+			}
+			runtime.GC()
+			runtime.ReadMemStats(&now)
+			most = max(most, now.HeapAlloc)
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+	f()
+	close(stop)
+	return max(int(<-done)-int(before.HeapAlloc), 0)
+}
+
+// A file has MaxFile bytes at most, and an eighth of that where an address has 32 bits:
+// one byte more is refused for its size, before anything is read of it.
+func TestFileLimitOfThePlatform(t *testing.T) {
+	want := MaxFile
+	if strconv.IntSize == 32 {
+		want = MaxFile / 8
+	}
+	if most.file != want {
+		t.Fatalf("a file has %d bytes at most, want %d", most.file, want)
+	}
+	if _, err := Read(sized{most.file + 1}); !errors.Is(err, ErrLimit) {
+		t.Error(err)
+	}
+}
+
+// sized is a reader that says how many bytes it has, and fails the test of a reader that
+// reads them.
+type sized struct{ n int }
+
+func (s sized) Len() int                 { return s.n }
+func (s sized) Read([]byte) (int, error) { panic("read") }
+
+// The figures of LIMITATIONS.md for a file with the limits of a file are those of the
+// bounds that the tests here hold a file to.
+func TestWorstCaseIsWhatTheDocumentSays(t *testing.T) {
+	doc, err := os.ReadFile("../LIMITATIONS.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// In 64 bits: the figures are more than an int has where an address has 32.
+	const file, small int64 = MaxFile, smallParts * MaxTypes
+	plain := readMemory + readFactor*file + typeMemory*MaxTypes + variableMemory*MaxVariables + partMemory*small
+	kept := keptMemory + keptFactor*file + keptType*MaxTypes + keptVariable*MaxVariables + keptPart*small
+	gib := func(n int64) string { return strconv.FormatFloat(float64(n)/(1<<30), 'f', 2, 64) + " GiB" }
+	mib := func(n int64, unit string) string { return strconv.FormatInt(n>>20, 10) + unit }
+	for what, figure := range map[string]string{
+		"allocated in all, without texts of values":     gib(plain),
+		"of which for the bytes of the file":            gib(readFactor * file),
+		"allocated in all for a file that is all texts": gib(plain + valueMemory*file),
+		"kept": gib(kept),
+		"of which for the bytes of the file, kept":         mib(keptFactor*file, " MiB"),
+		"in use at one time":                               gib(kept + peakFactor*file + partInUse*maxParts),
+		"in use at one time for the largest value":         mib(partInUse*maxParts, " MiB"),
+		"parts converted for a file that is all texts":     mib(8*file, " Mi parts"),
+		"the limit of a file where an address has 32 bits": mib(file/8, " MiB"),
+	} {
+		if !bytes.Contains(doc, []byte(figure)) {
+			t.Errorf("%s: LIMITATIONS.md does not have %q", what, figure)
+		}
 	}
 }
