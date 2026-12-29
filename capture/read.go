@@ -23,10 +23,28 @@ type reader struct {
 	names   map[handle]string
 	watched map[handle]int // places in r.Subscriptions
 	items   int            // that can still be kept
+	memory  int            // that they can still take, by the estimates below
 }
 
+// A part of a sum command and a subscription are small in a recording and larger here:
+// a sample of a subscription that the recording has no request for takes 8 bytes of a
+// frame, and makes a Subscription. So what is kept of them is bounded by the bytes of
+// the messages too: itemsBase and itemsFactor times those bytes, in the estimates
+// subscriptionMemory and itemMemory, which have the room that a growing list and the
+// index of the subscriptions take while they are made.
+const (
+	itemsBase          = 4 << 20
+	itemsFactor        = 8
+	subscriptionMemory = 512
+	itemMemory         = 96
+)
+
 func newReader(f *capture.File, items int) *reader {
-	return &reader{f: f, r: &Recording{}, names: map[handle]string{}, watched: map[handle]int{}, items: items}
+	memory := itemsBase
+	for i := range f.Messages {
+		memory += itemsFactor * len(f.Messages[i].Data)
+	}
+	return &reader{f: f, r: &Recording{}, names: map[handle]string{}, watched: map[handle]int{}, items: items, memory: memory}
 }
 
 // A datagram of the discovery protocol: four bytes that are always the same, an invoke ID, and
@@ -172,20 +190,21 @@ func (r *reader) release(e *Exchange, q adscodec.WriteRequest) {
 	}
 }
 
-// room takes the place of one part of a sum command or of one subscription: both are small
-// in a file and larger here. Without room it counts what is left out.
-func (r *reader) room() bool {
-	if r.items == 0 {
+// room takes the place of one part of a sum command or of one subscription, and the memory
+// that it is estimated to take. Without room it counts what is left out.
+func (r *reader) room(memory int) bool {
+	if r.items == 0 || r.memory < memory {
 		r.r.Quality.LeftOut++
 		return false
 	}
 	r.items--
+	r.memory -= memory
 	return true
 }
 
 // add keeps a part of a sum command, as far as there is room.
 func (r *reader) add(e *Exchange, group, offset uint32, data []byte) {
-	if !r.room() {
+	if !r.room(itemMemory) {
 		return
 	}
 	e.Items = append(e.Items, Item{Group: group, Offset: offset, Name: r.name(e, group, offset, data)})
@@ -321,7 +340,7 @@ func (r *reader) subscribed(e *Exchange, n uint32, q adscodec.AddNotificationReq
 	k := handle{e.Client, e.Device, n}
 	i, ok := r.watched[k]
 	if !ok || r.r.Subscriptions[i].Requested || r.r.Subscriptions[i].Frame < e.Frame {
-		if !r.room() {
+		if !r.room(subscriptionMemory) {
 			return
 		}
 		i = len(r.r.Subscriptions)
@@ -350,7 +369,7 @@ func (r *reader) samples(m *capture.Message) {
 		k := handle{client, device, s.Handle}
 		i, ok := r.watched[k]
 		if !ok {
-			if !r.room() {
+			if !r.room(subscriptionMemory) {
 				continue
 			}
 			i = len(r.r.Subscriptions)

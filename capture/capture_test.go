@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -384,5 +385,70 @@ func TestSubscriptionsHaveALimit(t *testing.T) {
 	r := p.read(6)
 	if len(r.Subscriptions) != 6 || r.Quality.LeftOut != 2*4+4 || r.Quality.Complete() || r.Subscriptions[5].Samples != 2 {
 		t.Errorf("%d subscriptions, %+v", len(r.Subscriptions), r.Quality)
+	}
+}
+
+// A sample of a subscription that the recording has no request for takes 8 bytes of a
+// frame and makes a Subscription, and a part of a sum command takes 12. What is kept of
+// them takes no more memory than the bytes of the recording allow.
+func TestItemsTakeMemoryOfTheRecording(t *testing.T) {
+	const frames, each = 300, 2000
+	var p tape
+	handle := uint32(0)
+	for range frames {
+		samples := make([]adscodec.Sample, each)
+		for i := range samples {
+			handle++
+			samples[i] = adscodec.Sample{Handle: handle, Time: time.Unix(1_800_000_000, 0)}
+		}
+		b, err := adscodec.AppendNotification(nil, samples)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.add(ams.Header{Target: pc, Source: plc, Command: adscodec.CmdNotification, StateFlags: adscodec.FlagCommand}, b)
+	}
+	bytes := 0
+	for _, m := range p.f.Messages {
+		bytes += len(m.Data)
+	}
+	budget := itemsBase + itemsFactor*bytes
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	r := p.read(MaxItems)
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	if n := len(r.Subscriptions); n != budget/subscriptionMemory || r.Quality.LeftOut != frames*each-n || r.Quality.Complete() {
+		t.Errorf("%d subscriptions of %d for %d bytes, %+v", n, frames*each, bytes, r.Quality)
+	}
+	if kept := int(after.HeapAlloc) - int(before.HeapAlloc); kept > budget {
+		t.Errorf("%d bytes kept for a recording of %d, with room for %d", kept, bytes, budget)
+	}
+	if made := int(after.TotalAlloc - before.TotalAlloc); made > 3*budget {
+		t.Errorf("%d bytes allocated for a recording of %d, with room for %d", made, bytes, budget)
+	}
+	runtime.KeepAlive(r)
+
+	// The parts of sum commands take from the same room. Each has 12 bytes in its request,
+	// which is room for it: no recording has too many of them for its size.
+	p = tape{}
+	var sum []byte
+	for range 500 {
+		sum = adscodec.ReadRequest{Group: 0x4020, Length: 1}.Append(sum)
+	}
+	for range 200 {
+		q, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupSumRead, Offset: 500, ReadLength: 2500, Data: sum}.Append(nil)
+		p.request(adscodec.CmdReadWrite, q)
+	}
+	bytes, kept := 0, 0
+	for _, m := range p.f.Messages {
+		bytes += len(m.Data)
+	}
+	r = p.read(MaxItems)
+	for _, e := range r.Exchanges {
+		kept += len(e.Items)
+	}
+	if kept != 200*500 || r.Quality.LeftOut != 0 || kept*itemMemory > itemsBase+itemsFactor*bytes {
+		t.Errorf("%d parts of %d for %d bytes: %+v", kept, 200*500, bytes, r.Quality)
 	}
 }

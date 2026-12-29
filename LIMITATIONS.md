@@ -261,3 +261,14 @@ Every bound that a peer can reach, with its default, where it is set, and what h
 | Serial: data of a frame | 255 bytes with the AMS header | the protocol | `adsserial.ErrTooLong`, the connection ends |
 | Serial: time for a confirmation, repeats | 1 s, 0 | `adsserial.Config.AckTimeout`, `Repeats` | `adsserial.ErrNoAcknowledge`, the connection ends |
 | Serial: frames that the client or the server has not read | 256 | fixed | The next one is not confirmed |
+
+### Recordings
+
+| Limit | Default | Set with | At the limit |
+|---|---|---|---|
+| Size of a file that `capture` reads | `capture.MaxFile` | fixed | `Read` returns an error |
+| Frames that a `capture.Recorder` keeps | 4 MiB, up to `capture.MaxRecorder` | `capture.NewRecorder` | The oldest go, counted in `Quality.Dropped` |
+| Parts of sum commands and subscriptions of a `Recording` | `capture.MaxItems`, and the memory that they take: 4 MiB and 8 times the bytes of the ADS messages, where a subscription counts as 512 bytes and a part as 96 | fixed | Left out, counted in `Quality.LeftOut`: the recording is not `Complete` |
+
+The second bound is there because a sample takes 8 bytes of a frame, and a subscription many times that in a `Recording`. A recorder of 4 MiB that is full of samples for subscriptions without a request keeps about 73,000 subscriptions in its report, and `Recorder.Recording` then takes 25 MiB at its peak (measured, with the copy of the frames). A recording with the requests of its subscriptions has room for all of them: a request and its answer are longer than a subscription counts for.
+

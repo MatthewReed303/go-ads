@@ -208,3 +208,31 @@ func TestRecorderInput(t *testing.T) {
 type brokenWriter struct{}
 
 func (brokenWriter) Write([]byte) (int, error) { return 0, context.Canceled }
+
+// The report of a recorder that is full of samples of subscriptions that it has no
+// request for keeps as many of them as its size allows, and counts the others.
+func TestRecorderReportOfManySamples(t *testing.T) {
+	r := capture.NewRecorder(0)
+	tap := r.Connection("TCP")
+	handle, sent := uint32(0), 0
+	for sent < 2*capture.DefaultRecorder {
+		samples := make([]adscodec.Sample, 2000)
+		for i := range samples {
+			handle++
+			samples[i] = adscodec.Sample{Handle: handle, Time: time.Unix(1_800_000_000, 0)}
+		}
+		b, err := adscodec.AppendNotification(nil, samples)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame := amsFrame(adscodec.CmdNotification, false, 0, b)
+		tap.Record(false, frame)
+		sent += len(frame)
+	}
+	all := r.Recording()
+	// 4 MiB, and 8 times what the recorder holds, with 512 bytes for a subscription.
+	most := (4<<20 + 8*capture.DefaultRecorder) / 512
+	if n := len(all.Subscriptions); n == 0 || n > most || all.Quality.LeftOut == 0 || all.Quality.Complete() {
+		t.Errorf("%d subscriptions, at most %d: %+v", n, most, all.Quality)
+	}
+}
