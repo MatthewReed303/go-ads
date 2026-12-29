@@ -20,12 +20,13 @@ type node struct {
 	Any      any              `json:"any"`
 	Plain    [2]int           // under its own name
 	Hidden   string           `json:"-"`
-	private  string           //nolint:unused // not a member
+	private  string           // not a member
 	Numbers  map[string][]int `json:"numbers"`
 }
 
 func TestElements(t *testing.T) {
 	s := Of(reflect.TypeFor[*node]())
+	_ = node{private: "it is no member"}.private
 	for text, want := range map[string]bool{
 		`{"name":"a","children":[{"name":"b","children":[{"name":"c"}]}]}`: true,
 		`{"Name":"a"}`:                               false,
