@@ -205,11 +205,12 @@ type host struct {
 
 	mu        guard
 	closed    bool
-	joined    bool // it is of a Server in a Router
-	draining  bool // Shutdown waits for the requests that run; stopping has the same
-	running   int  // goroutines, handlers included
-	observers int  // of them, those of the events and the logger
-	stopped   bool // the queues of events and records
+	joined    bool          // it is of a Server in a Router
+	draining  bool          // Shutdown waits for the requests that run; stopping has the same
+	drained   chan struct{} // closed when the first Shutdown has closed the listeners
+	running   int           // goroutines, handlers included
+	observers int           // of them, those of the events and the logger
+	stopped   bool          // the queues of events and records
 	nextConn  uint64
 	links     map[*link]struct{}
 	shaking   int // TLS handshakes that run
@@ -237,7 +238,7 @@ func newHost(opts []Option) (*host, error) {
 	if _, err := cfg.info.Append(nil); err != nil {
 		return nil, err
 	}
-	h := &host{cfg: cfg, handlers: make(chan struct{}, cfg.limits.Handlers), deciding: make(chan struct{}, cfg.limits.Handlers), shares: map[netip.Addr]*quota{}, done: make(chan struct{}), refusal: events.Window{Most: maxRefusedEvents},
+	h := &host{cfg: cfg, handlers: make(chan struct{}, cfg.limits.Handlers), deciding: make(chan struct{}, cfg.limits.Handlers), shares: map[netip.Addr]*quota{}, done: make(chan struct{}), drained: make(chan struct{}), refusal: events.Window{Most: maxRefusedEvents},
 		links: map[*link]struct{}{}, listeners: map[*net.Listener]struct{}{}, devices: map[ams.Addr]*Server{}}
 	if cfg.tls != nil {
 		if h.tls, err = handshake.NewServer(*cfg.tls); err != nil {
@@ -764,25 +765,36 @@ func (h *host) listenersLocked() []net.Listener {
 }
 
 // drain stops to accept connections. A listener that waits for application code when
-// it closes has until ctx ends for that.
+// it closes has until ctx ends for that. Only the first Shutdown closes them, and another
+// one waits for it, until its own ctx ends.
 func (h *host) drain(ctx context.Context) {
-	each(h.draw(), func(ln net.Listener) {
+	first, listeners := h.draw()
+	if !first {
+		select {
+		case <-h.drained:
+		case <-h.ctx.Done(): // Close was called
+		case <-ctx.Done():
+		}
+		return
+	}
+	defer close(h.drained)
+	each(listeners, func(ln net.Listener) {
 		h.shut("close", func() error { return transport.CloseContext(ctx, ln) })
 	})
 }
 
-// draw notes that the server accepts nothing more, and returns the listeners for the
-// caller to close, as closing does.
-func (h *host) draw() []net.Listener {
+// draw notes that the server accepts nothing more, and reports whether this call is the
+// first to say so. It returns the listeners for the caller to close, as closing does.
+func (h *host) draw() (first bool, listeners []net.Listener) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed || h.draining {
-		return nil
+		return false, nil
 	}
 	h.draining = true
 	h.stopping.Store(true)
 	h.log(slogInfo, "shutting down")
-	return h.listenersLocked()
+	return true, h.listenersLocked()
 }
 
 // idleLinks returns the connections that have nothing to do, and how many others there

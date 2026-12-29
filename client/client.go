@@ -45,7 +45,6 @@ type Client struct {
 	once     sync.Once
 	sent     chan struct{} // closed when the first request is on the connection as a whole
 	conn     transport.Conn
-	within   context.Context // of Shutdown: until then the connection may take to close
 	cfg      config
 	local    ams.Addr
 	remote   string
@@ -303,7 +302,8 @@ func (c *Client) LocalAddr() ams.Addr { return c.local }
 // Close tells the device nothing about the subscriptions, and a device can keep
 // them after the connection ended. [Client.Shutdown] removes them first.
 //
-// Close is safe to call more than once and from multiple goroutines.
+// Close is safe to call more than once and from multiple goroutines. Each call returns
+// when the connection has been closed, also when another call closes it.
 func (c *Client) Close() error {
 	c.fail(ErrClosed)
 	c.wg.Wait()
@@ -340,13 +340,17 @@ func wait(ctx context.Context, done <-chan struct{}) error {
 }
 
 // fail ends the connection once, for the reason err.
-func (c *Client) fail(err error) {
-	calls, subs, within, giveBack, first := c.end(err)
+func (c *Client) fail(err error) { c.failWith(err, c.conn.Close) }
+
+// failWith is fail that closes the connection with shut: the way to close is that of the
+// call that ends it, and not of another one at the same time.
+func (c *Client) failWith(err error, shut func() error) {
+	calls, subs, giveBack, first := c.end(err, shut)
 	if !first {
 		return
 	}
 	if !giveBack {
-		_ = c.conn.CloseContext(within)
+		_ = shut()
 	}
 	for _, call := range calls {
 		call.result <- result{err: call.failed(err)}
@@ -359,28 +363,28 @@ func (c *Client) fail(err error) {
 }
 
 // end notes the end of the connection, and takes what waited for it. first is false when
-// it had ended before.
-func (c *Client) end(err error) (calls map[uint32]*call, subs map[subKey]*Subscription, within context.Context, giveBack, first bool) {
+// it had ended before. With giveBack the connection is closed later, with shut at the latest.
+func (c *Client) end(err error, shut func() error) (calls map[uint32]*call, subs map[subKey]*Subscription, giveBack, first bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.err != nil {
-		return nil, nil, nil, false, false
+		return nil, nil, false, false
 	}
 	c.err = err
 	if len(c.subs)+c.changing > 0 {
 		c.kept = cmp.Or(c.kept, fmt.Errorf("the connection ended before they were removed: %w", err))
 	}
-	calls, subs, within = c.pending, c.subs, c.within
+	calls, subs = c.pending, c.subs
 	c.pending, c.subs = map[uint32]*call{}, map[subKey]*Subscription{}
 	giveBack = c.registered != nil && !c.broken.Load()
 	if giveBack { // write does it, and read ends when the answer is there
-		c.hangUp = time.AfterFunc(transport.GiveBack, func() { _ = c.conn.CloseContext(within) })
+		c.hangUp = time.AfterFunc(transport.GiveBack, func() { _ = shut() })
 	}
 	close(c.dead)
 	for _, call := range calls {
 		c.free(call)
 	}
-	return calls, subs, within, giveBack, true
+	return calls, subs, giveBack, true
 }
 
 // failed adds to err whether the device may have the request.
@@ -682,7 +686,7 @@ func (c *Client) read() {
 func (c *Client) lose(err error) {
 	c.broken.Store(true)
 	c.fail(fmt.Errorf("%w: %w", ErrConnectionLost, err))
-	_ = c.conn.Close() // when it has ended already, and waits for the port
+	_ = c.conn.Close() // when it has ended already: it waits for the port, or is still closing
 	if c.hangUp != nil {
 		c.hangUp.Stop()
 	}

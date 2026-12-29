@@ -388,12 +388,22 @@ func (s *Session) Stats() SessionStats {
 	return stats
 }
 
-// end makes sure that nothing starts any more.
-func (s *Session) end() *Client {
+// end makes sure that nothing starts any more, and returns the client that is left to end,
+// or why there is none. It is also the one that another call of Shutdown is ending.
+func (s *Session) end() (*Client, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	c, _, err := s.nowLocked()
+	if s.ending && s.client != nil {
+		if gone := s.client.Err(); gone == nil || errors.Is(gone, ErrClosed) {
+			c, err = s.client, nil
+		}
+	}
 	s.ending = true
-	return s.client
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNotSent, err)
+	}
+	return c, nil
 }
 
 // Close ends the connection and the subscriptions, and connects no more. Like
@@ -402,7 +412,7 @@ func (s *Session) end() *Client {
 //
 // Close is safe to call more than once and from multiple goroutines.
 func (s *Session) Close() error {
-	s.end()
+	_, _ = s.end()
 	s.cancel()
 	<-s.ended
 	return nil
@@ -412,9 +422,11 @@ func (s *Session) Close() error {
 // then closes the session. Without a connection it fails with [ErrNotSent]: the
 // device can still have the subscriptions of the one before. It returns when ctx
 // ends at the latest, also while a connection is lost or made again.
+//
+// It is safe to call more than once and from multiple goroutines: a call during another
+// one takes part in it, and the context that ends first closes the connection.
 func (s *Session) Shutdown(ctx context.Context) error {
-	c, err := s.Client()
-	s.end()
+	c, err := s.end()
 	if err == nil {
 		err = c.Shutdown(ctx)
 	}

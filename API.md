@@ -80,7 +80,7 @@ The packages use one word for one thing:
 | `Device.SubscribeState`, `StateSample` | The state of a device, now and with each change |
 | `Device.Subscribe`, `Handle.Subscribe`, `SubscribeRequest`, `Subscription`, `Sample` | Notifications, with a queue and an `OverflowPolicy` (`DropOldest`, `FailOnOverflow`) for each subscription |
 | `Subscription.Unsubscribe`, `Done`, `Wait`, `Err`, `Lost` | The end of a subscription, and how many samples its queue dropped |
-| `Client.Shutdown` | Removes the subscriptions at the device, then ends the connection. For the orderly end of a program. It returns when its context ends, or up to half a second later when the connection itself takes longer to close (a serial line, or one of `WithDialer`): the error says so then. Every other connection is closed when it returns; `ErrPortKept` says that the router had not confirmed by then that it took the port of `WithRegistration` back |
+| `Client.Shutdown` | Removes the subscriptions at the device, then ends the connection. For the orderly end of a program. It returns when its context ends, or up to half a second later when the connection itself takes longer to close (a serial line, or one of `WithDialer`): the error says so then. Every other connection is closed when it returns, also when another call of `Close` or `Shutdown` closes it; `ErrPortKept` says that the router had not confirmed by then that it took the port of `WithRegistration` back |
 | `Client.Close`, `Disconnected`, `Done`, `Wait`, `Err` | The end of a connection. `Close` ends it at once and tells the device nothing about subscriptions |
 | `Client.SystemService`, `SystemService` | The system service of a device, on AMS port 10000: `State`, `TargetDescription`, `Files`, `BootFiles`, and `Device` for its route table |
 | `Files` | Files of the device: `ReadFile`, `WriteFile`, `AppendFile`, `DeleteFile`, `RenameFile`, `List`, `Stat`. See [Files](#files) |
@@ -103,7 +103,7 @@ The packages use one word for one thing:
 | `DialSession`, `Session`, `Reconnect` | One client after the other for one address: it connects again after a loss |
 | `Session.Client`, `Session.WaitClient` | The client of now, or `ErrNotSent` at once; or wait for one |
 | `Session.Subscribe`, `SessionSubscription`, `Update`, `Gap` | A subscription to a symbol by name that comes back, and says when samples may be missing |
-| `Session.Shutdown`, `Close`, `Done`, `Wait`, `Stats`, `SessionStats` | Its lifecycle, and its counters over all connections |
+| `Session.Shutdown`, `Close`, `Done`, `Wait`, `Stats`, `SessionStats` | Its lifecycle, and its counters over all connections. A `Shutdown` during another one takes part in it |
 | `Session.Status`, `SessionStatus`, `SessionState`, `SessionConnected`, `SessionReconnecting`, `SessionClosed` | Whether there is a connection, why not, how many were made, and a channel that is closed at the next change: also after a connection that was lost and made again in between |
 | `MaxUnfinished` | How many lost connections can wait for handlers that do not return. With that many the session does not connect again until one has ended, and `SessionStats.Unfinished` counts them |
 | `SessionSubscription.Stats`, `SessionSubscriptionStats` | What a subscription got and lost over all connections, how often it waits for the next connection because nobody knows what the device did (`Unknown`), and how often a request to make it again had no answer in time (`Unanswered`) |
