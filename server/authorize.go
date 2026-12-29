@@ -156,7 +156,7 @@ var (
 // connection, with the server, and after the time of [WithAuthorizerTimeout]. A decision
 // that panics, ends its goroutine, or has not returned when ctx ends is a refusal, and
 // what it returns later is dropped. Until it returns it keeps one of [Limits].Handlers
-// places for decisions. Of these, one source address has a quarter and one connection an
+// places for decisions. Of these, one source address (for IPv6, one network of 64 bits) has a quarter and one connection an
 // eighth, at least one each: a request of a connection that has its share with decisions
 // that did not return is refused without asking, and any other request waits for a place
 // of its address and of the server, in the order of coming and no longer than the
@@ -553,7 +553,8 @@ func (c *link) decide(asked []AccessRequest) []adscodec.ReturnCode {
 }
 
 // The decisions that run at a time, late ones included, have [Limits].Handlers places.
-// Of these, one source address has a quarter and one connection an eighth, at least
+// Of these, one source (an IPv4 address or an IPv6 network of 64 bits: see sourceOf) has
+// a quarter and one connection an eighth, at least
 // one each, so that who holds many of them with a slow authorizer leaves the others
 // theirs.
 func (h *host) addressPlaces() int    { return max(1, h.cfg.limits.Handlers/4) }
@@ -575,7 +576,7 @@ func (c *link) place(ctx context.Context) (give func(), ok bool) {
 		c.deciding.Add(-1)
 		return nil, false
 	}
-	addr := c.remote.Addr()
+	addr := sourceOf(c.remote.Addr()) // the addresses of one IPv6 network are one host
 	of := h.shareOf(addr)
 	leave := func() {
 		c.deciding.Add(-1)

@@ -165,8 +165,8 @@ func TestEventNotTakenIsToldLater(t *testing.T) {
 			}
 		}
 		// The event and the four that it stood for; and the one of the other source, which
-		// is told with no address.
-		if len(got) != 5 || told[from.Addr()] != 5 || told[netip.Addr{}] != 1 || h.events.Dropped(classSecurity) != 2 {
+		// is told with its address too.
+		if len(got) != 5 || told[from.Addr()] != 5 || told[netip.MustParseAddr("192.0.2.51")] != 1 || len(told) != 2 || h.events.Dropped(classSecurity) != 2 {
 			t.Errorf("%d events, told of %v, %d dropped", len(got), told, h.events.Dropped(classSecurity))
 		}
 	})
@@ -244,8 +244,11 @@ func TestEveryEventIsToldOnce(t *testing.T) {
 		t.Errorf("the share of one source was not full: %d without a place, %d without room", st.SourceEventsUnlisted, st.SecurityEventsDropped)
 	}
 	all(2*sourceRoom+2, each/2).Wait()
-	if st := s.Stats(); st.SecurityEventsDropped == 0 {
-		t.Errorf("the room was not full: %d without a place, %d without room", st.SourceEventsUnlisted, st.SecurityEventsDropped)
+	h.sourceMu.Lock()
+	waits, with := h.line.Len(), h.active
+	h.sourceMu.Unlock()
+	if waits != eventRoom[classSecurity] || with != sources {
+		t.Errorf("the room was not full, or not of all sources: %d events of %d sources wait", waits, with)
 	}
 	// It goes on, and stops again and again, while more is offered.
 	<-hold
@@ -267,8 +270,8 @@ func TestEveryEventIsToldOnce(t *testing.T) {
 	kept := h.unplaced
 	for source, w := range h.sources {
 		kept += w.left
-		if w.waits != 0 {
-			t.Errorf("%v: %d events wait after the end", source, w.waits)
+		if len(w.own) != 0 {
+			t.Errorf("%v: %d events wait after the end", source, len(w.own))
 		}
 	}
 	total, accounted := uint64(0), noAddress+kept
@@ -288,5 +291,180 @@ func TestEveryEventIsToldOnce(t *testing.T) {
 	}
 	if kept == 0 {
 		t.Error("nothing was kept of the events for a queue that has ended")
+	}
+}
+
+// flooded is a server whose function for events has the first event and does not return
+// until open is called, so that what is offered meanwhile waits or is counted. told
+// returns, for each source, the events that the function got and those that an event
+// told of with the address of the source.
+func flooded(t *testing.T) (h *host, open func(), told func() map[netip.Addr][2]uint64) {
+	t.Helper()
+	var mu sync.Mutex
+	got := map[netip.Addr][2]uint64{}
+	gate := make(chan struct{})
+	s, err := New(ams.Addr{Port: 851}, WithEvents(func(e Event) {
+		<-gate
+		mu.Lock()
+		defer mu.Unlock()
+		n := got[e.Remote.Addr()]
+		if e.Kind != LimitReached {
+			n[0]++
+		}
+		n[1] += e.Suppressed
+		got[e.Remote.Addr()] = n
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.host.event(Event{Kind: ConnectionAccepted, Remote: netip.MustParseAddrPort("192.0.2.1:1")})
+	synctest.Wait() // the function has it
+	return s.host, func() { close(gate); _ = s.Close(); <-s.Done(); synctest.Wait() }, func() map[netip.Addr][2]uint64 {
+		mu.Lock()
+		defer mu.Unlock()
+		return got
+	}
+}
+
+// A source that makes few events has them told while others make as many as they can,
+// however many those are: as many of its events as its share of the room has, which is
+// the room divided by the sources with events in it and one at least, reach the function,
+// and the others are counted and told of with its own address. A source is an IPv4
+// address or the 64 bits of an IPv6 network, so the addresses of one host are one.
+func TestQuietSourceIsToldWhileOthersFlood(t *testing.T) {
+	v4 := func(i int) netip.Addr { return netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)}) }
+	network := func(i int) netip.Addr {
+		return netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 1, byte(i >> 8), byte(i), 0, 0, 0, 0, 0, 0, 0, 1})
+	}
+	host := func(i int) netip.Addr { // addresses of one network
+		return netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1, byte(i >> 8), byte(i)})
+	}
+	const each, quiet = 200, 10
+	for name, x := range map[string]struct {
+		flooding  int
+		address   func(int) netip.Addr
+		victim    netip.Addr
+		delivered uint64 // of the events of the quiet source, at least
+	}{
+		"8 IPv4 addresses":             {8, v4, netip.MustParseAddr("192.0.2.9"), quiet},
+		"48 IPv4 addresses":            {48, v4, netip.MustParseAddr("192.0.2.9"), 384 / 49},
+		"384 IPv4 addresses":           {384, v4, netip.MustParseAddr("192.0.2.9"), 1},
+		"8 IPv6 networks":              {8, network, netip.MustParseAddr("2001:db8:9::9"), quiet},
+		"48 IPv6 networks":             {48, network, netip.MustParseAddr("2001:db8:9::9"), 384 / 49},
+		"384 IPv6 networks":            {384, network, netip.MustParseAddr("2001:db8:9::9"), 1},
+		"8 addresses of one host":      {8, host, netip.MustParseAddr("2001:db8:9::9"), quiet},
+		"384 addresses of one host":    {384, host, netip.MustParseAddr("2001:db8:9::9"), quiet},
+		"the quiet one is IPv4":        {48, network, netip.MustParseAddr("192.0.2.9"), 384 / 49},
+		"the quiet one is a neighbour": {8, host, netip.MustParseAddr("2001:db8:2:1::1"), quiet}, // the next network
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			h, open, told := flooded(t)
+			flood := func() {
+				for range each {
+					for i := range x.flooding {
+						h.event(Event{Kind: ConnectionAccepted, Remote: netip.AddrPortFrom(x.address(i), 5000)})
+					}
+				}
+			}
+			flood()
+			for i := range quiet {
+				h.event(Event{Kind: []EventKind{ConnectionAccepted, ConnectionClosed}[i%2], Remote: netip.AddrPortFrom(x.victim, 6000)})
+			}
+			flood()
+			h.sourceMu.Lock()
+			waits, known := h.line.Len(), len(h.sources)
+			h.sourceMu.Unlock()
+			if waits > eventRoom[classSecurity] || waits < sourceRoom || known > maxSources {
+				t.Errorf("%s: %d events wait, of %d sources", name, waits, known)
+			}
+			open()
+			all := told()
+			of := all[sourceOf(x.victim)]
+			if x.victim.Is4() { // its events have its address, and so has what tells of the others
+				of = all[x.victim]
+			} else {
+				of[0], of[1] = all[x.victim][0], all[x.victim][1]+all[sourceOf(x.victim)][1]
+			}
+			if of[0] < x.delivered || of[0]+of[1] != quiet {
+				t.Errorf("%s: %d events of the quiet source reached the function and %d were told of with its address, want %d at least and %d together", name, of[0], of[1], x.delivered, quiet)
+			}
+			total, offered := uint64(0), uint64(1+2*each*x.flooding+quiet)
+			for _, n := range all {
+				total += n[0] + n[1]
+			}
+			if none := all[netip.Addr{}]; total != offered || none != [2]uint64{} {
+				t.Errorf("%s: %d events were offered, and %d reached the function or were told of; %v without an address", name, offered, total, none)
+			}
+		})
+	}
+}
+
+// Refused handshakes have a class of their own, and the routes of logins are events of
+// the address that logged in: an address that makes either as fast as it can takes no
+// place of the events of another address.
+func TestRefusalAndLoginChurnLeaveRoom(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, open, told := flooded(t)
+		churn, victim := netip.MustParseAddrPort("198.51.100.7:4000"), netip.MustParseAddrPort("192.0.2.9:6000")
+		const rounds, quiet = 3000, 10
+		for i := range rounds {
+			h.refused(Event{ConnID: uint64(i), Remote: churn, Cause: CauseCertificate, Reason: "no"})
+			for _, kind := range []EventKind{RouteAdded, ConnectionAccepted, ConnectionClosed, RouteForgotten} {
+				h.event(Event{Kind: kind, Remote: churn})
+			}
+			if i == rounds/2 {
+				for range quiet {
+					h.event(Event{Kind: ConnectionAccepted, Remote: victim})
+				}
+			}
+		}
+		st := h.Stats()
+		open()
+		all := told()
+		if of := all[victim.Addr()]; of != [2]uint64{quiet, 0} {
+			t.Errorf("%d events of the other address reached the function, and %d were told of; want all %d", of[0], of[1], quiet)
+		}
+		// Of the one that churns: its share of the class of connections, the refusals that
+		// the second let through, and the rest counted.
+		of := all[churn.Addr()]
+		if of[0] > sourceRoom+maxRefusedEvents || of[0] < sourceRoom || st.Refused != rounds || st.SourceEventsUnlisted != 4*rounds-sourceRoom {
+			t.Errorf("%d events of the address that churns reached the function; %d refused, %d without a place", of[0], st.Refused, st.SourceEventsUnlisted)
+		}
+	})
+}
+
+// The addresses of one IPv6 network share the places for decisions of one source, as they
+// share its events: a host has all of them. IPv4 addresses are a source each.
+func TestSourceIsAddressOrNetwork(t *testing.T) {
+	for a, want := range map[string]string{
+		"192.0.2.7": "192.0.2.7", "::ffff:192.0.2.7": "192.0.2.7", "2001:db8:1:2:3:4:5:6": "2001:db8:1:2::", "2001:db8:1:2::1": "2001:db8:1:2::",
+		"2001:db8:1:3::1": "2001:db8:1:3::", "fe80::1%eth0": "fe80::", "::1": "::",
+	} {
+		if got := sourceOf(netip.MustParseAddr(a)); got != netip.MustParseAddr(want) {
+			t.Errorf("%s: %v, want %s", a, got, want)
+		}
+	}
+	if sourceOf(netip.Addr{}).IsValid() {
+		t.Error("no address is a source with one")
+	}
+	s := newTest(t, WithAuthorizer(func(context.Context, AccessRequest) error { return nil }))
+	h := s.host
+	var give []func()
+	for i, remote := range []string{"[2001:db8:1:2::1]:1", "[2001:db8:1:2::2]:1", "[2001:db8:1:2:ffff::3]:1", "[2001:db8:1:3::1]:1", "192.0.2.7:1", "192.0.2.8:1"} {
+		c := &link{h: h, remote: netip.MustParseAddrPort(remote), ctx: t.Context()}
+		g, ok := c.place(t.Context())
+		if !ok {
+			t.Fatal(remote)
+		}
+		give = append(give, g)
+		if want := []int{1, 1, 1, 2, 3, 4}[i]; h.DecisionAddresses() != want {
+			t.Errorf("%s: %d sources have places, want %d", remote, h.DecisionAddresses(), want)
+		}
+	}
+	for _, g := range give {
+		g()
+	}
+	if h.DecisionAddresses() != 0 {
+		t.Error("places are left")
 	}
 }

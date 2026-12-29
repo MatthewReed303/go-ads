@@ -3,11 +3,13 @@
 package server
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/otfabric/go-ads/internal/events"
@@ -77,17 +79,42 @@ const maxRefusedEvents = 32
 // second.
 const maxRequestEvents = 32
 
-// sourceRoom is how many events of the class of connections one source can have in the
-// queue: an eighth of the room. A source is an address; the connections without one, of
-// programs on a Unix socket and of a [PeerConn], are one source together, and so are the
-// events that are of no connection.
-const sourceRoom = 384 / 8
+// sourceRoom is the most events of the class of connections that one source can have in
+// the queue: an eighth of the room. maxSources is how many sources the server knows at a
+// time, those with an event in the queue and those that are still to be told of.
+//
+// A source is an IPv4 address, or the 64 bits in front of an IPv6 address: one host has
+// all the addresses behind those. The connections without an address, of programs on a
+// Unix socket and of a [PeerConn], are one source together, and so are the events that
+// are of no connection.
+const (
+	sourceRoom = 384 / 8
+	maxSources = 1024
+)
+
+// sourceOf returns the source that an address belongs to.
+func sourceOf(a netip.Addr) netip.Addr {
+	if a = a.Unmap().WithZone(""); a.Is6() {
+		p, _ := a.Prefix(64) // of a valid address: it has no error
+		return p.Addr()
+	}
+	return a
+}
 
 // ofSource is what the queue has of the events of one source, and how many more there
 // were that no event has told of yet.
 type ofSource struct {
-	waits int
-	left  uint64
+	key    netip.Addr
+	own    []*list.Element // its events that wait, the oldest first
+	left   uint64
+	listed bool // among host.owing
+}
+
+// lined is an event of the class of connections that waits for the function of the
+// application. The queue has a place for it, and no more: see host.place.
+type lined struct {
+	e  Event
+	of *ofSource
 }
 
 func (k EventKind) class() int {
@@ -175,10 +202,10 @@ func (h *host) event(e Event) { h.offer(e, nil) }
 // that it stood for, itself and those in Suppressed, to keep for the next: so a number of
 // events that were left out is told when an event with it is delivered, and not before.
 //
-// An event of the class of connections takes one of the places of its source. A source
-// that has all its places gets no more: its events are counted, and the next one that
-// has a place has the number in Suppressed. When the last one of a source is delivered
-// and some are still not told of, a LimitReached with [CauseEventLimit] follows it.
+// An event of the class of connections is of its source, and place says what becomes of
+// it. The queue has only a place for such an event, an event without a kind, and the
+// server keeps the event itself in the order of coming: so one that waits can be taken
+// out for a source that has less.
 func (h *host) offer(e Event, back func(n uint64)) {
 	if h.events == nil {
 		return
@@ -193,63 +220,116 @@ func (h *host) offer(e Event, back func(n uint64)) {
 		}
 		return
 	}
-	source := e.Remote.Addr()
-	if !h.place(source, &e) {
-		h.stats.sourceSuppressed.Add(1)
-		return
-	}
-	if !h.events.Offer(class, e) {
-		h.placeBack(source, e.Suppressed+1)
+	if at := h.place(sourceOf(e.Remote.Addr()), e); at != nil && !h.events.Offer(class, Event{}) {
+		h.placeBack(at)
 	}
 }
 
-// place takes a place in the queue for an event of a source, and gives the event the
-// number of those that had none. Without a place, it counts the event with them.
-func (h *host) place(source netip.Addr, e *Event) bool {
+// place gives an event of a source its place among those that wait, or counts it for the
+// source. It returns the event when the queue has to get one more place for it.
+//
+// The share of a source is the room divided by the sources that have events waiting, at
+// least one event and at most sourceRoom. A source that has its share gets no more: the
+// event is counted, and the next one of the source that has a place has the number in
+// Suppressed. A source below its share has a place also when the room is full: the
+// newest event of the source that has the most waiting is taken out for it, and counted
+// for that source. That is done for a source that then has no more waiting than the
+// other, and for one with exactly one more only when the other had events left out and
+// this one had none: so those that make many events make room for one that makes few,
+// and not for each other. When no source can make room, the event is counted for its
+// own source, and in the events that the class had no room for.
+func (h *host) place(key netip.Addr, e Event) *list.Element {
 	h.sourceMu.Lock()
 	defer h.sourceMu.Unlock()
-	w := h.sources[source]
+	n := e.Suppressed + 1
+	w := h.sources[key]
 	if w == nil {
+		if len(h.sources) >= maxSources { // each with an event that waits, or still to be told of
+			h.unplaced += n
+			h.stats.securityFull.Add(1)
+			return nil
+		}
 		if h.sources == nil {
 			h.sources = map[netip.Addr]*ofSource{}
 		}
-		w = new(ofSource)
-		h.sources[source] = w
+		w = &ofSource{key: key}
+		h.sources[key] = w
 	}
-	if w.waits >= sourceRoom {
-		w.left += e.Suppressed + 1
-		return false
+	active := h.active
+	if len(w.own) == 0 {
+		active++
 	}
-	w.waits++
-	e.Suppressed, w.left = e.Suppressed+w.left, 0
-	return true
-}
-
-// placeBack gives a place back for an event that the queue did not take: the room of the
-// class was full, or the queue has ended. Nothing of the source may be in the queue then,
-// so the number goes to all sources together, for the next event that is delivered.
-func (h *host) placeBack(source netip.Addr, n uint64) {
-	h.sourceMu.Lock()
-	defer h.sourceMu.Unlock()
-	w := h.sources[source]
-	if w.waits--; w.waits > 0 {
-		w.left += n
-		return
-	}
-	h.unplaced += n + w.left
-	delete(h.sources, source)
-}
-
-// delivered gives the place of an event back when the function of the application gets
-// it, and returns the events that tell what was left out: of its source, when this was
-// its last event in the queue, and of the sources that have none in it.
-func (h *host) delivered(e Event) (after []Event) {
-	if e.Kind.class() != classSecurity {
+	if len(w.own) >= min(sourceRoom, max(1, eventRoom[classSecurity]/active)) {
+		h.leaveLocked(w, n)
+		h.stats.sourceSuppressed.Add(1)
 		return nil
 	}
+	taken := false
+	if h.line.Len() >= eventRoom[classSecurity] {
+		var most *ofSource
+		for _, v := range h.sources {
+			if most == nil || len(v.own) > len(most.own) || len(v.own) == len(most.own) && v.left > most.left {
+				most = v
+			}
+		}
+		if more := len(most.own) - len(w.own); more < 1 || more == 1 && (most.left == 0 || w.left > 0) {
+			h.leaveLocked(w, n)
+			h.stats.securityFull.Add(1)
+			return nil
+		}
+		last := len(most.own) - 1
+		out := h.line.Remove(most.own[last]).(*lined)
+		most.own[last] = nil
+		if most.own = most.own[:last]; last == 0 {
+			h.active--
+		}
+		h.leaveLocked(most, out.e.Suppressed+1)
+		h.stats.sourceSuppressed.Add(1)
+		taken = true
+	}
+	e.Suppressed, w.left = e.Suppressed+w.left, 0
+	if len(w.own) == 0 {
+		h.active++
+	}
+	at := h.line.PushBack(&lined{e, w})
+	w.own = append(w.own, at)
+	if taken {
+		return nil // it has the place of the one that was taken out
+	}
+	return at
+}
+
+// leaveLocked counts events of a source that have no place. A source without an event
+// that waits is told of behind the next event that is delivered.
+func (h *host) leaveLocked(w *ofSource, n uint64) {
+	w.left += n
+	if len(w.own) == 0 && !w.listed {
+		w.listed = true
+		h.owing = append(h.owing, w)
+	}
+}
+
+// placeBack takes an event out again that the queue has no place for: the queue has
+// ended. It is counted for its source.
+func (h *host) placeBack(at *list.Element) {
 	h.sourceMu.Lock()
 	defer h.sourceMu.Unlock()
-	source := e.Remote.Addr()
+	out := h.line.Remove(at).(*lined)
+	w := out.of
+	w.own = slices.DeleteFunc(w.own, func(e *list.Element) bool { return e == at })
+	if len(w.own) == 0 {
+		h.active--
+	}
+	h.leaveLocked(w, out.e.Suppressed+1)
+}
+
+// next returns the event of the class of connections that waited longest, for the
+// function of the application, and the events that tell what was left out: of its
+// source, when this was its last event that waited, and of the sources that have none.
+// ok is false when nothing waits.
+func (h *host) next() (e Event, after []Event, ok bool) {
+	h.sourceMu.Lock()
+	defer h.sourceMu.Unlock()
 	summary := func(of netip.Addr, n uint64) {
 		s := Event{Kind: LimitReached, Time: time.Now(), Cause: CauseEventLimit, Reason: CauseEventLimit.String(), Suppressed: n}
 		if of.IsValid() {
@@ -257,26 +337,49 @@ func (h *host) delivered(e Event) (after []Event) {
 		}
 		after = append(after, s)
 	}
-	if w := h.sources[source]; w != nil {
-		if w.waits--; w.waits == 0 {
-			if w.left > 0 {
-				summary(source, w.left)
-			}
-			delete(h.sources, source)
-		}
+	front := h.line.Front()
+	if front == nil {
+		return e, nil, false
 	}
+	first := h.line.Remove(front).(*lined)
+	w := first.of
+	w.own[0] = nil
+	if w.own = w.own[1:]; len(w.own) == 0 {
+		h.active--
+		w.own = nil
+		h.leaveLocked(w, 0) // told of below, or forgotten
+	}
+	for _, o := range h.owing {
+		if o.listed = false; len(o.own) > 0 {
+			continue // an event of it waits again, and has the number or will have it
+		}
+		if o.left > 0 {
+			summary(o.key, o.left)
+		}
+		delete(h.sources, o.key)
+	}
+	clear(h.owing)
+	h.owing = h.owing[:0]
 	if h.unplaced > 0 {
 		summary(netip.Addr{}, h.unplaced)
 		h.unplaced = 0
 	}
-	return after
+	return first.e, after, true
 }
 
 // deliver calls the function of the application with an event, on the goroutine of the
-// queue, and with the events that tell what was left out behind it.
+// queue, and with the events that tell what was left out behind it. An event without a
+// kind is the place of one of the class of connections: see offer.
 func (h *host) deliver(e Event) {
-	for _, s := range h.delivered(e) {
-		defer h.cfg.events(s)
+	if e.Kind == 0 {
+		var after []Event
+		var ok bool
+		if e, after, ok = h.next(); !ok {
+			return
+		}
+		for _, s := range after {
+			defer h.cfg.events(s)
+		}
 	}
 	h.cfg.events(e)
 }

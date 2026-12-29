@@ -552,17 +552,20 @@ func TestEventQueueMemory(t *testing.T) {
 	}
 	places := 0
 	for class, room := range eventRoom {
-		if dropped := h.events.Dropped(class); dropped != 10 {
+		// The ten of the class of connections are of a ninth source, which has places of
+		// those that have most: ten events of theirs are counted and not dropped.
+		if dropped := h.events.Dropped(class); dropped != 10 && class != classSecurity || class == classSecurity && (dropped != 0 || s.Stats().SourceEventsUnlisted != 10) {
 			t.Errorf("class %d: %d dropped, want the 10 that had no place", class, dropped)
 		}
 		places += room
 	}
 	runtime.GC()
 	runtime.ReadMemStats(&after)
-	// Measured: 1,838,088 bytes for the server and the 1152 events: 304 bytes for each place,
-	// and five texts of 256 bytes at most in each event.
+	// Measured: 1,968,216 bytes for the server and the 1152 events: 304 bytes for each place,
+	// five texts of 256 bytes at most in each event, and for an event of the class of
+	// connections the event beside its place.
 	const limit = 2 << 20
-	if held := int64(after.HeapAlloc) - int64(before.HeapAlloc); places != 1152 || held > limit {
+	if held := int64(after.HeapAlloc) - int64(before.HeapAlloc); places != 1152 || h.line.Len() != eventRoom[classSecurity] || held > limit {
 		t.Errorf("%d places hold %d bytes, want at most %d", places, held, limit)
 	}
 	runtime.KeepAlive(s)

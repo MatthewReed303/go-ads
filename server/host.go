@@ -3,6 +3,7 @@
 package server
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -140,7 +141,10 @@ type host struct {
 	// how many were left out for sources that have none in it: see offer.
 	sourceMu sync.Mutex
 	sources  map[netip.Addr]*ofSource
-	unplaced uint64
+	line     list.List              // of *waiting: the events of that class, in the order of coming
+	active   int                    // sources with an event in line
+	owing    []*ofSource            // sources without one that are still to be told of
+	unplaced uint64                 // events of sources that the server could not know
 	limit    events.Limiter[string] // of the records and events that can come often
 	refusal  events.Window          // of the events of refused connections
 	ctx      context.Context
@@ -873,7 +877,8 @@ type Stats struct {
 	// than 32 of one connection in a second.
 	RequestsUnlisted uint64 `json:"requestsUnlisted"`
 	// SourceEventsUnlisted counts the events about connections, programs and routes without
-	// an event of their own: their source had 48 in the queue.
+	// an event of their own: their source had its share of the queue, or gave a place to
+	// a source with less.
 	SourceEventsUnlisted uint64 `json:"sourceEventsUnlisted"`
 	// What the function of [WithEvents] did not get, for each class of events: the
 	// changes of clients, the refused connections, the refused requests with the limits
@@ -892,7 +897,7 @@ type Stats struct {
 type counters struct {
 	accepted, refused, requests, malformed, notifications, delayed, unrouted, compatibility, busy, late atomic.Uint64
 	unauthorized, failedDecisions, panics, limits, firstFrame, routesForgotten, refusedSuppressed       atomic.Uint64
-	requestsSuppressed, faults, busyDecisions, waitedDecisions, sourceSuppressed                        atomic.Uint64
+	requestsSuppressed, faults, busyDecisions, waitedDecisions, sourceSuppressed, securityFull          atomic.Uint64
 }
 
 func (h *host) connections() int {
@@ -911,7 +916,7 @@ func (h *host) Stats() Stats {
 		FirstFrameLate: h.stats.firstFrame.Load(), RoutesForgotten: h.stats.routesForgotten.Load(), RefusedUnlisted: h.stats.refusedSuppressed.Load(),
 		RequestsUnlisted: h.stats.requestsSuppressed.Load(), Faults: h.stats.faults.Load(), SourceEventsUnlisted: h.stats.sourceSuppressed.Load(),
 		AuthorizerBusy: h.stats.busyDecisions.Load(), AuthorizerWaited: h.stats.waitedDecisions.Load(), RequestEventsDropped: h.events.Dropped(classRequest),
-		EventsDropped: h.events.Dropped(classChange), RefusedEventsDropped: h.events.Dropped(classRefused), SecurityEventsDropped: h.events.Dropped(classSecurity), LogDropped: h.logs.Dropped(),
+		EventsDropped: h.events.Dropped(classChange), RefusedEventsDropped: h.events.Dropped(classRefused), SecurityEventsDropped: h.events.Dropped(classSecurity) + h.stats.securityFull.Load(), LogDropped: h.logs.Dropped(),
 		Connections: conns, Handlers: len(h.handlers), Authorizers: len(h.deciding), Memory: h.memory.Load(),
 	}
 }
