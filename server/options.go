@@ -236,7 +236,8 @@ func WithMinCycle(d time.Duration) Option {
 // everything else: the connections, the routes, the programs and the devices.
 // [Stats] counts what each class lost: EventsDropped, RefusedEventsDropped,
 // RequestEventsDropped and SecurityEventsDropped. Of the refused connections, 32
-// are reported in a second, and of the refused requests 32 for each connection;
+// are reported in a second, and beyond those the first of each source until 32
+// sources had one; of the refused requests, 32 for each connection;
 // the next event of that kind, for requests on that connection, says in
 // Suppressed how many were left out, and [Stats] counts them in RefusedUnlisted
 // and RequestsUnlisted.

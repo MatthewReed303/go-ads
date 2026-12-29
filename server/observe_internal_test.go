@@ -553,3 +553,34 @@ func TestUndescribedFilesAtAProgram(t *testing.T) {
 		t.Errorf("%+v", qs)
 	}
 }
+
+// A source whose connections are refused all the time does not hide that those of others
+// are refused, and no refusal is missing in the numbers.
+func TestRefusalsOfOthersAreTold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, open, told := flooded(t)
+		refuse := func(address string, n int) {
+			for range n {
+				h.refused(Event{Remote: netip.MustParseAddrPort(address), Cause: CauseNoRoute, Reason: "no"})
+			}
+		}
+		refuse("[2001:db8::1]:1", 100)
+		refuse("[2001:db8::2]:1", 100) // of the same network: one source
+		refuse("192.0.2.9:1", 3)
+		refuse("192.0.2.10:1", 1)
+		if st := h.Stats(); st.Refused != 204 || st.RefusedUnlisted != 204-maxRefusedEvents-2 || st.RefusedEventsDropped != 0 {
+			t.Errorf("%+v", st)
+		}
+		time.Sleep(time.Second)
+		refuse("192.0.2.11:1", 1)
+		open()
+		all := told()
+		for address, want := range map[string][2]uint64{
+			"2001:db8::1": {maxRefusedEvents, 0}, "2001:db8::2": {}, "192.0.2.9": {1, 200 - maxRefusedEvents}, "192.0.2.10": {1, 2}, "192.0.2.11": {1, 0},
+		} {
+			if got := all[netip.MustParseAddr(address)]; got != want {
+				t.Errorf("%s: %d events that tell of %d more, want %v", address, got[0], got[1], want)
+			}
+		}
+	})
+}
