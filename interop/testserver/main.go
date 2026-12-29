@@ -300,7 +300,8 @@ func ask(router string, target ams.Addr) error {
 	for _, want := range []int16{7, 8} { // Main.watched is an INT
 		select {
 		case got := <-samples:
-			if len(got) != 2 || int16(binary.LittleEndian.Uint16(got)) != want {
+			var v int16
+			if err := binary.Read(bytes.NewReader(got), binary.LittleEndian, &v); err != nil || len(got) != 2 || v != want {
 				return fmt.Errorf("sample %x, want %d", got, want)
 			}
 		case <-ctx.Done():
