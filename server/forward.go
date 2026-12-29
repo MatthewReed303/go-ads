@@ -279,7 +279,7 @@ func refusal(h ams.Header, code adscodec.ReturnCode) outFrame {
 const notYours = "a handle of another client"
 
 func (c *link) refused(h ams.Header, code adscodec.ReturnCode, reason string) {
-	c.refusal(Event{Kind: ForwardRefused, Reason: reason, Source: h.Source, Target: h.Target, InvokeID: h.InvokeID, Command: h.Command, Code: code})
+	c.refusal(c.requestEvent(ForwardRefused, h, 0, 0, code, reason))
 }
 
 // admit is admitLocked with the mutex of the host.

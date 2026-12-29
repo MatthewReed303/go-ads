@@ -6,6 +6,7 @@ package events
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -124,6 +125,17 @@ func (q *Queue[T]) call(v T) {
 		}
 	}()
 	q.fn(v)
+}
+
+// Source returns the source that an address belongs to, for whoever counts by where
+// something comes from: an IPv4 address itself, or the 64 bits in front of an IPv6 address,
+// as one host has all the addresses behind those.
+func Source(a netip.Addr) netip.Addr {
+	if a = a.Unmap().WithZone(""); a.Is6() {
+		p, _ := a.Prefix(64) // of a valid address: it has no error
+		return p.Addr()
+	}
+	return a
 }
 
 // Limiter lets one event of a kind through each second. It is not safe for

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/internal/events"
 	"github.com/otfabric/go-ads/internal/transport"
 	"github.com/otfabric/go-ads/secure"
@@ -83,23 +84,13 @@ const maxRequestEvents = 32
 // the queue: an eighth of the room. maxSources is how many sources the server knows at a
 // time, those with an event in the queue and those that are still to be told of.
 //
-// A source is an IPv4 address, or the 64 bits in front of an IPv6 address: one host has
-// all the addresses behind those. The connections without an address, of programs on a
+// A source is what [events.Source] says of an address. The connections without an address, of programs on a
 // Unix socket and of a [PeerConn], are one source together, and so are the events that
 // are of no connection.
 const (
 	sourceRoom = 384 / 8
 	maxSources = 1024
 )
-
-// sourceOf returns the source that an address belongs to.
-func sourceOf(a netip.Addr) netip.Addr {
-	if a = a.Unmap().WithZone(""); a.Is6() {
-		p, _ := a.Prefix(64) // of a valid address: it has no error
-		return p.Addr()
-	}
-	return a
-}
 
 // ofSource is what the queue has of the events of one source, and how many more there
 // were that no event has told of yet.
@@ -142,7 +133,7 @@ func (c *link) refusal(e Event) {
 		h.stats.requestsSuppressed.Add(1)
 		return
 	}
-	e.ConnID, e.Remote, e.Suppressed = c.id, c.remote, suppressed
+	e.Suppressed = suppressed
 	h.offer(e, c.owe)
 }
 
@@ -220,7 +211,7 @@ func (h *host) offer(e Event, back func(n uint64)) {
 		}
 		return
 	}
-	if at := h.place(sourceOf(e.Remote.Addr()), e); at != nil && !h.events.Offer(class, Event{}) {
+	if at := h.place(events.Source(e.Remote.Addr()), e); at != nil && !h.events.Offer(class, Event{}) {
 		h.placeBack(at)
 	}
 }
@@ -485,15 +476,16 @@ func (h *host) limitReached(cause Cause, c *link) {
 	if !ok {
 		return
 	}
-	e := Event{Kind: LimitReached, Cause: cause, Reason: cause.String(), Suppressed: suppressed + h.owedOf("limit "+cause.String())}
+	e := Event{Kind: LimitReached, Reason: cause.String()}
 	attrs := []slog.Attr{slog.String("cause", cause.String())}
 	if c != nil {
-		e.ConnID, e.Remote, e.Identity = c.id, c.remote, c.identity
+		e = c.eventOf(LimitReached, ams.Addr{}, cause.String())
 		attrs = append(attrs, slog.Uint64("conn", c.id), slog.String("remote", c.remote.String()))
 	}
 	if suppressed > 0 {
 		attrs = append(attrs, slog.Uint64("suppressed", suppressed))
 	}
+	e.Cause, e.Suppressed = cause, suppressed+h.owedOf("limit "+cause.String())
 	h.offer(e, func(n uint64) { h.owe("limit "+cause.String(), n) })
 	h.log(slogWarn, "limit reached", attrs...)
 }

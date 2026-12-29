@@ -14,6 +14,7 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/events"
 	"github.com/otfabric/go-ads/internal/transport"
 	"github.com/otfabric/go-ads/secure"
 )
@@ -382,11 +383,11 @@ func TestQuietSourceIsToldWhileOthersFlood(t *testing.T) {
 			}
 			open()
 			all := told()
-			of := all[sourceOf(x.victim)]
+			of := all[events.Source(x.victim)]
 			if x.victim.Is4() { // its events have its address, and so has what tells of the others
 				of = all[x.victim]
 			} else {
-				of[0], of[1] = all[x.victim][0], all[x.victim][1]+all[sourceOf(x.victim)][1]
+				of[0], of[1] = all[x.victim][0], all[x.victim][1]+all[events.Source(x.victim)][1]
 			}
 			if of[0] < x.delivered || of[0]+of[1] != quiet {
 				t.Errorf("%s: %d events of the quiet source reached the function and %d were told of with its address, want %d at least and %d together", name, of[0], of[1], x.delivered, quiet)
@@ -443,11 +444,11 @@ func TestSourceIsAddressOrNetwork(t *testing.T) {
 		"192.0.2.7": "192.0.2.7", "::ffff:192.0.2.7": "192.0.2.7", "2001:db8:1:2:3:4:5:6": "2001:db8:1:2::", "2001:db8:1:2::1": "2001:db8:1:2::",
 		"2001:db8:1:3::1": "2001:db8:1:3::", "fe80::1%eth0": "fe80::", "::1": "::",
 	} {
-		if got := sourceOf(netip.MustParseAddr(a)); got != netip.MustParseAddr(want) {
+		if got := events.Source(netip.MustParseAddr(a)); got != netip.MustParseAddr(want) {
 			t.Errorf("%s: %v, want %s", a, got, want)
 		}
 	}
-	if sourceOf(netip.Addr{}).IsValid() {
+	if events.Source(netip.Addr{}).IsValid() {
 		t.Error("no address is a source with one")
 	}
 	s := newTest(t, WithAuthorizer(func(context.Context, AccessRequest) error { return nil }))

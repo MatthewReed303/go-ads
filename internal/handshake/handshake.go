@@ -12,7 +12,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -21,6 +20,7 @@ import (
 	"time"
 
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/events"
 	"github.com/otfabric/go-ads/secure"
 )
 
@@ -345,14 +345,15 @@ func (s *Server) enter(ctx context.Context, request info, login secure.Login, f 
 	if login.User() == "" || request.flags&flagAddRemote == 0 {
 		return refuse("it has no user, or does not ask for a route")
 	}
-	at, ok := s.failed.begin(from.Addr())
+	source := events.Source(from.Addr())
+	at, ok := s.failed.begin(source)
 	if !ok {
 		return refuse("too many logins failed")
 	}
 	if why := s.ask(ctx, secure.LoginRequest{NetID: request.netID, Fingerprint: f, Remote: from.Addr().Unmap(), Hostname: request.name, Login: login}); why != "" {
 		return refuse(why)
 	}
-	s.failed.forget(from.Addr(), at)
+	s.failed.forget(source, at)
 	return nil
 }
 
@@ -379,15 +380,17 @@ func (s *Server) ask(ctx context.Context, r secure.LoginRequest) string {
 	}
 	result := make(chan bool, 1)
 	call := func() {
-		ok := false
+		ok, returned := false, false
 		defer func() {
-			if recover() != nil && s.Panicked != nil {
+			// recover does not tell the end of the goroutine.
+			if _ = recover(); !returned && s.Panicked != nil {
 				s.Panicked()
 			}
 			<-s.logins
 			result <- ok // has room: nobody may wait for it any more
 		}()
 		ok = s.login(ctx, r)
+		returned = true
 	}
 	if s.Go == nil {
 		go call()
@@ -432,18 +435,24 @@ func (s *Server) Forget(id ams.NetID) {
 }
 
 const (
-	maxFailures = 5 // of an address within failureTime
+	maxFailures = 5 // of a source within failureTime
 	failureTime = time.Minute
-	maxFailing  = 1024 // addresses that are remembered
+	maxFailing  = 1024 // sources that are remembered
 )
 
-// failures counts logins that failed, or run, for each address.
+// failures counts logins that failed, or run, for each source: see [events.Source].
 type failures struct {
 	mu   sync.Mutex
 	last map[netip.Addr][]time.Time
 }
 
 // begin counts a login, and returns its time, or false when there were too many.
+//
+// With maxFailing sources, a new one takes the place of another: so nobody who fails often
+// from many keeps the others out. The one with the fewest logins goes, and of these the one
+// whose first is the oldest. So a source that has too many stays refused until its minute is
+// over, unless maxFailing sources have as many: who can use more than that at once is not
+// held to the limit of each.
 func (f *failures) begin(from netip.Addr) (time.Time, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -453,9 +462,20 @@ func (f *failures) begin(from netip.Addr) (time.Time, bool) {
 		f.last = map[netip.Addr][]time.Time{}
 	}
 	if _, known := f.last[from]; !known && len(f.last) >= maxFailing {
-		maps.DeleteFunc(f.last, func(_ netip.Addr, l []time.Time) bool { return old(l[len(l)-1]) })
+		var least netip.Addr
+		var fewest []time.Time
+		for source, l := range f.last {
+			if l = slices.DeleteFunc(l, old); len(l) == 0 {
+				delete(f.last, source)
+				continue
+			}
+			f.last[source] = l
+			if fewest == nil || len(l) < len(fewest) || len(l) == len(fewest) && l[0].Before(fewest[0]) {
+				least, fewest = source, l
+			}
+		}
 		if len(f.last) >= maxFailing {
-			return now, false
+			delete(f.last, least)
 		}
 	}
 	l := slices.DeleteFunc(f.last[from], old)

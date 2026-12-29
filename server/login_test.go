@@ -297,7 +297,7 @@ func TestLoginFunctionFails(t *testing.T) {
 			t.Error(err)
 		}
 		refused := b.of(server.ConnectionRefused)
-		if len(refused) != 11 || b.Stats().Panics != 1 || len(b.of(server.RouteAdded)) != 0 {
+		if len(refused) != 11 || b.Stats().Panics != 2 || len(b.of(server.RouteAdded)) != 0 {
 			t.Errorf("%d refused, %+v", len(refused), b.Stats())
 		}
 		for _, e := range refused {

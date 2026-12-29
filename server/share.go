@@ -187,6 +187,7 @@ func (t *table) addLocked(list []Symbol) error {
 		t.parts[whole], e.whole = append(t.parts[whole], i), whole
 	}
 	for key, i := range byName {
+		longer(&t.longest.symbol, key)
 		t.beginsLocked(key)
 		if w := entries[i].whole; w >= 0 {
 			t.parts[w] = append(t.parts[w], i)
@@ -200,6 +201,7 @@ func (t *table) addLocked(list []Symbol) error {
 				t.streams = map[string]*stream{}
 			}
 			empty, _ := t.types.EncodeVariant(adscodec.Variant{})
+			longer(&t.longest.symbol, adscodec.VariantName(e.Name))
 			t.streams[strings.ToLower(e.Name)] = &stream{value: empty, refusal: refusalOf(sym.Writable, e.refusal)}
 			e.writable = false // the address, not the value
 		}

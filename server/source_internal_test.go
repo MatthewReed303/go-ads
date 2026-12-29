@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,6 +153,40 @@ func TestReservationsAreGivenBackByDefer(t *testing.T) {
 	}
 }
 
+// What the application gets about a request is made in one place, and so is an event of a
+// connection that is answered: nobody can leave out who asks. The other places with the
+// number of a connection are before it is one.
+func TestWhoAsksIsToldFromOnePlace(t *testing.T) {
+	made := map[string][]string{}
+	source(t, func(fset *token.FileSet, name string, body *ast.BlockStmt, _ *ast.FieldList) {
+		ast.Inspect(body, func(n ast.Node) bool {
+			lit, ok := n.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			typ, _ := lit.Type.(*ast.Ident)
+			if typ == nil || typ.Name != "Request" && typ.Name != "Event" {
+				return true
+			}
+			numbered := typ.Name == "Request"
+			for _, e := range lit.Elts {
+				if kv, ok := e.(*ast.KeyValueExpr); ok {
+					key, _ := kv.Key.(*ast.Ident)
+					numbered = numbered || key != nil && key.Name == "ConnID"
+				}
+			}
+			if numbered && !slices.Contains(made[typ.Name], name) {
+				made[typ.Name] = append(made[typ.Name], name)
+			}
+			return true
+		})
+	})
+	slices.Sort(made["Event"])
+	if want := []string{"accept", "eventOf", "learn", "shake"}; !slices.Equal(made["Request"], []string{"requestOf"}) || !slices.Equal(made["Event"], want) {
+		t.Errorf("requests are made in %v, and events of a connection in %v, want %v", made["Request"], made["Event"], want)
+	}
+}
+
 // A panic on a goroutine that is of no connection ends the server; so does one whose
 // connection cannot be ended, as ending it panics too. A connection ends for its own.
 func TestPanicEndsWhatItIsOf(t *testing.T) {
@@ -163,7 +198,7 @@ func TestPanicEndsWhatItIsOf(t *testing.T) {
 	} {
 		s := newTest(t)
 		func() {
-			defer s.caught(of(s))
+			defer s.caught(of(s), new(bool))
 			panic("a fault of the test")
 		}()
 		select {
@@ -189,7 +224,7 @@ func TestPanicEndsWhatItIsOf(t *testing.T) {
 		s.mu.Unlock()
 	}
 	func() {
-		defer s.caught(c)
+		defer s.caught(c, new(bool))
 		panic("a fault of the test")
 	}()
 	for s.Stats().Connections > 0 {

@@ -408,7 +408,7 @@ func (c *conn) fileRequest(h ams.Header, f *served, r adscodec.ReadWriteRequest)
 	if do != nil {
 		handler = func(_ context.Context, r Request) ([]byte, error) { return do(r) }
 	}
-	return c.handleHolding(h, &held, handler, adscodec.CodeServiceNotSupported, change, Request{Group: r.Group, Offset: r.Offset, ReadLength: c.readLength(r.ReadLength), Data: r.Data})
+	return c.handleHolding(h, &held, handler, adscodec.CodeServiceNotSupported, change, c.requestOf(h, r.Group, r.Offset, r.ReadLength, r.Data))
 }
 
 func (c *conn) openFile(f *served, mode adscodec.FileMode, r Request) ([]byte, error) {

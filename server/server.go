@@ -163,6 +163,8 @@ func (s *Server) HandleSymbol(name, typ string, read, change Handler) error {
 		t.supplied = map[string]*supplied{}
 	}
 	t.supplied[key] = v
+	longer(&t.longest.symbol, name)
+	longer(&t.longest.supplied, name)
 	t.beginsLocked(key)
 	return nil
 }

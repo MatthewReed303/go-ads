@@ -66,12 +66,10 @@ func (h *host) fault() {
 	h.stats.faults.Add(1)
 	h.log(slogError, "fault in the state of the server: it closes")
 	go func() { // not with goLocked: the mutex is not held, and what failed may be what that needs
-		defer func() {
-			if recover() != nil {
-				h.panicked("close")
-			}
-		}()
+		returned := false
+		defer func() { h.gone("close", recover(), returned) }()
 		_ = h.Close()
+		returned = true
 	}()
 }
 
@@ -84,16 +82,39 @@ type endsWith func()
 
 func (f endsWith) failed() { f() }
 
+// sees is what a goroutine works for whose function sees by itself when something that it
+// called ended the goroutine, counts that and ends what has to end. A panic that leaves
+// such a function is one of the server all the same.
+type sees struct{ ends }
+
+// gone counts and logs a function that did not return: it panicked, and r is what recover
+// had, or it ended its goroutine with runtime.Goexit, which recover does not tell. So who
+// calls a function of the application, or a method of a connection that the application
+// gave, notes when that returned. It reports whether it did not.
+func (h *host) gone(callback string, r any, returned bool) bool {
+	if r == nil && returned {
+		return false
+	}
+	h.panicked(callback)
+	return true
+}
+
 // caught is deferred first on every goroutine that the server starts, and by every
-// function that a timer calls. After a panic of the server there, it counts and logs
-// the panic and ends what the goroutine worked for. With nothing to end, or when that
-// fails too, the server closes as after a fault in what all connections share. So no
-// panic of the server ends the process, wherever it is.
-func (h *host) caught(of ends) {
-	if recover() == nil {
+// function that a timer calls: see guarded. When the function there did not return, for a
+// panic or the end of the goroutine, it counts and logs that and ends what the goroutine
+// worked for. With nothing to end, or when that fails too, the server closes as after a
+// fault in what all connections share. So no panic of the server ends the process,
+// wherever it is, and nothing waits for a goroutine that is no more.
+func (h *host) caught(of ends, returned *bool) {
+	r := recover()
+	if s, ok := of.(sees); ok {
+		if of = s.ends; r == nil {
+			return
+		}
+	}
+	if !h.gone("server", r, *returned) {
 		return
 	}
-	h.panicked("server")
 	defer func() {
 		if recover() != nil {
 			h.mu.fail()
@@ -106,11 +127,39 @@ func (h *host) caught(of ends) {
 	of.failed()
 }
 
-// guarded returns fn for a timer, which calls it on a goroutine of its own: see caught.
+// guarded returns fn for a goroutine of its own, or for a timer, which calls it on one:
+// see caught.
 func (h *host) guarded(of ends, fn func()) func() {
 	return func() {
-		defer h.caught(of)
+		returned := false
+		defer h.caught(of, &returned)
 		fn()
+		returned = true
+	}
+}
+
+// shut closes a connection or a listener, which can be one of the application. When its
+// Close panics, that is counted as one of callback, and the caller goes on. When it ends the
+// goroutine, the caller does not: so what has to follow is deferred by the caller. The
+// mutex of the host is not held: Close can wait for what needs that.
+func (h *host) shut(callback string, end func() error) {
+	returned := false
+	defer func() { h.gone(callback, recover(), returned) }()
+	_ = end()
+	returned = true
+}
+
+// each calls fn for all of list, also for those behind one for which it ends the goroutine.
+func each[T any](list []T, fn func(T)) {
+	next := 0
+	defer func() {
+		if next < len(list) {
+			each(list[next:], fn)
+		}
+	}()
+	for next < len(list) {
+		next++
+		fn(list[next-1])
 	}
 }
 
@@ -199,7 +248,7 @@ func newHost(opts []Option) (*host, error) {
 	h.mu.fault = h.fault
 	h.newQueues()
 	if h.tls != nil {
-		h.tls.Go, h.tls.Panicked = func(fn func()) bool { return h.goApplication(nil, fn) }, func() { h.panicked("login") }
+		h.tls.Go, h.tls.Panicked = func(fn func()) bool { return h.goApplication(sees{}, fn) }, func() { h.panicked("login") }
 	}
 	return h, nil
 }
@@ -257,7 +306,7 @@ func (h *host) serve(ln net.Listener, local bool) error {
 		c, err := ln.Accept()
 		if h.ctx.Err() != nil {
 			if err == nil {
-				_ = c.Close()
+				h.shut("connection", c.Close)
 			}
 			return ErrClosed
 		}
@@ -283,22 +332,35 @@ func (h *host) serve(ln net.Listener, local bool) error {
 }
 
 func (h *host) accept(nc net.Conn, local bool) {
+	returned := false
+	defer func() { // of what the connection does here
+		if h.gone("connection", recover(), returned) {
+			h.shut("connection", nc.Close)
+		}
+	}()
 	remote := remoteAddr(nc)
 	var source ams.Addr
 	peer, isPeer := nc.(PeerConn)
+	frame := h.cfg.limits.frame()
 	if isPeer {
 		remote, source.NetID = netip.AddrPort{}, peer.PeerNetID()
+		if short, ok := nc.(interface{ MaxData() int }); ok {
+			frame = min(frame, count32(short.MaxData()))
+		}
 	}
-	if id, cause, reason := h.admit(nc, local, remote, source, isPeer); cause != CauseNone {
+	id, cause, reason := h.admit(nc, local, remote, source, isPeer, frame)
+	returned = true
+	if cause != CauseNone {
 		// First the event: the server can end as soon as the other side sees the refusal.
 		h.refused(Event{ConnID: id, Remote: remote, Source: source, Cause: cause, Reason: reason})
-		_ = nc.Close()
+		h.shut("connection", nc.Close)
 	}
 }
 
 // admit starts to answer a connection, or its handshake. It returns the number of the
-// connection, and for one that is refused why.
-func (h *host) admit(nc net.Conn, local bool, remote netip.AddrPort, source ams.Addr, isPeer bool) (id uint64, cause Cause, reason string) {
+// connection, and for one that is refused why. frame is the most data that a frame on it
+// can have. What the connection itself says is asked before, without the mutex.
+func (h *host) admit(nc net.Conn, local bool, remote netip.AddrPort, source ams.Addr, isPeer bool, frame uint32) (id uint64, cause Cause, reason string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.nextConn++
@@ -309,7 +371,7 @@ func (h *host) admit(nc net.Conn, local bool, remote netip.AddrPort, source ams.
 	case len(h.links)+h.shaking >= h.cfg.limits.Connections:
 		return id, CauseConnectionLimit, "connection limit"
 	case local:
-		t := transport.NewTCP(nc, h.cfg.limits.frame(), h.cfg.ioTimeout)
+		t := transport.NewTCP(nc, frame, h.cfg.ioTimeout)
 		h.linkLocked(&link{id: id, remote: remote, t: t, identity: IdentityLocal, local: newLocal(t)})
 		return id, CauseNone, ""
 	case isPeer:
@@ -318,10 +380,6 @@ func (h *host) admit(nc net.Conn, local bool, remote netip.AddrPort, source ams.
 			return id, CauseNoRoute, "not with Secure ADS"
 		case !h.cfg.anyClient && !h.cfg.peers[source.NetID]:
 			return id, CauseNoRoute, "no permission for this peer"
-		}
-		frame := h.cfg.limits.frame()
-		if short, ok := nc.(interface{ MaxData() int }); ok {
-			frame = min(frame, count32(short.MaxData()))
 		}
 		t := transport.NewTCP(nc, frame, h.cfg.ioTimeout)
 		h.linkLocked(&link{id: id, remote: remote, t: t, router: &source.NetID, peer: true, identity: IdentityTransport})
@@ -336,7 +394,7 @@ func (h *host) admit(nc net.Conn, local bool, remote netip.AddrPort, source ams.
 		h.goLocked(true, endsWith(func() { h.unshaken(nc, over) }), func() { h.shake(id, remote, nc, over) })
 		return id, CauseNone, ""
 	}
-	h.linkLocked(&link{id: id, remote: remote, t: transport.NewTCP(nc, h.cfg.limits.frame(), h.cfg.ioTimeout), identity: IdentityClaimed})
+	h.linkLocked(&link{id: id, remote: remote, t: transport.NewTCP(nc, frame, h.cfg.ioTimeout), identity: IdentityClaimed})
 	return id, CauseNone, ""
 }
 
@@ -386,7 +444,7 @@ func (h *host) shake(id uint64, remote netip.AddrPort, nc net.Conn, over *bool) 
 			refused(about, err)
 		}
 		if late {
-			_ = nc.Close()
+			h.shut("connection", nc.Close)
 		}
 	}
 }
@@ -457,7 +515,8 @@ func (h *host) linkLocked(l *link) *link {
 	l.ctx, l.cancel = context.WithCancel(h.ctx)
 	h.links[l] = struct{}{}
 	h.stats.accepted.Add(1)
-	accepted := Event{Kind: ConnectionAccepted, ConnID: l.id, Remote: l.remote, Identity: l.identity, Secure: l.secure}
+	accepted := l.eventOf(ConnectionAccepted, ams.Addr{}, "")
+	accepted.Secure = l.secure
 	attrs := []slog.Attr{slog.Uint64("conn", l.id), slog.String("remote", l.remote.String()), slog.String("identity", l.identity.String())}
 	if l.router != nil {
 		accepted.Source.NetID = *l.router
@@ -622,15 +681,18 @@ func (h *host) goLocked(library bool, of ends, fn func()) {
 			defer h.wg.Done()
 		}
 		defer h.goroutineEnded()
-		defer h.caught(of)
-		fn()
+		h.guarded(of, fn)()
 	}()
 }
 
 // unshaken ends a connection whose handshake the server failed on, and gives the place
 // of the handshake back when the handshake has not.
 func (h *host) unshaken(nc net.Conn, over *bool) {
-	_ = nc.Close()
+	defer h.shakenOff(over)
+	h.shut("connection", nc.Close)
+}
+
+func (h *host) shakenOff(over *bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !*over {
@@ -663,20 +725,24 @@ func (h *host) goroutineEnded() {
 
 // Close is [Server.Close] and [Router.Close].
 func (h *host) Close() error {
-	first, links := h.closing()
-	for _, l := range links {
-		l.close(ErrClosed)
-	}
-	h.wg.Wait()
-	if first {
-		h.goroutineEnded()
-	}
+	first, listeners, links := h.closing()
+	defer func() {
+		h.wg.Wait()
+		if first {
+			h.goroutineEnded()
+		}
+	}()
+	defer each(links, func(l *link) { l.close(ErrClosed) })
+	each(listeners, func(ln net.Listener) { h.shut("close", ln.Close) })
 	return nil
 }
 
 // closing notes that the server has closed, and reports whether this call is the first
-// to say so. It returns the connections.
-func (h *host) closing() (first bool, links []*link) {
+// to say so. It returns the listeners and the connections: each caller closes them, without
+// the mutex, which the end of a listener can need, and so they are closed when any call of
+// Close returns. None is missed: a listener that comes from now on is refused, see listen,
+// and Serve closes it.
+func (h *host) closing() (first bool, listeners []net.Listener, links []*link) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.at("close")
@@ -684,27 +750,39 @@ func (h *host) closing() (first bool, links []*link) {
 	if first {
 		h.closed = true
 		h.cancel()
-		for ln := range h.listeners {
-			_ = (*ln).Close()
-		}
 		h.running++ // this call reports the end of the connections
 	}
-	return first, slices.Collect(maps.Keys(h.links))
+	return first, h.listenersLocked(), slices.Collect(maps.Keys(h.links))
+}
+
+func (h *host) listenersLocked() []net.Listener {
+	all := make([]net.Listener, 0, len(h.listeners))
+	for ln := range h.listeners {
+		all = append(all, *ln)
+	}
+	return all
 }
 
 // drain stops to accept connections. A listener that waits for application code when
 // it closes has until ctx ends for that.
 func (h *host) drain(ctx context.Context) {
+	each(h.draw(), func(ln net.Listener) {
+		h.shut("close", func() error { return transport.CloseContext(ctx, ln) })
+	})
+}
+
+// draw notes that the server accepts nothing more, and returns the listeners for the
+// caller to close, as closing does.
+func (h *host) draw() []net.Listener {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !h.closed && !h.draining {
-		h.draining = true
-		h.stopping.Store(true)
-		for ln := range h.listeners {
-			_ = transport.CloseContext(ctx, *ln)
-		}
-		h.log(slogInfo, "shutting down")
+	if h.closed || h.draining {
+		return nil
 	}
+	h.draining = true
+	h.stopping.Store(true)
+	h.log(slogInfo, "shutting down")
+	return h.listenersLocked()
 }
 
 // idleLinks returns the connections that have nothing to do, and how many others there
@@ -730,9 +808,7 @@ func (h *host) Shutdown(ctx context.Context) error {
 	defer tick.Stop()
 	for {
 		idle, left := h.idleLinks()
-		for _, l := range idle {
-			l.close(ErrClosed)
-		}
+		each(idle, func(l *link) { l.close(ErrClosed) })
 		if left == 0 {
 			return h.Close()
 		}
@@ -867,7 +943,11 @@ type Stats struct {
 	// time. AuthorizerWaited counts the times that a request had to wait for a place.
 	AuthorizerBusy   uint64 `json:"authorizerBusy"`
 	AuthorizerWaited uint64 `json:"authorizerWaited"`
-	Panics           uint64 `json:"panics"` // functions of the application that panicked: a handler, the authorizer, a login, the event function
+	// Panics counts what did not return, for a panic or because it ended its goroutine with
+	// runtime.Goexit: a function of the application, which is a handler, a method, the
+	// authorizer, a login or the event function; a connection or a listener that the
+	// application gave; and the server itself. Each item of a sum that panics is one.
+	Panics uint64 `json:"panics"`
 	// Faults counts the panics of the server itself while it changed what all connections
 	// share: 0 or 1, as the server closes after the first.
 	Faults          uint64 `json:"faults"`

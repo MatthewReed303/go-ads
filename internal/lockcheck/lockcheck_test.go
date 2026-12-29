@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -40,6 +41,46 @@ var withoutRecover = map[string]string{
 // fewer are the packages that recover and have locks without defer, with how many: the
 // number goes down only, until the package is in byDefer.
 var fewer = map[string]int{}
+
+// underMutex are the calls of others with a mutex held that stay in the packages which call
+// what the application gave, and why each does no harm. Anything else is called after the
+// mutex is released: a Close can wait for a function of the application that needs it.
+var underMutex = map[string]map[string]string{
+	"server": {
+		"openFile: o.file.Close":  "a file of the operating system",
+		"linkLocked: l.t.MaxData": "of our own transport, which has the number",
+	},
+	"internal/handshake":             {},
+	"internal/events":                {},
+	"internal/transaction":           {},
+	"internal/transaction/model":     {},
+	"internal/transaction/reference": {},
+	"adsmqtt":                        {},
+	"adsserial": {
+		"put: c.port.Write": "the mutex is for that alone: one frame after the other",
+		"Accept: l.open":    "one Accept after the other, whose context the Close of the listener ends first",
+	},
+}
+
+// Nothing of somebody else is called with a mutex held, but what the list says.
+func TestCallsUnderMutex(t *testing.T) {
+	for dir, allowed := range underMutex {
+		r, err := Read(filepath.Join("..", "..", filepath.FromSlash(dir)))
+		if err != nil || r.Locks == 0 {
+			t.Fatalf("%s: %d locks, %v", dir, r.Locks, err)
+		}
+		for _, call := range r.Under {
+			if allowed[call] == "" {
+				t.Errorf("%s: %s, with a mutex held", dir, call)
+			}
+		}
+		for call := range allowed {
+			if !slices.Contains(r.Under, call) {
+				t.Errorf("%s: %s is in the list, and not in the source", dir, call)
+			}
+		}
+	}
+}
 
 // Every package of the tree that locks a mutex keeps one of the rules above, and the
 // lists say nothing that the source does not.
@@ -138,6 +179,23 @@ func (t *T) bad(c chan int, n int) {
 	t.mu.TryLock()
 	sync.OnceFunc(func() {})()
 }
+
+func (t *T) under(c io.Closer) {
+	c.Close()
+	func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		c.Close()
+		go func() { c.Close() }()
+	}()
+	c.Close()
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	c.String()
+	c.(net.Conn).RemoteAddr()
+}
+
+func (t *T) allLocked(c io.Closer) { defer c.Close() }
 `
 	if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte(src), 0o600); err != nil {
 		t.Fatal(err)
@@ -149,8 +207,11 @@ func (t *T) bad(c chan int, n int) {
 		t.Fatal(err)
 	}
 	r, err := Read(dir)
-	if err != nil || r.Locks != 6 || len(r.Bare) != 4 || r.Recovers != 1 {
+	if err != nil || r.Locks != 8 || len(r.Bare) != 4 || r.Recovers != 1 {
 		t.Fatalf("%+v, %v", r, err)
+	}
+	if want := []string{"under: c.Close", "under: c.(net.Conn).RemoteAddr", "allLocked: c.Close"}; !slices.Equal(r.Under, want) {
+		t.Errorf("with a mutex held: %q, want %q", r.Under, want)
 	}
 	for i, line := range []string{"p.go:15:", "p.go:19:", "p.go:24:", "p.go:29:"} {
 		if !strings.Contains(r.Bare[i], line) {

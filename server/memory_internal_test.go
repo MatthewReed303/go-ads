@@ -109,6 +109,10 @@ func TestNamesThatCannotBeWritten(t *testing.T) {
 	if len(c.handles) != 0 || c.link.handles.Load() != 0 {
 		t.Error("a handle was given")
 	}
+	// Nor is a byte that the code page does not have a name.
+	if o, own := c.readWriteOwn(adscodec.ReadWriteRequest{Group: adscodec.GroupInfoByName, ReadLength: 12, Data: []byte("Main.x\x80")}); !own || o.code != adscodec.CodeSymbolNotFound {
+		t.Errorf("a byte that is no text: %v", o.code)
+	}
 }
 
 // The search for the symbol that a name begins with looks only where a symbol of the table
@@ -371,9 +375,8 @@ func TestStepsOfNameHaveLimit(t *testing.T) {
 	if len(worst) < maxMemberName*9/10 || len(worst) > maxMemberName {
 		t.Fatalf("the name has %d bytes", len(worst))
 	}
-	// Measured: 3 allocations and 8208 bytes for a name of 3920 bytes, and 53 allocations and
-	// 12,320 bytes for it in capitals: the name in small letters, its pieces in small letters,
-	// and the name as it is put together and returned. The limit is four times the longest
+	// Measured: 2 allocations and 8192 bytes for a name of 3920 bytes in capitals: the name in
+	// small letters, and the name as it is put together and returned. The limit is four times the longest
 	// name, 16 KiB, so a sum of 500 names, the most that a request has, allocates 8 MiB at
 	// most to find them. TestNameCostsItsLengthOnce has the names without pointers.
 	for _, asked := range []string{worst, strings.ToUpper(worst)} {
@@ -463,8 +466,8 @@ func TestNameCostsItsLengthOnce(t *testing.T) {
 				}
 				runtime.ReadMemStats(&b)
 				sum := b.TotalAlloc - a.TotalAlloc
-				// Measured, at most: 69 allocations and 13,328 bytes for a name, in capitals
-				// over 64 members, and 6,660,032 bytes for 500.
+				// Measured, at most: 65 allocations and 12,224 bytes for a name over 64
+				// members with letters of two bytes, and 6,112,000 bytes for 500.
 				if allocations > 100 || bytes > perName || sum > 500*perName || shapes != 0 {
 					t.Errorf("%s, pointers %t, %s: %d bytes for a name of %d and %d for 500 of them, want at most %d and %d; %d shapes", c.title, pointers, kind, bytes, len(name), sum, perName, 500*perName, shapes)
 				}

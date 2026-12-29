@@ -27,7 +27,7 @@ type Limits struct {
 	Handles       int // symbol handles for each connection, in the same way; 4096
 	SumItems      int // items of a sum command; 500, the most Beckhoff specifies
 	Handlers      int // handlers running at once, abandoned ones and those whose answer waits for a slow client included; 32
-	Memory        int // bytes in requests, answers, subscriptions and the converted values of method calls, of every connection together; 64 MiB
+	Memory        int // bytes in requests, answers, subscriptions, handles of methods and the converted values of method calls, of every connection together; 64 MiB
 }
 
 func (l Limits) withDefaults() (Limits, error) {
@@ -320,7 +320,8 @@ type Event struct {
 	Reason string // for people; it can have text that the peer sent
 	Cause  Cause  // of a refusal, an end or a limit; [CauseNone] where a kind has none
 	// Identity says how the server knows who is at the other end, and so what Source is
-	// worth. It is 0 for a connection that was refused before that was known.
+	// worth. Every event of a connection has it, those of its requests, changes and programs
+	// too. It is 0 for a connection that was refused before that was known.
 	Identity Identity
 	// Secure is who the peer proved to be, with Secure ADS, in ConnectionAccepted and
 	// RouteAdded: the NetID of its router, and what identifies its certificate. In a
