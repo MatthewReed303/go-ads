@@ -123,11 +123,25 @@ func Read(r io.Reader) (*File, error) {
 		return nil, err
 	}
 	a := &assembler{f: &File{Packets: len(packets), Reconstructed: application == Application, Other: map[string]int{}}, open: map[flow]*direction{}}
+	a.segments = make([]segment, 0, len(packets))
 	for i, p := range packets {
 		a.packet(i+1, p)
 	}
+	a.made = a.early.n // those without TCP
 	for _, d := range a.all {
 		a.messages(d)
+	}
+	a.segments = nil
+	// All of them in one list of their number, in the order in which they were made.
+	if a.made > 0 {
+		a.f.Messages = make([]Message, 0, a.made)
+		for _, piece := range a.early.pieces {
+			a.f.Messages = append(a.f.Messages, piece...)
+		}
+		for _, d := range a.all {
+			a.f.Messages = append(a.f.Messages, d.messages...)
+			d.messages = nil
+		}
 	}
 	slices.SortStableFunc(a.f.Messages, func(x, y Message) int { return cmp.Compare(x.Frame, y.Frame) })
 	return a.f, nil
@@ -181,7 +195,7 @@ func netmon(b []byte) ([]Packet, error) {
 	if size%4 != 0 || start+size > uint64(len(b)) {
 		return nil, ErrFormat
 	}
-	var all []Packet
+	all := make([]Packet, 0, size/4) // as many as the table names
 	end := uint64(32)
 	for table := b[start : start+size]; len(table) > 0; table = table[4:] {
 		at := uint64(le.Uint32(table))
@@ -234,7 +248,12 @@ func pcap(b []byte, order binary.ByteOrder, unit time.Duration) ([]Packet, error
 	if link != linkEthernet && link != linkLoopback {
 		return nil, fmt.Errorf("%w: link type %d, want Ethernet or loopback", ErrFormat, link)
 	}
-	var all []Packet
+	// Counted first, by their lengths: the list has its size from the start.
+	count := 0
+	for rest := b[24:]; len(rest) >= 16 && uint64(order.Uint32(rest[8:])) <= uint64(len(rest)-16); count++ {
+		rest = rest[16+order.Uint32(rest[8:]):]
+	}
+	all := make([]Packet, 0, count)
 	for b = b[24:]; len(b) > 0; {
 		if len(b) < 16 {
 			return nil, ErrFormat
@@ -271,6 +290,27 @@ func pcapng(b []byte) (all []Packet, application string, err error) {
 		units []uint64         // of a second, for each interface
 		links []uint16         // of each interface
 	)
+	// The blocks with packets are counted first, by their lengths, so that the list has
+	// its size from the start. A file that is not as it has to be ends the count, and is
+	// refused below.
+	count := 0
+	for rest, order := b, order; len(rest) >= 12; {
+		kind := order.Uint32(rest)
+		if kind == blockSection {
+			order = binary.LittleEndian
+			if binary.LittleEndian.Uint32(rest[8:]) == 0x4D3C2B1A {
+				order = binary.BigEndian
+			}
+		}
+		n := order.Uint32(rest[4:])
+		if n < 12 || uint64(n) > uint64(len(rest)) {
+			break
+		}
+		if rest = rest[n:]; kind == blockPacket {
+			count++
+		}
+	}
+	all = make([]Packet, 0, count)
 	for len(b) > 0 {
 		if len(b) < 12 {
 			return nil, "", ErrFormat
@@ -376,6 +416,7 @@ type flow struct{ src, dst netip.AddrPort }
 
 type segment struct {
 	seq   uint32
+	next  int32 // the place of the next one of its direction among all segments
 	frame int
 	time  time.Time
 	data  []byte
@@ -386,8 +427,28 @@ type segment struct {
 type direction struct {
 	flow
 	stream   int
-	first    uint32 // sequence number of the first byte
-	segments []segment
+	first    uint32    // sequence number of the first byte
+	messages []Message // what messages made of it
+	// Its segments, in the list of all of them: the first and the last, how many, and
+	// their bytes.
+	head, tail int32
+	segments   int
+	bytes      int
+}
+
+// pile is a list that grows without a copy: in pieces, each as long as all before it.
+type pile[T any] struct {
+	pieces [][]T
+	n      int
+}
+
+func (p *pile[T]) add(v T) {
+	if last := len(p.pieces) - 1; last < 0 || len(p.pieces[last]) == cap(p.pieces[last]) {
+		p.pieces = append(p.pieces, make([]T, 0, max(16, p.n)))
+	}
+	last := len(p.pieces) - 1
+	p.pieces[last] = append(p.pieces[last], v)
+	p.n++
 }
 
 type assembler struct {
@@ -395,6 +456,11 @@ type assembler struct {
 	open    map[flow]*direction
 	all     []*direction
 	streams int
+	made    int           // messages of the directions
+	early   pile[Message] // those without TCP, which are made as their packets come
+	// segments has those of all directions, in the order of the file: no more than
+	// there are packets, so it has its size from the start.
+	segments []segment
 }
 
 func (a *assembler) other(reason string) { a.f.Other[reason]++ }
@@ -504,7 +570,7 @@ func (a *assembler) ams(n int, at time.Time, d []byte, offset int) bool {
 		return false
 	}
 	frame := binary.LittleEndian.AppendUint32(make([]byte, 2, 6+len(d)), uint32(len(d)))
-	a.f.Messages = append(a.f.Messages, Message{Frame: n, Time: at, Stream: -1, Data: append(frame, d...), Monitor: true, Parts: []Part{{n, offset, 6, len(d)}}})
+	a.early.add(Message{Frame: n, Time: at, Stream: -1, Data: append(frame, d...), Monitor: true, Parts: []Part{{n, offset, 6, len(d)}}})
 	return true
 }
 
@@ -519,7 +585,7 @@ func (a *assembler) udp(n int, at time.Time, src, dst netip.Addr, d []byte, offs
 		a.other("other UDP port")
 		return
 	}
-	a.f.Messages = append(a.f.Messages, m)
+	a.early.add(m)
 }
 
 func (a *assembler) tcp(n int, at time.Time, src, dst netip.Addr, d []byte, offset int) {
@@ -554,7 +620,16 @@ func (a *assembler) tcp(n int, at time.Time, src, dst netip.Addr, d []byte, offs
 	}
 	a.f.Segments++
 	a.f.Bytes += len(data)
-	dir.segments = append(dir.segments, segment{seq, n, at, data, offset + len(d) - len(data)})
+	place := int32(len(a.segments))
+	a.segments = append(a.segments, segment{seq, -1, n, at, data, offset + len(d) - len(data)})
+	if dir.segments == 0 {
+		dir.head = place
+	} else {
+		a.segments[dir.tail].next = place
+	}
+	dir.tail = place
+	dir.segments++
+	dir.bytes += len(data)
 }
 
 // span is a range of a stream.
@@ -581,11 +656,16 @@ func (e *early) Pop() any {
 // its own end, when what follows it was there before. A segment that only has bytes
 // that were there is not in it.
 func arrivals(spans []span) (all []span) {
+	all = make([]span, 0, len(spans)) // no more than these
 	var waiting early
 	end := int64(0)
 	for _, s := range spans {
-		heap.Push(&waiting, s)
 		before := end
+		if len(waiting) == 0 && s.start <= end { // in its order: it waits for nothing
+			end = max(end, s.end)
+		} else {
+			heap.Push(&waiting, s)
+		}
 		for len(waiting) > 0 && waiting[0].start <= end {
 			end = max(end, heap.Pop(&waiting).(span).end)
 		}
@@ -605,17 +685,18 @@ func (a *assembler) messages(d *direction) {
 	offset := func(s segment) int64 { return int64(int32(s.seq - d.first)) }
 	// A direction can have been recorded out of order, also at its start.
 	low := int64(0)
-	for _, s := range d.segments {
-		low = min(low, offset(s))
+	spans := make([]span, d.segments)
+	for i, at := 0, d.head; i < len(spans); i, at = i+1, a.segments[at].next {
+		spans[i].segment = a.segments[at]
+		low = min(low, offset(spans[i].segment))
 	}
-	spans := make([]span, len(d.segments))
-	for i, s := range d.segments {
-		at := offset(s) - low
-		spans[i] = span{at, at + int64(len(s.data)), s}
+	for i := range spans {
+		at := offset(spans[i].segment) - low
+		spans[i].start, spans[i].end = at, at+int64(len(spans[i].segment.data))
 	}
 	arrived := arrivals(spans)
 	slices.SortStableFunc(spans, func(x, y span) int { return cmp.Compare(x.start, y.start) })
-	var stream []byte
+	stream := make([]byte, 0, d.bytes) // no more than its segments have
 	for i, s := range spans {
 		data := s.segment.data
 		if s.start > int64(len(stream)) {
@@ -632,12 +713,32 @@ func (a *assembler) messages(d *direction) {
 		a.f.Repeated += int(old)
 		stream = append(stream, data[old:]...)
 	}
+	// The messages of a direction are counted before they are made: their list has its
+	// size from the start, and is not copied as it grows.
 	const header, max = 6, 16 << 20
-	first, done := len(a.f.Messages), 0
-	defer func() { locate(a.f.Messages[first:], spans) }()
-	for done < len(stream) {
+	count := 0
+	for done := 0; len(stream)-done >= header && stream[done] == 0 && stream[done+1] == 0; {
+		n := uint64(binary.LittleEndian.Uint32(stream[done+2:]))
+		if n > max || header+n > uint64(len(stream)-done) {
+			break
+		}
+		if done += header + int(n); header+int(n) >= HeaderLen {
+			count++
+		}
+	}
+	if room := maxMessages - a.made; count > room {
+		count = room // no more are made, and the room can be gone: see ams
+	}
+	if count > 0 {
+		d.messages = make([]Message, 0, count)
+	}
+	defer func() {
+		a.made += len(d.messages)
+		locate(d.messages, spans)
+	}()
+	for done := 0; done < len(stream); {
 		rest := stream[done:]
-		if len(a.f.Messages) >= maxMessages { // what follows is not read
+		if a.made+len(d.messages) >= maxMessages { // what follows is not read
 			a.f.Incomplete++
 			a.f.Rest += len(rest)
 			return
@@ -661,7 +762,7 @@ func (a *assembler) messages(d *direction) {
 			arrived = arrived[1:]
 		}
 		last := arrived[0].segment
-		a.f.Messages = append(a.f.Messages, Message{Frame: last.frame, Time: last.time, Stream: d.stream, Src: d.src, Dst: d.dst, Data: rest[:n:n]})
+		d.messages = append(d.messages, Message{Frame: last.frame, Time: last.time, Stream: d.stream, Src: d.src, Dst: d.dst, Data: rest[:n:n]})
 	}
 }
 

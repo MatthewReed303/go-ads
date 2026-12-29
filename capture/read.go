@@ -5,6 +5,7 @@ package capture
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
@@ -62,14 +63,16 @@ func (r *reader) read() *Recording {
 	q.Malformed = short + r.f.Short // those without room for an AMS header are no messages
 	// What a message says holds from its place in the file on, so answers and samples are
 	// looked at in that order, and requests when they come.
-	requests, answers := map[*capture.Message]int{}, map[*capture.Message]int{}
+	// For each message the exchange that it is the request of, or the answer of when it
+	// is negative, counted from 1: two numbers for a message, and no table that grows.
+	of := make([]int32, len(r.f.Messages))
 	r.r.Exchanges = make([]Exchange, len(exchanges))
 	for i, e := range exchanges {
 		if e.Request != nil {
-			requests[e.Request] = i
+			of[e.RequestAt] = int32(i + 1)
 		}
 		if e.Response != nil {
-			answers[e.Response] = i
+			of[e.ResponseAt] = -int32(i + 1)
 		}
 	}
 	for i := range r.f.Messages {
@@ -85,13 +88,18 @@ func (r *reader) read() *Recording {
 			continue
 		}
 		q.Messages++
-		if n, ok := requests[m]; ok {
-			r.request(&r.r.Exchanges[n], m)
-		} else if n, ok := answers[m]; ok {
-			r.answer(&r.r.Exchanges[n], m)
+		if n := of[i]; n > 0 {
+			r.request(&r.r.Exchanges[n-1], m)
+		} else if n < 0 {
+			r.answer(&r.r.Exchanges[-n-1], m)
 		} else if len(m.Data) >= capture.HeaderLen {
 			r.samples(m)
 		}
+	}
+	// A list that was doubled can have room for as many again: it is kept as long as
+	// it is.
+	if list := r.r.Subscriptions; cap(list)-len(list) > len(list)/4 {
+		r.r.Subscriptions = slices.Clone(list)
 	}
 	for _, s := range r.r.Subscriptions {
 		if !s.Requested {
@@ -345,7 +353,7 @@ func (r *reader) subscribed(e *Exchange, n uint32, q adscodec.AddNotificationReq
 		}
 		i = len(r.r.Subscriptions)
 		r.watched[k] = i
-		r.r.Subscriptions = append(r.r.Subscriptions, Subscription{Client: e.Client, Device: e.Device, Handle: n})
+		r.r.Subscriptions = push(r.r.Subscriptions, Subscription{Client: e.Client, Device: e.Device, Handle: n})
 	} // else a device sent the first sample before this answer
 	s := &r.r.Subscriptions[i]
 	s.Requested, s.Group, s.Offset, s.Name, s.Cycle, s.Frame = true, q.Group, q.Offset, name, q.Cycle, e.Frame
@@ -374,7 +382,7 @@ func (r *reader) samples(m *capture.Message) {
 			}
 			i = len(r.r.Subscriptions)
 			r.watched[k] = i
-			r.r.Subscriptions = append(r.r.Subscriptions, Subscription{Client: client, Device: device, Handle: s.Handle, Frame: m.Frame})
+			r.r.Subscriptions = push(r.r.Subscriptions, Subscription{Client: client, Device: device, Handle: s.Handle, Frame: m.Frame})
 		}
 		w := &r.r.Subscriptions[i]
 		if w.Samples == 0 {
@@ -384,4 +392,14 @@ func (r *reader) samples(m *capture.Message) {
 		w.Bytes += len(s.Data)
 		w.Last = s.Time
 	}
+}
+
+// push appends v to a list that can get long, and doubles one that is full: all that
+// it allocates as it grows is four times what it has at the end, at most, and read
+// keeps no more than a quarter of room in it.
+func push[T any](list []T, v T) []T {
+	if len(list) == cap(list) {
+		list = slices.Grow(list, max(len(list), 16))
+	}
+	return append(list, v)
 }

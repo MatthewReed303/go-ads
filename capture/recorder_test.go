@@ -245,17 +245,21 @@ func TestRecorderReportOfManySamples(t *testing.T) {
 // exchanges: a request without data has 32 bytes, and its Exchange several times that.
 // The recordings here have what keeps the most of both: requests without data, and
 // samples of subscriptions that nothing asked for. One is the report of a recorder of the
-// default size, the other a file of the largest recorder. All that reading one allocates,
-// most of it in lists that grow, is 4 MiB and 64 times those bytes at most.
+// default size, the other a file of the largest recorder. All that reading one allocates
+// is 4 MiB and 48 times the bytes of its file at most: the lists have their size from a
+// count, or grow without a copy. TestReadTakesMemoryOfTheFile of the package that reads
+// the files has those of the other formats, with the most packets for their bytes.
 func TestRecordingTakesMemoryOfItsSize(t *testing.T) {
 	const base, factor, all = 4 << 20, 16, 48 // kept for a byte of the messages, and allocated in all for a byte of the file
 	for name, mix := range map[string]struct{ size, requests, samples int }{
-		"the default":                     {0, 600, 2000},
-		"the default, requests":           {0, 600, 0},
-		"the default, mostly requests":    {0, 3000, 1000},
-		"the default, samples":            {0, 0, 2000},
-		"the default, a sample a request": {0, 2000, 2000},
-		"the largest":                     {capture.MaxRecorder, 600, 2000},
+		"the default":                                 {0, 600, 2000},
+		"the default, requests":                       {0, 600, 0},
+		"the default, mostly requests":                {0, 3000, 1000},
+		"the default, samples":                        {0, 0, 2000},
+		"the default, a sample a request":             {0, 2000, 2000},
+		"the default, a request and a sample in turn": {0, 1, 1},
+		"the default, three samples for a request":    {0, 1, 3},
+		"the largest":                                 {capture.MaxRecorder, 600, 2000},
 	} {
 		size := mix.size
 		r := capture.NewRecorder(size)
