@@ -79,7 +79,7 @@ interop: ## Interoperability tests (Docker)
 	@INTEROP_REQUIRED=1 go test -v -tags interop -count=1 -timeout 15m ./interop
 
 coverage: ## Coverage profile over COVER_PKGS
-	@go test -count=1 -race -covermode=atomic -coverpkg=$(COVER_PKGS) -coverprofile=coverage.out $(TEST_PKGS)
+	@go test -count=1 -race -timeout 20m -covermode=atomic -coverpkg=$(COVER_PKGS) -coverprofile=coverage.out $(TEST_PKGS)
 	@go tool cover -func=coverage.out | tail -1
 
 coverage-check: coverage ## Fail below COVER_MIN

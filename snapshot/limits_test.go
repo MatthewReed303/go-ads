@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/internal/measure"
@@ -25,6 +26,7 @@ type boundary struct {
 	limit int
 	with  func(t *testing.T, n int) error
 	bits  int  // it is a limit only where an address has so many bits; 0: everywhere
+	slow  bool // it takes many seconds with the race detector: not run with it, unless the large files are asked for
 	large bool // it needs the memory of a file of MaxFile bytes: see ADS_LARGE_FILES_REQUIRED
 	// refused is what one more than the limit is refused with, when that is not
 	// ErrLimit: a variable with a name that is too long has no name that a variable can
@@ -113,7 +115,7 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 		},
 		"MaxFile32": {
 			// The limits of a platform with addresses of 32 bits, read on every platform.
-			{of: "bytes of a file where an address has 32 bits", limit: MaxFile32, with: func(t *testing.T, n int) error {
+			{of: "bytes of a file where an address has 32 bits", limit: MaxFile32, slow: true, with: func(t *testing.T, n int) error {
 				if maxFile(32) != MaxFile32 || maxFile(64) != MaxFile {
 					t.Error(maxFile(32), maxFile(64))
 				}
@@ -160,23 +162,23 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 			}},
 		},
 		"MaxVariables": {
-			{of: "variables of a file", limit: MaxVariables, with: func(t *testing.T, n int) error {
+			{of: "variables of a file", limit: MaxVariables, slow: true, with: func(t *testing.T, n int) error {
 				return read(file(false, "", list(n, `{"name":"%x","missing":"x"}`))) // as short as a variable can be written
 			}},
 			{of: "variables that limits ask for", limit: MaxVariables, with: func(t *testing.T, n int) error { return asked(Limits{Variables: n}) }},
 			{of: "variables of a snapshot in memory", limit: MaxVariables, with: func(t *testing.T, n int) error { return inMemory(t, n, 1) }},
-			{of: "variables that are taken", limit: MaxVariables, with: func(t *testing.T, n int) error {
+			{of: "variables that are taken", limit: MaxVariables, slow: true, with: func(t *testing.T, n int) error {
 				_, err := picked(t, octet, n, 0, 0, Options{Patterns: []string{"M.x[*]"}})
 				return err
 			}},
 		},
 		"MaxTypes": {
-			{of: "types of a file", limit: MaxTypes, with: func(t *testing.T, n int) error { return read(file(true, list(n, typ), "")) }},
+			{of: "types of a file", limit: MaxTypes, slow: true, with: func(t *testing.T, n int) error { return read(file(true, list(n, typ), "")) }},
 			{of: "types that limits ask for", limit: MaxTypes, with: func(t *testing.T, n int) error { return asked(Limits{Types: n}) }},
-			{of: "a type of a file and its members", limit: MaxTypes, with: func(t *testing.T, n int) error {
+			{of: "a type of a file and its members", limit: MaxTypes, slow: true, with: func(t *testing.T, n int) error {
 				return read(file(true, `{"name":"T","size":1,"dataType":65,"members":[`+list(n-1, `{"name":"m%x","type":"USINT","size":1,"dataType":17}`)+`]}`, ""))
 			}},
-			{of: "values of an enumeration of a file", limit: MaxTypes, with: func(t *testing.T, n int) error {
+			{of: "values of an enumeration of a file", limit: MaxTypes, slow: true, with: func(t *testing.T, n int) error {
 				return read(file(true, `{"name":"T","type":"DINT","size":4,"dataType":3,"enum":[`+list(n, `{"value":0}`)+`]}`, ""))
 			}},
 			{of: "types and members of a snapshot in memory", limit: MaxTypes, with: func(t *testing.T, n int) error {
@@ -188,10 +190,10 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 			}},
 		},
 		"smallParts": {
-			{of: "attributes of a type of a file", limit: smallParts*(MaxTypes+1) - 1, with: func(t *testing.T, n int) error {
+			{of: "attributes of a type of a file", limit: smallParts*(MaxTypes+1) - 1, slow: true, with: func(t *testing.T, n int) error {
 				return read(file(true, `{"name":"T","type":"DINT","size":4,"dataType":3,"attributes":[`+list(n, `{}`)+`]}`, ""))
 			}},
-			{of: "attributes of a variable of a file", limit: smallParts*(MaxTypes+1) - 1, with: func(t *testing.T, n int) error {
+			{of: "attributes of a variable of a file", limit: smallParts*(MaxTypes+1) - 1, slow: true, with: func(t *testing.T, n int) error {
 				return read(file(false, "", strings.Replace(missing, `"missing"`, `"attributes":[`+list(n, `{}`)+`],"missing"`, 1)))
 			}},
 		},
@@ -278,12 +280,18 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 				t.Logf("%s, %s: not run: set ADS_LARGE_FILES_REQUIRED=1 on a machine with 1 GiB of memory to spare", name, b.of)
 				continue
 			}
+			if b.slow && measure.Race && os.Getenv("ADS_LARGE_FILES_REQUIRED") == "" {
+				t.Logf("%s, %s: not run with the race detector: set ADS_LARGE_FILES_REQUIRED=1", name, b.of)
+				continue
+			}
+			start := time.Now()
 			if err := b.with(t, b.limit); err != nil {
 				t.Errorf("%s: %d %s: %v", name, b.limit, b.of, err)
 			}
 			if err := b.with(t, b.limit+1); !errors.Is(err, cmp.Or(b.refused, ErrLimit)) {
 				t.Errorf("%s: %d %s, one more than the limit: %v", name, b.limit+1, b.of, err)
 			}
+			t.Logf("%s, %s: with %d and with one more, in %v", name, b.of, b.limit, time.Since(start).Round(time.Millisecond))
 		}
 	}
 }
