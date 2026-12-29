@@ -70,7 +70,8 @@ const maxMemory = math.MaxUint32 / 8
 // table holds the symbols and their memory.
 type table struct {
 	mu    sync.RWMutex
-	frame int // the limit of the server or its router
+	probe func(where string) // see host.at; nil in a table without a server
+	frame int                // the limit of the server or its router
 	symbols
 	byName   map[string]int  // lower case
 	names    names           // the keys of byName, for the symbol that a name begins with
@@ -484,6 +485,9 @@ func (s *Server) SetValue(name string, data []byte) error {
 func (t *table) find(name string) (entry, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	if t.probe != nil {
+		t.probe("table")
+	}
 	return t.findLocked(name)
 }
 

@@ -449,13 +449,14 @@ func (f *forwarding) releaseLocked(u *loan) {
 		body, _ = adscodec.WriteRequest{Group: adscodec.GroupReleaseHandle, Data: handle}.Append(nil)
 	}
 	h.Length = count32(len(body))
-	reserved := forwardOverhead + ams.HeaderLen + int64(len(body))
-	if !f.h.reserve(reserved) {
+	held, ok := f.h.held(forwardOverhead + ams.HeaderLen + int64(len(body)))
+	defer held.free()
+	if !ok {
 		g.unsure = true
 		return
 	}
 	b := append(h.Append(make([]byte, 0, ams.HeaderLen+len(body))), body...)
-	t.askLocked(&asked{guest: g, header: h, q: &apart{command: h.Command}, since: time.Now(), tidying: true}, b, reserved)
+	t.askLocked(&asked{guest: g, header: h, q: &apart{command: h.Command}, since: time.Now(), tidying: true}, b, held.pass())
 }
 
 // askLocked queues a frame, with the source and an invoke ID of the router.
@@ -535,15 +536,18 @@ var errSlow = errors.New("it does not read what a device on another machine send
 // others wait for nobody.
 func (c *link) deliverLocked(f outFrame, to party) {
 	if f.reserved == 0 {
-		if f.reserved = forwardOverhead + int64(len(f.b)); !c.h.reserve(f.reserved) {
+		held, ok := c.h.held(forwardOverhead + int64(len(f.b)))
+		defer held.free()
+		if !ok {
 			c.h.stats.unrouted.Add(1)
 			return
 		}
+		f.reserved = held.pass() // put has it from here, also when it drops the frame
 	}
 	f.of = to.of()
 	if !c.put(f) && c.ctx.Err() == nil {
 		c.h.stats.unrouted.Add(1)
-		c.h.goLocked(true, func() { c.lose(errSlow) })
+		c.h.goLocked(true, c, func() { c.lose(errSlow) })
 	}
 }
 
@@ -552,7 +556,7 @@ func (f *forwarding) connectLocked() *trunk {
 	t := &trunk{f: f, wake: make(chan struct{}, 1), waiting: map[uint32]*asked{}, load: map[*link]int{}}
 	t.ctx, t.cancel = context.WithCancel(f.h.ctx)
 	f.trunk = t
-	f.h.goLocked(true, t.run)
+	f.h.goLocked(true, t, t.run)
 	return t
 }
 
@@ -565,7 +569,7 @@ func (t *trunk) connected(conn transport.Conn, at netip.AddrPort) {
 	if at.Addr().IsValid() {
 		t.f.at = at.Addr()
 	}
-	h.goLocked(true, t.write)
+	h.goLocked(true, t, t.write)
 }
 
 // unsent notes that a request did not go to the device.
@@ -585,7 +589,7 @@ func (t *trunk) run() {
 		t.end(fmt.Errorf("connect: %w", err))
 		return
 	}
-	defer context.AfterFunc(t.ctx, func() { _ = conn.Close() })()
+	defer context.AfterFunc(t.ctx, t.f.h.guarded(t, func() { _ = conn.Close() }))()
 	h := t.f.h
 	t.connected(conn, at)
 	h.event(Event{Kind: DeviceConnected, Remote: at, Source: ams.Addr{NetID: router}, Target: ams.Addr{NetID: t.f.target}})
@@ -626,7 +630,6 @@ func (t *trunk) connect() (conn transport.Conn, at netip.AddrPort, router ams.Ne
 
 // write sends what is queued.
 func (t *trunk) write() {
-	h := t.f.h
 	for {
 		q, ok := t.nextFrame()
 		if !ok {
@@ -637,8 +640,7 @@ func (t *trunk) write() {
 				return
 			}
 		}
-		n, err := t.conn.Write(q.b)
-		h.memory.Add(-q.reserved)
+		n, err := t.wire(q)
 		if err != nil {
 			if n == 0 {
 				t.unsent(q.id)
@@ -647,6 +649,14 @@ func (t *trunk) write() {
 			return
 		}
 	}
+}
+
+// wire writes a frame that has left the queue, and gives its memory back, however the
+// writing ends.
+func (t *trunk) wire(q queued) (int, error) {
+	defer t.f.h.memory.Add(-q.reserved)
+	t.f.h.at("device write")
+	return t.conn.Write(q.b)
 }
 
 // nextFrame returns the next frame that is worth sending. From then on nobody knows whether
@@ -670,6 +680,10 @@ func (t *trunk) nextFrame() (queued, bool) {
 	}
 	return queued{}, false
 }
+
+// failed ends the connection to the device after a panic of the server on one of its
+// goroutines: the clients are told as when the device is lost.
+func (t *trunk) failed() { t.end(errPanic) }
 
 // end ends the connection, or the attempt, and tells the clients what is known.
 func (t *trunk) end(reason error) {
@@ -741,6 +755,7 @@ func (t *trunk) frame(head ams.Header) error {
 	if err != nil {
 		return err
 	}
+	h.at("device read")
 	var body []byte
 	if b != nil {
 		body = b[ams.HeaderLen:]
@@ -810,13 +825,19 @@ func (f *forwarding) samplesLocked(g *guest, port uint16, body []byte) {
 // until the value changes. When there is no room, the first ones stay.
 func (f *forwarding) keepLocked(u *loan, s adscodec.Sample) {
 	size := int64(len(s.Data)) + keptOverhead
-	if u.guest.kept+size > maxKept || !f.h.reserve(size) {
+	if u.guest.kept+size > maxKept {
 		f.h.stats.unrouted.Add(1)
 		return
 	}
-	u.guest.kept += size
+	held, ok := f.h.held(size)
+	defer held.free()
+	if !ok {
+		f.h.stats.unrouted.Add(1)
+		return
+	}
 	s.Data = bytes.Clone(s.Data) // the frame goes
 	u.kept = append(u.kept, s)
+	u.guest.kept += held.pass()
 }
 
 // takeKeptLocked returns the samples that waited, and gives their memory back.
@@ -861,6 +882,7 @@ func (t *trunk) answerLocked(g *guest, head ams.Header, b []byte, held *lease) b
 		return false
 	}
 	t.takeLocked(head.InvokeID)
+	f.h.at("device answer")
 	if a.tidying {
 		f.settleLocked(g)
 		return true
@@ -873,10 +895,8 @@ func (t *trunk) answerLocked(g *guest, head ams.Header, b []byte, held *lease) b
 	if b != nil {
 		if code, all, body, err = a.q.answers(head, b[ams.HeaderLen:]); err != nil {
 			f.h.stats.malformed.Add(1)
-		} else if more = int64(len(body)) - int64(head.Length); more > 0 && !f.h.reserve(more) {
+		} else if more = int64(len(body)) - int64(head.Length); more > 0 && !held.more(more) {
 			err = adscodec.ErrMalformed
-		} else if more > 0 {
-			held.n += more
 		}
 	}
 	if err != nil {

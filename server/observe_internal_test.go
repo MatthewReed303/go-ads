@@ -58,7 +58,7 @@ func TestNoCallsAfterClose(t *testing.T) {
 	if r := l.rule(one, nil); r.code != adscodec.CodeAccessDenied || calls != 1 {
 		t.Error(r.code, calls)
 	}
-	if s.goApplication(func() { calls++ }) {
+	if s.goApplication(nil, func() { calls++ }) {
 		t.Error("it began")
 	}
 	<-s.Done()

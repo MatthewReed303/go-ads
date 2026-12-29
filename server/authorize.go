@@ -519,7 +519,7 @@ func (c *link) decide(asked []AccessRequest) []adscodec.ReturnCode {
 		return rest(0, CauseAuthorizerFailed, ErrDecisionBusy)
 	}
 	results := make(chan decision, len(asked)) // has room: nobody may wait for them any more
-	if !h.goApplication(func() {
+	if !h.goApplication(c, func() {
 		defer func() {
 			give()
 			close(results)

@@ -8,7 +8,9 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/internal/pipe"
+	"github.com/otfabric/go-ads/secure"
 	"github.com/otfabric/go-ads/server"
 )
 
@@ -24,9 +26,14 @@ func TestMemoryAndEventsAfterFault(t *testing.T) {
 	}
 	read := words(0x4040, 0, 4)
 	sum := append(words(adscodec.GroupSumRead, 1, 8, uint32(len(read))), read...)
+	byName := append(words(adscodec.GroupHandleByName, 0, 4, 7), "Main.x\x00"...)
+	subscribe, err := adscodec.AddNotificationRequest{Group: server.SymbolGroup, Length: 2, Mode: adscodec.TransOnChange}.Append(nil)
+	must(t, err)
+	var joined *server.Server // the symbols of a device have the probe of the device
 	onDevice := func(t *testing.T, test func(t *testing.T, r *routed, to ams.Addr)) {
 		route(t, nil, func(t *testing.T, r *routed) {
-			join(t, r, device(t, plc, 7))
+			joined = device(t, plc, 7)
+			join(t, r, joined)
 			test(t, r, plc)
 		})
 	}
@@ -49,13 +56,21 @@ func TestMemoryAndEventsAfterFault(t *testing.T) {
 		command uint16
 		body    []byte
 		whole   bool // the fault is in what all connections share, and the server closes
+		device  bool // the fault is on a goroutine of the connection to a device elsewhere, which ends
 	}{
-		"a request for a device":                 {"command", onDevice, adscodec.CmdRead, read, false},
-		"a sum for a device":                     {"sum", onDevice, adscodec.CmdReadWrite, sum, false},
-		"the client of a device":                 {"request", onDevice, adscodec.CmdRead, read, true},
-		"a request for a program":                {"program", onProgram, adscodec.CmdRead, read, true},
-		"a request for a device elsewhere":       {"forward", onFarDevice, adscodec.CmdRead, read, true},
-		"the end of a connection, with a client": {"end", onDevice, 0, nil, true},
+		"a request for a device":                 {"command", onDevice, adscodec.CmdRead, read, false, false},
+		"a sum for a device":                     {"sum", onDevice, adscodec.CmdReadWrite, sum, false, false},
+		"the client of a device":                 {"request", onDevice, adscodec.CmdRead, read, true, false},
+		"a request for a program":                {"program", onProgram, adscodec.CmdRead, read, true, false},
+		"a request for a device elsewhere":       {"forward", onFarDevice, adscodec.CmdRead, read, true, false},
+		"the end of a connection, with a client": {"end", onDevice, 0, nil, true, false},
+		"a handle, with the handles":             {"handles", onDevice, adscodec.CmdReadWrite, byName, false, false},
+		"a name, with the symbols":               {"table", onDevice, adscodec.CmdReadWrite, byName, false, false},
+		"a subscription that has its memory":     {"subscribe", onDevice, adscodec.CmdAddNotification, subscribe, false, false},
+		"an answer on its way to the client":     {"write", onDevice, adscodec.CmdRead, read, false, false},
+		"an answer of a device elsewhere":        {"device read", onFarDevice, adscodec.CmdRead, read, false, true},
+		"the same, with what all share":          {"device answer", onFarDevice, adscodec.CmdRead, read, true, false},
+		"a request on its way to that device":    {"device write", onFarDevice, adscodec.CmdRead, read, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			x.on(t, func(t *testing.T, r *routed, to ams.Addr) {
@@ -69,7 +84,11 @@ func TestMemoryAndEventsAfterFault(t *testing.T) {
 					t.Fatal("no answer before the fault")
 				}
 				<-c.frames
-				r.FailAt(x.place)
+				if x.place == "table" {
+					joined.FailAt(x.place)
+				} else {
+					r.FailAt(x.place)
+				}
 				if x.body != nil {
 					ask(2, x.command, x.body)
 				} else {
@@ -90,6 +109,20 @@ func TestMemoryAndEventsAfterFault(t *testing.T) {
 				}
 				if st.Panics != 1 || st.Faults != faults {
 					t.Errorf("%+v", st)
+				}
+				if x.device {
+					synctest.Wait()
+					lost := 0
+					r.mu.Lock()
+					for _, e := range r.events {
+						if e.Kind == server.DeviceLost {
+							lost++
+						}
+					}
+					r.mu.Unlock()
+					if lost != 1 {
+						t.Errorf("%d connections to the device ended, want the one that the fault was on", lost)
+					}
 				}
 				if !x.whole { // the fault ended one connection, and the server goes on
 					other := over(t, r.ln)
@@ -117,10 +150,43 @@ func TestMemoryAndEventsAfterFault(t *testing.T) {
 						}
 					}
 				}
-				if accepted := r.Stats().Accepted; closed != accepted || (!x.whole && byFault != 1) {
+				if accepted := r.Stats().Accepted; closed != accepted || (!x.whole && !x.device && byFault != 1) || (x.device && byFault != 0) {
 					t.Errorf("%d connections, %d ended with an event, %d of them by the fault", accepted, closed, byFault)
 				}
 			})
 		})
 	}
+}
+
+// A fault of the server on the goroutine of a handshake ends that connection alone: the
+// place of the handshake is free for the next one, and the server goes on.
+func TestHandshakeAfterFault(t *testing.T) {
+	withTLS(t, false, []server.Option{server.WithRoute(clientID, clientIP), server.WithLimits(server.Limits{Handshakes: 1})}, func(t *testing.T, b *bench, c secure.Client) {
+		dial := func() (*client.Client, error) {
+			return client.Dial(t.Context(), "plc", client.WithTLS(c), client.WithDialer(b.ln.Dialer(clientIP.String()+":5000")), client.WithLocalAddr(source))
+		}
+		b.FailAt("handshake")
+		if failed, err := dial(); err == nil {
+			_, err = failed.Device(plc).State(t.Context())
+			if err == nil {
+				t.Error("the connection of the handshake that failed answers")
+			}
+			_ = failed.Close()
+		}
+		synctest.Wait()
+		if st := b.Stats(); st.Panics != 1 || st.Faults != 0 || st.Connections != 0 || st.Memory != 0 {
+			t.Errorf("%+v", st)
+		}
+		for range 3 { // with one place for a handshake, each needs the one before to have given it back
+			next, err := dial()
+			must(t, err)
+			if _, err := next.Device(plc).State(t.Context()); err != nil {
+				t.Error(err)
+			}
+			shut(t, next)
+		}
+		if st := b.Stats(); st.Panics != 1 || st.Refused != 0 {
+			t.Errorf("%+v", st)
+		}
+	})
 }
