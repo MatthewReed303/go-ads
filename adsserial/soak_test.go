@@ -2,8 +2,7 @@
 
 //go:build soak
 
-// Run with `make soak`, in a workspace with the core of this commit: internal/soak is in
-// no release that go.mod names.
+// Run with `make soak`, which tests with the core of the same commit.
 
 package adsserial
 
@@ -15,10 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/otfabric/go-ads/adsserial/internal/soak"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/internal/leakcheck"
-	"github.com/otfabric/go-ads/internal/soak"
 	"github.com/otfabric/go-ads/server"
 )
 
