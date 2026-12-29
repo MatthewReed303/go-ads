@@ -35,6 +35,8 @@ type part struct {
 	// It makes a handle, of what.
 	makes bool
 	made  holds
+	// It is about files in a form that nobody describes: see undescribedFiles.
+	undescribed bool
 }
 
 // apart is what the forwarding knows about a request.
@@ -65,7 +67,16 @@ var (
 	errCommand = errors.New("unknown command")
 	errInside  = errors.New("a sum in a sum")
 	errRelease = errors.New("a handle is released with a write of 4 bytes")
+	errFiles   = errors.New("an index group of files whose form is not known")
 )
+
+// undescribedFiles tells the index groups of the system service for files whose data is not
+// known: those of TwinCAT 2 (100 to 102), and of the present ones the position in a file,
+// checksums, copies, directories and the size of an open file (124 to 130 and 135 to 139).
+// Some have the handle of an open file, and nothing says where. See docs/adr/0009 and 0013.
+func undescribedFiles(id uint32) bool {
+	return id >= 100 && id <= 102 || id >= 124 && id <= 130 || id >= 135 && id <= 139
+}
 
 func sumGroup(id uint32) bool {
 	return id >= adscodec.GroupSumRead && id <= adscodec.GroupSumDeleteNotification
@@ -241,8 +252,19 @@ func onePart(files bool, command uint16, group uint32, offset, data []byte) (par
 		p.makes, p.made = true, aFile
 	case group == adscodec.GroupFileFind:
 		p.uses, p.kind, p.repeat = offset, aFile, true
+	case undescribedFiles(group):
+		p.undescribed = true
 	}
 	return p, nil
+}
+
+// known fails for a request that can have a handle which nobody finds. Clients of a device
+// on another machine share a connection to it, so such a handle could be that of another one.
+func (q *apart) known() error {
+	if slices.ContainsFunc(q.parts, func(p part) bool { return p.undescribed }) {
+		return errFiles
+	}
+	return nil
 }
 
 // These are what [Observe] permits, besides the commands without an index group. An index

@@ -539,3 +539,17 @@ func TestPlaceBackOfAnEventThatHasGone(t *testing.T) {
 		t.Errorf("%d events of %d sources wait: %+v", h.line.Len(), h.active, h.sources)
 	}
 }
+
+// Only a router that forwards needs to know the handles in a request about files: at a
+// program of its own, each client is known by its address.
+func TestUndescribedFilesAtAProgram(t *testing.T) {
+	body := adscodec.ReadRequest{Group: 124, Offset: 1, Length: 4}.Append(nil)
+	h := ams.Header{Target: ams.Addr{Port: adscodec.PortSystemService}, Command: adscodec.CmdRead, Length: uint32(len(body))}
+	q, err := takeApart(h, body, 1)
+	if err != nil || !errors.Is(q.known(), errFiles) {
+		t.Fatal(err)
+	}
+	if qs := questionsApart(h, q, err, len(body)); qs.code != adscodec.CodeOK || len(qs.asked) != 1 || qs.asked[0].Operation != OperationFile {
+		t.Errorf("%+v", qs)
+	}
+}
