@@ -174,7 +174,8 @@ type Server struct {
 	// ctx ends then. A call that panics, ends its goroutine or returns later than that
 	// refuses the login, and keeps its place until it returns; while all 8 are taken,
 	// further logins are refused without a call. After 5 failures within a minute, an
-	// address is refused without asking.
+	// IPv4 address or an IPv6 network of 64 bits is refused without asking; the server
+	// remembers 1024 of them.
 	Login func(ctx context.Context, r LoginRequest) bool
 
 	// TLS13Only refuses TLS 1.2.

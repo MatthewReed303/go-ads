@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -379,7 +380,7 @@ func TestLoginFailuresOfManySources(t *testing.T) {
 		if begin(limited) {
 			t.Error("many sources reset the count of one that has too many")
 		}
-		if from := netip.MustParseAddr("192.0.2.3"); !begin(from) || !begin(from) {
+		if !begin(netip.MustParseAddr("192.0.2.3")) || !begin(netip.MustParseAddr("192.0.2.4")) {
 			t.Error("another source is refused")
 		}
 		time.Sleep(time.Second)
@@ -405,6 +406,10 @@ func TestLoginFunctionIsolated(t *testing.T) {
 	s.Go = nil
 	if why := s.ask(t.Context(), secure.LoginRequest{}); why != "the application refused it" || calls != 1 || panics != 1 || len(s.logins) != 0 {
 		t.Error(why, calls, panics)
+	}
+	s.login = func(context.Context, secure.LoginRequest) bool { runtime.Goexit(); return true }
+	if why := s.ask(t.Context(), secure.LoginRequest{}); why != "the application refused it" || panics != 2 || len(s.logins) != 0 {
+		t.Error("the end of its goroutine:", why, panics)
 	}
 	s.Panicked = nil
 	if why := s.ask(t.Context(), secure.LoginRequest{}); why != "the application refused it" {
