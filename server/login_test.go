@@ -192,6 +192,23 @@ func TestLearnedRoutes(t *testing.T) {
 		if b.Allowed(id(4), ip) || !b.Allowed(id(4), netip.MustParseAddr("192.0.2.41")) || !b.Allowed(id(1), ip) || !b.Allowed(id(5), ip) || b.Stats().RoutesForgotten != 2 {
 			t.Errorf("%+v", b.Stats())
 		}
+		// Each route that went has its event, as each one that came has.
+		gone := b.of(server.RouteForgotten)
+		if len(gone) != 2 || gone[0].Source.NetID != id(3) || gone[0].Remote != netip.AddrPortFrom(ip, 0) || gone[0].Cause != server.CauseRouteLimit || gone[1].Source.NetID != id(4) {
+			t.Errorf("%+v", gone)
+		}
+		added := uint64(0)
+		for _, e := range b.events {
+			if e.Remote.Addr() == ip && (e.Kind == server.RouteAdded || e.Kind == server.LimitReached && e.Cause == server.CauseEventLimit) {
+				added += e.Suppressed
+				if e.Kind == server.RouteAdded {
+					added++
+				}
+			}
+		}
+		if added != server.MaxLearned-1 {
+			t.Errorf("told of %d routes from %v, want %d", added, ip, server.MaxLearned-1)
+		}
 		// Routes whose handshakes still run are not taken, so there can be none to take.
 		for i := 0; i < server.MaxLearned; i++ {
 			b.Learn(ams.NetID{11, 0, byte(i >> 8), byte(i), 1, 1}, ip, false)
@@ -199,8 +216,14 @@ func TestLearnedRoutes(t *testing.T) {
 		if b.Learn(ams.NetID{12}, ip, true) || b.Learn(ams.NetID{12}, ip, false) {
 			t.Error("no limit")
 		}
-		if e := b.of(server.LimitReached); len(e) != 1 || e[0].Cause != server.CauseRouteLimit {
-			t.Errorf("%+v", e)
+		limits := 0
+		for _, e := range b.of(server.LimitReached) {
+			if e.Cause == server.CauseRouteLimit {
+				limits++
+			}
+		}
+		if limits != 1 {
+			t.Errorf("%d events for the limit of routes", limits)
 		}
 		// A login that the application accepts and that has no place is refused, and says why.
 		third, _ := trust(t, false)
@@ -285,4 +308,83 @@ func TestLoginFunctionFails(t *testing.T) {
 	if with(records, "ads server: callback panicked", map[string]any{"callback": "login"}) == nil || with(records, "ads server: route added", nil) == nil || strings.Contains(text, admin.Password()) || strings.Contains(text, admin.User()) {
 		t.Error(text)
 	}
+}
+
+// A login that the application accepts makes a route, and the event of the route with it:
+// also when the connection of the login ends before the answer to it.
+func TestLoginRouteHasEvent(t *testing.T) {
+	c, s := trust(t, false)
+	s.Peers = nil
+	var conn atomic.Pointer[net.Conn]
+	s.Login = func(context.Context, secure.LoginRequest) bool {
+		_ = (*conn.Load()).Close() // the peer goes while the application decides
+		return true
+	}
+	run(t, []server.Option{server.WithTLS(s)}, func(t *testing.T, b *bench) {
+		from := netip.MustParseAddr("192.0.2.40")
+		dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+			nc, err := b.ln.Dialer(netip.AddrPortFrom(from, 5000).String())(ctx, network, address)
+			if err == nil {
+				conn.Store(&nc)
+			}
+			return nc, err
+		}
+		id := ams.NetID{192, 0, 2, 40, 1, 1}
+		opts := []client.Option{client.WithTLS(c), client.WithDialer(dial), client.WithLocalAddr(ams.Addr{NetID: id, Port: 30000})}
+		if _, err := client.RegisterSecure(t.Context(), "plc", routerID, admin, opts...); err == nil {
+			t.Fatal("a login on a connection that ended")
+		}
+		synctest.Wait()
+		routes, refused := b.of(server.RouteAdded), b.of(server.ConnectionRefused)
+		if st := b.Stats(); !b.Allowed(id, from) || st.Accepted != 0 || st.Refused != 1 || len(refused) != 1 {
+			t.Fatalf("%+v, %+v", st, refused)
+		}
+		if len(routes) != 1 || routes[0].Source.NetID != id || routes[0].Remote != netip.AddrPortFrom(from, 0) || routes[0].Secure.Fingerprint != refused[0].Secure.Fingerprint || routes[0].Secure.Fingerprint == (secure.Fingerprint{}) || routes[0].ConnID != refused[0].ConnID {
+			t.Errorf("the route is there, and its events are %+v", routes)
+		}
+		// The peer comes back, and needs no login: the route is not added once more.
+		k, err := client.Dial(t.Context(), "plc", client.WithTLS(c), client.WithDialer(b.ln.Dialer("192.0.2.40:5001")), client.WithLocalAddr(ams.Addr{NetID: id, Port: 30000}))
+		must(t, err)
+		defer shut(t, k)
+		if _, err := k.Device(plc).State(t.Context()); err != nil {
+			t.Error(err)
+		}
+		if n := len(b.of(server.RouteAdded)); n != 1 {
+			t.Errorf("%d events for one route", n)
+		}
+	})
+}
+
+// A connection that the handshake refuses is counted, and its event made, before the
+// other side is told: who sees the refusal finds it in the counters.
+func TestHandshakeRefusalIsCountedFirst(t *testing.T) {
+	c, s := trust(t, false)
+	run(t, []server.Option{server.WithTLS(s), server.WithRoute(clientID, clientIP)}, func(t *testing.T, b *bench) {
+		const attempts = 200
+		stranger := client.WithLocalAddr(ams.Addr{NetID: ams.NetID{192, 0, 2, 77, 1, 1}, Port: 33000}) // verified, and without a route
+		late := 0
+		for i := range attempts {
+			_, err := client.Dial(t.Context(), "plc", client.WithTLS(c), client.WithDialer(b.ln.Dialer("192.0.2.20:5001")), stranger)
+			if !errors.Is(err, secure.ErrRefused) {
+				t.Fatal(err)
+			}
+			if b.Stats().Refused != uint64(i+1) {
+				late++
+			}
+			synctest.Wait()
+		}
+		st := b.Stats()
+		if late != 0 || st.Refused != attempts {
+			t.Errorf("%d of %d refusals were not counted when the client had them; %+v", late, attempts, st)
+		}
+		told := uint64(0)
+		for _, e := range b.of(server.ConnectionRefused) {
+			if told += 1 + e.Suppressed; e.Cause != server.CauseCertificate || e.Secure.Router != (ams.NetID{192, 0, 2, 77, 1, 1}) {
+				t.Errorf("%+v", e)
+			}
+		}
+		if told+st.RefusedUnlisted < attempts || told > attempts {
+			t.Errorf("told of %d refusals", told)
+		}
+	})
 }

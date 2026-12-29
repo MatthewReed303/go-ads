@@ -293,39 +293,47 @@ func (h *host) admit(nc net.Conn, local bool, remote netip.AddrPort, source ams.
 // shake does the handshake of Secure ADS on a connection, and starts to answer it.
 func (h *host) shake(id uint64, remote netip.AddrPort, nc net.Conn) {
 	var learned *route // what this handshake keeps in use
-	known := false     // it was there before
+	told := false      // the refusal is counted and reported
+	refused := func(about secure.Connection, err error) {
+		cause := causeOf(err)
+		if cause == CauseTransport || cause == CauseMalformed { // before a connection is one
+			cause = CauseHandshake
+		}
+		told = true
+		h.refused(Event{ConnID: id, Remote: remote, Cause: cause, Reason: err.Error(), Secure: about})
+	}
 	// Close ends h.ctx, and with it the handshake.
-	c, about, err := h.tls.Accept(h.ctx, nc, h.cfg.ioTimeout, func(netID ams.NetID, login bool) error {
+	c, about, err := h.tls.Accept(h.ctx, nc, h.cfg.ioTimeout, handshake.Asked{Refusing: refused, Allowed: func(about secure.Connection, login bool) error {
+		netID := about.Router
 		r := route{netID, remote.Addr()}
 		if h.allowed(netID, remote.Addr()) {
 			// A route from a login must not make room for another one between here
 			// and the connection that keeps it.
 			if learned == nil && h.hold(r) {
-				learned, known = &r, true
+				learned = &r
 			}
 			return nil
 		}
 		if !login {
 			return errNoRoute
 		}
-		if !h.learn(r) {
+		if !h.learn(r, id, about) {
 			return errRouteLimit
 		}
 		learned = &r
 		return nil
-	})
+	}})
 	if learned != nil {
 		defer h.settled(*learned) // after the connection is there, which keeps the route
 	}
-	late, err := h.shaken(id, remote, c, about, err, learned, known)
+	late, err := h.shaken(id, remote, c, about, err)
 	if err != nil {
-		cause := causeOf(err)
-		if cause == CauseTransport || cause == CauseMalformed { // before a connection is one
-			cause = CauseHandshake
+		// A refusal that the other side was told is counted and reported before that, as
+		// in accept: the other side may look as soon as it sees it. What is left failed
+		// without an answer, or is for shake to close.
+		if !told {
+			refused(about, err)
 		}
-		// First the event, as in accept: the other side may look as soon as it sees
-		// the end of the connection.
-		h.refused(Event{ConnID: id, Remote: remote, Cause: cause, Reason: err.Error(), Secure: about})
 		if late {
 			_ = nc.Close()
 		}
@@ -335,7 +343,7 @@ func (h *host) shake(id uint64, remote netip.AddrPort, nc net.Conn) {
 // shaken starts to answer a connection after its handshake, unless that failed with err
 // or the server closed meanwhile: late says that it did, and the connection is then
 // for shake to close, after the refusal is counted.
-func (h *host) shaken(id uint64, remote netip.AddrPort, c *handshake.Conn, about secure.Connection, err error, learned *route, known bool) (late bool, _ error) {
+func (h *host) shaken(id uint64, remote netip.AddrPort, c *handshake.Conn, about secure.Connection, err error) (late bool, _ error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.shaking--
@@ -344,10 +352,6 @@ func (h *host) shaken(id uint64, remote netip.AddrPort, c *handshake.Conn, about
 	}
 	if err != nil {
 		return false, err
-	}
-	if learned != nil && !known {
-		h.event(Event{Kind: RouteAdded, ConnID: id, Remote: netip.AddrPortFrom(remote.Addr(), 0), Source: ams.Addr{NetID: learned.netID}, Identity: IdentityVerified, Secure: about})
-		h.log(slogInfo, "route added", slog.Uint64("conn", id), slog.String("remote", remote.Addr().String()), slog.String("netid", learned.netID.String()), slog.String("fingerprint", about.Fingerprint.String()))
 	}
 	router := about.Router
 	h.linkLocked(&link{id: id, remote: remote, t: transport.NewBare(c, h.cfg.limits.frame(), h.cfg.ioTimeout), router: &router, identity: IdentityVerified, secure: about})
@@ -466,7 +470,12 @@ type learnt struct {
 // takes the place of the one that was used longest ago and has no connection; it returns
 // false when all of them have one. The route counts as in use until settled is called
 // for it.
-func (h *host) learn(r route) bool {
+//
+// A route and what tells of it are one step: the RouteAdded of a new route is made here,
+// with the mutex that the route is added with, and so is the RouteForgotten of the one
+// that made room. The route is there from now on, whatever becomes of the connection
+// that logged in, with number id and what about has: the application accepted the login.
+func (h *host) learn(r route, id uint64, about secure.Connection) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.learnedMu.Lock()
@@ -485,6 +494,8 @@ func (h *host) learn(r route) bool {
 		h.learned = map[route]*learnt{}
 	}
 	h.learned[r] = &learnt{used: h.learnSeq, pending: 1}
+	h.event(Event{Kind: RouteAdded, ConnID: id, Remote: netip.AddrPortFrom(r.ip, 0), Source: ams.Addr{NetID: r.netID}, Identity: IdentityVerified, Secure: about})
+	h.log(slogInfo, "route added", slog.Uint64("conn", id), slog.String("remote", r.ip.String()), slog.String("netid", r.netID.String()), slog.String("fingerprint", about.Fingerprint.String()))
 	return true
 }
 
@@ -508,6 +519,8 @@ func (h *host) forgetLearnedLocked() bool {
 	}
 	delete(h.learned, *oldest)
 	h.stats.routesForgotten.Add(1)
+	h.event(Event{Kind: RouteForgotten, Remote: netip.AddrPortFrom(oldest.ip, 0), Source: ams.Addr{NetID: oldest.netID}, Cause: CauseRouteLimit, Reason: CauseRouteLimit.String()})
+	h.log(slogInfo, "route forgotten", slog.String("remote", oldest.ip.String()), slog.String("netid", oldest.netID.String()))
 	for r := range h.learned {
 		if r.netID == oldest.netID {
 			return true // another address still has this NetID

@@ -271,12 +271,20 @@ func NewServer(s secure.Server) (*Server, error) {
 	return v, nil
 }
 
-// Accept makes the connection on nc within ctx and limit. allowed tells whether the
-// router with a Net ID, whose certificate was verified, may send requests, or why not;
-// login is true when it gets a route now. Accept closes nc when it fails. What it
-// returns about the other side is as far as it came: in an error, nothing of it was
-// accepted.
-func (s *Server) Accept(ctx context.Context, nc net.Conn, limit time.Duration, allowed func(id ams.NetID, login bool) error) (*Conn, secure.Connection, error) {
+// Asked is what Accept asks about one connection.
+type Asked struct {
+	// Allowed tells whether the router whose certificate was verified, with the Net ID
+	// about.Router, may send requests, or why not; login is true when it gets a route now.
+	Allowed func(about secure.Connection, login bool) error
+	// Refusing is called, when it is set, with a refusal that the other side is told,
+	// before it is: what counts refusals has this one when the other side sees it.
+	Refusing func(about secure.Connection, err error)
+}
+
+// Accept makes the connection on nc within ctx and limit, and asks about the other side
+// what asked has. Accept closes nc when it fails. What it returns about the other side
+// is as far as it came: in an error, nothing of it was accepted.
+func (s *Server) Accept(ctx context.Context, nc net.Conn, limit time.Duration, asked Asked) (*Conn, secure.Connection, error) {
 	conn := newConn(nc, tls.Server, s.tls)
 	var about secure.Connection
 	err := conn.within(ctx, limit, func(ctx context.Context) error {
@@ -304,7 +312,7 @@ func (s *Server) Accept(ctx context.Context, nc net.Conn, limit time.Duration, a
 		case err != nil:
 			return err // not an identification: there is nothing to answer
 		default:
-			if why := allowed(request.netID, entering); why != nil {
+			if why := asked.Allowed(about, entering); why != nil {
 				err = fmt.Errorf("%w: AMS NetID %s: %w", secure.ErrRefused, request.netID, why)
 				break
 			}
@@ -312,6 +320,9 @@ func (s *Server) Accept(ctx context.Context, nc net.Conn, limit time.Duration, a
 			if entering {
 				s.trust(request.netID, about.Fingerprint)
 			}
+		}
+		if err != nil && asked.Refusing != nil {
+			asked.Refusing(about, err)
 		}
 		if _, failed := conn.Write(answer.append(nil)); err == nil && failed != nil {
 			err = fmt.Errorf("identification: %w", failed)

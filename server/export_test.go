@@ -8,6 +8,7 @@ import (
 	"net/netip"
 
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/secure"
 )
 
 // MaxLearned is how many routes logins can add.
@@ -17,7 +18,7 @@ const MaxLearned = maxLearned
 // the handshake that got it has no connection yet, as long as the test likes.
 func (s *Server) Learn(id ams.NetID, ip netip.Addr, connected bool) bool {
 	r := route{id, ip}
-	ok := s.learn(r)
+	ok := s.learn(r, 0, secure.Connection{})
 	if ok && connected {
 		s.settled(r)
 	}

@@ -21,6 +21,7 @@ import (
 
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/internal/testcert"
+	"github.com/otfabric/go-ads/secure"
 )
 
 // joined returns both ends of a connection in memory, on which a write waits until the
@@ -242,11 +243,11 @@ func TestNewKeyWhenIdle(t *testing.T) {
 }
 
 // may makes what Accept asks out of a yes or no.
-func may(ok func(ams.NetID, bool) bool) func(ams.NetID, bool) error {
-	return func(id ams.NetID, login bool) error {
-		if !ok(id, login) {
+func may(ok func(ams.NetID, bool) bool) Asked {
+	return Asked{Allowed: func(about secure.Connection, login bool) error {
+		if !ok(about.Router, login) {
 			return errors.New("no route")
 		}
 		return nil
-	}
+	}}
 }

@@ -297,11 +297,14 @@ const (
 	// LimitReached: something was refused because of the limit that Cause names. At most
 	// one for each limit in a second; Suppressed has how many were left out.
 	LimitReached
+	// RouteForgotten: the route of a login, with the NetID of Source and the address of
+	// Remote, made room for a newer one: it had no connection, and was used longest ago.
+	RouteForgotten
 )
 
 // String returns the name of the kind.
 func (k EventKind) String() string {
-	names := [...]string{"?", "ConnectionAccepted", "ConnectionRefused", "ConnectionClosed", "ChangeDone", "ChangeRefused", "ProgramRegistered", "ProgramRefused", "ClientEnded", "RouteAdded", "ForwardRefused", "ChangeUnknown", "DeviceConnected", "DeviceLost", "RequestRefused", "LimitReached"}
+	names := [...]string{"?", "ConnectionAccepted", "ConnectionRefused", "ConnectionClosed", "ChangeDone", "ChangeRefused", "ProgramRegistered", "ProgramRefused", "ClientEnded", "RouteAdded", "ForwardRefused", "ChangeUnknown", "DeviceConnected", "DeviceLost", "RequestRefused", "LimitReached", "RouteForgotten"}
 	if k < 1 || int(k) >= len(names) {
 		return fmt.Sprintf("EventKind(%d)", int(k))
 	}

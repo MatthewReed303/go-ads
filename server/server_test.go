@@ -856,7 +856,7 @@ func TestNewRefused(t *testing.T) {
 	}
 	_ = s.Close()
 	<-s.Done()
-	if server.EventKind(16).String() != "EventKind(16)" || server.LimitReached.String() != "LimitReached" {
+	if server.EventKind(17).String() != "EventKind(17)" || server.RouteForgotten.String() != "RouteForgotten" {
 		t.Error("event kind")
 	}
 }
