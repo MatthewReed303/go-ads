@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -210,6 +211,7 @@ func TestMemoryOfMethodHandles(t *testing.T) {
 
 // What the handles of methods of one connection keep, with names of parts of a symbol that
 // are as short and as long as they can be, is what is counted for them, within a quarter.
+// Where an address has 32 bits they keep less: up to half of it.
 func TestMethodHandlesTakeWhatIsCounted(t *testing.T) {
 	for _, letters := range []int{1, 4000} {
 		c := deviceOfNames(t)
@@ -230,7 +232,11 @@ func TestMethodHandlesTakeWhatIsCounted(t *testing.T) {
 		}
 		kept, counted := more(before), uint64(c.h.memory.Load())
 		t.Logf("%d handles of a name of %d bytes: %d bytes kept, %d counted", len(c.handles), len("Main.o.")+letters, kept, counted)
-		if kept > counted+counted/4 || counted > kept+kept/4 {
+		spare := kept / 4
+		if strconv.IntSize == 32 {
+			spare = kept
+		}
+		if kept > counted+counted/4 || counted > kept+spare {
 			t.Errorf("names of %d bytes: %d bytes kept, %d counted", len("Main.o.")+letters, kept, counted)
 		}
 		c.end()
