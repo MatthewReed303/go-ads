@@ -266,13 +266,26 @@ func (h *host) place(key netip.Addr, e Event) *list.Element {
 	}
 	taken := false
 	if h.line.Len() >= eventRoom[classSecurity] {
+		// The most that a source has waiting is known without looking at the sources, and
+		// so is whether one can make room at all. Only then the server looks for the one,
+		// at maxSources at most.
+		size := sourceRoom
+		for h.sizes[size] == 0 {
+			size--
+		}
 		var most *ofSource
-		for _, v := range h.sources {
-			if most == nil || len(v.own) > len(most.own) || len(v.own) == len(most.own) && v.left > most.left {
-				most = v
+		if more := size - len(w.own); more > 1 || more == 1 && w.left == 0 {
+			h.looked += uint64(len(h.sources))
+			for _, v := range h.sources {
+				if len(v.own) == size && (most == nil || v.left > most.left) {
+					most = v
+				}
+			}
+			if more == 1 && most.left == 0 {
+				most = nil
 			}
 		}
-		if more := len(most.own) - len(w.own); more < 1 || more == 1 && (most.left == 0 || w.left > 0) {
+		if most == nil {
 			h.leaveLocked(w, n)
 			h.stats.securityFull.Add(1)
 			return nil
@@ -280,23 +293,35 @@ func (h *host) place(key netip.Addr, e Event) *list.Element {
 		last := len(most.own) - 1
 		out := h.line.Remove(most.own[last]).(*lined)
 		most.own[last] = nil
-		if most.own = most.own[:last]; last == 0 {
-			h.active--
-		}
+		most.own = most.own[:last]
+		h.sizedLocked(last+1, last)
 		h.leaveLocked(most, out.e.Suppressed+1)
 		h.stats.sourceSuppressed.Add(1)
 		taken = true
 	}
 	e.Suppressed, w.left = e.Suppressed+w.left, 0
-	if len(w.own) == 0 {
-		h.active++
-	}
 	at := h.line.PushBack(&lined{e, w})
 	w.own = append(w.own, at)
+	h.sizedLocked(len(w.own)-1, len(w.own))
 	if taken {
 		return nil // it has the place of the one that was taken out
 	}
 	return at
+}
+
+// sizedLocked keeps the numbers of sources for each number of events that wait, when a
+// source had so many and has so many now.
+func (h *host) sizedLocked(had, has int) {
+	if had == 0 {
+		h.active++
+	} else {
+		h.sizes[had]--
+	}
+	if has == 0 {
+		h.active--
+	} else {
+		h.sizes[has]++
+	}
 }
 
 // leaveLocked counts events of a source that have no place. A source without an event
@@ -316,10 +341,9 @@ func (h *host) placeBack(at *list.Element) {
 	defer h.sourceMu.Unlock()
 	out := h.line.Remove(at).(*lined)
 	w := out.of
+	had := len(w.own)
 	w.own = slices.DeleteFunc(w.own, func(e *list.Element) bool { return e == at })
-	if len(w.own) == 0 {
-		h.active--
-	}
+	h.sizedLocked(had, len(w.own))
 	h.leaveLocked(w, out.e.Suppressed+1)
 }
 
@@ -344,8 +368,8 @@ func (h *host) next() (e Event, after []Event, ok bool) {
 	first := h.line.Remove(front).(*lined)
 	w := first.of
 	w.own[0] = nil
-	if w.own = w.own[1:]; len(w.own) == 0 {
-		h.active--
+	w.own = w.own[1:]
+	if h.sizedLocked(len(w.own)+1, len(w.own)); len(w.own) == 0 {
 		w.own = nil
 		h.leaveLocked(w, 0) // told of below, or forgotten
 	}

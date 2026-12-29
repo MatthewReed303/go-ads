@@ -145,6 +145,8 @@ type host struct {
 	active   int                    // sources with an event in line
 	owing    []*ofSource            // sources without one that are still to be told of
 	unplaced uint64                 // events of sources that the server could not know
+	sizes    [sourceRoom + 1]int    // how many sources have so many events in line, from one on
+	looked   uint64                 // sources that place looked at: the work of making room, for the tests
 	limit    events.Limiter[string] // of the records and events that can come often
 	refusal  events.Window          // of the events of refused connections
 	ctx      context.Context

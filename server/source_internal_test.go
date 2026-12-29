@@ -9,6 +9,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/internal/pipe"
 )
 
 // source parses the files of the package that are no tests, and calls visit for each
@@ -145,5 +149,88 @@ func TestReservationsAreGivenBackByDefer(t *testing.T) {
 	})
 	if leases < 10 {
 		t.Errorf("%d leases found: the test does not see what it is about", leases)
+	}
+}
+
+// A panic on a goroutine that is of no connection ends the server; so does one whose
+// connection cannot be ended, as ending it panics too. A connection ends for its own.
+func TestPanicEndsWhatItIsOf(t *testing.T) {
+	for what, of := range map[string]func(s *Server) ends{
+		"of the server": func(*Server) ends { return nil },
+		"of what cannot be ended": func(*Server) ends {
+			return endsWith(func() { panic("the end fails") })
+		},
+	} {
+		s := newTest(t)
+		func() {
+			defer s.caught(of(s))
+			panic("a fault of the test")
+		}()
+		select {
+		case <-s.Done():
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the server did not end", what)
+		}
+		if st := s.Stats(); st.Panics != 1 || st.Faults != 1 {
+			t.Errorf("%s: %+v", what, st)
+		}
+	}
+	s := newTest(t, InsecureAllowAnyClient())
+	client, conn := pipe.Conns("192.0.2.20:5000", "192.0.2.10:48898")
+	defer func() { _ = client.Close() }()
+	s.accept(conn, false)
+	var c *link
+	for c == nil {
+		time.Sleep(time.Millisecond)
+		s.mu.Lock()
+		for l := range s.links {
+			c = l
+		}
+		s.mu.Unlock()
+	}
+	func() {
+		defer s.caught(c)
+		panic("a fault of the test")
+	}()
+	for s.Stats().Connections > 0 {
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-s.Done():
+		t.Error("of a connection: the server ended")
+	default:
+	}
+	if st := s.Stats(); st.Panics != 1 || st.Faults != 0 {
+		t.Errorf("of a connection: %+v", st)
+	}
+}
+
+// What the queue calls with no event waiting does nothing.
+func TestPlaceWithoutEvent(t *testing.T) {
+	calls := 0
+	s := newTest(t, WithEvents(func(Event) { calls++ }))
+	if s.deliver(Event{}); calls != 0 {
+		t.Error("the function was called")
+	}
+}
+
+// The pieces of the index that a table does not ask for in its ordinary work.
+func TestNamePiecesApart(t *testing.T) {
+	n := new(names)
+	if n.drop("a"); n.behind("a") != nil {
+		t.Error("a piece behind nothing")
+	}
+	s := newTest(t)
+	if err := s.AddSymbol(Symbol{Name: "Main.v", Type: "INT"}); err != nil {
+		t.Fatal(err)
+	}
+	whole, _ := s.table.find("Main.v")
+	if e, rel := s.table.walk(whole, ""); rel != inside || e.Name != whole.Name {
+		t.Errorf("the symbol itself: %v, %v", e.Name, rel)
+	}
+	// An array type that says more elements than it has bytes has none.
+	broken := adscodec.DataType{Name: "A", Type: "INT", Size: 2, Dimensions: []adscodec.Dimension{{Lower: 0, Length: 4}}}
+	if _, ok := element(broken, "1"); ok {
+		t.Error("an element of an array that is smaller than its number of elements")
 	}
 }

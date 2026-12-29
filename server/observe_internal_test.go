@@ -268,6 +268,9 @@ func TestEveryEventIsToldOnce(t *testing.T) {
 	h.sourceMu.Lock()
 	defer h.sourceMu.Unlock()
 	kept := h.unplaced
+	if h.active != 0 || h.line.Len() != 0 || h.sizes != [sourceRoom + 1]int{} {
+		t.Errorf("after the end %d sources have events in line, %d events: %v", h.active, h.line.Len(), h.sizes)
+	}
 	for source, w := range h.sources {
 		kept += w.left
 		if len(w.own) != 0 {
@@ -317,7 +320,7 @@ func flooded(t *testing.T) (h *host, open func(), told func() map[netip.Addr][2]
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.host.event(Event{Kind: ConnectionAccepted, Remote: netip.MustParseAddrPort("192.0.2.1:1")})
+	s.event(Event{Kind: ConnectionAccepted, Remote: netip.MustParseAddrPort("192.0.2.1:1")})
 	synctest.Wait() // the function has it
 	return s.host, func() { close(gate); _ = s.Close(); <-s.Done(); synctest.Wait() }, func() map[netip.Addr][2]uint64 {
 		mu.Lock()
