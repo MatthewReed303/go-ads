@@ -22,7 +22,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
@@ -258,18 +260,107 @@ func valueJSON(types *adscodec.Types, s adscodec.Symbol, b []byte) json.RawMessa
 	return out
 }
 
-// valueWithin is valueJSON for a file from a stranger. A value has about as many parts as
-// bytes; what it has more is taken from extra, which is for all values of the file.
-func valueWithin(types *adscodec.Types, s adscodec.Symbol, b []byte, extra *int) json.RawMessage {
-	free := 8*len(b) + 64 // a byte can be eight values of one bit
-	parts := free + max(*extra, 0)
-	v, err := types.DecodeSymbolWithin(s, b, &parts)
-	*extra = min(*extra, parts)
-	if err != nil {
-		return nil
+// converted counts the parts of values that reading files has converted, for the tests
+// that bound the work of a file by its bytes.
+var converted atomic.Int64
+
+// valueWithin reports whether want is the value for people of the bytes b: what valueJSON
+// gives for them. A file from a stranger can say anything, so the work is bounded by the
+// text that is there: a part of a value that is a structure, a list or a value of its own
+// is a byte of the text or more, and the names that types have for other types are parts
+// without one, so a value is converted with eight parts for each byte of its text and 64,
+// and one that needs more is not that text. No text needs no conversion: the value is for
+// people, and a file without it says nothing false.
+func valueWithin(types *adscodec.Types, s adscodec.Symbol, b, want []byte) bool {
+	if len(want) == 0 {
+		return true
 	}
-	out, _ := json.Marshal(plain(v)) // nil for a value that JSON has no form for
-	return out
+	parts := 8*len(want) + 64
+	before := parts
+	v, err := types.DecodeSymbolWithin(s, b, &parts)
+	converted.Add(int64(before - parts))
+	if err != nil {
+		return false
+	}
+	got, ok := appendValue(make([]byte, 0, len(want)), v, len(want))
+	return ok && same(want, got)
+}
+
+// appendValue appends what encoding/json writes for plain(v), and stops when that is more
+// than most bytes: it makes no copy of the value for it.
+func appendValue(dst []byte, v any, most int) ([]byte, bool) {
+	if len(dst) > most {
+		return dst, false
+	}
+	ok := true
+	switch v := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		dst = append(dst, '{')
+		for i, k := range keys {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = append(appendText(dst, k), ':')
+			if dst, ok = appendValue(dst, v[k], most); !ok {
+				return dst, false
+			}
+		}
+		return append(dst, '}'), true
+	case []any:
+		dst = append(dst, '[')
+		for i, x := range v {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			if dst, ok = appendValue(dst, x, most); !ok {
+				return dst, false
+			}
+		}
+		return append(dst, ']'), true
+	case []byte:
+		if len(dst)+2*len(v)+len(`{"hex":""}`) > most {
+			return dst, false
+		}
+		return append(hex.AppendEncode(append(dst, `{"hex":"`...), v), `"}`...), true
+	case bool:
+		return strconv.AppendBool(dst, v), true
+	case int8:
+		return strconv.AppendInt(dst, int64(v), 10), true
+	case int16:
+		return strconv.AppendInt(dst, int64(v), 10), true
+	case int32:
+		return strconv.AppendInt(dst, int64(v), 10), true
+	case int64:
+		return strconv.AppendInt(dst, v, 10), true
+	case uint8:
+		return strconv.AppendUint(dst, uint64(v), 10), true
+	case uint16:
+		return strconv.AppendUint(dst, uint64(v), 10), true
+	case uint32:
+		return strconv.AppendUint(dst, uint64(v), 10), true
+	case uint64:
+		return strconv.AppendUint(dst, v, 10), true
+	case string:
+		return appendText(dst, v), true
+	}
+	b, err := json.Marshal(plain(v))
+	return append(dst, b...), err == nil
+}
+
+// appendText appends a string as encoding/json writes it.
+func appendText(dst []byte, s string) []byte {
+	for i := range len(s) {
+		if c := s[i]; c < 0x20 || c >= utf8.RuneSelf || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			b, _ := json.Marshal(s) // a string has a form
+			return append(dst, b...)
+		}
+	}
+	return append(append(append(dst, '"'), s...), '"')
 }
 
 // same says whether the JSON in b is want, which has no white space.
@@ -464,15 +555,11 @@ func (c contentJSON) snapshot(l limits) (*Snapshot, error) {
 	default:
 		return nil, fmt.Errorf("%w: strings %q", ErrFile, c.Strings)
 	}
-	extra := maxLooked
 	s.Variables = make([]Variable, 0, len(c.Variables))
 	for _, v := range c.Variables {
-		out, err := v.variable(s.Types, &extra)
+		out, err := v.variable(s.Types)
 		if err != nil {
 			return nil, err
-		}
-		if extra <= 0 {
-			return nil, fmt.Errorf("%w: the values have more than %d parts that are no bytes of them", ErrLimit, maxLooked)
 		}
 		s.Variables = append(s.Variables, out)
 	}
@@ -569,18 +656,18 @@ func fromAttributes(of list[attributeJSON]) []adscodec.Attribute {
 	return out
 }
 
-func (v variableJSON) variable(types *adscodec.Types, extra *int) (Variable, error) {
+func (v variableJSON) variable(types *adscodec.Types) (Variable, error) {
 	out := Variable{Missing: v.Missing, Symbol: adscodec.Symbol{Name: v.Name, Type: v.Type, Group: v.Group, Offset: v.Offset, Size: v.Size,
 		DataType: v.DataType, Flags: v.Flags, Attributes: fromAttributes(v.Attributes)}}
 	b, err := hex.DecodeString(v.Hex)
 	if err != nil {
 		return out, fmt.Errorf("%w: %s: %w", ErrFile, v.Name, err)
 	}
-	var value json.RawMessage // of a missing one, none
+	matches := len(v.Value) == 0 // of a missing one, none
 	if len(b) > 0 {
-		out.Data, value = b, valueWithin(types, out.Symbol, b, extra)
+		out.Data, matches = b, valueWithin(types, out.Symbol, b, v.Value)
 	}
-	if !same(v.Value, value) {
+	if !matches {
 		return out, fmt.Errorf("%w: the value of %s is not that of its bytes", ErrFile, v.Name)
 	}
 	return out, nil

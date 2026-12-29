@@ -181,7 +181,6 @@ func TestFileRefused(t *testing.T) {
 		"strings":         {string(change(t, func(c map[string]any) { c["strings"] = "EBCDIC" })), ErrFile},
 		"complete":        {string(change(t, func(c map[string]any) { c["complete"] = true })), ErrFile},
 		"value":           {string(change(t, func(c map[string]any) { variable(c, 1)["value"] = 5 })), ErrFile},
-		"no value":        {string(change(t, func(c map[string]any) { delete(variable(c, 1), "value") })), ErrFile},
 		"a value":         {string(change(t, func(c map[string]any) { variable(c, 2)["value"] = 5 })), ErrFile},
 		"bytes":           {string(change(t, func(c map[string]any) { variable(c, 1)["hex"] = "00" })), ErrFile},
 		"no bytes":        {string(change(t, func(c map[string]any) { variable(c, 2)["hex"], variable(c, 2)["size"] = "", 0 })), ErrFile},
@@ -316,35 +315,84 @@ func TestFileCountedFirst(t *testing.T) {
 	}
 }
 
-// The values of a file share what they may have in parts that are no bytes of them: a file
-// cannot ask for the work of a large value with each of its variables.
-func TestValuesShareParts(t *testing.T) {
-	file := func(members, variables int) []byte {
-		return change(t, func(c map[string]any) {
-			inner := map[string]any{"name": "U0", "size": 1, "dataType": 65}
-			outer := map[string]any{"name": "U1", "size": 1, "dataType": 65}
-			var bytes, unions []any
-			for i := range members {
-				bytes = append(bytes, map[string]any{"name": fmt.Sprintf("m%d", i), "type": "BYTE", "size": 1, "dataType": 17})
-				unions = append(unions, map[string]any{"name": fmt.Sprintf("m%d", i), "type": "U0", "size": 1, "dataType": 65})
-			}
-			inner["members"], outer["members"] = bytes, unions
-			var list []any
-			for i := range variables {
-				list = append(list, map[string]any{"name": fmt.Sprintf("v%d", i), "type": "U1", "indexGroup": 0x4040, "indexOffset": i, "size": 1,
-					"dataType": 65, "flags": 0, "hex": "00"})
-			}
-			c["types"], c["variables"], c["complete"] = []any{inner, outer}, list, true
-		})
+// The values of a file cost what their text has in bytes, whatever its types say that
+// its bytes are: a value is converted only for a text, with parts for the bytes of the
+// text, once. The parts that were converted are counted, as what the work is in steps.
+func TestValuesTakeWorkOfTheirText(t *testing.T) {
+	const head = `"taken":{"begin":"2026-01-01T00:00:00Z","end":"2026-01-01T00:00:00Z","commands":0},"device":{"address":"192.0.2.10.1.1:851"},"program":{"symbolVersion":0},"strings":"Latin-1"`
+	// levels structures of one member around a byte, elements of them in an array, and a
+	// structure around that with a member after it: tail is its type, of which "S0" has
+	// no room in the bytes, so that no value is that of them.
+	file := func(levels, elements, variables int, tail string, value func(element string) string) (text string, types, values int) {
+		var list []string
+		inner, kind, element := "USINT", 17, "0"
+		for i := range levels {
+			list = append(list, fmt.Sprintf(`{"name":"S%d","size":1,"dataType":65,"members":[{"name":"a","type":%q,"size":1,"dataType":%d}]}`, i, inner, kind))
+			inner, kind, element = fmt.Sprintf("S%d", i), 65, `{"a":`+element+`}`
+		}
+		array := fmt.Sprintf("ARRAY [0..%d] OF %s", elements-1, inner)
+		list = append(list, fmt.Sprintf(`{"name":%q,"type":%q,"size":%d,"dataType":%d,"dimensions":[{"Lower":0,"Length":%d}]}`, array, inner, elements, kind, elements))
+		list = append(list, fmt.Sprintf(`{"name":"TOP","size":%d,"dataType":65,"members":[{"name":"a","type":%q,"size":%d,"dataType":%d},{"name":"b","type":%q,"size":1,"dataType":17,"offset":%d}]}`,
+			elements+1, array, elements, kind, tail, elements))
+		said := ""
+		if value != nil {
+			said = `,"value":` + value(element)
+		}
+		one := fmt.Sprintf(`"type":"TOP","indexGroup":0,"indexOffset":0,"size":%d,"dataType":65,"flags":0,"hex":%q%s}`, elements+1, strings.Repeat("00", elements+1), said)
+		var vars strings.Builder
+		for i := range variables {
+			fmt.Fprintf(&vars, `%s{"name":"v%d",%s`, strings.Repeat(",", min(i, 1)), i, one)
+		}
+		content := fmt.Sprintf(`{"complete":true,%s,"types":[%s],"variables":[%s]}`, head, strings.Join(list, ","), vars.String())
+		return `{"format":"` + format + `","version":1,"sha256":"` + sum(compacted(content)) + `","content":` + content + `}`, levels + 4, variables * len(said)
 	}
-	// Each value would have a million parts, and none is in the file.
-	start := time.Now()
-	if _, err := Read(bytes.NewReader(file(1000, 100))); !errors.Is(err, ErrLimit) {
-		t.Errorf("%v after %v", err, time.Since(start))
+	whole := func(elements int) func(string) string {
+		return func(element string) string {
+			return `{"a":[` + strings.TrimSuffix(strings.Repeat(element+",", elements), ",") + `],"b":0}`
+		}
 	}
-	// What is no more than its bytes and a little is free.
-	if _, err := Read(bytes.NewReader(file(5, 2000))); !errors.Is(err, ErrFile) || !strings.Contains(err.Error(), "the value of v0") {
-		t.Error(err)
+	for name, tt := range map[string]struct {
+		levels, elements, variables int
+		tail                        string
+		value                       func(string) string
+		want                        error
+	}{
+		"bytes":                               {0, 500_000, 4, "USINT", whole(500_000), nil},
+		"structures of a byte":                {1, 400_000, 4, "USINT", whole(400_000), nil},
+		"the same in many variables":          {1, 4_000, 400, "USINT", whole(4_000), nil},
+		"structures in structures":            {7, 120_000, 4, "USINT", whole(120_000), nil},
+		"no text":                             {7, 120_000, 8, "USINT", nil, nil},
+		"no text, and no value for the bytes": {7, 120_000, 8, "S0", nil, nil},
+		"a text, and no value for the bytes":  {7, 120_000, 2, "S0", whole(120_000), ErrFile},
+		"a short text for many bytes":         {7, 120_000, 8, "USINT", func(string) string { return "0" }, ErrFile},
+		"another text":                        {1, 400_000, 4, "USINT", func(e string) string { return strings.Replace(whole(400_000)(e), `"b":0`, `"b":1`, 1) }, ErrFile},
+	} {
+		text, types, values := file(tt.levels, tt.elements, tt.variables, tt.tail, tt.value)
+		var before, after, later runtime.MemStats
+		r := strings.NewReader(text)
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		steps := converted.Load()
+		s, err := Read(r)
+		steps = converted.Load() - steps
+		runtime.ReadMemStats(&after)
+		runtime.GC()
+		runtime.ReadMemStats(&later)
+		if !errors.Is(err, tt.want) || (err == nil) != (tt.want == nil) {
+			t.Errorf("%s: %v", name, err)
+		}
+		size := len(text)
+		made, kept := int(after.TotalAlloc-before.TotalAlloc), max(int(later.HeapAlloc)-int(before.HeapAlloc), 0)
+		most := readMemory + readFactor*size + typeMemory*types + variableMemory*tt.variables + valueMemory*values
+		keeps := keptMemory + keptFactor*size + keptType*types + keptVariable*tt.variables
+		work := int64(8*values + 64*tt.variables)
+		t.Logf("%s: a file of %d bytes, %d of them the text of values: %d bytes allocated of %d (%.0f %%, %.1f for a byte of text), %d kept of %d, %d parts converted of %d",
+			name, size, values, made, most, 100*float64(made)/float64(most), float64(made-readFactor*size)/float64(max(values, 1)), kept, keeps, steps, work)
+		if made > most || kept > keeps || steps > work {
+			t.Errorf("%s: %d bytes allocated, %d kept and %d parts converted for a file of %d with %d of text: the bounds are %d, %d and %d", name, made, kept, steps, size, values, most, keeps, work)
+		}
+		runtime.KeepAlive(s)
+		runtime.KeepAlive(text)
 	}
 }
 
@@ -496,6 +544,7 @@ const (
 	refusedMemory  = 64 << 10 // and the bytes of the file: of one that is not decoded
 	readMemory     = 2 << 20
 	readFactor     = 12 // times the bytes of the file
+	valueMemory    = 64 // for a byte of the text of a value
 	typeMemory     = 1536
 	variableMemory = 512
 	partMemory     = 192
@@ -510,4 +559,39 @@ func compacted(content string) []byte {
 	var out bytes.Buffer
 	_ = json.Compact(&out, []byte(content))
 	return out.Bytes()
+}
+
+// What appendValue writes is what encoding/json writes for the plain value, for every
+// kind of value that a conversion gives, and it stops at the bytes that it may write.
+func TestAppendValue(t *testing.T) {
+	for _, v := range []any{
+		nil, true, int8(-8), int16(-16), int32(-32), int64(-64), uint8(8), uint16(16), uint32(32), uint64(64),
+		float32(1.5), 2.5e-9, float32(math.Inf(1)), math.NaN(), 1500 * time.Millisecond, time.Unix(1_800_000_000, 0).UTC(),
+		"plain", "", "quoted \" and \\", "<&>", "line\nbreak", "\xff no UTF-8", "caf\u00e9", []byte{1, 0xAB}, []byte{},
+		[]any{}, []any{uint8(1), "two", []any{nil}}, map[string]any{},
+		map[string]any{"b": uint8(1), "a": map[string]any{"z": []any{true, false}, "<": "x"}, "c": []byte{7}},
+	} {
+		want, err := json.Marshal(plain(v))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := appendValue(nil, v, len(want))
+		if !ok || !bytes.Equal(got, want) {
+			t.Errorf("%#v: %s, %v: want %s", v, got, ok, want)
+		}
+		if len(want) > 4 {
+			if got, ok := appendValue(nil, v, 1); ok && len(got) <= len(want) {
+				switch v.(type) {
+				case map[string]any, []any, []byte:
+					t.Errorf("%#v: all of it with room for one byte: %s", v, got)
+				}
+			}
+		}
+	}
+	if _, ok := appendValue(nil, make(chan int), 100); ok {
+		t.Error("a value that JSON has no form for")
+	}
+	if _, ok := appendValue([]byte("12"), true, 1); ok {
+		t.Error("more than it may write")
+	}
 }
