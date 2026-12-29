@@ -77,7 +77,7 @@ func TestHandleOfDeviceThatLeft(t *testing.T) {
 // application is most careful with.
 func TestClassOfUnreadable(t *testing.T) {
 	h := ams.Header{Target: ams.Addr{Port: 851}, Command: adscodec.CmdRead, InvokeID: 4}
-	if q := classifyApart(h, nil, 3); q.Operation != OperationWrite || !q.Forwarded || q.Length != 3 || q.InvokeID != 4 {
+	if q := classifyApart(h, nil, 3); len(q) != 1 || q[0].Operation != OperationWrite || !q[0].Forwarded || q[0].Length != 3 || q[0].InvokeID != 4 {
 		t.Errorf("%+v", q)
 	}
 }
@@ -90,5 +90,18 @@ func TestNotifierPanics(t *testing.T) {
 	c.notify()
 	if st := r.Stats(); st.Panics != 1 || l.ctx.Err() == nil {
 		t.Errorf("%+v, %v", st, l.ctx.Err())
+	}
+}
+
+// A sum whose items were not all decided has none that is carried out.
+func TestVerdictOfUndecidedItems(t *testing.T) {
+	s := newTest(t, WithAuthorizer(func(context.Context, AccessRequest) error { return nil }))
+	c := newConn(&link{h: s.host, ctx: t.Context()}, s, ams.Addr{})
+	ok, no := adscodec.CodeOK, adscodec.CodeAccessDenied
+	if c.verdict(nil, 0, 2) != no || c.verdict([]adscodec.ReturnCode{ok}, 0, 2) != no || c.verdict([]adscodec.ReturnCode{ok, no}, 0, 2) != ok || c.verdict([]adscodec.ReturnCode{ok, no}, 1, 2) != no {
+		t.Error("with an authorizer")
+	}
+	if c := newConn(&link{h: newTest(t).host, ctx: t.Context()}, s, ams.Addr{}); c.verdict(nil, 0, 2) != ok {
+		t.Error("without one")
 	}
 }

@@ -548,3 +548,26 @@ func TestElementaryTypesHold(t *testing.T) {
 		})
 	}
 }
+
+// A symbol that would take the name of what a method with a handler is called by is
+// refused, and nothing of it stays: the name leads where it led.
+func TestMethodBehindPointerKeepsItsMeaning(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		add(t, b, "Top", "FB", block("FB", takes("Start", "INT", 2, 2)), block("Other", takes("Start", "DINT", 3, 4)))
+		must(t, b.AddSymbol(server.Symbol{Name: "P", Type: "POINTER TO FB", Size: 8}), b.SetPointer("P", "Top"), b.SetValue("Top", []byte{7, 0}))
+		count := 0
+		must(t, b.HandleMethod("P^", "Start", func(context.Context, server.Call) (server.Result, error) { count++; return server.Result{}, nil }))
+		if err := b.AddSymbol(server.Symbol{Name: "P^", Type: "Other"}); !errors.Is(err, server.ErrSymbol) || !strings.Contains(err.Error(), "has a handler") {
+			t.Errorf("symbol: %v", err)
+		}
+		d := dial(t, b)
+		if v, err := d.ReadByName(t.Context(), "p^.I", 2); err != nil || v[0] != 7 {
+			t.Error(v, err)
+		}
+		h, err := d.ReadWrite(t.Context(), adscodec.GroupHandleByName, 0, 4, []byte("P^#Start\x00"))
+		must(t, err)
+		if _, err := d.ReadWrite(t.Context(), adscodec.GroupValueByHandle, binary.LittleEndian.Uint32(h), 0, []byte{1, 0}); err != nil || count != 1 {
+			t.Errorf("%v, %d calls", err, count)
+		}
+	})
+}

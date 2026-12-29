@@ -458,3 +458,131 @@ func TestFirstFrameTimeout(t *testing.T) {
 		t.Error("a negative time")
 	}
 }
+
+// Requests that are refused have room of their own among the events, and so many of one
+// connection in a second have one event: a client that was let in cannot push out the
+// events of connections and routes, however many requests it sends.
+func TestRefusedRequestsFlood(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var events []server.Event
+		gate := make(chan struct{})
+		ln := pipe.Listen("192.0.2.10:48898")
+		s, err := server.New(plc, server.WithRoute(clientID, clientIP), server.WithAuthorizer(refuseAll), server.WithEvents(func(e server.Event) {
+			<-gate
+			mu.Lock()
+			defer mu.Unlock()
+			events = append(events, e)
+		}))
+		must(t, err)
+		go func() { _ = s.Serve(ln) }()
+		b := &bench{Server: s, ln: ln}
+		ctx := t.Context()
+		first := dial(t, b) // its event is with the function, which does not return
+		flood := func(d *client.Device, n int) {
+			for range n {
+				code(t, "refused", d.Write(ctx, server.SymbolGroup, 0, []byte{1, 2}), adscodec.CodeAccessDenied)
+			}
+		}
+		flood(first, 1000)
+		// Other connections do the same, and are still told of.
+		for range 6 {
+			flood(dial(t, b), 100)
+		}
+		st := s.Stats()
+		// 32 of each connection pass, and 128 of them have room.
+		if st.Unauthorized != 1600 || st.RequestsUnlisted != 1600-7*32 || st.RequestEventsDropped != 7*32-128 || st.SecurityEventsDropped != 0 || st.EventsDropped != 0 || st.RefusedEventsDropped != 0 {
+			t.Errorf("%+v", st)
+		}
+		close(gate)
+		time.Sleep(time.Second)
+		flood(first, 1) // the next event of the connection has how many were left out
+		synctest.Wait()
+		must(t, s.Close())
+		<-s.Done()
+		mu.Lock()
+		defer mu.Unlock()
+		kinds, suppressed := map[server.EventKind]int{}, uint64(0)
+		for _, e := range events {
+			kinds[e.Kind]++
+			if e.Kind == server.RequestRefused && e.ConnID == 1 {
+				suppressed += e.Suppressed
+			} else if e.Suppressed != 0 {
+				t.Errorf("%+v", e)
+			}
+		}
+		if kinds[server.ConnectionAccepted] != 7 || kinds[server.RequestRefused] != 129 || suppressed != 1000-32 {
+			t.Errorf("%v, %d suppressed", kinds, suppressed)
+		}
+	})
+}
+
+// A panic of the server while it holds its mutex leaves the mutex free, and the server
+// closes: nothing can say what its state is worth. It is counted and logged.
+func TestFaultUnderLock(t *testing.T) {
+	var log logged
+	run(t, []server.Option{server.WithLogger(log.logger())}, func(t *testing.T, b *bench) {
+		d, other := dial(t, b), dial(t, b)
+		if _, err := other.State(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		b.FailNextRequest(false)
+		if _, err := d.State(t.Context()); err == nil {
+			t.Error("an answer")
+		}
+		synctest.Wait()
+		// Nothing waits for the mutex, and the server has closed.
+		select {
+		case <-b.Done():
+		default:
+			t.Fatal("the server goes on")
+		}
+		if _, err := other.State(t.Context()); err == nil {
+			t.Error("an answer after the fault")
+		}
+		if _, err := b.ln.Dialer("192.0.2.20:6000")(t.Context(), "", ""); err == nil {
+			t.Error("it accepts")
+		}
+		if st := b.Stats(); st.Panics != 1 || st.Faults != 1 || st.Connections != 0 || len(b.Clients()) != 0 {
+			t.Errorf("%+v", st)
+		}
+		causes := map[server.Cause]int{}
+		b.mu.Lock()
+		for _, e := range b.events {
+			if e.Kind == server.ConnectionClosed {
+				causes[e.Cause]++
+			}
+		}
+		b.mu.Unlock()
+		// The connection of the fault ends by it, unless the end of the server is there first.
+		if causes[server.CauseFault]+causes[server.CauseClosed] != 2 || causes[server.CauseFault] > 1 {
+			t.Error(causes)
+		}
+		records, text := log.records(t)
+		if with(records, "ads server: fault in the state of the server: it closes", map[string]any{"level": "ERROR"}) == nil ||
+			with(records, "ads server: callback panicked", map[string]any{"callback": "connection"}) == nil {
+			t.Error(text)
+		}
+	})
+}
+
+// When the server cannot even close after such a fault, that is counted too, and no
+// mutex stays held: the application can still ask, and close.
+func TestFaultUnderLockAndInClose(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		d := dial(t, b)
+		b.FailNextRequest(true)
+		if _, err := d.State(t.Context()); err == nil {
+			t.Error("an answer")
+		}
+		synctest.Wait()
+		if st := b.Stats(); st.Panics != 2 || st.Faults != 1 {
+			t.Errorf("%+v", st)
+		}
+		select {
+		case <-b.Done():
+			t.Error("it closed")
+		default:
+		}
+	})
+}

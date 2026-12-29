@@ -41,11 +41,12 @@ const (
 	CauseSubscriptionLimit       // [Limits].Subscriptions
 	CauseRouteLimit              // the routes that logins can add
 	CauseApplication             // a call of the application: [Server.ReleaseClient], [Router.Remove] and the like
+	CauseFault                   // the server panicked on the connection, which it ended
 	causes
 )
 
 var causeNames = [causes]string{"none", "closed", "connection limit", "handshake limit", "no route", "handshake", "certificate", "login", "first frame", "malformed", "foreign source",
-	"transport", "authorizer", "authorizer failed", "handler limit", "memory limit", "client limit", "handle limit", "subscription limit", "route limit", "application"}
+	"transport", "authorizer", "authorizer failed", "handler limit", "memory limit", "client limit", "handle limit", "subscription limit", "route limit", "application", "fault"}
 
 // String returns the name of the cause.
 func (c Cause) String() string {
@@ -60,14 +61,19 @@ const (
 	classChange  = iota // what admitted clients do: any number of them
 	classRefused        // connections that were refused: any stranger can make them
 	classSecurity
+	classRequest // requests that were refused: as many as a client that was let in likes to send
 	classes
 )
 
 // eventRoom is how many events of each class wait for the function of [WithEvents].
-var eventRoom = [classes]int{classChange: 512, classRefused: 128, classSecurity: 384}
+var eventRoom = [classes]int{classChange: 512, classRefused: 128, classSecurity: 384, classRequest: 128}
 
 // maxRefusedEvents is how many refused connections are reported in a second.
 const maxRefusedEvents = 32
+
+// maxRequestEvents is how many refused requests of one connection are reported in a
+// second.
+const maxRequestEvents = 32
 
 func (k EventKind) class() int {
 	switch k {
@@ -75,8 +81,34 @@ func (k EventKind) class() int {
 		return classChange
 	case ConnectionRefused:
 		return classRefused
+	case RequestRefused, ForwardRefused, ProgramRefused, LimitReached:
+		return classRequest
 	}
 	return classSecurity
+}
+
+// refusal reports that a request on the connection was refused. A client decides how
+// many of these there are, so a limited number passes in a second for each connection:
+// the next one has in Suppressed how many did not.
+func (c *link) refusal(e Event) {
+	h := c.h
+	if h.events == nil {
+		return
+	}
+	ok, suppressed := c.passes()
+	if !ok {
+		h.stats.requestsSuppressed.Add(1)
+		return
+	}
+	e.ConnID, e.Remote, e.Suppressed = c.id, c.remote, suppressed
+	h.event(e)
+}
+
+func (c *link) passes() (bool, uint64) {
+	c.refusalMu.Lock()
+	defer c.refusalMu.Unlock()
+	c.refusals.Most = maxRequestEvents
+	return c.refusals.Allow(time.Now())
 }
 
 // WithLogger sets where a server or a router logs: its start and end, connections, and
@@ -180,6 +212,8 @@ func causeOf(err error) Cause {
 		return known.cause
 	case errors.Is(err, ErrClosed):
 		return CauseClosed
+	case errors.Is(err, errPanic):
+		return CauseFault
 	case errors.Is(err, errFirstFrame):
 		return CauseFirstFrame
 	case errors.Is(err, errNoRoute):

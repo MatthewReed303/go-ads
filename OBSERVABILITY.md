@@ -44,14 +44,19 @@ Every call that asks for a request counts in exactly one of `deviceErrors`, `tim
 | `handlersLate` | Handlers that returned after their request had ended |
 | `unauthorized` | Requests refused at `WithAuthorizer`, by its answer or because it failed |
 | `authorizerFailed` | Those of them where it panicked, was late, had no free place or lost its connection |
+| `authorizerBusy` | Requests refused because they got no place for their decision: the connection had its share with decisions that did not return, or none came free in time. They are in `authorizerFailed` too |
+| `authorizerWaited` | Times that a request waited for a place: of its address, or of the server |
 | `panics` | Functions of the application that panicked or ended their goroutine: a handler, the authorizer, `secure.Server.Login`, the function of `WithEvents`. Also a fault on a goroutine of a connection, which ends that connection |
+| `faults` | Panics of the server itself while it held the lock of what all connections share. After the first one the server closes, as with `Close`: 0 or 1 |
 | `limitsReached` | Refusals because of a limit of connections, handshakes, memory, clients, handles, subscriptions, handlers or learned routes |
 | `firstFrameLate` | Connections closed by `WithFirstFrameTimeout` |
 | `routesForgotten` | Routes from logins that made room for a newer one |
 | `refusedUnlisted` | Refused connections without an event of their own, because more than 32 were refused in that second. The next event has their number |
 | `eventsDropped` | Events of changes (`ChangeDone`, `ChangeRefused`, `ChangeUnknown`) lost because the function of `WithEvents` was slow, or that came after the last goroutine of the server had ended |
 | `refusedEventsDropped` | The same for `ConnectionRefused` |
-| `securityEventsDropped` | The same for every other event |
+| `requestEventsDropped` | The same for the events of refused requests (`RequestRefused`, `ForwardRefused`, `ProgramRefused`) and for `LimitReached` |
+| `securityEventsDropped` | The same for every other event: connections, routes, programs and devices |
+| `requestsUnlisted` | Refused requests without an event of their own, because more than 32 of that connection were refused in that second. The next such event of the connection has their number |
 | `logDropped` | Log records lost because the logger was slow |
 | `connections`, `handlers`, `authorizers`, `memory` | Now |
 
@@ -102,7 +107,8 @@ It needs no rights. It is tested with TCP and with TLS. With MQTT and a serial l
 | Warn | `ads server: authorizer failed` | `cause`, `conn`, `remote`, `suppressed` |
 | Warn | `ads server: limit reached` | `cause`, and `conn` and `remote` when it was that of a connection; `suppressed` |
 | Warn | `ads server: accept failed` | `suppressed` |
-| Error | `ads server: callback panicked` | `callback`: `handler`, `authorizer`, `login`, `events`, `connection` or `notifications` |
+| Error | `ads server: callback panicked` | `callback`: `handler`, `authorizer`, `login`, `events`, `connection`, `notifications` or `close` |
+| Error | `ads server: fault in the state of the server: it closes` | |
 | Info | `ads server: shutting down`, `ads server: closed` | |
 
 `conn` is the number that events have as `ConnID`. `cause` is the text of a `server.Cause`. A Warn record comes at most once a second for each message and cause, and `suppressed` says how many were left out since the one before. A request that the authorizer refuses is an event and a counter, and no record: it can come as often as a client likes.
@@ -123,7 +129,7 @@ Each of the records with `suppressed` comes at most once a second. None has the 
 
 ## Events of the server
 
-An event has `Cause`, a value that says why: `server.CauseNoRoute`, `CauseLogin`, `CauseCertificate`, `CauseHandshake`, `CauseConnectionLimit`, `CauseHandshakeLimit`, `CauseRouteLimit`, `CauseFirstFrame`, `CauseMalformed`, `CauseForeignSource`, `CauseTransport`, `CauseClosed`, `CauseAuthorizer`, `CauseAuthorizerFailed` and the limits. `Reason` stays a text for people.
+An event has `Cause`, a value that says why: `server.CauseNoRoute`, `CauseLogin`, `CauseCertificate`, `CauseHandshake`, `CauseConnectionLimit`, `CauseHandshakeLimit`, `CauseRouteLimit`, `CauseFirstFrame`, `CauseMalformed`, `CauseForeignSource`, `CauseTransport`, `CauseClosed`, `CauseAuthorizer`, `CauseAuthorizerFailed`, `CauseFault` and the limits. `Reason` stays a text for people.
 
 | Event | Says |
 |---|---|
@@ -136,9 +142,11 @@ An event has `Cause`, a value that says why: `server.CauseNoRoute`, `CauseLogin`
 
 `adscodec.CommandName` gives the name of the `Command` of an event. Neither an event nor a log record has the certificate itself, a key, a user or a password.
 
-The events have three classes, each with its own room in the queue and its own counter of losses: changes (512), refused connections (128), and everything else (384). Refused connections are also limited to 32 events in a second; `Suppressed` of the next one and the counter `refusedUnlisted` have the rest. So somebody without a route cannot push out the events of admitted clients, nor those of refusals and limits.
+The events have four classes, each with its own room in the queue and its own counter of losses: changes (512), refused connections (128), refused requests and limits (128: `RequestRefused`, `ForwardRefused`, `ProgramRefused`, `LimitReached`), and everything else (384: connections, routes, programs and devices). Refused connections are also limited to 32 events in a second; `Suppressed` of the next one and the counter `refusedUnlisted` have the rest. Refused requests are limited to 32 events in a second for each connection; `Suppressed` of the next such event of that connection and the counter `requestsUnlisted` have the rest. `LimitReached` comes at most once a second for each limit. So somebody without a route cannot push out the events of admitted clients, and a client that was let in cannot push out the events of connections and routes, however many of its requests are refused: what it can lose is events of refused requests, its own and those of others, and `requestEventsDropped` counts them.
 
 A function of `WithEvents` that panics loses that event and gets the next one; the counter `panics` has it.
+
+A panic of the server itself on the goroutine of a connection ends that connection alone: its `ConnectionClosed` has `CauseFault`, unless the server closed at that moment, and `panics` counts it. Every lock of the server is released by a deferred call, so no panic leaves one held. When the panic came while the server held the lock of what all connections share (the connections, the clients, the programs and the forwardings), nothing can say what that state is worth: the server stops accepting and ends every connection, as `Close` does, `Done` is closed, `faults` is 1, and the log has `fault in the state of the server: it closes`. Start a new server then.
 
 With Secure ADS, a failed handshake is a `ConnectionRefused` event with the reason, and counts in `Refused`. The reason can hold the NetID and the names that an unknown client sent.
 

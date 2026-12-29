@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"slices"
 	"sync/atomic"
 	"time"
 
@@ -193,13 +192,18 @@ func (f *forwarding) admitLocked(who party, h ams.Header, q *apart, b []byte, re
 	}
 	var makes [kinds]int
 	got := 0 // by the device
+	foreign := false
 	for i, p := range q.parts {
+		if q.refused != nil && q.refused[i] != adscodec.CodeOK { // by the authorizer: nothing of it counts
+			continue
+		}
 		if p.uses != nil {
 			u := f.held[handleIn(p.uses)]
 			if code := f.mayUse(g, u, p, h.Target.Port); code != adscodec.CodeOK {
 				if !q.refuse(i, code) {
 					return code
 				}
+				foreign = foreign || code == adscodec.CodeAccessDenied
 				continue
 			}
 			used[i] = u
@@ -213,7 +217,7 @@ func (f *forwarding) admitLocked(who party, h ams.Header, q *apart, b []byte, re
 		if n := q.longest(func(int) bool { return true }); n > q.most || n+8 > int64(f.h.cfg.limits.FrameData) {
 			return adscodec.CodeInvalidSize
 		}
-		if slices.Contains(q.refused, adscodec.CodeAccessDenied) {
+		if foreign {
 			who.link.refused(h, adscodec.CodeAccessDenied, notYours)
 		}
 		if got == 0 {
@@ -552,6 +556,28 @@ func (f *forwarding) connectLocked() *trunk {
 	return t
 }
 
+// connected notes the connection, and starts to send on it.
+func (t *trunk) connected(conn transport.Conn, at netip.AddrPort) {
+	h := t.f.h
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t.conn, t.since = conn, time.Now()
+	if at.Addr().IsValid() {
+		t.f.at = at.Addr()
+	}
+	h.goLocked(true, t.write)
+}
+
+// unsent notes that a request did not go to the device.
+func (t *trunk) unsent(id uint32) {
+	h := t.f.h
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if a := t.waiting[id]; a != nil {
+		a.sent = false
+	}
+}
+
 // run connects, and reads until the connection ends.
 func (t *trunk) run() {
 	conn, at, router, err := t.connect()
@@ -561,13 +587,7 @@ func (t *trunk) run() {
 	}
 	defer context.AfterFunc(t.ctx, func() { _ = conn.Close() })()
 	h := t.f.h
-	h.mu.Lock()
-	t.conn, t.since = conn, time.Now()
-	if at.Addr().IsValid() {
-		t.f.at = at.Addr()
-	}
-	h.goLocked(true, t.write)
-	h.mu.Unlock()
+	t.connected(conn, at)
 	h.event(Event{Kind: DeviceConnected, Remote: at, Source: ams.Addr{NetID: router}, Target: ams.Addr{NetID: t.f.target}})
 	for {
 		head, err := conn.Next()
@@ -621,11 +641,7 @@ func (t *trunk) write() {
 		h.memory.Add(-q.reserved)
 		if err != nil {
 			if n == 0 {
-				h.mu.Lock()
-				if a := t.waiting[q.id]; a != nil {
-					a.sent = false
-				}
-				h.mu.Unlock()
+				t.unsent(q.id)
 			}
 			t.end(fmt.Errorf("send: %w", err))
 			return
@@ -658,10 +674,22 @@ func (t *trunk) nextFrame() (queued, bool) {
 // end ends the connection, or the attempt, and tells the clients what is known.
 func (t *trunk) end(reason error) {
 	f, h := t.f, t.f.h
-	h.mu.Lock()
-	if t.ended {
-		h.mu.Unlock()
+	at, first := t.ending()
+	if !first {
 		return
+	}
+	t.cancel()
+	h.event(Event{Kind: DeviceLost, Remote: netip.AddrPortFrom(at, 0), Target: ams.Addr{NetID: f.target}, Reason: reason.Error()})
+}
+
+// ending ends the connection for the forwarding, and reports whether this call is the
+// first to do so. It returns where the device was.
+func (t *trunk) ending() (at netip.Addr, first bool) {
+	f, h := t.f, t.f.h
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if t.ended {
+		return at, false
 	}
 	t.ended = true
 	f.trunk = nil
@@ -682,10 +710,7 @@ func (t *trunk) end(reason error) {
 		}
 	}
 	f.reset()
-	at := f.at
-	h.mu.Unlock()
-	t.cancel()
-	h.event(Event{Kind: DeviceLost, Remote: netip.AddrPortFrom(at, 0), Target: ams.Addr{NetID: f.target}, Reason: reason.Error()})
+	return f.at, true
 }
 
 // tellEndLocked gives a client a sample without data for each of its subscriptions.

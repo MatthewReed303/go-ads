@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/otfabric/go-ads/adscodec"
 )
@@ -34,20 +33,78 @@ func (t *table) member(name string) (entry, bool) {
 // symbolIn finds the symbol that a name begins with, and returns where the rest of the name
 // starts: at one of the characters in seps, or at its end when the name itself may be the
 // symbol. The name of a symbol has dots too: the longest one that exists wins.
-//
-// It looks only where a symbol of the table can end, so that the work does not grow with
-// the dots of a long name: no key of the table has more than t.longest bytes, and a letter
-// has at most four bytes for each byte of its lower case.
 func (t *table) symbolIn(name, seps string, itself bool) (i, end int, found bool) {
-	for end = min(len(name), utf8.UTFMax*t.longest); end > 0; end-- {
-		if end == len(name) && !itself || end < len(name) && strings.IndexByte(seps, name[end]) < 0 {
-			continue
-		}
-		if i, found = t.byName[strings.ToLower(name[:end])]; found {
-			return i, end, true
+	i, end, found, _ = t.names.longest(name, seps, itself)
+	return i, end, found
+}
+
+// MaxNameLength is the most bytes that the name of a symbol, of a type or of a member can
+// have: what the 16 bits for the length of a name in an entry can say. TwinCAT has no limit
+// of its own: "There is no limit to the length of an identifier."
+// https://infosys.beckhoff.com/content/1033/tc3_plc_intro/2529913227.html
+const MaxNameLength = math.MaxUint16
+
+// names has the names of the symbols, in lower case and cut into pieces before each ".",
+// "[" and "^": the places where a symbol can end in the name of one of its parts. So the
+// symbol that a name begins with is found in one pass over the name, with one step for
+// each piece of it, whatever the names of the symbols are and however long.
+type names struct {
+	next   map[string]*names
+	symbol int
+	ends   bool // a symbol has the name up to here
+}
+
+// piece returns where the piece of a name ends that begins at from.
+func piece(name string, from int) int {
+	for end := from + 1; end < len(name); end++ {
+		if c := name[end]; c == '.' || c == '[' || c == '^' {
+			return end
 		}
 	}
-	return 0, 0, false
+	return len(name)
+}
+
+// add notes the symbol i with a name in lower case.
+func (n *names) add(key string, i int) {
+	for from := 0; from < len(key); {
+		end := piece(key, from)
+		next := n.next[key[from:end]]
+		if next == nil {
+			if next = new(names); n.next == nil {
+				n.next = map[string]*names{}
+			}
+			n.next[key[from:end]] = next
+		}
+		n, from = next, end
+	}
+	n.symbol, n.ends = i, true
+}
+
+// remove forgets a name, and reports whether nothing is left behind n.
+func (n *names) remove(key string) bool {
+	if key == "" {
+		n.ends = false
+	} else if end := piece(key, 0); n.next[key[:end]] != nil && n.next[key[:end]].remove(key[end:]) {
+		delete(n.next, key[:end])
+	}
+	return !n.ends && len(n.next) == 0
+}
+
+// longest is symbolIn. It also returns how many pieces of the name it looked up: at most
+// one for each separator in the name and one more.
+func (n *names) longest(name, seps string, itself bool) (i, end int, found bool, probes int) {
+	for from := 0; from < len(name); {
+		to := piece(name, from)
+		probes++
+		if n = n.next[strings.ToLower(name[from:to])]; n == nil {
+			break
+		}
+		from = to
+		if n.ends && (to == len(name) && itself || to < len(name) && strings.IndexByte(seps, name[to]) >= 0) {
+			i, end, found = n.symbol, to, true
+		}
+	}
+	return i, end, found, probes
 }
 
 // walk follows the rest of a name from a symbol to a part of it. When there is none with a

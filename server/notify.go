@@ -83,7 +83,7 @@ func (c *conn) subscribe(h ams.Header, r adscodec.AddNotificationRequest) {
 
 // subscribeSum answers a request for several notifications: each has a code of
 // its own, and one that is refused does not undo the others.
-func (c *conn) subscribeSum(h ams.Header, r adscodec.ReadWriteRequest) {
+func (c *conn) subscribeSum(h ams.Header, r adscodec.ReadWriteRequest, verdicts []adscodec.ReturnCode) {
 	if !c.sumFits(h, r, 8) {
 		return
 	}
@@ -96,6 +96,9 @@ func (c *conn) subscribeSum(h ams.Header, r adscodec.ReadWriteRequest) {
 	results := make([]adscodec.SumHandle, len(items))
 	var made []*subscription
 	for i, item := range items {
+		if results[i].Code = c.verdict(verdicts, i, len(items)); results[i].Code != adscodec.CodeOK {
+			continue
+		}
 		sub, code := c.newSubscription(item)
 		if results[i].Code = code; sub != nil {
 			results[i].Handle = sub.handle
@@ -109,7 +112,7 @@ func (c *conn) subscribeSum(h ams.Header, r adscodec.ReadWriteRequest) {
 }
 
 // unsubscribeSum ends several notifications, with a code for each.
-func (c *conn) unsubscribeSum(h ams.Header, r adscodec.ReadWriteRequest) {
+func (c *conn) unsubscribeSum(h ams.Header, r adscodec.ReadWriteRequest, verdicts []adscodec.ReturnCode) {
 	if !c.sumFits(h, r, 4) {
 		return
 	}
@@ -120,8 +123,12 @@ func (c *conn) unsubscribeSum(h ams.Header, r adscodec.ReadWriteRequest) {
 		return
 	}
 	var b []byte
-	for _, handle := range handles {
-		b = binary.LittleEndian.AppendUint32(b, uint32(c.unsubscribe(handle)))
+	for i, handle := range handles {
+		code := c.verdict(verdicts, i, len(handles))
+		if code == adscodec.CodeOK {
+			code = c.unsubscribe(handle)
+		}
+		b = binary.LittleEndian.AppendUint32(b, uint32(code))
 	}
 	c.counted(h, b, r.ReadLength)
 }
@@ -250,11 +257,13 @@ func (t *table) samples(mode adscodec.TransMode, r region, symbol bool) bool {
 // start makes the first samples of subs due. write calls it when the answer with
 // the handles is on the connection.
 func (c *conn) start(subs []*subscription) {
-	c.subMu.Lock()
-	for _, sub := range subs {
-		sub.started, sub.due = true, time.Now().Add(min(sub.cycle, firstSample))
-	}
-	c.subMu.Unlock()
+	func() {
+		c.subMu.Lock()
+		defer c.subMu.Unlock()
+		for _, sub := range subs {
+			sub.started, sub.due = true, time.Now().Add(min(sub.cycle, firstSample))
+		}
+	}()
 	select {
 	case c.changed <- struct{}{}:
 	default:
@@ -331,7 +340,16 @@ func (c *conn) left() bool {
 
 // end releases what the subscriptions and the handles hold.
 func (c *conn) end() {
+	c.endSubs()
+	c.handleMu.Lock()
+	defer c.handleMu.Unlock()
+	c.link.handles.Add(-int32(len(c.handles)))
+	c.handles = nil
+}
+
+func (c *conn) endSubs() {
 	c.subMu.Lock()
+	defer c.subMu.Unlock()
 	for _, sub := range c.subs {
 		c.h.memory.Add(-sub.reserved)
 	}
@@ -342,12 +360,22 @@ func (c *conn) end() {
 	}
 	c.link.subs.Add(-int32(len(c.subs)))
 	c.subs, c.batch = nil, nil
-	c.subMu.Unlock()
+}
 
-	c.handleMu.Lock()
-	c.link.handles.Add(-int32(len(c.handles)))
-	c.handles = nil
-	c.handleMu.Unlock()
+// goodbyes takes the samples that tell the end of the subscriptions which have begun,
+// and reports whether others have not begun yet.
+func (c *conn) goodbyes() (ended []adscodec.Sample, waiting bool) {
+	c.subMu.Lock()
+	defer c.subMu.Unlock()
+	c.flush()
+	now := time.Now()
+	for _, sub := range c.subs {
+		if sub.started && !sub.told {
+			sub.told = true
+			ended = append(ended, adscodec.Sample{Handle: sub.handle, Time: now})
+		}
+	}
+	return ended, slices.ContainsFunc(slices.Collect(maps.Values(c.subs)), func(sub *subscription) bool { return !sub.told })
 }
 
 // farewell tells the client that its subscriptions ended, with one sample
@@ -359,18 +387,7 @@ func (c *conn) end() {
 // after it. A client that does not know its handle yet gets it after the answer.
 func (c *conn) farewell() {
 	for {
-		c.subMu.Lock()
-		c.flush()
-		var ended []adscodec.Sample
-		now := time.Now()
-		for _, sub := range c.subs {
-			if sub.started && !sub.told {
-				sub.told = true
-				ended = append(ended, adscodec.Sample{Handle: sub.handle, Time: now})
-			}
-		}
-		waiting := slices.ContainsFunc(slices.Collect(maps.Values(c.subs)), func(sub *subscription) bool { return !sub.told })
-		c.subMu.Unlock()
+		ended, waiting := c.goodbyes()
 		for part := range slices.Chunk(ended, batchSize/adscodec.NotificationOverhead) {
 			// It cannot fail: samples without data fit.
 			data, _ := adscodec.AppendNotification(make([]byte, ams.HeaderLen), part)

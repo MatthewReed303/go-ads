@@ -22,17 +22,15 @@ type Operation int
 const (
 	// OperationRead is a request that asks for something and writes no value: the state
 	// and the information of the device, a value by address, name or handle, the tables
-	// of symbols and types, a handle for a name and its release, a sum of reads, and a
-	// sum of requests by name. A handler of the application for such a request can still
-	// do anything.
+	// of symbols and types, and a handle for a name and its release. A handler of the
+	// application for such a request can still do anything.
 	OperationRead Operation = iota + 1
-	// OperationWrite is a request that can change a value: a write, a sum of writes, a
-	// request with data to an index group of the application, and a line for the log.
+	// OperationWrite is a request that can change a value: a write, a request with data
+	// to an index group of the application, and a line for the log.
 	OperationWrite
 	// OperationControl is a WriteControl: the state of the device.
 	OperationControl
-	// OperationSubscribe is a request for notifications, or the end of some, alone or in
-	// a sum.
+	// OperationSubscribe is a request for notifications, or the end of some.
 	OperationSubscribe
 	// OperationFile is a request to the files of a device: see [Server.ServeFiles].
 	OperationFile
@@ -105,9 +103,13 @@ type AccessRequest struct {
 	// it: the call of a method is an [OperationWrite] there.
 	Forwarded     bool
 	InvokeID      uint32
-	Command       uint16 // an ADS command; see [adscodec.CommandName]
-	Group, Offset uint32 // of a sum: its index group, and the number of items
-	Length        int    // bytes of data in the request
+	Command       uint16 // an ADS command; see [adscodec.CommandName]. Of an item of a sum, the command that it stands for
+	Group, Offset uint32
+	Length        int // bytes of data in the request; of an item, in the request that carries it alone
+	// Sum is the index group of the sum command that the request is an item of, and 0
+	// for a request of its own. Each item is asked about as if it had been sent alone,
+	// with the same InvokeID.
+	Sum uint32
 }
 
 // Authorizer decides whether a request is carried out: nil allows it, any error refuses
@@ -123,7 +125,8 @@ var (
 	ErrDecisionTimedOut = errors.New("ads: the authorizer took too long")
 	// ErrDecisionEnded: the connection or the server ended while it ran.
 	ErrDecisionEnded = errors.New("ads: the connection ended before the authorizer returned")
-	// ErrDecisionBusy: as many authorizers run as the server has handlers.
+	// ErrDecisionBusy: the connection has as many authorizers running as one connection
+	// may have, or no place came free for it in the time of [WithAuthorizerTimeout].
 	ErrDecisionBusy = errors.New("ads: too many authorizers run")
 )
 
@@ -134,7 +137,12 @@ var (
 // It is supplemental: it can only refuse what the server would do, and never lets in a
 // connection that has no route or permits what the server refuses on its own. It is asked
 // once for a request, after the request was read and found complete, and before any
-// effect; a sum is one request. Requests that the server answers the same for everybody
+// effect. A sum command is no request of its own for it: it is asked about every item,
+// in order and before the first one is carried out, as if the item had been sent alone
+// ([AccessRequest].Sum names the sum). An item that it refuses has the code of the
+// refusal in its place in the answer, and the other items are carried out. All items of
+// one sum share one place among the decisions and the time of [WithAuthorizerTimeout].
+// Requests that the server answers the same for everybody
 // are not asked about: a frame that cannot be read, a command that does not exist and a
 // device that is not there.
 //
@@ -148,7 +156,12 @@ var (
 // connection, with the server, and after the time of [WithAuthorizerTimeout]. A decision
 // that panics, ends its goroutine, or has not returned when ctx ends is a refusal, and
 // what it returns later is dropped. Until it returns it keeps one of [Limits].Handlers
-// places for decisions; when all are taken, requests are refused without asking. It may
+// places for decisions. Of these, one source address has a quarter and one connection an
+// eighth, at least one each: a request of a connection that has its share with decisions
+// that did not return is refused without asking, and any other request waits for a place
+// of its address and of the server, in the order of coming and no longer than the
+// decision may take. So a slow authorizer and one client with many connections do not
+// take the places of the other clients. [Stats] has AuthorizerBusy and AuthorizerWaited. It may
 // call methods of the server, but not Wait.
 //
 // What the decision can rely on is in the request: see [Identity]. On plain ADS the
@@ -170,187 +183,399 @@ func routeGroup(id uint32) bool {
 	return id == adscodec.GroupAddRoute || id == adscodec.GroupRemoveRoute || id == adscodec.GroupSwitchRoute
 }
 
-// classify says what a request to this device is. It returns false for one that the
-// device refuses whoever asks: it cannot be read, or has no such command.
-func (c *conn) classify(h ams.Header, body []byte) (AccessRequest, bool) {
-	q := AccessRequest{Source: h.Source, Target: h.Target, InvokeID: h.InvokeID, Command: h.Command, Length: len(body)}
-	files := c.s.servedFiles() != nil
+// unit is one request as a decision is about it: a request of its own, or one item of a
+// sum. Both are classed by [operationOf], so that an item is what it would be alone.
+type unit struct {
+	command       uint16
+	group, offset uint32
+	data          []byte // of a Write or a ReadWrite, for what looks only
+	length        int    // bytes of data
+}
+
+// knows is what the place of a request can tell about it: a device of this server knows
+// its handles and handlers, a router that passes a request on only its bytes.
+type knows struct {
+	files, routes bool                                         // the index groups of files, and of routes, are what they are at a system service
+	method        func(handle uint32) bool                     // the handle is that of a method; nil where nobody can tell
+	looks         func(group, offset uint32, data []byte) bool // a ReadWrite that only looks something up; nil without
+	reads         func(group uint32) bool                      // a Read of the group is known to read; nil when every Read is
+}
+
+// operationOf is the one place that says what a request is.
+func operationOf(u unit, k knows) Operation {
+	switch u.command {
+	case adscodec.CmdReadDeviceInfo, adscodec.CmdReadState:
+		return OperationRead
+	case adscodec.CmdWriteControl:
+		return OperationControl
+	case adscodec.CmdAddNotification, adscodec.CmdDeleteNotification:
+		return OperationSubscribe
+	case adscodec.CmdRead, adscodec.CmdWrite, adscodec.CmdReadWrite:
+	default: // a line for the log
+		return OperationWrite
+	}
+	switch {
+	case k.files && fileGroup(u.group):
+		return OperationFile
+	case u.command == adscodec.CmdRead && (k.reads == nil || k.reads(u.group)):
+		return OperationRead
+	case k.routes && routeGroup(u.group):
+		return OperationRoute
+	case u.command == adscodec.CmdRead: // of something that nobody knows to read only
+	case u.command == adscodec.CmdWrite:
+		if u.group == adscodec.GroupReleaseHandle {
+			return OperationRead
+		}
+	case u.group == adscodec.GroupValueByHandle && k.method != nil && k.method(u.offset):
+		return OperationMethod
+	case slices.Contains(lookups, u.group), k.looks != nil && k.looks(u.group, u.offset, u.data):
+		return OperationRead
+	}
+	return OperationWrite
+}
+
+// sumUnits takes a sum command apart into its items, as the commands that they stand
+// for. It reads the request as the code that carries it out does.
+func sumUnits(r adscodec.ReadWriteRequest) ([]unit, error) {
+	units := []unit{} // not nil: a sum without items is still one
+	switch r.Group {
+	case adscodec.GroupSumRead, adscodec.GroupSumReadEx, adscodec.GroupSumReadEx2:
+		n := r.Offset
+		if r.Group == adscodec.GroupSumRead && n == 0 { // the form without return codes, see sumRequest
+			n = count32(len(r.Data) / 12)
+		}
+		items, err := adscodec.ParseSumReadRequest(r.Data, n)
+		for _, i := range items {
+			units = append(units, unit{command: adscodec.CmdRead, group: i.Group, offset: i.Offset, length: alone(adscodec.CmdRead, 0)})
+		}
+		return units, err
+	case adscodec.GroupSumWrite:
+		items, err := adscodec.ParseSumWriteRequest(r.Data, r.Offset)
+		for _, i := range items {
+			units = append(units, unit{adscodec.CmdWrite, i.Group, i.Offset, i.Data, alone(adscodec.CmdWrite, len(i.Data))})
+		}
+		return units, err
+	case adscodec.GroupSumReadWrite:
+		items, err := adscodec.ParseSumReadWriteRequest(r.Data, r.Offset)
+		for _, i := range items {
+			units = append(units, unit{adscodec.CmdReadWrite, i.Group, i.Offset, i.Data, alone(adscodec.CmdReadWrite, len(i.Data))})
+		}
+		return units, err
+	case adscodec.GroupSumAddNotification:
+		items, err := adscodec.ParseSumAddNotificationRequest(r.Data, r.Offset)
+		for _, i := range items {
+			units = append(units, unit{command: adscodec.CmdAddNotification, group: i.Group, offset: i.Offset, length: alone(adscodec.CmdAddNotification, 0)})
+		}
+		return units, err
+	}
+	handles, err := adscodec.ParseSumDeleteNotificationRequest(r.Data, r.Offset)
+	for range handles {
+		units = append(units, unit{command: adscodec.CmdDeleteNotification, length: alone(adscodec.CmdDeleteNotification, 0)})
+	}
+	return units, err
+}
+
+// alone is how many bytes of data the request has that carries an item of a sum alone,
+// with data bytes of its own.
+func alone(command uint16, data int) int {
+	switch command {
+	case adscodec.CmdRead:
+		return 12
+	case adscodec.CmdWrite:
+		return 12 + data
+	case adscodec.CmdReadWrite:
+		return 16 + data
+	case adscodec.CmdAddNotification:
+		return adscodec.AddNotificationLen
+	}
+	return 4 // the handle of a notification
+}
+
+// about describes one request, or one item of the sum with the index group sum.
+func about(h ams.Header, u unit, k knows, sum uint32) AccessRequest {
+	return AccessRequest{Operation: operationOf(u, k), Source: h.Source, Target: h.Target, InvokeID: h.InvokeID, Command: u.command, Group: u.group, Offset: u.offset, Length: u.length, Sum: sum}
+}
+
+// classify says what a request to this device is: one request, or for a sum each of its
+// items. It returns false for one that the device refuses whoever asks: it cannot be
+// read, or has no such command.
+func (c *conn) classify(h ams.Header, body []byte) (one AccessRequest, items []AccessRequest, ok bool) {
+	k := knows{files: c.s.servedFiles() != nil, routes: true, method: c.calls, looks: func(group, offset uint32, data []byte) bool {
+		return c.s.group(group).onlyLooks(offset, data)
+	}}
+	u := unit{command: h.Command, length: len(body)}
+	var err error
 	switch h.Command {
 	case adscodec.CmdReadDeviceInfo, adscodec.CmdReadState:
-		q.Operation = OperationRead
-		return q, len(body) == 0
+		ok = len(body) == 0
 	case adscodec.CmdWriteControl:
-		_, err := adscodec.ParseWriteControlRequest(body)
-		q.Operation = OperationControl
-		return q, err == nil
+		_, err = adscodec.ParseWriteControlRequest(body)
+		ok = err == nil
 	case adscodec.CmdAddNotification:
-		r, err := adscodec.ParseAddNotificationRequest(body, c.s.cfg.compatible&DotNetAddNotification != 0)
-		q.Operation, q.Group, q.Offset = OperationSubscribe, r.Group, r.Offset
-		return q, err == nil
+		var r adscodec.AddNotificationRequest
+		r, err = adscodec.ParseAddNotificationRequest(body, c.s.cfg.compatible&DotNetAddNotification != 0)
+		u.group, u.offset, ok = r.Group, r.Offset, err == nil
 	case adscodec.CmdDeleteNotification:
-		_, err := adscodec.ParseHandle(body)
-		q.Operation = OperationSubscribe
-		return q, err == nil
+		_, err = adscodec.ParseHandle(body)
+		ok = err == nil
 	case adscodec.CmdNotification:
-		q.Operation = OperationWrite
-		return q, c.s.log.handler() != nil
+		ok = c.s.log.handler() != nil
 	case adscodec.CmdRead:
-		r, err := adscodec.ParseReadRequest(body)
-		q.Operation, q.Group, q.Offset = OperationRead, r.Group, r.Offset
-		if files && fileGroup(r.Group) {
-			q.Operation = OperationFile
-		}
-		return q, err == nil
+		var r adscodec.ReadRequest
+		r, err = adscodec.ParseReadRequest(body)
+		u.group, u.offset, ok = r.Group, r.Offset, err == nil
 	case adscodec.CmdWrite:
-		r, err := adscodec.ParseWriteRequest(body)
-		q.Operation, q.Group, q.Offset = OperationWrite, r.Group, r.Offset
-		switch {
-		case r.Group == adscodec.GroupReleaseHandle:
-			q.Operation = OperationRead
-		case files && fileGroup(r.Group):
-			q.Operation = OperationFile
-		case routeGroup(r.Group):
-			q.Operation = OperationRoute
-		}
-		return q, err == nil
+		var r adscodec.WriteRequest
+		r, err = adscodec.ParseWriteRequest(body)
+		u.group, u.offset, u.data, ok = r.Group, r.Offset, r.Data, err == nil
 	case adscodec.CmdReadWrite:
-	default:
-		return q, false
-	}
-	r, err := adscodec.ParseReadWriteRequest(body)
-	if err != nil {
-		return q, false
-	}
-	q.Operation, q.Group, q.Offset = OperationWrite, r.Group, r.Offset
-	switch {
-	case readsOnly(r.Group):
-		q.Operation = OperationRead
-	case r.Group == adscodec.GroupSumAddNotification || r.Group == adscodec.GroupSumDeleteNotification:
-		q.Operation = OperationSubscribe
-	case r.Group == adscodec.GroupSumReadWrite:
-		if items, err := adscodec.ParseSumReadWriteRequest(r.Data, r.Offset); err == nil && !slices.ContainsFunc(items, func(i adscodec.ReadWriteRequest) bool { return !slices.Contains(lookups, i.Group) }) {
-			q.Operation = OperationRead
+		var r adscodec.ReadWriteRequest
+		if r, err = adscodec.ParseReadWriteRequest(body); err != nil {
+			break
 		}
-	case r.Group == adscodec.GroupSumWrite:
-	case r.Group == adscodec.GroupValueByHandle:
-		c.handleMu.Lock()
-		method := c.handles[r.Offset].method != nil
-		c.handleMu.Unlock()
-		if method {
-			q.Operation = OperationMethod
+		u.group, u.offset, u.data, ok = r.Group, r.Offset, r.Data, true
+		if !sumGroup(r.Group) {
+			break
 		}
-	case files && fileGroup(r.Group):
-		q.Operation = OperationFile
-	case routeGroup(r.Group):
-		q.Operation = OperationRoute
-	case slices.Contains(lookups, r.Group), c.s.group(r.Group).onlyLooks(r.Offset, r.Data):
-		q.Operation = OperationRead
+		units, err := sumUnits(r)
+		if err != nil || len(units) > c.h.cfg.limits.SumItems {
+			return one, nil, false // the sum is refused as a whole, and nothing of it is carried out
+		}
+		items = make([]AccessRequest, len(units))
+		for i, u := range units {
+			items[i] = about(h, u, k, r.Group)
+		}
+		return one, items, true
 	}
-	return q, true
+	return about(h, u, k, 0), nil, ok
 }
 
-// classifyApart says what a request is that a router passes on, from what it can read of
-// it. q is nil for one that it cannot read.
-func classifyApart(h ams.Header, q *apart, length int) AccessRequest {
-	r := AccessRequest{Operation: OperationWrite, Source: h.Source, Target: h.Target, Forwarded: true, InvokeID: h.InvokeID, Command: h.Command, Length: length}
-	if q == nil {
-		return r
-	}
-	r.Group, r.Offset = q.group, q.offset
-	system := h.Target.Port == adscodec.PortSystemService
-	only := func(ok func(part) bool) bool {
-		return !slices.ContainsFunc(q.parts, func(p part) bool { return !ok(p) })
-	}
-	switch {
-	case h.Command == adscodec.CmdWriteControl:
-		r.Operation = OperationControl
-	case only(func(p part) bool {
-		return p.command == adscodec.CmdAddNotification || p.command == adscodec.CmdDeleteNotification
-	}):
-		r.Operation = OperationSubscribe
-	case system && only(func(p part) bool { return fileGroup(p.group) }):
-		r.Operation = OperationFile
-	case system && only(func(p part) bool { return routeGroup(p.group) }):
-		r.Operation = OperationRoute
-	case q.observes(nil):
-		r.Operation = OperationRead
-	}
-	return r
+// calls reports whether a handle of the client is that of a method.
+func (c *conn) calls(handle uint32) bool { return c.methodOf(handle) != nil }
+
+// methodOf returns the method that a handle of the client stands for, or nil.
+func (c *conn) methodOf(handle uint32) *callee {
+	c.handleMu.Lock()
+	defer c.handleMu.Unlock()
+	return c.handles[handle].method
 }
 
-// allows asks the authorizer about a request, and reports whether it is carried out.
+// allows asks the authorizer about one request, and reports whether it is carried out.
 // For one that is not, it returns the code of the answer, after the event. It waits on
 // the goroutine that reads the connection, without a lock.
 func (c *link) allows(q AccessRequest) (adscodec.ReturnCode, bool) {
-	if c.h.cfg.authorizer == nil {
-		return adscodec.CodeOK, true // and nothing is allocated for the question
-	}
-	return c.decide(q)
+	code := c.decide([]AccessRequest{q})[0]
+	return code, code == adscodec.CodeOK
 }
 
-// decide is allows with an authorizer.
-func (c *link) decide(q AccessRequest) (adscodec.ReturnCode, bool) {
+// allowsApart asks about a request that a router passes on, as far as the router can
+// read it: q is nil for one that it cannot read, which is a write. Each item of a sum
+// is asked about, and one that is refused is left out of what the device gets, with its
+// code in the answer. It returns false, with the code, when nothing is passed on: for a
+// request that is no sum, and for a sum whose items cannot be told apart in the answer
+// (one without return codes, and with apart false one for a program, whose frames the
+// router does not change).
+func (c *link) allowsApart(h ams.Header, q *apart, length int, apart bool) (adscodec.ReturnCode, bool) {
+	for i, code := range c.decide(classifyApart(h, q, length)) {
+		if code != adscodec.CodeOK && (!apart || q == nil || !q.refuse(i, code)) {
+			return code, false
+		}
+	}
+	return adscodec.CodeOK, true
+}
+
+// classifyApart says what a request is that a router passes on, from what it can read of
+// it: the request, or each item of a sum. q is nil for one that it cannot read.
+func classifyApart(h ams.Header, q *apart, length int) []AccessRequest {
+	if q == nil {
+		return []AccessRequest{{Operation: OperationWrite, Source: h.Source, Target: h.Target, Forwarded: true, InvokeID: h.InvokeID, Command: h.Command, Length: length}}
+	}
+	k := knows{reads: observedRead}
+	k.files = h.Target.Port == adscodec.PortSystemService
+	k.routes = k.files
+	asked := make([]AccessRequest, len(q.parts))
+	for i, p := range q.parts {
+		u := unit{command: p.command, group: p.group, offset: p.offset, length: length}
+		if q.sum != 0 {
+			u.length = alone(p.command, q.slots[i].data)
+		}
+		asked[i] = about(h, u, k, q.sum)
+		asked[i].Forwarded = true
+	}
+	return asked
+}
+
+// decision is what an authorizer said about one request.
+type decision struct {
+	err      error
+	returned bool
+}
+
+// decide asks the authorizer about each of the requests, in order, and returns the code
+// of each: CodeOK for one that is carried out. All of them have one place among the
+// decisions and one time limit, so a sum of many items takes what one request takes.
+func (c *link) decide(asked []AccessRequest) []adscodec.ReturnCode {
 	h := c.h
-	q.ConnID, q.Remote, q.Identity, q.Secure = c.id, c.remote, c.identity, c.secure
-	refuse := func(cause Cause, err error) (adscodec.ReturnCode, bool) {
+	codes := make([]adscodec.ReturnCode, len(asked))
+	refuse := func(i int, cause Cause, err error) {
+		q := asked[i]
 		code := adscodec.CodeAccessDenied
 		if chosen, ok := errors.AsType[adscodec.ReturnCode](err); ok && cause == CauseAuthorizer && chosen != adscodec.CodeOK {
 			code = chosen
 		}
+		codes[i] = code
 		h.stats.unauthorized.Add(1)
 		if cause != CauseAuthorizer {
 			h.stats.failedDecisions.Add(1)
 			h.warn(slogWarn, "authorizer failed", cause, c)
 		}
-		h.event(Event{Kind: RequestRefused, ConnID: c.id, Remote: c.remote, Identity: c.identity, Cause: cause, Reason: err.Error(), Operation: q.Operation,
+		c.refusal(Event{Kind: RequestRefused, Identity: c.identity, Cause: cause, Reason: err.Error(), Operation: q.Operation,
 			Source: q.Source, Target: q.Target, InvokeID: q.InvokeID, Command: q.Command, Group: q.Group, Offset: q.Offset, Code: code})
-		return code, false
 	}
-	select {
-	case h.deciding <- struct{}{}:
-	default:
-		return refuse(CauseAuthorizerFailed, ErrDecisionBusy)
+	rest := func(from int, cause Cause, err error) []adscodec.ReturnCode {
+		for i := from; i < len(asked); i++ {
+			refuse(i, cause, err)
+		}
+		return codes
+	}
+	for i := range asked {
+		asked[i].ConnID, asked[i].Remote, asked[i].Identity, asked[i].Secure = c.id, c.remote, c.identity, c.secure
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, h.cfg.authorizerTimeout)
 	defer cancel()
-	type decision struct {
-		err      error
-		returned bool
+	give, ok := c.place(ctx)
+	if !ok {
+		h.stats.busyDecisions.Add(1)
+		return rest(0, CauseAuthorizerFailed, ErrDecisionBusy)
 	}
-	result := make(chan decision, 1)
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		<-h.deciding
-		return refuse(CauseClosed, ErrDecisionEnded)
-	}
-	h.goLocked(false, func() {
-		var d decision
+	results := make(chan decision, len(asked)) // has room: nobody may wait for them any more
+	if !h.goApplication(func() {
 		defer func() {
-			if recover() != nil {
-				h.panicked("authorizer")
-			}
-			<-h.deciding
-			result <- d // has room: nobody may wait for it any more
+			give()
+			close(results)
 		}()
-		d.err = h.cfg.authorizer(ctx, q)
-		d.returned = true
-	})
-	h.mu.Unlock()
-	var d decision
+		for _, q := range asked {
+			if ctx.Err() != nil { // nobody waits for the others
+				return
+			}
+			results <- h.ask(ctx, q)
+		}
+	}) {
+		give()
+		return rest(0, CauseClosed, ErrDecisionEnded)
+	}
+	for i := range asked {
+		var d decision
+		select {
+		case d = <-results: // not returned after the last one: the authorizer ended its goroutine
+		case <-ctx.Done():
+		}
+		switch {
+		case ctx.Err() != nil: // no answer, or one that allows too late
+			return rest(i, CauseAuthorizerFailed, whyEnded(c.ctx))
+		case !d.returned:
+			refuse(i, CauseAuthorizerFailed, ErrDecisionFailed)
+		case d.err != nil:
+			refuse(i, CauseAuthorizer, d.err)
+		}
+	}
+	return codes
+}
+
+// The decisions that run at a time, late ones included, have [Limits].Handlers places.
+// Of these, one source address has a quarter and one connection an eighth, at least
+// one each, so that who holds many of them with a slow authorizer leaves the others
+// theirs.
+func (h *host) addressPlaces() int    { return max(1, h.cfg.limits.Handlers/4) }
+func (h *host) connectionPlaces() int { return max(1, h.cfg.limits.Handlers/8) }
+
+// quota is the places of one source address.
+type quota struct {
+	places chan struct{}
+	users  int // decisions that hold or wait for one; h.shareMu guards it
+}
+
+// place takes a place for a decision of the connection, and returns how to give it back.
+// A connection that has its share, with decisions that did not return in time, gets
+// none. Otherwise it waits until ctx ends for one of its address, and then for one of the
+// server: who waits is served in the order of coming.
+func (c *link) place(ctx context.Context) (give func(), ok bool) {
+	h := c.h
+	if int(c.deciding.Add(1)) > h.connectionPlaces() {
+		c.deciding.Add(-1)
+		return nil, false
+	}
+	addr := c.remote.Addr()
+	of := h.shareOf(addr)
+	leave := func() {
+		c.deciding.Add(-1)
+		h.leave(addr, of)
+	}
+	if !h.waitFor(ctx, of.places) {
+		leave()
+		return nil, false
+	}
+	if !h.waitFor(ctx, h.deciding) {
+		<-of.places
+		leave()
+		return nil, false
+	}
+	return func() {
+		<-h.deciding
+		<-of.places
+		leave()
+	}, true
+}
+
+// waitFor takes a place, now or when one is free, and returns false when ctx ends first.
+func (h *host) waitFor(ctx context.Context, places chan struct{}) bool {
 	select {
-	case d = <-result:
+	case places <- struct{}{}:
+		return true
+	default:
+	}
+	h.stats.waitedDecisions.Add(1)
+	select {
+	case places <- struct{}{}:
+		return true
 	case <-ctx.Done():
+		return false
 	}
-	switch {
-	case ctx.Err() != nil: // no answer, or one that allows too late
-		return refuse(CauseAuthorizerFailed, whyEnded(c.ctx))
-	case !d.returned:
-		return refuse(CauseAuthorizerFailed, ErrDecisionFailed)
-	case d.err != nil:
-		return refuse(CauseAuthorizer, d.err)
+}
+
+// shareOf returns the places of an address, for one more decision. Connections without
+// an address, as those of a PeerConn, are one address.
+func (h *host) shareOf(addr netip.Addr) *quota {
+	h.shareMu.Lock()
+	defer h.shareMu.Unlock()
+	of := h.shares[addr]
+	if of == nil {
+		of = &quota{places: make(chan struct{}, h.addressPlaces())}
+		h.shares[addr] = of
 	}
-	return adscodec.CodeOK, true
+	of.users++
+	return of
+}
+
+// leave forgets the places of an address that nothing uses any more.
+func (h *host) leave(addr netip.Addr, of *quota) {
+	h.shareMu.Lock()
+	defer h.shareMu.Unlock()
+	if of.users--; of.users == 0 {
+		delete(h.shares, addr)
+	}
+}
+
+// ask calls the authorizer for one request. One that panics has not returned.
+func (h *host) ask(ctx context.Context, q AccessRequest) (d decision) {
+	defer func() {
+		if recover() != nil {
+			h.panicked("authorizer")
+		}
+	}()
+	d.err = h.cfg.authorizer(ctx, q)
+	d.returned = true
+	return d
 }
 
 // whyEnded says why a decision has no time left: its connection ended, or its time.

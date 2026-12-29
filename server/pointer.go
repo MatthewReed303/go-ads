@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/otfabric/go-ads/adscodec"
@@ -137,18 +138,28 @@ func (t *table) steps(name string) (e entry, followed, found bool) {
 	if i, end, ok := t.symbolIn(name, ".[^", true); ok {
 		e, rest, found = t.entries[i], name[end:], true
 	}
-	for found && rest != "" {
+	if !found || rest == "" {
+		return e, followed, found
+	}
+	// The name grows with each step. It is put together once, at the end: a step that
+	// copied what the ones before made would cost the more the longer the name is.
+	var full strings.Builder
+	full.Grow(len(e.Name) + len(rest))
+	full.WriteString(e.Name)
+	e.Name = ""
+	for found && rest != "" && full.Len() <= math.MaxUint16 {
 		if rest[0] == '^' {
 			followed, rest = true, rest[1:]
 			if t.isReference(e.Type) {
 				return entry{}, true, false // it has no "^"
 			}
-			e, found = t.behind(e, e.Name+"^")
+			full.WriteByte('^')
+			e, found = t.behind(e, "")
 			continue
 		}
 		if t.isReference(e.Type) {
 			followed = true
-			if e, found = t.behind(e, e.Name); !found {
+			if e, found = t.behind(e, ""); !found {
 				break
 			}
 		}
@@ -161,6 +172,11 @@ func (t *table) steps(name string) (e entry, followed, found bool) {
 		var r relation
 		e, r = t.walk(e, rest[:n])
 		found, rest = r == inside, rest[n:]
+		full.WriteString(e.Name)
+		e.Name = ""
+	}
+	if found = found && full.Len() <= math.MaxUint16; found {
+		e.Name = full.String()
 	}
 	return e, followed, found
 }

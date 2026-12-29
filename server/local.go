@@ -256,13 +256,7 @@ func (r *Router) ServeLocal(ln net.Listener, id ams.NetID) error {
 		_ = ln.Close()
 		return err
 	}
-	r.mu.Lock()
-	if r.ports == nil && id != (ams.NetID{}) && r.forwards[id] == nil {
-		r.ports = &portMap{id: id, programs: map[uint16]*program{}, last: math.MaxUint16}
-	}
-	ok := r.ports != nil && r.ports.id == id && r.forwards[id] == nil
-	r.mu.Unlock()
-	if !ok {
+	if !r.local(id) {
 		_ = ln.Close()
 		return fmt.Errorf("ads: router: NetID %s for the programs of this machine: it is zero, another one than before, or that of a device on another machine", id)
 	}
@@ -367,7 +361,7 @@ func (c *link) register(port uint16) *program {
 	}
 	addr := ams.Addr{NetID: h.ports.id, Port: port}
 	if reason != "" {
-		h.event(Event{Kind: ProgramRefused, ConnID: c.id, Remote: c.remote, Source: addr, Reason: reason})
+		c.refusal(Event{Kind: ProgramRefused, Source: addr, Reason: reason})
 		return nil
 	}
 	// Before anybody can send a request to the program.
@@ -381,17 +375,40 @@ func (c *link) register(port uint16) *program {
 }
 
 func (c *link) unregister(port uint16) {
-	c.h.mu.Lock()
-	var left []*conn
-	p := c.local.programs[port]
-	if p != nil {
-		left = c.h.endProgramLocked(p)
-		c.h.event(Event{Kind: ClientEnded, ConnID: c.id, Remote: c.remote, Source: p.addr, Reason: "the program gave its port back"})
-	}
-	c.h.mu.Unlock()
-	for _, d := range left {
+	for _, d := range c.endProgram(port) {
 		d.releaseFiles()
 	}
+}
+
+// local makes id the NetID of the programs of this machine, and reports whether it is.
+func (r *Router) local(id ams.NetID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ports == nil && id != (ams.NetID{}) && r.forwards[id] == nil {
+		r.ports = &portMap{id: id, programs: map[uint16]*program{}, last: math.MaxUint16}
+	}
+	return r.ports != nil && r.ports.id == id && r.forwards[id] == nil
+}
+
+// endProgram ends the registration of a port. The caller releases the files of what it
+// returns.
+func (c *link) endProgram(port uint16) []*conn {
+	c.h.mu.Lock()
+	defer c.h.mu.Unlock()
+	p := c.local.programs[port]
+	if p == nil {
+		return nil
+	}
+	left := c.h.endProgramLocked(p)
+	c.h.event(Event{Kind: ClientEnded, ConnID: c.id, Remote: c.remote, Source: p.addr, Reason: "the program gave its port back"})
+	return left
+}
+
+// programAt returns the program of the connection with a port, or nil.
+func (c *link) programAt(port uint16) *program {
+	c.h.mu.Lock()
+	defer c.h.mu.Unlock()
+	return c.local.programs[port]
 }
 
 // endProgramLocked ends a registration, and all that the program has at a device. The
@@ -515,9 +532,7 @@ func (c *link) localFrame(h ams.Header) error {
 		}
 		return nil
 	}
-	c.h.mu.Lock()
-	p := c.local.programs[h.Source.Port]
-	c.h.mu.Unlock()
+	p := c.programAt(h.Source.Port)
 	switch {
 	case p == nil || h.Source != p.addr:
 		c.h.stats.unrouted.Add(1)
@@ -553,34 +568,39 @@ func (c *link) forward(h ams.Header, from *program, to *program) error {
 	}
 	if c.h.cfg.authorizer != nil {
 		q, _ := takeApart(h, b[ams.HeaderLen:], c.h.cfg.limits.SumItems) // nil for what the router cannot read
-		if code, ok := c.allows(classifyApart(h, q, len(b)-ams.HeaderLen)); !ok {
+		if code, ok := c.allowsApart(h, q, len(b)-ams.HeaderLen, false); !ok {
 			c.h.memory.Add(-reserved)
 			return refuse(code)
 		}
 	}
 	// All with the mutex: nothing of a client may come to the program after the frame that
 	// tells its end, because the address can have a new owner then.
-	c.h.mu.Lock()
-	if who.gone() {
-		c.h.mu.Unlock()
-		c.h.memory.Add(-reserved)
+	code, gone := func() (adscodec.ReturnCode, bool) {
+		c.h.mu.Lock()
+		defer c.h.mu.Unlock()
+		if who.gone() {
+			c.h.memory.Add(-reserved)
+			return adscodec.CodeOK, true
+		}
+		code := to.admit(who, h, b[ams.HeaderLen:])
+		if code == adscodec.CodeOK {
+			sent := h
+			sent.InvokeID = to.next
+			sent.Append(b[:0])
+			if !to.link.put(outFrame{b: b, reserved: reserved, of: to}) {
+				to.takeBack(to.next)
+				code = adscodec.CodeBusy
+			} else {
+				to.clients[h.Source].used = true
+			}
+		} else {
+			c.h.memory.Add(-reserved)
+		}
+		return code, false
+	}()
+	if gone {
 		return nil
 	}
-	code := to.admit(who, h, b[ams.HeaderLen:])
-	if code == adscodec.CodeOK {
-		sent := h
-		sent.InvokeID = to.next
-		sent.Append(b[:0])
-		if !to.link.put(outFrame{b: b, reserved: reserved, of: to}) {
-			to.takeBack(to.next)
-			code = adscodec.CodeBusy
-		} else {
-			to.clients[h.Source].used = true
-		}
-	} else {
-		c.h.memory.Add(-reserved)
-	}
-	c.h.mu.Unlock()
 	switch code {
 	case adscodec.CodeOK:
 		return nil
@@ -735,15 +755,18 @@ func (c *link) forwardAnswer(p *program, h ams.Header) error {
 	if err != nil {
 		return err
 	}
-	c.h.mu.Lock()
-	w, ok := p.waiting[h.InvokeID]
-	if ok = ok && w.header.Source == h.Target && w.header.Command == h.Command; ok {
-		p.forget(h.InvokeID)
-		if b != nil {
-			w.answered(h, b[ams.HeaderLen:])
+	w, ok := func() (waiting, bool) {
+		c.h.mu.Lock()
+		defer c.h.mu.Unlock()
+		w, ok := p.waiting[h.InvokeID]
+		if ok = ok && w.header.Source == h.Target && w.header.Command == h.Command; ok {
+			p.forget(h.InvokeID)
+			if b != nil {
+				w.answered(h, b[ams.HeaderLen:])
+			}
 		}
-	}
-	c.h.mu.Unlock()
+		return w, ok
+	}()
 	if !ok || w.gone() {
 		c.h.memory.Add(-reserved)
 		c.h.stats.unrouted.Add(1)
@@ -783,19 +806,22 @@ func (c *link) forwardNotification(p *program, h ams.Header) error {
 	if err != nil {
 		return err
 	}
-	c.h.mu.Lock()
-	who := p.clients[h.Target]
-	there := who != nil && !who.gone()
-	if !there && c.putRefusal(h, p) { // with the mutex: before any request of the next client with this address
-		p.drop(h.Target)
-	}
-	// Without a notification of its own it would get one of the client before, which was on
-	// its way when that one ended.
-	mine := there && who.holds()
-	if mine && b != nil {
-		who.invalid(b[ams.HeaderLen:])
-	}
-	c.h.mu.Unlock()
+	who, mine := func() (*claim, bool) {
+		c.h.mu.Lock()
+		defer c.h.mu.Unlock()
+		who := p.clients[h.Target]
+		there := who != nil && !who.gone()
+		if !there && c.putRefusal(h, p) { // with the mutex: before any request of the next client with this address
+			p.drop(h.Target)
+		}
+		// Without a notification of its own it would get one of the client before, which was on
+		// its way when that one ended.
+		mine := there && who.holds()
+		if mine && b != nil {
+			who.invalid(b[ams.HeaderLen:])
+		}
+		return who, mine
+	}()
 	if !mine {
 		c.h.memory.Add(-reserved)
 		c.h.stats.unrouted.Add(1)
@@ -849,19 +875,7 @@ func (c *link) put(f outFrame) bool {
 	f.counted = true
 	c.unsent.Add(1)
 	q := &c.queue
-	q.mu.Lock()
-	ok := len(q.frames) == 0 || q.size+f.reserved <= int64(c.h.cfg.limits.Memory/4)
-	if f.control != 0 { // also without memory: otherwise a program lost its port for what others do
-		if ok = q.about < maxAbout; ok {
-			q.about++
-		}
-	}
-	if ok {
-		q.frames = append(q.frames, f)
-		q.size += f.reserved
-	}
-	q.mu.Unlock()
-	if !ok {
+	if !q.add(f, int64(c.h.cfg.limits.Memory/4)) {
 		c.drop(f)
 		return false
 	}
@@ -873,6 +887,23 @@ func (c *link) put(f outFrame) bool {
 		c.drain()
 	}
 	return true
+}
+
+// add puts a frame at the end, unless the queue has more than most bytes then.
+func (q *queue) add(f outFrame, most int64) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	ok := len(q.frames) == 0 || q.size+f.reserved <= most
+	if f.control != 0 { // also without memory: otherwise a program lost its port for what others do
+		if ok = q.about < maxAbout; ok {
+			q.about++
+		}
+	}
+	if ok {
+		q.frames = append(q.frames, f)
+		q.size += f.reserved
+	}
+	return ok
 }
 
 // putRefusal sends a frame back with the error that its target is not there. It returns
@@ -916,20 +947,33 @@ func (i ClientInfo) empty() bool { return i.Handles+i.Subscriptions+i.Files == 0
 
 func (c *conn) info() ClientInfo {
 	i := ClientInfo{ConnID: c.id, Remote: c.remote, Client: c.client, Device: c.s.addr, Requests: c.busy, LastRequest: c.last}
-	c.handleMu.Lock()
-	i.Handles = len(c.handles)
-	c.handleMu.Unlock()
-	c.subMu.Lock()
-	i.Subscriptions = len(c.subs)
-	c.subMu.Unlock()
+	i.Handles, i.Subscriptions = c.handleCount(), c.subCount()
 	if f := c.s.servedFiles(); f != nil {
-		f.mu.Lock()
-		if h := f.conns[c]; h != nil {
-			i.Files = len(h.files) + len(h.searches)
-		}
-		f.mu.Unlock()
+		i.Files = f.openBy(c)
 	}
 	return i
+}
+
+func (c *conn) handleCount() int {
+	c.handleMu.Lock()
+	defer c.handleMu.Unlock()
+	return len(c.handles)
+}
+
+func (c *conn) subCount() int {
+	c.subMu.Lock()
+	defer c.subMu.Unlock()
+	return len(c.subs)
+}
+
+// openBy returns how many files and listings a client has open.
+func (s *served) openBy(c *conn) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h := s.conns[c]; h != nil {
+		return len(h.files) + len(h.searches)
+	}
+	return 0
 }
 
 // Clients is [Server.Clients] and [Router.Clients].
@@ -962,21 +1006,30 @@ func byConnection(a, b ClientInfo) int {
 
 // ReleaseClient is [Server.ReleaseClient] and [Router.ReleaseClient].
 func (h *host) ReleaseClient(connID uint64, client ams.Addr) bool {
-	h.mu.Lock()
-	var of *link
-	for l := range h.links {
-		if l.id == connID {
-			of = l
-		}
-	}
-	h.mu.Unlock()
+	of := h.linkOf(connID)
 	return of != nil && h.release(of, client, "ReleaseClient")
 }
 
-func (h *host) release(c *link, client ams.Addr, reason string) bool {
+// linkOf returns the connection with a number, or nil.
+func (h *host) linkOf(connID uint64) *link {
 	h.mu.Lock()
-	left, some := h.endClientLocked(c, client)
-	h.mu.Unlock()
+	defer h.mu.Unlock()
+	for l := range h.links {
+		if l.id == connID {
+			return l
+		}
+	}
+	return nil
+}
+
+func (h *host) endClient(c *link, client ams.Addr) ([]*conn, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.endClientLocked(c, client)
+}
+
+func (h *host) release(c *link, client ams.Addr, reason string) bool {
+	left, some := h.endClient(c, client)
 	for _, d := range left {
 		d.releaseFiles()
 	}
@@ -1031,13 +1084,16 @@ func (s *Server) Register(ctx context.Context, address string) (*Registration, e
 	return r, nil
 }
 
+func (s *Server) canRegister() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.canRegisterLocked()
+}
+
 func (s *Server) registerAt(ctx context.Context, nc net.Conn) (*Registration, error) {
 	// The router keeps a port for a moment after it was given back, so a server that cannot use
 	// one does not ask.
-	s.mu.Lock()
-	err := s.canRegisterLocked()
-	s.mu.Unlock()
-	if err != nil {
+	if err := s.canRegister(); err != nil {
 		_ = nc.Close()
 		return nil, err
 	}

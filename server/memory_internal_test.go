@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"math"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -139,5 +141,134 @@ func TestLongNamesCostLittle(t *testing.T) {
 		if looks > 40 {
 			t.Errorf("%.10q...: %v allocations for one name of %d bytes", name, looks, len(name))
 		}
+	}
+}
+
+// The symbol that a name begins with is found in one pass over the name: one look for
+// each piece between separators, however long and however many the names of the symbols
+// are. A name in a request has at most maxMemberName bytes, so that is the most looks.
+func TestNameLookupIsOnePass(t *testing.T) {
+	build := func(more ...string) *Server {
+		s, err := New(ams.Addr{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range append([]string{"Main.rw", "Main.sub.x", ".global", "Main.list[1]", "Main.p^"}, more...) {
+			if err := s.AddSymbol(Symbol{Name: name, Type: "INT"}); err != nil {
+				t.Fatalf("%.20q: %v", name, err)
+			}
+		}
+		return s
+	}
+	longest := "L" + strings.Repeat("x", MaxNameLength-1)
+	deep := "D" + strings.Repeat(".a", 2000)
+	small, large := build(), build(longest, deep, longest[:MaxNameLength-2]+".y")
+	if err := small.AddSymbol(Symbol{Name: longest + "x", Type: "INT"}); err == nil {
+		t.Error("a symbol name of one byte more than the length field can say")
+	}
+	if err := small.AddTypes(adscodec.DataType{Name: longest + "x", Size: 2}); err == nil {
+		t.Error("such a type name")
+	}
+	if err := small.AddTypes(adscodec.DataType{Name: "T", Size: 2, Members: []adscodec.DataType{{Name: longest + "x", Type: "INT", Size: 2}}}); err == nil {
+		t.Error("such a member name")
+	}
+	// The way that looks at every end: what the one pass has to agree with.
+	reference := func(tb *table, name, seps string, itself bool) (int, int, bool) {
+		for end := len(name); end > 0; end-- {
+			if end == len(name) && !itself || end < len(name) && strings.IndexByte(seps, name[end]) < 0 {
+				continue
+			}
+			if i, ok := tb.byName[strings.ToLower(name[:end])]; ok {
+				return i, end, true
+			}
+		}
+		return 0, 0, false
+	}
+	asked := []string{
+		"MAIN.RW", "main.rw.X.y", "Main.SUB.x.y", "Main.sub", "Main.rw[3]", "Main.rwx", ".GLOBAL.a", "Main.list[1].a", "Main.list[1]", "Main.p^.x", "Main.p^", "Main", "", ".", "x..y", "ÄB.c",
+		"D" + strings.Repeat(".A", (maxMemberName-1)/2),       // the deepest symbol, and on behind it
+		strings.Repeat(".", maxMemberName),                    // as many pieces as a name can have
+		"MAIN.RW" + strings.Repeat(".A", (maxMemberName-7)/2), // a short symbol with a long rest
+		longest[:maxMemberName], strings.ToUpper(longest), longest[:MaxNameLength-2] + ".Y.z",
+	}
+	most := 0
+	for _, name := range asked {
+		for _, seps := range []string{".[", ".[^"} {
+			for _, itself := range []bool{false, true} {
+				for _, s := range []*Server{small, large} {
+					tb := &s.table
+					i, end, found, probes := tb.names.longest(name, seps, itself)
+					if wi, wend, wfound := reference(tb, name, seps, itself); found != wfound || found && (i != wi || end != wend) {
+						t.Errorf("%.20q, %q, %t: symbol %d to %d, %t; want %d to %d, %t", name, seps, itself, i, end, found, wi, wend, wfound)
+					}
+					if limit := strings.Count(name, ".") + strings.Count(name, "[") + strings.Count(name, "^") + 1; probes > limit {
+						t.Errorf("%.20q: %d looks for %d pieces", name, probes, limit)
+					}
+					if len(name) <= maxMemberName {
+						most = max(most, probes)
+					}
+				}
+			}
+		}
+	}
+	// Measured: the name of nothing but dots has the most pieces, and stops at the first;
+	// the deepest symbol is followed for all its 2001 pieces and one more.
+	if most != 2002 || most > maxMemberName {
+		t.Errorf("%d looks at most for a name of %d bytes", most, maxMemberName)
+	}
+	// The names of the symbols do not change what a name costs that is none of them.
+	for _, name := range []string{"MAIN.RW" + strings.Repeat(".A", (maxMemberName-7)/2), strings.Repeat(".", maxMemberName), "Lx.y.z"} {
+		_, _, _, a := small.table.names.longest(name, ".[", false)
+		_, _, _, b := large.table.names.longest(name, ".[", false)
+		if a != b || a > 3 {
+			t.Errorf("%.20q: %d looks, and %d with long symbol names", name, a, b)
+		}
+	}
+	// A name that was taken back leaves nothing.
+	var n names
+	n.add("a.b[1]", 1)
+	n.add("a.b", 2)
+	if n.remove("a.x"); n.remove("a.b[1]") || !n.next["a"].next[".b"].ends || len(n.next["a"].next[".b"].next) != 0 {
+		t.Error("the longer name")
+	}
+	if !n.remove("a.b") || len(n.next) != 0 {
+		t.Error("the shorter name")
+	}
+}
+
+// A name that leads over pointers, round and round, is followed with the same work for
+// each step: its name is put together once, and no step copies what the ones before made.
+func TestPointerChainCostsEachStepTheSame(t *testing.T) {
+	s, err := New(ams.Addr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(
+		s.AddTypes(adscodec.DataType{Name: "ST_Node", Size: 16, Members: []adscodec.DataType{{Name: "next", Type: "POINTER TO ST_Node", Size: 8}, {Name: "v", Type: "LINT", Size: 8, Offset: 8}}}),
+		s.AddSymbol(Symbol{Name: "Main.n", Type: "ST_Node"}), s.SetPointer("Main.n.next", "Main.n")); err != nil {
+		t.Fatal(err)
+	}
+	const step = ".NEXT^"
+	steps := (maxMemberName - len("Main.n.v")) / len(step)
+	name := "Main.n" + strings.Repeat(step, steps) + ".v"
+	e, found := s.table.find(name)
+	if want := "Main.n" + strings.Repeat(".next^", steps) + ".v"; !found || e.Name != want || e.Size != 8 {
+		t.Fatalf("found %t: %.30q, %d bytes", found, e.Name, e.Size)
+	}
+	if _, found := s.table.find(name + "^"); found {
+		t.Error("behind a number")
+	}
+	least := uint64(math.MaxUint64)
+	for range 5 { // another goroutine of the tests can allocate meanwhile
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		s.table.find(name)
+		runtime.ReadMemStats(&after)
+		least = min(least, after.TotalAlloc-before.TotalAlloc)
+	}
+	// Measured: 35 bytes for each byte of the name. When each step copied the name so
+	// far, it was more than 700.
+	if limit := uint64(64 * len(name)); least > limit {
+		t.Errorf("%d bytes allocated for a name of %d bytes with %d steps, want at most %d", least, len(name), steps, limit)
 	}
 }

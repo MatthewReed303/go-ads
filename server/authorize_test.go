@@ -124,22 +124,25 @@ func TestAuthorizerSweep(t *testing.T) {
 			{"symbols", "read", func() error { _, err := d.Read(ctx, adscodec.GroupSymbolUpload, 0, 4096); return err }},
 			{"handle by name", "read", func() error { _, err := d.OpenHandle(ctx, "Main.ro"); return err }},
 			{"sum of reads", "read", func() error {
-				_, err := d.SumRead(ctx, []adscodec.ReadRequest{{Group: server.SymbolGroup, Offset: 0, Length: 2}})
-				return err
+				res, err := d.SumRead(ctx, []adscodec.ReadRequest{{Group: server.SymbolGroup, Offset: 0, Length: 2}})
+				return item(res, err)
 			}},
-			{"sum of names", "read", func() error { _, err := d.SumOpen(ctx, []string{"Main.ro", "Main.rw"}); return err }},
+			{"sum of names", "read", func() error {
+				res, err := d.SumOpen(ctx, []string{"Main.ro"})
+				return errors.Join(err, res[0].Err)
+			}},
 			{"routes", "read", func() error { _, err := d.Routes(ctx); return err }},
 			{"write", "write", func() error { return d.Write(ctx, server.SymbolGroup, 2, []byte{9, 9}) }},
 			{"write by a handler", "write", func() error { return d.Write(ctx, group, 0, []byte{1}) }},
 			{"write by handle", "write", func() error { return handle.Write(ctx, []byte{9, 9}) }},
 			{"read and write by a handler", "write", func() error { _, err := d.ReadWrite(ctx, group, 0, 1, []byte{1}); return err }},
 			{"sum of writes", "write", func() error {
-				_, err := d.SumWrite(ctx, []adscodec.WriteRequest{{Group: server.SymbolGroup, Offset: 2, Data: []byte{9, 9}}})
-				return err
+				res, err := d.SumWrite(ctx, []adscodec.WriteRequest{{Group: server.SymbolGroup, Offset: 2, Data: []byte{9, 9}}})
+				return item(res, err)
 			}},
 			{"sum of reads and writes", "write", func() error {
-				_, err := d.SumReadWrite(ctx, []adscodec.ReadWriteRequest{{Group: group, Data: []byte{1}, ReadLength: 1}})
-				return err
+				res, err := d.SumReadWrite(ctx, []adscodec.ReadWriteRequest{{Group: group, Data: []byte{1}, ReadLength: 1}})
+				return item(res, err)
 			}},
 			{"control", "control", func() error { return d.WriteControl(ctx, adscodec.StateStop, 0, nil) }},
 			{"subscribe", "subscribe", func() error {
@@ -147,8 +150,8 @@ func TestAuthorizerSweep(t *testing.T) {
 				return err
 			}},
 			{"sum of subscriptions", "subscribe", func() error {
-				_, err := d.SumSubscribe(ctx, []client.SubscribeItem{{SubscribeRequest: client.SubscribeRequest{Group: server.SymbolGroup, Length: 2}, Handler: func(client.Sample) {}}})
-				return err
+				res, err := d.SumSubscribe(ctx, []client.SubscribeItem{{SubscribeRequest: client.SubscribeRequest{Group: server.SymbolGroup, Length: 2}, Handler: func(client.Sample) {}}})
+				return errors.Join(err, res[0].Err)
 			}},
 			{"method", "method", func() error { _, err := method.Call(ctx, nil); return err }},
 			{"add a route", "route", func() error {
@@ -227,6 +230,14 @@ func TestAuthorizerSweep(t *testing.T) {
 		}
 		a.set(nil) // the client ends what it has
 	})
+}
+
+// item is the error of a sum, or that of its first item: a sum is decided item by item.
+func item(res []adscodec.SumResult, err error) error {
+	if err != nil {
+		return err
+	}
+	return res[0].Err()
 }
 
 func must(t *testing.T, errs ...error) {
@@ -319,7 +330,7 @@ func TestAuthorizerFails(t *testing.T) {
 			t.Error(text)
 		}
 	}()
-	run(t, []server.Option{server.WithLogger(log.logger()), server.WithAuthorizer(a.authorize), server.WithAuthorizerTimeout(2 * time.Second), server.WithLimits(server.Limits{Handlers: 2})}, func(t *testing.T, b *bench) {
+	run(t, []server.Option{server.WithLogger(log.logger()), server.WithAuthorizer(a.authorize), server.WithAuthorizerTimeout(2 * time.Second), server.WithLimits(server.Limits{Handlers: 16})}, func(t *testing.T, b *bench) {
 		release := make(chan struct{})
 		d, ctx := dial(t, b, client.WithRequestTimeout(time.Minute)), t.Context()
 		write := func() error { return d.Write(ctx, server.SymbolGroup, 2, []byte{9, 9}) }
@@ -342,12 +353,17 @@ func TestAuthorizerFails(t *testing.T) {
 				t.Errorf("%s: waited %v", name, waited)
 			}
 		}
-		// Both places for decisions are taken by those that did not return: nobody is asked.
+		// The connection has its share of the places, an eighth, with the two that did not
+		// return: nobody is asked, and the request does not wait.
 		a.classes()
+		start := time.Now()
 		code(t, "no place", write(), adscodec.CodeAccessDenied)
+		if time.Since(start) != 0 {
+			t.Error("it waited")
+		}
 		synctest.Wait()
 		s := b.Stats()
-		if got := a.classes(); len(got) != 0 || s.Authorizers != 2 || s.Unauthorized != 6 || s.AuthorizerFailed != 6 || s.Panics != 1 {
+		if got := a.classes(); len(got) != 0 || s.Authorizers != 2 || s.Unauthorized != 6 || s.AuthorizerFailed != 6 || s.AuthorizerBusy != 1 || s.AuthorizerWaited != 0 || s.Panics != 1 {
 			t.Errorf("%v, %+v", got, s)
 		}
 		var reasons []string

@@ -156,7 +156,7 @@ Only `ErrRouteMissing` makes `Dial` add the route of its options. With Secure AD
 | `server.ErrDecisionFailed` | Never returned. The reason of a `RequestRefused` event when the `Authorizer` panicked or ended its goroutine |
 | `server.ErrDecisionTimedOut` | The same, when it did not allow the request within `WithAuthorizerTimeout` |
 | `server.ErrDecisionEnded` | The same, when the connection or the server ended before it answered |
-| `server.ErrDecisionBusy` | The same, when as many authorizers ran as `Limits.Handlers` |
+| `server.ErrDecisionBusy` | The same, when the request got no place for its decision: its connection had its share of `Limits.Handlers` with decisions that did not return, or none came free in the time of a decision |
 
 A request that an `Authorizer` refuses is answered with `adscodec.CodeAccessDenied`, or with the `adscodec.ReturnCode` that its error wraps. A decision that fails in one of the four ways above is always answered with `adscodec.CodeAccessDenied`. A request that was malformed, for an unknown port or for a server that shuts down has its own answer, and the authorizer is not asked. During `Shutdown` a new request gets `adscodec.CodeTargetPortNotFound`, the answer for a request that was not carried out.
 

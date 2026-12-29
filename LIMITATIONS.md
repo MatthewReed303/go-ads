@@ -42,7 +42,7 @@
   - The router refuses requests that it cannot read, and sums inside sums, because a handle of another client could be in them.
   - The form of a sum read without return codes (index offset 0) is refused as a whole when one handle in it is not that of the client.
   - Handles inside the data of the application's own index groups, such as those of transactions, are not translated.
-  - The handles of files are translated in the index groups that this library knows: open, close, read, write and find (120 to 123, and 133). A request to another index group goes to the device as the client sent it, a handle in its index offset too.
+  - The handles of files are translated in the index groups that this library knows: open, close, read, write and find (120 to 123, and 133). A request to another index group goes to the device as the client sent it, a handle in its index offset too. That holds for the index groups 124 to 130 of the system service, whose data is not published (a position in a file among them): the router passes them on unchanged, with the handle or the position that the client wrote, and an `Authorizer` of the router is asked about them as file operations (`OperationFile`). Refuse them there when the clients of a router must not reach files of each other.
   - `Limits.Handles` and `Limits.Subscriptions` count for a connection of a client, all its source addresses and all devices together. Files and listings at forwarded devices have a fixed limit of 256 for a connection.
 - **A program on a local router is experimental** (`client.WithRegistration`, `Server.Register`, `Router.ServeLocal`). Beckhoff names the frames and does not describe them. What is in them was measured at the router of its .NET packages, and other implementations agree. No TwinCAT router was tried.
 - That router keeps a port for a while after its program ended without giving it back: longer than 25 s in our test. Prefer port 0 to a fixed one.
@@ -227,15 +227,20 @@ Every bound that a peer can reach, with its default, where it is set, and what h
 | Clients of a device on all connections | 1024, a quarter for one connection | `Limits.Clients` | The request is refused with `CodeNoMemory`, `LimitReached`; who holds nothing makes room |
 | Subscriptions, symbol handles of a connection | 1024, 4096 | `Limits.Subscriptions`, `Limits.Handles` | The request is refused with a device code, `LimitReached` |
 | Items of a sum command | 500 | `Limits.SumItems` | Refused |
+| Name of a symbol, a type or a member | 65,535 bytes: what the 16 bits for the length of a name in an entry can say (`server.MaxNameLength`). TwinCAT sets no limit for an identifier | fixed | `AddSymbols`, `AddSymbol` and `AddTypes` refuse it |
+| Name in a request for a part of a symbol, or over a pointer | 4096 bytes | fixed | Not found. The symbol that the name begins with is found with one look for each `.`, `[` and `^` in the name, 4096 at most, whatever the names of the symbols are; each step behind it costs the same |
 | Handlers that run, abandoned ones included | 32 | `Limits.Handlers` | `CodeBusy`, counted in `Stats.HandlersBusy` |
 | Memory of requests, answers and subscriptions | 64 MiB | `Limits.Memory` | The request is refused with `CodeNoMemory` |
 | Time of a handler | 3 s | `server.WithHandlerTimeout` | `CodeTimeout` to the client; the handler keeps its slot until it returns (`Stats.HandlersLate`) |
-| Time of an access decision | 5 s | `server.WithAuthorizerTimeout` | Refused, `ErrDecisionTimedOut`; the decision keeps a handler slot until it returns |
+| Access decisions that run, late ones included | 32 | `Limits.Handlers` | The request waits for a place, at most for the time of a decision; then refused, `ErrDecisionBusy`, `Stats.AuthorizerBusy` |
+| The same for one source address, for one connection | 8, 4: a quarter and an eighth of the places, at least 1 | `Limits.Handlers` | For the address as above; a connection that has its share with decisions that did not return is refused at once |
+| Time of an access decision, the wait for its place included | 5 s | `server.WithAuthorizerTimeout` | Refused, `ErrDecisionTimedOut`; the decision keeps its place until it returns |
 | Time of one frame | 10 s | `server.WithFrameTimeout` | The connection ends. It is also the time of a TLS handshake |
 | Time to the first frame of a connection | none | `server.WithFirstFrameTimeout` | The connection ends, `LimitReached`, `Stats.FirstFrameLate` |
 | Shortest cycle of a notification | 10 ms | `server.WithMinCycle` | A shorter one that is asked for becomes this one |
-| Events that wait: connections, refusals, changes | 512, 128, 384 | fixed | Dropped, counted for each class in `Stats` |
-| Events of refused requests | 32 a second | fixed | Counted, and the next event says how many were left out |
+| Events that wait: changes, refused connections, refused requests and limits, all others | 512, 128, 128, 384 | fixed | Dropped, counted for each class in `Stats` |
+| Events of refused connections | 32 a second | fixed | Counted in `Stats.RefusedUnlisted`, and the next event says how many were left out |
+| Events of refused requests of a connection | 32 a second | fixed | Counted in `Stats.RequestsUnlisted`, and the next such event of the connection says how many were left out |
 | Log records that wait | 256 | fixed | Dropped, counted in `Stats.LogDropped` |
 | Routes that logins of Secure ADS added | 1024 | fixed | The one that was used longest ago and has no connection goes; without one, the login is refused |
 | Certificates that logins added for one NetID | 8 | fixed | The one that was used longest ago goes |
