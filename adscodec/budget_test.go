@@ -259,3 +259,26 @@ func TestParseDataTypeLayout(t *testing.T) {
 		}
 	}
 }
+
+// Entries counts the members that types inherit, and those that a device lists itself once.
+func TestNewTypesEntries(t *testing.T) {
+	bare := heirsOf(100, 50) // 51 types with 100 and 50 members, and 5000 that are inherited
+	all, err := NewTypes(bare, TypeLimits{Memory: 64 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tt := range map[string]struct {
+		list  []DataType
+		count int
+	}{"inherited": {bare, 51 + 150 + 5000}, "listed": {all.List(), 51 + 150 + 5000}, "none": {bare[:1], 101}} {
+		if _, err := NewTypes(tt.list, TypeLimits{Entries: tt.count}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := NewTypes(tt.list, TypeLimits{Entries: tt.count - 1}); !errors.Is(err, ErrTypeLimit) || !strings.Contains(err.Error(), "types and members") {
+			t.Errorf("%s, one more: %v", name, err)
+		}
+	}
+	if _, err := NewTypes(nil, TypeLimits{Entries: -1}); !errors.Is(err, ErrTypeLimit) {
+		t.Error(err)
+	}
+}
