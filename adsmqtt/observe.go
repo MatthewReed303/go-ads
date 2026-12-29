@@ -72,13 +72,12 @@ type notes struct {
 	cfg    Config
 	done   chan struct{} // every function has returned
 	runner atomic.Uint64 // the goroutine that calls them
-	rush   chan struct{} // closed when a Close has no more time for them
-	rushed sync.Once
 
-	mu     sync.Mutex
-	ch     chan note
-	closed bool
-	quiet  bool // the function of the application is not called any more
+	mu      sync.Mutex
+	ch      chan note
+	closed  bool
+	quiet   bool // the function of the application is not called any more
+	calling bool // one of them is called now, or is about to be: see begin
 
 	last map[string]time.Time // of a record that can come often; only run uses it
 	left map[string]uint64
@@ -93,7 +92,7 @@ const (
 )
 
 func newNotes(cfg Config) *notes {
-	n := &notes{cfg: cfg, done: make(chan struct{}), rush: make(chan struct{}), ch: make(chan note, noteRoom+noteReserve), last: map[string]time.Time{}, left: map[string]uint64{}}
+	n := &notes{cfg: cfg, done: make(chan struct{}), ch: make(chan note, noteRoom+noteReserve), last: map[string]time.Time{}, left: map[string]uint64{}}
 	go n.run()
 	return n
 }
@@ -144,36 +143,53 @@ func (n *notes) run() {
 	for e := range n.ch {
 		// The logger and the function are asked one after the other, and a Close can
 		// have given up in between: neither is called after that.
-		if n.silent() {
+		if n.cfg.Logger != nil && !n.call(e, false) || !n.call(e, true) {
 			n.cfg.Counters.add(&n.cfg.Counters.eventsDropped)
-			continue
 		}
-		n.log(e)
-		if n.silent() {
-			n.cfg.Counters.add(&n.cfg.Counters.eventsDropped)
-			continue
-		}
-		n.tell(e.Event)
 	}
 }
 
-// silent reports whether a Close has ended the calls. A call that begins after it said
-// no has begun before that Close returned: settle takes the same lock.
+// call calls the logger or the function of the application for e, and reports whether
+// a Close had ended the calls before.
+func (n *notes) call(e note, function bool) bool {
+	if !n.begin() {
+		return false
+	}
+	defer n.finish()
+	if n.cfg.beforeCall != nil {
+		n.cfg.beforeCall()
+	}
+	if function {
+		n.tell(e.Event)
+	} else {
+		n.log(e)
+	}
+	return true
+}
+
+// begin notes that a call is about to be made, unless a Close has ended the calls. It
+// takes the lock that settle takes: a Close that gives up finds either no call, and
+// none begins after it, or the one call that it reports with ErrEventsRunning.
+func (n *notes) begin() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.calling = !n.quiet
+	return n.calling
+}
+
+// finish notes that the call has returned.
+func (n *notes) finish() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.calling = false
+}
+
+// silent reports whether a Close has ended the calls.
 func (n *notes) silent() bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.quiet
 }
-
-// silence ends the calls of the function and of the logger.
-func (n *notes) silence() {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.quiet = true
-}
-
-// hurry ends the time that a Close gives the function: its context has ended.
-func (n *notes) hurry() { n.rushed.Do(func() { close(n.rush) }) }
 
 // EventsPatience is how long a Close waits for the function of [Config].Events, and for
 // the logger, to return.
@@ -185,11 +201,12 @@ const EventsPatience = 5 * time.Second
 var ErrEventsRunning = errors.New("ads over mqtt: closed, and the function of Events has not returned")
 
 // wait returns when every event was given to the application and its function has
-// returned, and after patience or with hurry at the latest, with ErrEventsRunning. Called from the
-// function itself, it does not wait for it. In both cases the function is not called
-// again, so none is called after wait has returned: a call that still runs then is
-// the one that was waited for.
-func (n *notes) wait(patience time.Duration) error {
+// returned, and after patience or when hurry is closed at the latest, with ErrEventsRunning
+// when a call runs then. hurry is that of this call alone: another Close has the time
+// that it gives. Called from the function itself, it does not wait for it. In both cases
+// the function is not called again, so no call begins after wait has returned: one that
+// still runs then is the one that was waited for.
+func (n *notes) wait(patience time.Duration, hurry <-chan struct{}) error {
 	if !n.inside() && !n.silent() { // a Close that comes later does not wait again
 		t := time.NewTimer(patience)
 		defer t.Stop()
@@ -197,7 +214,7 @@ func (n *notes) wait(patience time.Duration) error {
 		case <-n.done:
 			return nil
 		case <-t.C:
-		case <-n.rush:
+		case <-hurry:
 		}
 	}
 	return n.settle()
@@ -205,16 +222,14 @@ func (n *notes) wait(patience time.Duration) error {
 
 // settle ends the calls of the function, and says whether one still runs.
 func (n *notes) settle() error {
-	n.silence()
-	if n.inside() {
-		return nil
-	}
-	select {
-	case <-n.done: // it returned meanwhile
-		return nil
-	default:
+	inside := n.inside()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.quiet = true
+	if n.calling && !inside {
 		return ErrEventsRunning
 	}
+	return nil
 }
 
 // inside reports whether the caller is the function of the application, or the logger.
@@ -247,11 +262,9 @@ func (n *notes) tell(e Event) {
 	n.cfg.Events(e)
 }
 
+// log writes the record of e. It is called with a logger only.
 func (n *notes) log(e note) {
 	l := n.cfg.Logger
-	if l == nil {
-		return
-	}
 	level, msg, kind := slog.LevelInfo, "", ""
 	var attrs []slog.Attr
 	switch e.Kind {
@@ -297,5 +310,5 @@ func (c Config) tell(e note) {
 	n := newNotes(c)
 	n.put(e)
 	n.stop()
-	_ = n.wait(c.patience())
+	_ = n.wait(c.patience(), nil)
 }

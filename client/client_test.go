@@ -1015,9 +1015,11 @@ func (c timed) CloseContext(ctx context.Context) error {
 // no longer than that. Close has no context, and closes it as any other.
 func TestShutdownClosesWithItsContext(t *testing.T) {
 	type key struct{}
-	for name, end := range map[string]func(*Client) error{
-		"Shutdown": func(c *Client) error { return c.Shutdown(context.WithValue(t.Context(), key{}, "of Shutdown")) },
-		"Close":    (*Client).Close,
+	for name, end := range map[string]func(*testing.T, *Client) error{
+		"Shutdown": func(t *testing.T, c *Client) error {
+			return c.Shutdown(context.WithValue(t.Context(), key{}, "of Shutdown"))
+		},
+		"Close": func(_ *testing.T, c *Client) error { return c.Close() },
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			a, b := pipe.Conns("192.0.2.20:1", "192.0.2.10:48898")
@@ -1026,7 +1028,7 @@ func TestShutdownClosesWithItsContext(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := end(c); err != nil {
+			if err := end(t, c); err != nil {
 				t.Error(name, err)
 			}
 			<-c.Done()
@@ -1045,5 +1047,78 @@ func TestShutdownClosesWithItsContext(t *testing.T) {
 				t.Error(name, "left the connection open")
 			}
 		})
+	}
+}
+
+// slow is a connection whose Close takes long after the connection has ended, as one
+// does that waits for application code, and whose CloseContext takes until its context
+// ends at most.
+type slow struct {
+	net.Conn
+	long  time.Duration
+	once  *sync.Once
+	ended chan struct{} // closed when what it waits for has ended
+}
+
+func (c slow) end() {
+	_ = c.Conn.Close()
+	c.once.Do(func() { time.AfterFunc(c.long, func() { close(c.ended) }) })
+}
+
+func (c slow) Close() error {
+	c.end()
+	<-c.ended
+	return nil
+}
+
+func (c slow) CloseContext(ctx context.Context) error {
+	c.end()
+	select {
+	case <-c.ended:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
+// Shutdown returns when its context ends, whatever the connection does then: nothing,
+// a request without an answer, an end by the other side that is still closing the
+// connection, or a Close elsewhere that does.
+func TestShutdownTakesNoLongerThanItsContext(t *testing.T) {
+	const long = 5 * time.Second
+	for name, state := range map[string]func(t *testing.T, c *Client, peer net.Conn){
+		"idle": func(*testing.T, *Client, net.Conn) {},
+		"a request on its way": func(t *testing.T, c *Client, _ net.Conn) {
+			go func() { _, _ = c.Device(plcAddr).State(t.Context()) }()
+		},
+		"ended by the other side": func(_ *testing.T, _ *Client, peer net.Conn) { _ = peer.Close() },
+		"closed elsewhere":        func(_ *testing.T, c *Client, _ net.Conn) { go func() { _ = c.Close() }() },
+	} {
+		for _, within := range []time.Duration{0, 300 * time.Millisecond, 2 * long} {
+			synctest.Test(t, func(t *testing.T) {
+				a, b := pipe.Conns("192.0.2.20:1", "192.0.2.10:48898")
+				go answerAll(b, silence)
+				c, err := Dial(t.Context(), "192.0.2.10", WithDialer(func(context.Context, string, string) (net.Conn, error) {
+					return slow{a, long, new(sync.Once), make(chan struct{})}, nil
+				}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				state(t, c, b)
+				time.Sleep(100 * time.Millisecond) // it is in that state, and since then
+				ctx, cancel := context.WithTimeout(t.Context(), within)
+				defer cancel()
+				start := time.Now()
+				_ = c.Shutdown(ctx)
+				// With more time than the connection takes, it takes what is left of that.
+				if took, most := time.Since(start), min(within, long); took > most {
+					t.Errorf("%s: Shutdown with %v took %v", name, within, took)
+				}
+				if c.Err() == nil {
+					t.Errorf("%s: the connection is open", name)
+				}
+				_ = b.Close()
+				<-c.Done()
+			})
+		}
 	}
 }

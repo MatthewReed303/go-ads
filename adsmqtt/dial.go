@@ -63,7 +63,7 @@ func (c Config) dial(ctx context.Context) (net.Conn, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
-	conn := newConn(s, ams.NetID{}, func() error { return s.leave(&farewell) })
+	conn := newConn(s, ams.NetID{}, func(hurry <-chan struct{}) error { return s.leave(&farewell, hurry) })
 	if err := s.receive(ctx, func(h ams.Header, frame []byte) {
 		conn.heard(h.Source.NetID)
 		if !conn.put(frame) {

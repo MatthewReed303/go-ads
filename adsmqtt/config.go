@@ -74,7 +74,10 @@ type Config struct {
 	// call that has not returned by then, it returns [ErrEventsRunning], and that one call
 	// may still run. An end in order waits no longer than its context: the connection and
 	// the listener have a method CloseContext(ctx) for it, with which Shutdown of a
-	// client and of a server close. [ErrEventsRunning] is what Close and CloseContext
+	// client and of a server close in a go-ads after v0.27.0. With go-ads v0.23.0, which
+	// this module requires, their Shutdown closes as Close does, and waits
+	// [EventsPatience]. The time is that of each call: one whose context has ended takes
+	// nothing from a Close elsewhere. [ErrEventsRunning] is what Close and CloseContext
 	// of the listener of [Listen] return. Close and Shutdown of the client of [Dial]
 	// do not return it, and neither do Shutdown of a server and [Serve]: with them, what
 	// was not delivered is counted in [Stats].EventsDropped and nothing else tells it.
@@ -90,6 +93,7 @@ type Config struct {
 	Counters *Counters
 
 	eventsPatience time.Duration // of a test, in place of EventsPatience
+	beforeCall     func()        // of a test: called when a call of the logger or of Events is about to be made
 }
 
 func (c Config) patience() time.Duration { return cmp.Or(c.eventsPatience, EventsPatience) }

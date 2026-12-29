@@ -1374,3 +1374,57 @@ func TestSessionTotalIsThatOfItsConnections(t *testing.T) {
 		}
 	})
 }
+
+// Shutdown of a session returns when its context ends at the latest, in every state of
+// the session: with a handler that does not return, with a device that does not answer,
+// and without a connection while the next one is made.
+func TestSessionShutdownTakesNoLongerThanItsContext(t *testing.T) {
+	for name, state := range map[string]func(t *testing.T, p *plant, s *client.Session, hold chan struct{}){
+		"idle": func(*testing.T, *plant, *client.Session, chan struct{}) {},
+		"a handler that does not return": func(t *testing.T, p *plant, s *client.Session, hold chan struct{}) {
+			if _, err := s.Subscribe(t.Context(), plcAddr, "Main.x", client.SubscribeRequest{}, func(client.Update) { <-hold }); err != nil {
+				t.Fatal(err)
+			}
+			set(t, p.plc, 7)
+		},
+		"a device that does not answer": func(_ *testing.T, p *plant, _ *client.Session, _ chan struct{}) {
+			p.delay.Store(int64(time.Hour))
+		},
+		"a request on its way": func(t *testing.T, p *plant, s *client.Session, _ chan struct{}) {
+			c, err := s.Client()
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.delay.Store(int64(time.Hour))
+			go func() { _, _ = c.Device(plcAddr).State(t.Context()) }()
+		},
+		"no connection": func(_ *testing.T, p *plant, _ *client.Session, _ chan struct{}) {
+			p.cut(errors.New("no route"))
+		},
+		"the connection has just ended": func(_ *testing.T, p *plant, _ *client.Session, _ chan struct{}) {
+			p.cut(nil)
+		},
+	} {
+		for _, within := range []time.Duration{0, 300 * time.Millisecond} {
+			session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+				hold := make(chan struct{})
+				defer close(hold)
+				state(t, p, s, hold)
+				if name != "the connection has just ended" {
+					time.Sleep(1500 * time.Millisecond)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), within)
+				defer cancel()
+				start := time.Now()
+				_ = s.Shutdown(ctx)
+				if took := time.Since(start); took > within {
+					t.Errorf("%s: Shutdown with %v took %v", name, within, took)
+				}
+				if _, err := s.Client(); !errors.Is(err, client.ErrClosed) {
+					t.Errorf("%s: after Shutdown: %v", name, err)
+				}
+				p.delay.Store(0)
+			})
+		}
+	}
+}

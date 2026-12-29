@@ -15,6 +15,7 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/transport"
 )
 
 // OverflowPolicy says what happens when the queue of a subscription is full.
@@ -495,7 +496,9 @@ func (s *Subscription) Unsubscribe(ctx context.Context) error {
 // go on until the connection ends. It does not release handles of symbols, and
 // does not wait for notification handlers, so that a handler may call it.
 //
-// The connection is closed in any case, at the latest when ctx ends. A connection
+// The connection is closed in any case, at the latest when ctx ends, and Shutdown
+// returns then: also when the connection was ending before, by itself or by a Close
+// that still waits. A connection
 // that waits for application code when it closes, as that of package adsmqtt does for
 // its function of events, is closed with ctx and waits no longer than that. An error
 // means that a device may have kept a subscription: it did not confirm a removal,
@@ -507,7 +510,20 @@ func (s *Subscription) Unsubscribe(ctx context.Context) error {
 func (c *Client) Shutdown(ctx context.Context) error {
 	err := c.unsubscribeAll(ctx)
 	c.closeWithin(ctx)
-	_ = c.Close()
+	c.fail(ErrClosed)
+	// The connection can be closing already, by its reader or by a Close elsewhere, and
+	// that waits for as long as a Close does: closing it again with ctx gives this call
+	// the time of ctx, and it waits no longer for what the other one waits for.
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		c.wg.Wait()
+	}()
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+		_ = transport.CloseContext(ctx, c.conn)
+	}
 	if err != nil {
 		return fmt.Errorf("shutdown: a device may have kept subscriptions: %w", err)
 	}

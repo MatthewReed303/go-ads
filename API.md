@@ -490,7 +490,7 @@ if err == nil && !r.Complete() {
 | `Archive.Restore`, `RestoreOptions`, `NoBackup` | Writes what differs or is missing. Every risk needs a consent of its own, a field of `RestoreOptions`: `OtherDevice` for another NetID, `NotInConfig` for a TwinCAT that is not in Config, and `UndetectedRestart` for a device that does not tell about its starts |
 | `Result`, `Write`, `Outcome`, `ProblemsError` | What happened to each file. Only `Result.Complete` says that all of it is written and was read back |
 | `ErrArchive`, `ErrLimit`, `ErrNotFound`, `ErrNotRestorable`, `ErrOtherDevice`, `ErrState`, `ErrBackup`, `ErrChanged` | See [ERRORS.md](ERRORS.md#boot-projects) |
-| `MaxBytes`, `MaxFiles` | What an archive can have; its manifest also names at most twice `MaxFiles` files that changed during the backup. All of it is kept in memory. The names of the members of the manifest are exact: one in other letters, such as `Files`, one that is not known, and one that an object has twice are `ErrArchive` |
+| `MaxBytes`, `MaxFiles`, `MaxArchive` | What an archive can have; its manifest also names at most twice `MaxFiles` files that changed during the backup. `MaxArchive` is how many bytes the archive has as a file, 576 MiB: `Read` refuses a larger one, and a ZIP directory with more entries than `MaxFiles` and the manifest or with more than 512 bytes for each of them, with `ErrLimit` before it reads the directory. All of it is kept in memory. The names of the members of the manifest are exact: one in other letters, such as `Files`, one that is not known, and one that an object has twice are `ErrArchive` |
 
 ```go
 system := c.SystemService(netID)

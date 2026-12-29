@@ -136,7 +136,7 @@ func (l *listener) peer(id ams.NetID) (c *conn, refused string) {
 		return nil, "too many clients"
 	}
 	c = newConn(l.s, id, nil)
-	c.accepted, c.close = true, func() error { l.forget(id, c); return nil }
+	c.accepted, c.close = true, func(<-chan struct{}) error { l.forget(id, c); return nil }
 	select {
 	case l.accept <- c:
 		l.conns[id] = c
@@ -260,21 +260,21 @@ func (l *listener) Accept() (net.Conn, error) {
 // Close implements [net.Listener]. It returns after the function of Events has returned
 // for the last event of the listener, or with [ErrEventsRunning] when that takes longer
 // than [EventsPatience].
-func (l *listener) Close() error {
+func (l *listener) Close() error { return l.shut(nil) }
+
+// shut is Close with the time that this call has for the function of Events.
+func (l *listener) shut(hurry <-chan struct{}) error {
 	select {
 	case <-l.s.done:
-		return l.s.notes.wait(l.s.cfg.patience())
+		return l.s.notes.wait(l.s.cfg.patience(), hurry)
 	default:
-		return l.s.leave(&l.farewell)
+		return l.s.leave(&l.farewell, hurry)
 	}
 }
 
 // CloseContext is Close that waits for the function of Events no longer than until
 // ctx ends: [ErrEventsRunning] comes then at once. Shutdown of a server closes with it.
-func (l *listener) CloseContext(ctx context.Context) error {
-	defer context.AfterFunc(ctx, l.s.notes.hurry)()
-	return l.Close()
-}
+func (l *listener) CloseContext(ctx context.Context) error { return l.shut(ctx.Done()) }
 
 // Addr implements [net.Listener].
 func (l *listener) Addr() net.Addr {

@@ -72,7 +72,7 @@ func join(ctx context.Context, cfg Config, will *message) (*station, error) {
 	}
 	s.mqtt = mqtt.NewClient(o)
 	if err := s.wait(ctx, s.mqtt.Connect()); err != nil {
-		_ = s.leave(nil)
+		_ = s.leave(nil, nil)
 		return nil, fmt.Errorf("ads over mqtt: connect to the broker: %w", err)
 	}
 	return s, nil
@@ -179,7 +179,7 @@ func (s *station) end(err error) {
 // for the broker: one that does not hear the end publishes the will, which says the same. It
 // returns when the application has been told, and its function has returned: see
 // notes.wait for a function that does not return, and for one that called this.
-func (s *station) leave(last *message) error {
+func (s *station) leave(last *message, hurry <-chan struct{}) error {
 	const patience = 250 * time.Millisecond
 	gone := make(chan struct{})
 	go func() {
@@ -201,8 +201,10 @@ func (s *station) leave(last *message) error {
 	case <-gone:
 	case <-t.C:
 		s.end(errStopped) // the broker takes its time: nothing more is heard from it here
+	case <-hurry:
+		s.end(errStopped) // and the caller has none
 	}
-	return s.notes.wait(s.cfg.patience())
+	return s.notes.wait(s.cfg.patience(), hurry)
 }
 
 // watch calls fn for the documents of all stations. A broker may forbid to read them: then

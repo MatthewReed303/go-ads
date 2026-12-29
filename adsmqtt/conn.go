@@ -20,8 +20,8 @@ import (
 type conn struct {
 	accepted bool // of a listener: one of its peers, and not the connection to the broker
 	s        *station
-	peer     ams.NetID    // who is at the other end; zero for that of a client, which has many
-	close    func() error // for the owner; it is called once
+	peer     ams.NetID                         // who is at the other end; zero for that of a client, which has many
+	close    func(hurry <-chan struct{}) error // for the owner; it is called once
 
 	mu     sync.Mutex
 	frames [][]byte
@@ -40,7 +40,7 @@ type conn struct {
 	writeUntil time.Time
 }
 
-func newConn(s *station, peer ams.NetID, end func() error) *conn {
+func newConn(s *station, peer ams.NetID, end func(hurry <-chan struct{}) error) *conn {
 	return &conn{s: s, peer: peer, close: end, spoken: map[ams.NetID]bool{}, wake: make(chan struct{}, 1), done: make(chan struct{}), closed: make(chan struct{})}
 }
 
@@ -206,10 +206,14 @@ func (c *conn) why(err error) error {
 }
 
 // end closes the connection for a reason.
-func (c *conn) end(err error) {
+func (c *conn) end(err error) { c.endWithin(err, nil) }
+
+// endWithin is end that waits for the function of Events no longer than until hurry is
+// closed.
+func (c *conn) endWithin(err error, hurry <-chan struct{}) {
 	if c.ended(err) {
 		defer close(c.closed)
-		c.left = c.close()
+		c.left = c.close(hurry)
 	}
 }
 
@@ -233,8 +237,12 @@ func (c *conn) ended(err error) bool {
 // after a short time, also when the connection had ended before. For a function of Events
 // that does not return it is [ErrEventsRunning], after [EventsPatience]; called from that
 // function, it does not wait for the broker either.
-func (c *conn) Close() error {
-	c.end(net.ErrClosed)
+func (c *conn) Close() error { return c.shut(nil) }
+
+// shut is Close with the time that this call has for the function of Events: until
+// hurry is closed. Another call, before or after, has its own.
+func (c *conn) shut(hurry <-chan struct{}) error {
+	c.endWithin(net.ErrClosed, hurry)
 	if c.s.notes.inside() {
 		if c.accepted {
 			// The function of Events of a listener closes the connection of one
@@ -243,18 +251,24 @@ func (c *conn) Close() error {
 		}
 		// The function of Events closes its own connection: another goroutine
 		// that has ended it may wait for that function.
-		return c.s.notes.wait(0)
+		return c.s.notes.wait(0, nil)
 	}
-	<-c.closed
-	return c.left
+	if c.accepted {
+		hurry = nil // it waits for no function
+	}
+	select {
+	case <-c.closed:
+		return c.left
+	case <-hurry:
+		// Another call closes the connection, and has more time for the function
+		// than this one.
+		return c.s.notes.settle()
+	}
 }
 
 // CloseContext is Close that waits for the function of Events no longer than until
 // ctx ends: [ErrEventsRunning] comes then at once. Shutdown of a client closes with it.
-func (c *conn) CloseContext(ctx context.Context) error {
-	defer context.AfterFunc(ctx, c.s.notes.hurry)()
-	return c.Close()
-}
+func (c *conn) CloseContext(ctx context.Context) error { return c.shut(ctx.Done()) }
 
 // gone is the end by the other side.
 func (c *conn) gone() { c.end(io.EOF) }

@@ -410,14 +410,19 @@ func (s *Session) Close() error {
 
 // Shutdown removes the subscriptions at the device, as [Client.Shutdown] does, and
 // then closes the session. Without a connection it fails with [ErrNotSent]: the
-// device can still have the subscriptions of the one before.
+// device can still have the subscriptions of the one before. It returns when ctx
+// ends at the latest, also while a connection is lost or made again.
 func (s *Session) Shutdown(ctx context.Context) error {
 	c, err := s.Client()
 	s.end()
 	if err == nil {
 		err = c.Shutdown(ctx)
 	}
-	_ = s.Close()
+	s.cancel()
+	select {
+	case <-s.ended:
+	case <-ctx.Done(): // a connection that still closes has the time of a Close
+	}
 	return err
 }
 
