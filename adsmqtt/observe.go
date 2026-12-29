@@ -4,7 +4,9 @@ package adsmqtt
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -67,12 +69,14 @@ type note struct {
 // logger, one after the other on a goroutine of its own, so that a slow function delays
 // neither the messages nor a request.
 type notes struct {
-	cfg  Config
-	done chan struct{} // every function has returned
+	cfg    Config
+	done   chan struct{} // every function has returned
+	runner atomic.Uint64 // the goroutine that calls them
 
 	mu     sync.Mutex
 	ch     chan note
 	closed bool
+	quiet  bool // the function of the application is not called any more
 
 	last map[string]time.Time // of a record that can come often; only run uses it
 	left map[string]uint64
@@ -134,10 +138,73 @@ func (n *notes) stop() {
 
 func (n *notes) run() {
 	defer close(n.done)
+	n.runner.Store(goroutine())
 	for e := range n.ch {
+		n.mu.Lock()
+		quiet := n.quiet
+		n.mu.Unlock()
+		if quiet {
+			n.cfg.Counters.add(&n.cfg.Counters.eventsDropped)
+			continue
+		}
 		n.log(e)
 		n.tell(e.Event)
 	}
+}
+
+// EventsPatience is how long a Close waits for the function of [Config].Events, and for
+// the logger, to return.
+const EventsPatience = 5 * time.Second
+
+// ErrEventsRunning is what a Close returns when the function of [Config].Events, or
+// the logger, has not returned within [EventsPatience]. The connection is closed. That
+// one call may still run; neither is called again.
+var ErrEventsRunning = errors.New("ads over mqtt: closed, and the function of Events has not returned")
+
+// wait returns when every event was given to the application and its function has
+// returned, and after patience at the latest, with ErrEventsRunning. Called from the
+// function itself, it does not wait for it. In both cases the function is not called
+// again, so none is called after wait has returned: a call that still runs then is
+// the one that was waited for.
+func (n *notes) wait(patience time.Duration) error {
+	if !n.inside() {
+		t := time.NewTimer(patience)
+		defer t.Stop()
+		select {
+		case <-n.done:
+			return nil
+		case <-t.C:
+		}
+	}
+	n.mu.Lock()
+	n.quiet = true
+	n.mu.Unlock()
+	if n.inside() {
+		return nil
+	}
+	select {
+	case <-n.done: // it returned meanwhile
+		return nil
+	default:
+		return ErrEventsRunning
+	}
+}
+
+// inside reports whether the caller is the function of the application, or the logger.
+func (n *notes) inside() bool { return n.runner.Load() == goroutine() }
+
+// goroutine is the number of the goroutine of the caller, as a trace of it begins:
+// "goroutine 18 [running]:". Go has no other way to tell that a Close comes from inside
+// a function that the Close would wait for.
+func goroutine() (id uint64) {
+	var b [32]byte
+	for _, c := range b[len("goroutine "):runtime.Stack(b[:], false)] {
+		if c < '0' || c > '9' {
+			break
+		}
+		id = id*10 + uint64(c-'0')
+	}
+	return id
 }
 
 // tell calls the function of the application. A panic there loses that event only.
@@ -203,5 +270,5 @@ func (c Config) tell(e note) {
 	n := newNotes(c)
 	n.put(e)
 	n.stop()
-	<-n.done
+	_ = n.wait(c.patience())
 }

@@ -258,6 +258,7 @@ Every bound that a peer can reach, with its default, where it is set, and what h
 | MQTT: data of a frame, bytes that wait, clients of a device | 16 MiB, 32 MiB, 64 | `adsmqtt.Limits` | The message is dropped, with an event and a counter |
 | MQTT: time to connect and for a message to leave; keep-alive | 5 s; 10 s | `adsmqtt.Config.Timeout`, `KeepAlive` | The connection to the broker ends |
 | MQTT: events that wait for the function of the application | 64, and room for the end of the connection | fixed | Dropped and counted |
+| MQTT: time that `Close` waits for the function of `Events` of the configuration, and the logger | 5 s | `adsmqtt.EventsPatience`, fixed | `Close` returns `adsmqtt.ErrEventsRunning`; the call that runs may still finish, and no other is made |
 | Serial: data of a frame | 255 bytes with the AMS header | the protocol | `adsserial.ErrTooLong`, the connection ends |
 | Serial: time for a confirmation, repeats | 1 s, 0 | `adsserial.Config.AckTimeout`, `Repeats` | `adsserial.ErrNoAcknowledge`, the connection ends |
 | Serial: frames that the client or the server has not read | 256 | fixed | The next one is not confirmed |

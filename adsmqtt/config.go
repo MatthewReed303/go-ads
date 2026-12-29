@@ -3,6 +3,7 @@
 package adsmqtt
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -68,8 +69,11 @@ type Config struct {
 	// connection always has room. A panic in it is counted and loses that event.
 	//
 	// Close of a connection or a listener returns after the function has returned for its
-	// last event, which is [Lost]. So the function must not close them itself: it would
-	// wait for itself.
+	// last event, which is [Lost], and the function is never called after a Close has
+	// returned. A Close waits [EventsPatience] for it at most: for a function that has
+	// not returned by then, it returns [ErrEventsRunning], and that one call may still
+	// run. The function may close the connection or the listener itself: that Close
+	// does not wait for it, and no further event is delivered.
 	Events func(Event)
 	// Logger, when set, gets a record for what Events is told, with fixed messages that
 	// OBSERVABILITY.md of the core module lists. None has a value, a login or a text that
@@ -77,7 +81,11 @@ type Config struct {
 	Logger *slog.Logger
 	// Counters, when set, counts: see [Counters].
 	Counters *Counters
+
+	eventsPatience time.Duration // of a test, in place of EventsPatience
 }
+
+func (c Config) patience() time.Duration { return cmp.Or(c.eventsPatience, EventsPatience) }
 
 // TLS says whom to trust as the broker. The name in its certificate is always checked.
 type TLS struct {

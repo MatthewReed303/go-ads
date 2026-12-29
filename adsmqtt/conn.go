@@ -19,8 +19,8 @@ import (
 // of which is one message at the broker.
 type conn struct {
 	s     *station
-	peer  ams.NetID // who is at the other end; zero for that of a client, which has many
-	close func()    // for the owner; it is called once
+	peer  ams.NetID    // who is at the other end; zero for that of a client, which has many
+	close func() error // for the owner; it is called once
 
 	mu     sync.Mutex
 	frames [][]byte
@@ -30,6 +30,7 @@ type conn struct {
 
 	done      chan struct{}
 	closed    chan struct{} // after done, when close has returned
+	left      error         // of close; closed guards it
 	readUntil time.Time
 
 	writeMu    sync.Mutex
@@ -38,7 +39,7 @@ type conn struct {
 	writeUntil time.Time
 }
 
-func newConn(s *station, peer ams.NetID, end func()) *conn {
+func newConn(s *station, peer ams.NetID, end func() error) *conn {
 	return &conn{s: s, peer: peer, close: end, spoken: map[ams.NetID]bool{}, wake: make(chan struct{}, 1), done: make(chan struct{}), closed: make(chan struct{})}
 }
 
@@ -202,16 +203,23 @@ func (c *conn) end(err error) {
 	c.mu.Unlock()
 	if first {
 		defer close(c.closed)
-		c.close()
+		c.left = c.close()
 	}
 }
 
 // Close implements [net.Conn]. It returns when the broker has the last word of a client, or
-// after a short time, also when the connection had ended before.
+// after a short time, also when the connection had ended before. For a function of Events
+// that does not return it is [ErrEventsRunning], after [EventsPatience]; called from that
+// function, it does not wait for the broker either.
 func (c *conn) Close() error {
 	c.end(net.ErrClosed)
+	if c.s.notes.inside() {
+		// The function of Events closes its own connection: another goroutine
+		// that has ended it may wait for that function.
+		return c.s.notes.wait(0)
+	}
 	<-c.closed
-	return nil
+	return c.left
 }
 
 // gone is the end by the other side.

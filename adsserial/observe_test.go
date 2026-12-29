@@ -4,6 +4,7 @@ package adsserial
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"strings"
 	"testing"
@@ -90,4 +91,48 @@ func TestLogOfAFrameTooLong(t *testing.T) {
 	if !strings.Contains(log.String(), `cause="frame too long"`) {
 		t.Error(log.String())
 	}
+}
+
+// stuck is a log handler that does not return until it is released.
+type stuck struct {
+	slog.Handler
+	entered, release chan struct{}
+}
+
+func (stuck) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h stuck) Handle(context.Context, slog.Record) error {
+	h.entered <- struct{}{}
+	<-h.release
+	return nil
+}
+
+// A logger that does not return keeps neither the connection nor its Close: the records
+// are written on a goroutine of their own.
+func TestCloseWithLoggerThatDoesNotReturn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := stuck{slog.DiscardHandler, make(chan struct{}, 2), make(chan struct{})}
+		m := new(Counters)
+		cfg, err := Config{Counters: m, Logger: slog.New(h)}.prepare()
+		works(t, "config", err)
+		l := newLine()
+		here, _ := l.side(0)(t.Context())
+		there, _ := l.side(1)(t.Context())
+		c := open(here, cfg, clientID, &numbers{})
+		p := raw{there, t, c}
+		p.wants(frame{cookie: cookieReset, to: cfg.Peer, from: cfg.Address})
+		<-h.entered // the record of the opening
+		p.sends(data(200, "a value")...)
+		p.wants(ack(200))
+		p.arrives("a value")
+		works(t, "close", c.Close())
+		if _, err := c.Write([]byte{0, 0, 1, 0, 0, 0, 'x'}); err == nil {
+			t.Error("a closed connection can be written")
+		}
+		if st := m.Stats(); st.Connections != 1 || st.Received != 1 {
+			t.Errorf("%+v", st)
+		}
+		close(h.release)
+		<-h.entered // the record of the end comes when the logger is free
+	})
 }

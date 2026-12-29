@@ -154,13 +154,15 @@ Rows of the lifecycle and concurrency standards of otfabric/engineering. Long-li
 | C1 Callback blocks, C5 the slot occupied, C6 Repeated timeouts, C11 Close with an abandoned callback | `TestResponderHandlerIsLate`, `TestResponderLifecycle` |
 | L14 Failure during start | `TestResponderListen`, `TestResponderIgnoresAndRefuses` |
 | C8 Observer, C10 Panic | `TestResponderLog`, `TestAddRoute` |
+| L10, C4 Callback calls Close or Shutdown | `TestResponderEndedByItsHandler` |
 
 The transports in modules of their own are a `net.Conn` or a `net.Listener` under a client or a server, whose rows hold for them through `behaviour_test.go` of each module. Their own rows:
 
 | Row | adsmqtt | adsserial |
 |---|---|---|
 | L1 Close twice, L3 Close during a blocked read | `TestEventsEndBeforeClose`, `TestServeEnds` | `TestEnds`, `TestListener` |
-| L11 Slow callback, L12 Queue at capacity, C1, C8, C11 | `TestEventsAreIsolated`, `TestEventsEndBeforeClose` | n/a: it calls no function of the application but the logger, on a goroutine of its own (`TestLogAndMetrics`) |
+| L11 Slow callback, L12 Queue at capacity, C1, C8, C11 | `TestEventsAreIsolated`, `TestEventsEndBeforeClose`, `TestCloseWithEventsThatDoNotReturn` | It calls no function of the application but the logger, on a goroutine of its own (`TestLogAndMetrics`), which `Close` does not wait for (`TestCloseWithLoggerThatDoesNotReturn`) |
+| L10, C4 Callback calls Close | `TestCloseFromEvents` | n/a |
 | C10 Panic | `TestEventsAreIsolated` | n/a |
 | L16 Close racing reconnect | `TestRecovery` | `TestSession` |
 

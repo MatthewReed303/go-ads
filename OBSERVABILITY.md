@@ -171,7 +171,7 @@ The logger and the event function run on goroutines of their own behind a bounde
 | Warn | `ads over mqtt: limited by the broker` | `network`, `local` |
 | Error | `ads over mqtt: callback panicked` | `callback`: `events` |
 
-The records of dropped messages and of peers come at most once a second for each cause. None has the login at the broker, a topic, the name of a station or the reason of an event, which can have text of a peer. The function of `Events` and the logger are called on one goroutine for each connection to the broker, apart from the one that receives: 64 events wait for them, the end of the connection has room of its own, and `Close` returns after the function has returned for it.
+The records of dropped messages and of peers come at most once a second for each cause. None has the login at the broker, a topic, the name of a station or the reason of an event, which can have text of a peer. The function of `Events` and the logger are called on one goroutine for each connection to the broker, apart from the one that receives: 64 events wait for them, the end of the connection has room of its own, and `Close` returns after the function has returned for it. `Close` waits 5 seconds at most for a function or a logger that does not return, and then returns `adsmqtt.ErrEventsRunning`; neither is called after a `Close` has returned, and the events that were left are counted in `eventsDropped`.
 
 | `adsserial.Stats` | Meaning |
 |---|---|
