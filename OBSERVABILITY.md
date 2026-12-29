@@ -14,7 +14,7 @@ Nothing is logged or reported unless the application asks for it.
 | `cancelled` | Requests that ended because their context was cancelled, sent or not |
 | `connectionLost` | Requests that ended with the connection, by its loss or by `Close`, and those that found none |
 | `notSent` | Requests that were refused in the client for another reason: a limit, or what the request asks for |
-| `invalid` | Requests whose answer could not be used (`ErrInvalidAnswer`) |
+| `invalid` | Requests whose answer could not be used (`ErrInvalidAnswer`): one that does not fit its request, and one that arrived whole and is not what the call asked for. The second kind was answered, so its time is in `answerTime`, and it counts in `malformed` too |
 | `answerTime` | A histogram of how long the answers took, those with an error code included: `count`, `sum` in nanoseconds, and `buckets` for up to 1, 2, 5, 10, 20, 50, 100, 200 and 500 ms, 1, 2 and 5 s (`client.LatencyBounds`), and for longer. It is measured from the call to its return, so it has the queue of the client and the network in it. For each kind of request, `capture` has the times of a recording |
 | `samplesLost` | Samples dropped by full notification queues or the memory limit |
 | `malformed` | Frames that were dropped or ended the connection |
@@ -24,7 +24,7 @@ Nothing is logged or reported unless the application asks for it.
 | `logDropped` | Log records lost because the logger was slow |
 | `pending`, `subscriptions`, `handles`, `memory` | Now |
 
-Every call that asks for a request counts in exactly one of `deviceErrors`, `timeouts`, `cancelled`, `connectionLost`, `notSent` and `invalid`, or in none when it was answered without an error. Counting is an atomic addition on the goroutine of the call; nothing of the application runs for it. With no logger and no recorder a request allocates what it did before these counters: `TestRequestAllocations` pins the number, with the Go version it was measured on, and the test of the same name in package server does so for a server without events, logger and authorizer.
+Every call that asks for a request counts in exactly one of `deviceErrors`, `timeouts`, `cancelled`, `connectionLost`, `notSent` and `invalid`, or in none when it was answered without an error and the call could use the answer. Counting is an atomic addition on the goroutine of the call; nothing of the application runs for it. With no logger and no recorder a request allocates what it did before these counters: `TestRequestAllocations` pins the number, with the Go version it was measured on, and the test of the same name in package server does so for a server without events, logger and authorizer.
 
 `adsmqtt` and `adsserial` have no requests of their own: they carry the frames of a `client.Client`, whose `Stats` has these counters for them too. Their own `Stats` count frames and what the line or the broker did.
 

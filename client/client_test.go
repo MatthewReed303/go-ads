@@ -933,6 +933,10 @@ func TestRequestOutcomes(t *testing.T) {
 		answer(0, []byte{1})
 		_, err = plc.Read(t.Context(), 1, 2, 4)
 		want(t, err, ErrInvalidAnswer)
+		// An answer that fits the request, and not what the call asked for.
+		answer(0, ok(5))
+		_, err = plc.State(t.Context())
+		want(t, err, ErrInvalidAnswer, ErrOutcomeUnknown)
 		// A message without an answer.
 		silent()
 		if err := c.tell(t.Context(), plcAddr, adscodec.CmdWrite, nil); err != nil {
@@ -970,17 +974,18 @@ func TestRequestOutcomes(t *testing.T) {
 		want(t, err, ErrConnectionLost, ErrNotSent)
 
 		got := c.Stats()
-		wantTime := Latency{Count: 3, Sum: 7*time.Second + 3*time.Millisecond}
-		wantTime.Buckets[0], wantTime.Buckets[2], wantTime.Buckets[len(wantTime.Buckets)-1] = 1, 1, 1
-		if got.Requests != 9 || got.Answers != 4 || got.DeviceErrors != 1 || got.Timeouts != 2 || got.Cancelled != 2 || got.ConnectionLost != 2 ||
-			got.NotSent != 1 || got.Invalid != 1 || got.AnswerTime != wantTime {
+		// The answer that the call could not decode was one: its time counts.
+		wantTime := Latency{Count: 4, Sum: 7*time.Second + 3*time.Millisecond}
+		wantTime.Buckets[0], wantTime.Buckets[2], wantTime.Buckets[len(wantTime.Buckets)-1] = 2, 1, 1
+		if got.Requests != 10 || got.Answers != 5 || got.DeviceErrors != 1 || got.Timeouts != 2 || got.Cancelled != 2 || got.ConnectionLost != 2 ||
+			got.NotSent != 1 || got.Invalid != 2 || got.Malformed != 2 || got.AnswerTime != wantTime {
 			t.Errorf("%+v", got)
 		}
 		var total Stats
 		total.addCounters(got)
 		total.addCounters(got)
-		if total.Timeouts != 4 || total.DeviceErrors != 2 || total.Cancelled != 4 || total.ConnectionLost != 4 || total.NotSent != 2 || total.Invalid != 2 ||
-			total.AnswerTime.Count != 6 || total.AnswerTime.Sum != 2*wantTime.Sum || total.AnswerTime.Buckets[2] != 2 {
+		if total.Timeouts != 4 || total.DeviceErrors != 2 || total.Cancelled != 4 || total.ConnectionLost != 4 || total.NotSent != 2 || total.Invalid != 4 ||
+			total.AnswerTime.Count != 8 || total.AnswerTime.Sum != 2*wantTime.Sum || total.AnswerTime.Buckets[2] != 2 {
 			t.Errorf("%+v", total)
 		}
 	})
