@@ -104,6 +104,11 @@ func TestArchiveRefused(t *testing.T) {
 	if err := a.check(); !errors.Is(err, ErrLimit) {
 		t.Error("many bytes:", err)
 	}
+	a = archive(file("a", "x"))
+	a.Taken.Changed = make([]string, maxChanged+1)
+	if err := a.Write(io.Discard); !errors.Is(err, ErrLimit) {
+		t.Error("many files that changed:", err)
+	}
 	full := errors.New("disk full")
 	if err := archive(file("a", "x")).Write(failing{full}); !errors.Is(err, full) {
 		t.Error(err)

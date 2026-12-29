@@ -203,6 +203,15 @@ Of the module [adsserial](adsserial/README.md):
 | `adsserial.ErrNoAcknowledge` | The other end did not confirm a frame, and the connection ended. Whether it carried out the request is not known, unless the error is also `client.ErrNotSent` |
 | `adsserial.ErrTooLong` | A frame has more than `adsserial.MaxData` bytes of data. The connection ended. `Limits.FrameData` prevents it |
 
+## MQTT
+
+Of the module [adsmqtt](adsmqtt/README.md):
+
+| Error | Returned when |
+|---|---|
+| `adsmqtt.ErrConfig` | The configuration cannot work, with what is wrong in the text: `Dial`, `Listen` and `Serve` return it |
+| `adsmqtt.ErrEventsRunning` | `Close` or `CloseContext` of the listener of `Listen` returned while the function of events of its configuration, or the logger, had not returned for the last event: after `EventsPatience`, or when the context ended. Everything else is closed, and that one call may still run. A client of `Dial`, `Shutdown` of a server and `Serve` do not return it |
+
 ## Recordings
 
 | Error | Returned when |

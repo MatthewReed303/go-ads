@@ -283,6 +283,7 @@ type listed struct {
 // A List is decoded as the list that it is, into memory of its size, and its
 // names are checked as those of any list.
 func TestList(t *testing.T) {
+	List[int](nil).sized() // it does nothing: it is there to tell a List from another slice
 	s := Of(reflect.TypeFor[listed]())
 	for text, want := range map[string]error{
 		`{"name":"a","items":[{"name":"b","items":[{"plain":[1,2,3]},{}]},{"items":[]},{"items":null}],"plain":[]}`: nil,
