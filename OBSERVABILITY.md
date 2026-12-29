@@ -144,7 +144,7 @@ The events have four classes, each with its own room in the queue and its own co
 
 A function of `WithEvents` that panics loses that event and gets the next one; the counter `panics` has it.
 
-A panic of the server itself on the goroutine of a connection ends that connection alone: its `ConnectionClosed` has `CauseFault`, and `panics` counts it. Every lock of the server is released by a deferred call, so no panic leaves one held. When the panic came while the server held the lock of what all connections share (the connections, the clients, the programs and the forwardings), nothing can say what that state is worth: the server stops accepting and ends every connection, as `Close` does, `Done` is closed, `faults` is 1, and the log has `fault in the state of the server: it closes`. Start a new server then.
+A panic of the server itself on the goroutine of a connection ends that connection alone: its `ConnectionClosed` has `CauseFault`, unless the server closed at that moment, and `panics` counts it. Every lock of the server is released by a deferred call, so no panic leaves one held. When the panic came while the server held the lock of what all connections share (the connections, the clients, the programs and the forwardings), nothing can say what that state is worth: the server stops accepting and ends every connection, as `Close` does, `Done` is closed, `faults` is 1, and the log has `fault in the state of the server: it closes`. Start a new server then.
 
 With Secure ADS, a failed handshake is a `ConnectionRefused` event with the reason, and counts in `Refused`. The reason can hold the NetID and the names that an unknown client sent.
 
