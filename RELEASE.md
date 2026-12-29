@@ -12,7 +12,7 @@ What the hardening round of v0.28.0 left open: how connections end, and fair sha
 
 ### Breaking
 
-- **A router that forwards refuses requests about files whose form is not published**: the index groups 100 to 102, 124 to 130 and 135 to 139 of the system service, alone or in a sum, with 0x723. They went to the device unchanged, and a handle in them could be that of another client. A program on the machine of the router gets them as before.
+- **A router that forwards refuses requests about files whose form is not published**: the index groups 100 to 102, 124 to 130 and 135 to 139 of the system service, alone or in a sum, with 0x723. They went to the device unchanged, as the router does not know where they have the handle of a file. A program on the machine of the router gets them as before.
 - **The handles of methods have a share of `Limits.Memory`:** one connection an eighth, one source (an IPv4 address or an IPv6 network of 64 bits) a quarter. One more is refused with `CodeNoMemory`. With names of 4000 bytes that is about 1970 handles for a connection at the defaults, where it was 4096; with short names nothing changes. Connections without an address, as over MQTT, are one source.
 - **`snapshot.Read` counts inherited members** against `Limits.Types`. A file with more is refused, and the error for a limit of types matches `ErrLimit` and `ErrFile`.
 - **A `Close` or `Shutdown` during another one returns when the connection has been closed**, and not before. `Shutdown` still returns when its context ends.
