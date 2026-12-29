@@ -53,7 +53,7 @@ func (c *Client) added(source ams.Addr) (dropped int) {
 
 func (c *Client) unmatchedSamples(n int) {
 	for range n {
-		c.count(&c.stats.unmatched, "unmatched", errors.New("sample for an unknown notification handle"))
+		c.count(nUnmatched, "unmatched", errors.New("sample for an unknown notification handle"))
 	}
 }
 

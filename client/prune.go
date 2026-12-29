@@ -123,9 +123,9 @@ func (c *Client) prune() {
 			c.pruned(item, errors.Is(err, errPruneLater))
 			switch {
 			case err == nil:
-				c.stats.pruned.Add(1)
+				c.add(nPruned, 1)
 			case !errors.Is(err, errPruneLater):
-				c.stats.pruneFailed.Add(1)
+				c.add(nPruneFailed, 1)
 			}
 		}
 	}

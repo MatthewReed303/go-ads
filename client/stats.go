@@ -44,27 +44,6 @@ type Stats struct {
 	Memory        int64 `json:"memory"`        // bytes counted against [Limits].Memory now
 }
 
-// addCounters adds what only grows. It stays when a connection has ended.
-func (s *Stats) addCounters(o Stats) {
-	s.Requests += o.Requests
-	s.Answers += o.Answers
-	s.Notifications += o.Notifications
-	s.SamplesLost += o.SamplesLost
-	s.Malformed += o.Malformed
-	s.Unmatched += o.Unmatched
-	s.Compatibility += o.Compatibility
-	s.LogDropped += o.LogDropped
-	s.Pruned += o.Pruned
-	s.PruneFailed += o.PruneFailed
-	s.DeviceErrors += o.DeviceErrors
-	s.Timeouts += o.Timeouts
-	s.Cancelled += o.Cancelled
-	s.ConnectionLost += o.ConnectionLost
-	s.NotSent += o.NotSent
-	s.Invalid += o.Invalid
-	s.AnswerTime.add(o.AnswerTime)
-}
-
 var latencyBounds = [...]time.Duration{
 	time.Millisecond, 2 * time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond, 50 * time.Millisecond,
 	100 * time.Millisecond, 200 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 5 * time.Second,
@@ -84,14 +63,6 @@ type Latency struct {
 	// Buckets has how many took up to each of [LatencyBounds] and more than the one
 	// before, and at last how many took longer than all. They add up to Count.
 	Buckets [len(latencyBounds) + 1]uint64 `json:"buckets"`
-}
-
-func (l *Latency) add(o Latency) {
-	l.Count += o.Count
-	l.Sum += o.Sum
-	for i, n := range o.Buckets {
-		l.Buckets[i] += n
-	}
 }
 
 // latency counts a [Latency] without a lock.
@@ -125,20 +96,20 @@ func (c *Client) ended(start time.Time, oneWay bool, err error) {
 	switch {
 	case err == nil && oneWay: // it has no answer
 	case err == nil:
-		c.stats.answerTime.observe(time.Since(start))
+		c.took(time.Since(start))
 	case code && !errors.Is(err, ErrNotSent):
-		c.stats.deviceErrors.Add(1)
-		c.stats.answerTime.observe(time.Since(start))
+		c.add(nDeviceErrors, 1)
+		c.took(time.Since(start))
 	case errors.Is(err, ErrTimeout):
-		c.stats.timeouts.Add(1)
+		c.add(nTimeouts, 1)
 	case errors.Is(err, context.Canceled):
-		c.stats.cancelled.Add(1)
+		c.add(nCancelled, 1)
 	case errors.Is(err, ErrConnectionLost), errors.Is(err, ErrClosed):
-		c.stats.connectionLost.Add(1)
+		c.add(nConnectionLost, 1)
 	case errors.Is(err, ErrNotSent):
-		c.stats.notSent.Add(1)
+		c.add(nNotSent, 1)
 	default:
-		c.stats.invalid.Add(1)
+		c.add(nInvalid, 1)
 	}
 }
 
@@ -152,23 +123,65 @@ func (s *Stats) addGauges(o Stats, connected bool) {
 	s.Memory += o.Memory
 }
 
+// What a client counts. A client of a session counts it for the session too, in the same
+// step: the total of a session is counted, and not added up from what connections had
+// when they ended.
+type counter int
+
+const (
+	nRequests counter = iota
+	nAnswers
+	nNotifications
+	nLost
+	nMalformed
+	nUnmatched
+	nCompatibility
+	nPruned
+	nPruneFailed
+	nDeviceErrors
+	nTimeouts
+	nCancelled
+	nConnectionLost
+	nNotSent
+	nInvalid
+	nCounters
+)
+
 type counters struct {
-	requests, answers, notifications, lost, malformed, unmatched, compatibility, pruned, pruneFailed atomic.Uint64
-	deviceErrors, timeouts, cancelled, connectionLost, notSent, invalid                              atomic.Uint64
-	answerTime                                                                                       latency
+	n          [nCounters]atomic.Uint64
+	answerTime latency
+}
+
+// load reads them into s.
+func (c *counters) load(s *Stats) {
+	s.Requests, s.Answers, s.Notifications = c.n[nRequests].Load(), c.n[nAnswers].Load(), c.n[nNotifications].Load()
+	s.SamplesLost, s.Malformed, s.Unmatched = c.n[nLost].Load(), c.n[nMalformed].Load(), c.n[nUnmatched].Load()
+	s.Compatibility, s.Pruned, s.PruneFailed = c.n[nCompatibility].Load(), c.n[nPruned].Load(), c.n[nPruneFailed].Load()
+	s.DeviceErrors, s.Timeouts, s.Cancelled = c.n[nDeviceErrors].Load(), c.n[nTimeouts].Load(), c.n[nCancelled].Load()
+	s.ConnectionLost, s.NotSent, s.Invalid = c.n[nConnectionLost].Load(), c.n[nNotSent].Load(), c.n[nInvalid].Load()
+	s.AnswerTime = c.answerTime.load()
+}
+
+// add counts d of k, for the client and for its session.
+func (c *Client) add(k counter, d uint64) {
+	c.stats.n[k].Add(d)
+	if c.cfg.total != nil {
+		c.cfg.total.n[k].Add(d)
+	}
+}
+
+// took counts a request that was answered after d.
+func (c *Client) took(d time.Duration) {
+	c.stats.answerTime.observe(d)
+	if c.cfg.total != nil {
+		c.cfg.total.answerTime.observe(d)
+	}
 }
 
 // Stats returns the counters. They stay readable after Close.
 func (c *Client) Stats() Stats {
-	s := Stats{
-		Requests: c.stats.requests.Load(), Answers: c.stats.answers.Load(), Notifications: c.stats.notifications.Load(),
-		SamplesLost: c.stats.lost.Load(), Malformed: c.stats.malformed.Load(), Unmatched: c.stats.unmatched.Load(),
-		Compatibility: c.stats.compatibility.Load(), LogDropped: c.log.Dropped(), Memory: c.memory.Load(),
-		Pruned: c.stats.pruned.Load(), PruneFailed: c.stats.pruneFailed.Load(),
-		DeviceErrors: c.stats.deviceErrors.Load(), Timeouts: c.stats.timeouts.Load(), Cancelled: c.stats.cancelled.Load(),
-		ConnectionLost: c.stats.connectionLost.Load(), NotSent: c.stats.notSent.Load(), Invalid: c.stats.invalid.Load(),
-		AnswerTime: c.stats.answerTime.load(),
-	}
+	s := Stats{LogDropped: c.log.Dropped(), Memory: c.memory.Load()}
+	c.stats.load(&s)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s.Pending, s.Subscriptions, s.Handles = len(c.pending), len(c.subs), c.handles
@@ -213,8 +226,8 @@ func (c *Client) logEvent(level slog.Level, msg, reason string) {
 }
 
 // count counts a dropped frame or sample, and logs it at a limited rate.
-func (c *Client) count(n *atomic.Uint64, kind string, err error) {
-	n.Add(1)
+func (c *Client) count(k counter, kind string, err error) {
+	c.add(k, 1)
 	if c.log == nil {
 		return
 	}

@@ -84,6 +84,7 @@ const (
 const defaultTimeout = 5 * time.Second
 
 type config struct {
+	total      *counters // of the session that the client is of, or nil
 	local      *ams.Addr
 	register   *uint16
 	timeout    time.Duration

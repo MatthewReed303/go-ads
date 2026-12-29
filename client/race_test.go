@@ -215,7 +215,7 @@ func TestHandleCloseWaits(t *testing.T) {
 					t.Error(err)
 				}
 				synctest.Wait() // the writer counts after the device has read
-				c.stats.requests.Store(0)
+				c.stats.n[nRequests].Store(0)
 			}
 			cancel()
 		}

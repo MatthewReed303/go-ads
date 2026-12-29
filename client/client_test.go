@@ -981,13 +981,6 @@ func TestRequestOutcomes(t *testing.T) {
 			got.NotSent != 1 || got.Invalid != 2 || got.Malformed != 2 || got.AnswerTime != wantTime {
 			t.Errorf("%+v", got)
 		}
-		var total Stats
-		total.addCounters(got)
-		total.addCounters(got)
-		if total.Timeouts != 4 || total.DeviceErrors != 2 || total.Cancelled != 4 || total.ConnectionLost != 4 || total.NotSent != 2 || total.Invalid != 4 ||
-			total.AnswerTime.Count != 8 || total.AnswerTime.Sum != 2*wantTime.Sum || total.AnswerTime.Buckets[2] != 2 {
-			t.Errorf("%+v", total)
-		}
 	})
 	bounds := LatencyBounds()
 	if len(bounds) != len(Latency{}.Buckets)-1 || bounds[0] != time.Millisecond || bounds[len(bounds)-1] != 5*time.Second || !slices.IsSorted(bounds) {

@@ -1316,3 +1316,61 @@ func TestSessionSubscriptionStateInHandler(t *testing.T) {
 		}
 	})
 }
+
+// The total of a session is the sum of what its connections count, also of what they
+// count after they have ended: the requests that were on their way when a connection was
+// cut, and one that is asked of a connection that is gone. Nothing is counted twice.
+func TestSessionTotalIsThatOfItsConnections(t *testing.T) {
+	session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+		const waiting = 16
+		var all []*client.Client
+		for range 4 {
+			c, err := s.WaitClient(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, c)
+			d := c.Device(plcAddr)
+			if _, err := d.State(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			p.delay.Store(int64(time.Second)) // the answers come late
+			var wg sync.WaitGroup
+			for range waiting {
+				wg.Go(func() { _, _ = d.State(t.Context()) })
+			}
+			synctest.Wait() // they are on their way
+			p.cut(nil)
+			total := s.Stats().Total
+			wg.Wait()
+			if _, err := d.State(t.Context()); !errors.Is(err, client.ErrConnectionLost) && !errors.Is(err, client.ErrClosed) { // of a connection that is gone
+				t.Error(err)
+			}
+			p.delay.Store(0)
+			if after := s.Stats().Total; after.ConnectionLost < total.ConnectionLost {
+				t.Errorf("%d requests lost, and %d before", after.ConnectionLost, total.ConnectionLost)
+			}
+			time.Sleep(5 * time.Second)
+		}
+		if c, err := s.WaitClient(t.Context()); err != nil {
+			t.Fatal(err)
+		} else if !slices.Contains(all, c) {
+			all = append(all, c)
+		}
+		var sum client.Stats
+		for _, c := range all {
+			st := c.Stats()
+			sum.Requests, sum.Answers = sum.Requests+st.Requests, sum.Answers+st.Answers
+			sum.DeviceErrors, sum.Timeouts, sum.Cancelled = sum.DeviceErrors+st.DeviceErrors, sum.Timeouts+st.Timeouts, sum.Cancelled+st.Cancelled
+			sum.ConnectionLost, sum.NotSent, sum.Invalid = sum.ConnectionLost+st.ConnectionLost, sum.NotSent+st.NotSent, sum.Invalid+st.Invalid
+			sum.AnswerTime.Count += st.AnswerTime.Count
+		}
+		total := s.Stats().Total
+		got := client.Stats{Requests: total.Requests, Answers: total.Answers, DeviceErrors: total.DeviceErrors, Timeouts: total.Timeouts, Cancelled: total.Cancelled,
+			ConnectionLost: total.ConnectionLost, NotSent: total.NotSent, Invalid: total.Invalid}
+		got.AnswerTime.Count = total.AnswerTime.Count
+		if got != sum || sum.ConnectionLost < 4*(waiting+1) {
+			t.Errorf("the session counts %+v, and its connections %+v", got, sum)
+		}
+	})
+}

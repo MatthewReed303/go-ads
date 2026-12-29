@@ -294,7 +294,7 @@ func (c *Client) confirmed(r *call, subs []*Subscription, handles []uint32) ([][
 // push adds a sample; the reader calls it.
 func (s *Subscription) push(in adscodec.Sample) {
 	if len(in.Data) > s.req.Length {
-		s.c.count(&s.c.stats.malformed, "malformed", fmt.Errorf("sample of %d bytes, %d were asked for", len(in.Data), s.req.Length))
+		s.c.count(nMalformed, "malformed", fmt.Errorf("sample of %d bytes, %d were asked for", len(in.Data), s.req.Length))
 		return
 	}
 	switch queued, full := s.put(in); {
@@ -352,7 +352,7 @@ func (s *Subscription) loseOne() {
 func (s *Subscription) lose() {
 	s.lost++
 	s.gap++
-	s.c.stats.lost.Add(1)
+	s.c.add(nLost, 1)
 }
 
 // dropFirst removes the first sample and keeps the gap it reported.

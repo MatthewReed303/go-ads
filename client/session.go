@@ -83,7 +83,8 @@ type Session struct {
 	changed chan struct{}         // closed when client changes
 	ending  bool                  // Close or Shutdown was called
 	running int                   // goroutines
-	stats   SessionStats          // Total has the counters of the clients that ended, and no gauges
+	stats   SessionStats          // Total has the records that the clients that ended did not log, and no more
+	total   *counters             // what all clients counted, each as it counted it for itself
 	starts  map[ams.NetID]*starts // of the devices that were looked at
 	watched []ams.NetID           // by [Session.WatchRestarts]
 	clients []*Client             // those that did not end yet: a handler can outlive its connection
@@ -98,8 +99,11 @@ type SessionStats struct {
 	// theirs still runs. With [MaxUnfinished] of them the session does not connect again.
 	Unfinished int `json:"unfinished"`
 
-	// Total adds up the [Stats] of every connection, also of those that were short.
-	// Pending, Subscriptions, Handles and Memory are what is in use now.
+	// Total has what every connection of the session counted in its [Stats], also those
+	// that were short, and also what one counts after it has ended: a request that
+	// was on its way then, and one that is asked of it later. Each is counted once, when
+	// its connection counts it. Pending, Subscriptions, Handles and Memory are what is
+	// in use now.
 	Total Stats `json:"total"`
 }
 
@@ -122,11 +126,15 @@ func DialSession(ctx context.Context, address string, r Reconnect, opts ...Optio
 	if r.MinWait < 0 || r.MaxWait < r.MinWait {
 		return nil, fmt.Errorf("ads: reconnect: waits from %v to %v", r.MinWait, r.MaxWait)
 	}
+	// Every client of the session counts into total what it counts for itself, at the
+	// time and for as long as it does: also after its connection has ended.
+	total := new(counters)
+	opts = append(slices.Clone(opts), func(c *config) { c.total = total })
 	c, err := Dial(ctx, address, opts...)
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{address: address, opts: opts, wait: r, ended: make(chan struct{}), done: make(chan struct{}), changed: make(chan struct{})}
+	s := &Session{address: address, opts: opts, total: total, wait: r, ended: make(chan struct{}), done: make(chan struct{}), changed: make(chan struct{})}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.running = 1
 	s.set(c, nil)
@@ -221,7 +229,7 @@ func (s *Session) set(c *Client, err error) bool {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.clients = slices.DeleteFunc(s.clients, func(o *Client) bool { return o == c })
-			s.stats.Total.addCounters(c.Stats())
+			s.stats.Total.LogDropped += c.log.Dropped()
 		}()
 	}
 	if s.ending {
@@ -373,9 +381,10 @@ func (s *Session) Stats() SessionStats {
 			stats.Unfinished++
 		}
 		now := c.Stats()
-		stats.Total.addCounters(now)
+		stats.Total.LogDropped += now.LogDropped
 		stats.Total.addGauges(now, c.Err() == nil)
 	}
+	s.total.load(&stats.Total)
 	return stats
 }
 

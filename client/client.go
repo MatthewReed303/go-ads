@@ -639,11 +639,11 @@ func (c *Client) transmit(r *call) error {
 	}
 	defer c.written(r)
 	// Counted before it leaves: its answer can come before Write has returned.
-	c.stats.requests.Add(1)
+	c.add(nRequests, 1)
 	n, err := c.conn.Write(r.frame)
 	if err != nil {
 		if n == 0 {
-			c.stats.requests.Add(^uint64(0)) // nothing of it has left
+			c.add(nRequests, ^uint64(0)) // nothing of it has left
 		}
 		r.started.Store(n > 0)
 		return err
@@ -668,7 +668,7 @@ func (c *Client) read() {
 		}
 		if err != nil {
 			if errors.Is(err, transport.ErrFraming) {
-				c.count(&c.stats.malformed, "malformed", err)
+				c.count(nMalformed, "malformed", err)
 			}
 			c.lose(err)
 			return
@@ -706,15 +706,15 @@ func (c *Client) frame(h ams.Header) error {
 	case c.registered != nil && c.Err() != nil: // it has ended, and waits for the port
 		return nil
 	case h.Target != c.local || h.StateFlags&adscodec.FlagCommand == 0:
-		c.count(&c.stats.unmatched, "unmatched", errors.New("frame for another address"))
+		c.count(nUnmatched, "unmatched", errors.New("frame for another address"))
 		return nil
 	case h.StateFlags&adscodec.FlagResponse != 0:
 		return c.answer(h)
 	case h.Command != adscodec.CmdNotification:
-		c.count(&c.stats.unmatched, "unmatched", errors.New("request sent to a client"))
+		c.count(nUnmatched, "unmatched", errors.New("request sent to a client"))
 		return nil
 	}
-	c.stats.notifications.Add(1)
+	c.add(nNotifications, 1)
 	if !c.reserve(int64(h.Length)) {
 		c.loseFrame(h.Source)
 		return nil
@@ -730,11 +730,11 @@ func (c *Client) frame(h ams.Header) error {
 		if errors.As(err, &wrong) && wrong.Short() {
 			err = fmt.Errorf("%w: see WithCompatibility(DotNetNotificationLength)", err)
 		}
-		c.count(&c.stats.malformed, "malformed", err)
+		c.count(nMalformed, "malformed", err)
 		return nil
 	}
 	if n.Length == adscodec.LengthShort {
-		c.stats.compatibility.Add(1)
+		c.add(nCompatibility, 1)
 	}
 	for s := range n.Samples() {
 		if sub := c.subscription(h.Source, s.Handle, &s); sub != nil {
@@ -749,7 +749,7 @@ func (c *Client) frame(h ams.Header) error {
 func (c *Client) subscription(source ams.Addr, handle uint32, s *adscodec.Sample) *Subscription {
 	sub, kept := c.taker(subKey{source, handle}, s)
 	if sub == nil && !kept {
-		c.count(&c.stats.unmatched, "unmatched", errors.New("sample for an unknown notification handle"))
+		c.count(nUnmatched, "unmatched", errors.New("sample for an unknown notification handle"))
 	}
 	return sub
 }
@@ -807,7 +807,7 @@ func (c *Client) waiting(h ams.Header) *call {
 func (c *Client) answer(h ams.Header) error {
 	r := c.waiting(h)
 	if r == nil {
-		c.count(&c.stats.unmatched, "unmatched", errors.New("answer without a request"))
+		c.count(nUnmatched, "unmatched", errors.New("answer without a request"))
 		return c.lateAnswer(h)
 	}
 	defer c.wasRead(r)
@@ -839,18 +839,18 @@ func (c *Client) answer(h ams.Header) error {
 		if valid {
 			c.works()
 		}
-		c.count(&c.stats.unmatched, "unmatched", errors.New("answer after its request ended"))
+		c.count(nUnmatched, "unmatched", errors.New("answer after its request ended"))
 		return nil
 	}
 	if r.confirm != nil && res.err == nil {
 		res.err = r.confirm(r, res.data)
 	}
 	if errors.Is(res.err, ErrInvalidAnswer) {
-		c.count(&c.stats.malformed, "malformed", res.err)
+		c.count(nMalformed, "malformed", res.err)
 	} else if valid { // else the caller finds out, and counts it
 		c.works()
 	}
-	c.stats.answers.Add(1)
+	c.add(nAnswers, 1)
 	c.wasRead(r) // before the caller goes on
 	r.result <- res
 	return nil
