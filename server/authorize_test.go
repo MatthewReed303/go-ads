@@ -17,6 +17,7 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/internal/pipe"
 	"github.com/otfabric/go-ads/secure"
 	"github.com/otfabric/go-ads/server"
 )
@@ -564,4 +565,117 @@ func TestAuthorizerNames(t *testing.T) {
 	if _, err := server.New(plc, server.WithAuthorizerTimeout(-1)); err == nil {
 		t.Error("a negative time")
 	}
+}
+
+// A route change is asked as one where this server carries it out, at any AMS port, and
+// for a system service that it passes a request on to. At another port of a device on
+// another machine, or of a program, the index groups mean what that one makes of them,
+// which the router cannot know: a change there is asked as a write.
+func TestAuthorizerRouteChangePassedOn(t *testing.T) {
+	a := new(asked)
+	last := func(t *testing.T, what string, want server.Operation, forwarded bool) {
+		t.Helper()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if len(a.all) == 0 {
+			t.Fatalf("%s: nothing was asked", what)
+		}
+		if q := a.all[len(a.all)-1]; q.Operation != want || q.Forwarded != forwarded || q.Group != adscodec.GroupRemoveRoute {
+			t.Errorf("%s: asked as %v, forwarded %t, group %d; want %v, %t", what, q.Operation, q.Forwarded, q.Group, want, forwarded)
+		}
+		a.all = nil
+	}
+	atDeviceWith(t, []server.Option{server.WithAuthorizer(a.authorize)}, server.Forwarding{Rules: []server.ForwardRule{rule(server.Full)}}, nil, func(t *testing.T, g gateway, d *server.Server) {
+		ctx := t.Context()
+		c := g.dial(t, source)
+		defer shut(t, c)
+		_ = c.Device(ams.Addr{NetID: far.NetID, Port: adscodec.PortSystemService}).RemoveRoute(ctx, "x")
+		last(t, "the system service of a device on another machine", server.OperationRoute, true)
+		_ = c.Device(far).RemoveRoute(ctx, "x")
+		last(t, "another port of that device", server.OperationWrite, true)
+		// Who refuses route changes only lets that write pass, and the device decides.
+		a.set(func(_ context.Context, q server.AccessRequest) error {
+			if q.Operation == server.OperationRoute {
+				return errors.New("no")
+			}
+			return nil
+		})
+		code(t, "the system service", c.Device(ams.Addr{NetID: far.NetID, Port: adscodec.PortSystemService}).RemoveRoute(ctx, "x"), adscodec.CodeAccessDenied)
+		if err := c.Device(far).RemoveRoute(ctx, "x"); errors.Is(err, adscodec.CodeAccessDenied) || err == nil {
+			t.Errorf("another port: %v, want the answer of the device, which has no such group", err)
+		}
+		a.set(nil)
+	})
+	withLocal(t, []server.Option{server.WithAuthorizer(a.authorize)}, func(t *testing.T, r localRouter) {
+		ctx := t.Context()
+		// A device of this server carries a route change out itself, at a port that is not
+		// that of the system service too.
+		removed := 0
+		reg := r.serve(t, device(t, helper, 7))
+		defer func() { _ = reg.Close() }()
+		own := device(t, ams.Addr{NetID: plc.NetID, Port: 852}, 1)
+		must(t, own.ServeRoutes(server.RouteService{Remove: func(context.Context, string) error { removed++; return nil }}))
+		join(t, r.routed, own)
+		c := r.client(t)
+		defer shut(t, c)
+		a.classes()
+		must(t, c.Device(ams.Addr{NetID: plc.NetID, Port: 852}).RemoveRoute(ctx, "x"))
+		last(t, "a device of this server at port 852", server.OperationRoute, false)
+		_ = c.Device(helper).RemoveRoute(ctx, "x")
+		last(t, "a program", server.OperationWrite, true)
+		a.set(func(_ context.Context, q server.AccessRequest) error {
+			if q.Operation == server.OperationRoute {
+				return errors.New("no")
+			}
+			return nil
+		})
+		code(t, "a device of this server", c.Device(ams.Addr{NetID: plc.NetID, Port: 852}).RemoveRoute(ctx, "x"), adscodec.CodeAccessDenied)
+		if removed != 1 {
+			t.Errorf("%d routes removed, want the one that was allowed", removed)
+		}
+		a.set(nil)
+	})
+}
+
+// A program on the machine of the router that asks a device on another machine is asked
+// about as a client is: the rules of Forward first, then the authorizer, and what is
+// refused does not reach the device.
+func TestAuthorizerForwardedFromProgram(t *testing.T) {
+	a := new(asked)
+	rules := []server.ForwardRule{{Clients: []ams.NetID{gatewayID}, Ports: []uint16{far.Port}, Access: server.Full}}
+	atDeviceWith(t, []server.Option{server.WithAuthorizer(a.authorize)}, server.Forwarding{Rules: rules}, nil, func(t *testing.T, g gateway, d *server.Server) {
+		ctx := t.Context()
+		local := pipe.Listen("127.0.0.1:48898")
+		served := make(chan error, 1)
+		go func() { served <- g.ServeLocal(local, gatewayID) }()
+		defer func() {
+			_ = local.Close()
+			<-served
+		}()
+		p, err := client.Dial(ctx, "127.0.0.1", client.WithRegistration(0), client.WithDialer(local.Dialer("127.0.0.1:50000")))
+		must(t, err)
+		defer shut(t, p)
+		dev := p.Device(far)
+		must(t, dev.Write(ctx, server.SymbolGroup, 0, []byte{8, 0}))
+		a.mu.Lock()
+		if len(a.all) != 1 || !a.all[0].Forwarded || a.all[0].Identity != server.IdentityLocal || a.all[0].Operation != server.OperationWrite || a.all[0].Target != far {
+			t.Errorf("asked: %+v", a.all)
+		}
+		a.all = nil
+		a.mu.Unlock()
+		a.set(refuseAll)
+		code(t, "a write", dev.Write(ctx, server.SymbolGroup, 0, []byte{9, 0}), adscodec.CodeAccessDenied)
+		if _, err := dev.Read(ctx, server.SymbolGroup, 0, 2); !errors.Is(err, adscodec.CodeAccessDenied) {
+			t.Errorf("a read: %v", err)
+		}
+		res, err := dev.SumRead(ctx, []adscodec.ReadRequest{{Group: server.SymbolGroup, Length: 2}})
+		code(t, "an item of a sum", item(res, err), adscodec.CodeAccessDenied)
+		if v, _ := d.Value("Main.x"); v[0] != 8 {
+			t.Error("the device has", v)
+		}
+		if got := a.classes(); len(got) != 3 {
+			t.Errorf("asked %v, want each request once", got)
+		}
+		a.set(nil)
+	})
 }

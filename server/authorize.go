@@ -196,6 +196,7 @@ type unit struct {
 // its handles and handlers, a router that passes a request on only its bytes.
 type knows struct {
 	files, routes bool                                         // the index groups of files, and of routes, are what they are at a system service
+	device        *Server                                      // the device that carries the request out, whose table says what its groups do; nil for a request that is passed on
 	method        func(handle uint32) bool                     // the handle is that of a method; nil where nobody can tell
 	looks         func(group, offset uint32, data []byte) bool // a ReadWrite that only looks something up; nil without
 	reads         func(group uint32) bool                      // a Read of the group is known to read; nil when every Read is
@@ -214,12 +215,16 @@ func operationOf(u unit, k knows) Operation {
 	default: // a line for the log
 		return OperationWrite
 	}
+	does := Operation(0)
+	if k.device != nil {
+		does = k.device.does(u.group)
+	}
 	switch {
-	case k.files && fileGroup(u.group):
+	case k.files && fileGroup(u.group), does == OperationFile:
 		return OperationFile
 	case u.command == adscodec.CmdRead && (k.reads == nil || k.reads(u.group)):
 		return OperationRead
-	case k.routes && routeGroup(u.group):
+	case k.routes && routeGroup(u.group), does == OperationRoute:
 		return OperationRoute
 	case u.command == adscodec.CmdRead: // of something that nobody knows to read only
 	case u.command == adscodec.CmdWrite:
@@ -367,7 +372,9 @@ func (c *link) rule(qs questions, leaveOut func(item int, code adscodec.ReturnCo
 // items. One that the device cannot read, or that has no such command, has the code
 // that the device answers it with.
 func (c *conn) questions(h ams.Header, body []byte) questions {
-	k := knows{files: c.s.servedFiles() != nil, routes: true, method: c.calls, looks: func(group, offset uint32, data []byte) bool {
+	// The index groups of routes are a route change at a device of this server at any
+	// port, and so is every group that its table gives to the service of the routes.
+	k := knows{device: c.s, routes: true, method: c.calls, looks: func(group, offset uint32, data []byte) bool {
 		return c.s.group(group).onlyLooks(offset, data)
 	}}
 	u := unit{command: h.Command, length: len(body)}
@@ -449,6 +456,10 @@ func questionsApart(h ams.Header, q *apart, err error, length int) questions {
 		}
 		return unread(err)
 	}
+	// This server carries nothing of it out, and knows of the target only its port: the
+	// index groups of files and of routes are those at the system service, where Beckhoff
+	// has them, and at any other port they are what the device or the program makes of
+	// them, which the router cannot know. A change there is a write.
 	k := knows{reads: observedRead}
 	k.files = h.Target.Port == adscodec.PortSystemService
 	k.routes = k.files

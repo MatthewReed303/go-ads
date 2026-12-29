@@ -854,7 +854,7 @@ func (c *conn) readWriteRequest(h ams.Header, r adscodec.ReadWriteRequest, verdi
 			return c.call(h, r, to)
 		}
 	}
-	if f := c.s.servedFiles(); f != nil && fileGroup(r.Group) {
+	if f := c.s.filesOf(r.Group); f != nil {
 		return c.fileRequest(h, f, r)
 	}
 	if o, ok := c.readWriteOwn(r); ok {
