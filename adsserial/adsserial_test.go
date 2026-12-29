@@ -712,3 +712,33 @@ func TestRefused(t *testing.T) {
 		}
 	}
 }
+
+// slowPort is a port that takes five seconds to close.
+type slowPort struct{ io.ReadWriteCloser }
+
+func (p slowPort) Close() error {
+	time.Sleep(5 * time.Second)
+	return errors.Join(p.ReadWriteCloser.Close(), errBroken)
+}
+
+// Every Close of a listener returns when the port is closed, and says how that went.
+func TestListenerClosedTogether(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLine()
+		ln, err := Listen(t.Context(), func(ctx context.Context) (io.ReadWriteCloser, error) {
+			p, err := l.side(0)(ctx)
+			return slowPort{p}, err
+		}, Config{}, clientID)
+		works(t, "listen", err)
+		start := time.Now()
+		var all sync.WaitGroup
+		for range 3 {
+			all.Go(func() {
+				if err := ln.Close(); !errors.Is(err, errBroken) || time.Since(start) != 5*time.Second {
+					t.Errorf("%v after %v", err, time.Since(start))
+				}
+			})
+		}
+		all.Wait()
+	})
+}

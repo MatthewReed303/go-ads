@@ -18,6 +18,7 @@ type heirs struct {
 	state   []uint8 // 0: not seen
 	members [][]DataType
 	left    int // what it may still add; see weight
+	entries int // types and members so far
 	room    *budget
 }
 
@@ -27,13 +28,25 @@ const (
 )
 
 func (t *Types) inherit(room *budget) error {
-	h := heirs{t, make([]uint8, len(t.list)), make([][]DataType, len(t.list)), t.limits.Values, room}
+	h := heirs{t, make([]uint8, len(t.list)), make([][]DataType, len(t.list)), t.limits.Values, len(t.list), room}
+	for i := range t.list {
+		h.entries += len(t.list[i].Members)
+	}
+	if h.over() {
+		return h.tooMany()
+	}
 	for i := range t.list {
 		if _, err := h.all(i, 1); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (h *heirs) over() bool { return h.limits.Entries > 0 && h.entries > h.limits.Entries }
+
+func (h *heirs) tooMany() error {
+	return fmt.Errorf("%w: more than %d types and members, with those that are inherited", ErrTypeLimit, h.limits.Entries)
 }
 
 // all returns the members of an entry with those that it inherits.
@@ -85,6 +98,9 @@ func (h *heirs) extend(i int, e *DataType, level int) ([]DataType, error) {
 		}
 		if h.left < 0 {
 			return nil, fmt.Errorf("%w: %q inherits too many members", ErrTypeLimit, e.Name)
+		}
+		if h.entries += len(list); h.over() {
+			return nil, h.tooMany()
 		}
 		// The members are there once more, each as an entry; what they hold is shared.
 		if !h.room.take(entryMemory * (len(list) + len(e.Members))) {

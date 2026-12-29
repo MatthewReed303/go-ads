@@ -89,12 +89,20 @@ const symbolFixed = 30
 // attributes or extended flags that could not be read.
 func (s Symbol) Append(b []byte) ([]byte, error) { return s.append(b, 0) }
 
-func (s Symbol) append(b []byte, page CodePage) ([]byte, error) {
+// known reports why the entry cannot be written, whatever its texts are.
+func (s Symbol) known() error {
 	if s.Flags&SymbolFlagAttributes != 0 && s.Attributes == nil {
-		return nil, fmt.Errorf("%s: %w", s.Name, unsupported("its attributes could not be read"))
+		return fmt.Errorf("%s: %w", s.Name, unsupported("its attributes could not be read"))
 	}
 	if s.ExtendedFlags == ExtendedFlagsUnknown {
-		return nil, fmt.Errorf("%s: %w", s.Name, unsupported("its extended flags could not be read"))
+		return fmt.Errorf("%s: %w", s.Name, unsupported("its extended flags could not be read"))
+	}
+	return nil
+}
+
+func (s Symbol) append(b []byte, page CodePage) ([]byte, error) {
+	if err := s.known(); err != nil {
+		return nil, err
 	}
 	flags := s.Flags &^ symbolFlagsData
 	var guid, attributes, extended []byte

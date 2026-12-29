@@ -13,6 +13,7 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/events"
 )
 
 // Call is a method call of a client.
@@ -46,6 +47,40 @@ type callee struct {
 // memory is what a handle for it takes of [Limits].Memory: the name, and what is kept
 // beside it.
 func (c *callee) memory() int64 { return int64(len(c.name)) + 256 }
+
+// keepsMethod takes n bytes for the handle of a method from the shares of the connection and
+// its source. A handle keeps the name that the client chose until it is released, so one
+// source (see events.Source) has a quarter of [Limits].Memory for them and one connection an
+// eighth, at least one handle each. The memory itself is reserved by the caller.
+func (c *link) keepsMethod(n int64) bool {
+	if n == 0 {
+		return true
+	}
+	h, from := c.h, events.Source(c.remote.Addr())
+	h.shareMu.Lock()
+	defer h.shareMu.Unlock()
+	over := func(kept, part int64) bool { return kept > 0 && kept+n > int64(h.cfg.limits.Memory)/part }
+	if over(h.methods[from], 4) || over(c.methods, 8) {
+		return false
+	}
+	h.methods[from] += n
+	c.methods += n
+	return true
+}
+
+// releasesMethod gives back what keepsMethod took.
+func (c *link) releasesMethod(n int64) {
+	if n == 0 {
+		return
+	}
+	h, from := c.h, events.Source(c.remote.Addr())
+	h.shareMu.Lock()
+	defer h.shareMu.Unlock()
+	c.methods -= n
+	if h.methods[from] -= n; h.methods[from] == 0 {
+		delete(h.methods, from)
+	}
+}
 
 type methodKey struct{ instance, method string }
 

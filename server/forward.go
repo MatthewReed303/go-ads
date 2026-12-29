@@ -320,6 +320,9 @@ func (c *link) forwardOut(f *forwarding, h ams.Header, from *program) error {
 	}
 	drop := refuse // the frame is not sent: its memory goes back when this returns
 	q, err := takeApart(h, b[ams.HeaderLen:], c.h.cfg.limits.SumItems)
+	if err == nil {
+		err = q.known()
+	}
 	qs := questionsApart(h, q, err, len(b)-ams.HeaderLen)
 	switch {
 	case qs.code != adscodec.CodeOK:

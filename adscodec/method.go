@@ -98,6 +98,14 @@ func appendMethods(b []byte, methods []Method, page CodePage) ([]byte, error) {
 	return b, nil
 }
 
+// known reports why the parameter of a method cannot be written, whatever its texts are.
+func (p Parameter) known(method string) error {
+	if p.Flags&ParameterFlagAttributes != 0 && p.Attributes == nil {
+		return fmt.Errorf("%s.%s: %w", method, p.Name, unsupported("its attributes could not be read"))
+	}
+	return nil
+}
+
 func (m Method) append(b []byte, page CodePage) ([]byte, error) {
 	parameters := len(m.Parameters)
 	if parameters > math.MaxUint16 {
@@ -118,8 +126,8 @@ func (m Method) append(b []byte, page CodePage) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if p.Flags&ParameterFlagAttributes != 0 && p.Attributes == nil {
-			return nil, fmt.Errorf("%s.%s: %w", m.Name, p.Name, unsupported("its attributes could not be read"))
+		if err := p.known(m.Name); err != nil {
+			return nil, err
 		}
 		flags := p.Flags &^ ParameterFlagAttributes
 		if len(p.Attributes) > 0 {

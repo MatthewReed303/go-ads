@@ -818,6 +818,9 @@ func FuzzDataTypes(f *testing.F) {
 			return
 		}
 		for _, e := range list {
+			sameLen(t, 0, e)
+			sameLen(t, CodePageWindows1252, e)
+			sameLen(t, CodePageUTF8, e)
 			if again, err := e.Append(nil); err == nil {
 				first, _, err := ParseDataType(again)
 				if err != nil {

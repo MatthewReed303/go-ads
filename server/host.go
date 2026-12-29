@@ -182,6 +182,7 @@ type host struct {
 	deciding chan struct{} // one for each authorizer that has not returned
 	shareMu  sync.Mutex
 	shares   map[netip.Addr]*quota // of the places in deciding, for each source address that uses or waits for one
+	methods  map[netip.Addr]int64  // memory of the handles of methods, for each source that has any
 
 	probe   atomic.Pointer[func(where string)] // of a test: see at
 	limitMu sync.Mutex
@@ -197,7 +198,7 @@ type host struct {
 	sizes    [sourceRoom + 1]int    // how many sources have so many events in line, from one on
 	looked   uint64                 // sources that place looked at: the work of making room, for the tests
 	limit    events.Limiter[string] // of the records and events that can come often
-	refusal  events.Window          // of the events of refused connections
+	refusal  events.Fair            // of the events of refused connections
 	ctx      context.Context
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -205,11 +206,12 @@ type host struct {
 
 	mu        guard
 	closed    bool
-	joined    bool // it is of a Server in a Router
-	draining  bool // Shutdown waits for the requests that run; stopping has the same
-	running   int  // goroutines, handlers included
-	observers int  // of them, those of the events and the logger
-	stopped   bool // the queues of events and records
+	joined    bool          // it is of a Server in a Router
+	draining  bool          // Shutdown waits for the requests that run; stopping has the same
+	drained   chan struct{} // closed when the first Shutdown has closed the listeners
+	running   int           // goroutines, handlers included
+	observers int           // of them, those of the events and the logger
+	stopped   bool          // the queues of events and records
 	nextConn  uint64
 	links     map[*link]struct{}
 	shaking   int // TLS handshakes that run
@@ -237,7 +239,7 @@ func newHost(opts []Option) (*host, error) {
 	if _, err := cfg.info.Append(nil); err != nil {
 		return nil, err
 	}
-	h := &host{cfg: cfg, handlers: make(chan struct{}, cfg.limits.Handlers), deciding: make(chan struct{}, cfg.limits.Handlers), shares: map[netip.Addr]*quota{}, done: make(chan struct{}), refusal: events.Window{Most: maxRefusedEvents},
+	h := &host{cfg: cfg, handlers: make(chan struct{}, cfg.limits.Handlers), deciding: make(chan struct{}, cfg.limits.Handlers), shares: map[netip.Addr]*quota{}, methods: map[netip.Addr]int64{}, done: make(chan struct{}), drained: make(chan struct{}), refusal: events.Fair{Window: events.Window{Most: maxRefusedEvents}},
 		links: map[*link]struct{}{}, listeners: map[*net.Listener]struct{}{}, devices: map[ams.Addr]*Server{}}
 	if cfg.tls != nil {
 		if h.tls, err = handshake.NewServer(*cfg.tls); err != nil {
@@ -469,14 +471,15 @@ func (h *host) shaken(id uint64, remote netip.AddrPort, c *handshake.Conn, about
 }
 
 // refused counts and reports a connection that was refused. Of the events, a limited
-// number passes in a second: who is refused decides how many there are.
+// number passes in a second: who is refused decides how many there are. The first event
+// of a source passes also when others have used that number up.
 func (h *host) refused(e Event) {
 	h.stats.refused.Add(1)
 	h.warn(slogWarn, "connection refused", e.Cause, nil, slog.Uint64("conn", e.ConnID), slog.String("remote", e.Remote.String()))
 	if h.events == nil {
 		return
 	}
-	ok, suppressed := h.passes(&h.refusal)
+	ok, suppressed := h.refusalPasses(e.Remote.Addr())
 	if !ok {
 		h.stats.refusedSuppressed.Add(1)
 		return
@@ -485,12 +488,12 @@ func (h *host) refused(e Event) {
 	h.offer(e, func(n uint64) { h.owe("refused", n) })
 }
 
-// passes reports whether an event of a kind that is limited may pass now, and how many
-// did not.
-func (h *host) passes(w *events.Window) (bool, uint64) {
+// refusalPasses reports whether an event of a connection that was refused may pass now, and
+// how many did not.
+func (h *host) refusalPasses(remote netip.Addr) (bool, uint64) {
 	h.limitMu.Lock()
 	defer h.limitMu.Unlock()
-	return w.Allow(time.Now())
+	return h.refusal.Allow(events.Source(remote), time.Now())
 }
 
 // goApplication runs a function of the application on a goroutine that Done waits for,
@@ -764,25 +767,36 @@ func (h *host) listenersLocked() []net.Listener {
 }
 
 // drain stops to accept connections. A listener that waits for application code when
-// it closes has until ctx ends for that.
+// it closes has until ctx ends for that. Only the first Shutdown closes them, and another
+// one waits for it, until its own ctx ends.
 func (h *host) drain(ctx context.Context) {
-	each(h.draw(), func(ln net.Listener) {
+	first, listeners := h.draw()
+	if !first {
+		select {
+		case <-h.drained:
+		case <-h.ctx.Done(): // Close was called
+		case <-ctx.Done():
+		}
+		return
+	}
+	defer close(h.drained)
+	each(listeners, func(ln net.Listener) {
 		h.shut("close", func() error { return transport.CloseContext(ctx, ln) })
 	})
 }
 
-// draw notes that the server accepts nothing more, and returns the listeners for the
-// caller to close, as closing does.
-func (h *host) draw() []net.Listener {
+// draw notes that the server accepts nothing more, and reports whether this call is the
+// first to say so. It returns the listeners for the caller to close, as closing does.
+func (h *host) draw() (first bool, listeners []net.Listener) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed || h.draining {
-		return nil
+		return false, nil
 	}
 	h.draining = true
 	h.stopping.Store(true)
 	h.log(slogInfo, "shutting down")
-	return h.listenersLocked()
+	return true, h.listenersLocked()
 }
 
 // idleLinks returns the connections that have nothing to do, and how many others there
@@ -954,7 +968,7 @@ type Stats struct {
 	LimitsReached   uint64 `json:"limitsReached"`   // refusals because of a limit that have a LimitReached event; connections are in Refused
 	FirstFrameLate  uint64 `json:"firstFrameLate"`  // connections ended because of [WithFirstFrameTimeout]
 	RoutesForgotten uint64 `json:"routesForgotten"` // routes of logins that made room for a newer one
-	RefusedUnlisted uint64 `json:"refusedUnlisted"` // refused connections without an event of their own: more than 32 in a second
+	RefusedUnlisted uint64 `json:"refusedUnlisted"` // refused connections without an event of their own: more than 32 in a second, and not the first of its source
 	// RequestsUnlisted counts the refused requests without an event of their own: more
 	// than 32 of one connection in a second.
 	RequestsUnlisted uint64 `json:"requestsUnlisted"`

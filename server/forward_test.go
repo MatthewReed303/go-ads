@@ -1388,3 +1388,63 @@ func TestForwardSecure(t *testing.T) {
 		}
 	})
 }
+
+// A request about files whose form nobody describes can have the handle of another client,
+// so the device does not get it, whatever the command and also in a sum. At another port the
+// same index group is that of the application.
+func TestForwardUndescribedFiles(t *testing.T) {
+	var asked atomic.Int32
+	authorizer := server.WithAuthorizer(func(context.Context, server.AccessRequest) error { asked.Add(1); return nil })
+	atDeviceWith(t, []server.Option{authorizer}, server.Forwarding{Rules: []server.ForwardRule{rule(server.Full)}}, nil, func(t *testing.T, g gateway, _ *server.Server) {
+		ctx := t.Context()
+		c := g.dial(t, source)
+		defer shut(t, c)
+		sys, plc := c.Device(ams.Addr{NetID: far.NetID, Port: adscodec.PortSystemService}), c.Device(far)
+		ways := func(d *client.Device, group uint32) map[string]error {
+			items, err := d.SumRead(ctx, []adscodec.ReadRequest{{Group: adscodec.GroupHostName, Length: 4}, {Group: group, Offset: 1, Length: 4}})
+			if err == nil {
+				err = items[1].Err()
+			}
+			return map[string]error{
+				"Read":      second2(d.Read(ctx, group, 1, 4)),
+				"Write":     d.Write(ctx, group, 1, []byte{1}),
+				"ReadWrite": second2(d.ReadWrite(ctx, group, 1, 4, []byte{1})),
+				"subscribe": second2(d.Subscribe(ctx, client.SubscribeRequest{Group: group, Offset: 1, Length: 4}, func(client.Sample) {})),
+				"a sum":     err,
+			}
+		}
+		refused := 0
+		for group := uint32(98); group <= 142; group++ {
+			undescribed := group >= 100 && group <= 102 || group >= 124 && group <= 130 || group >= 135 && group <= 139
+			before := asked.Load()
+			for how, err := range ways(sys, group) {
+				if err == nil || errors.Is(err, adscodec.CodeAccessDenied) != undescribed {
+					t.Errorf("%d, %s: %v", group, how, err)
+				}
+				if undescribed {
+					refused++
+				}
+			}
+			if n := asked.Load() - before; (n == 0) != undescribed {
+				t.Errorf("%d: the authorizer was asked %d times", group, n)
+			}
+		}
+		for how, err := range ways(plc, 124) {
+			if err == nil || errors.Is(err, adscodec.CodeAccessDenied) {
+				t.Errorf("at another port, %s: %v", how, err)
+			}
+		}
+		if refused != 15*5 {
+			t.Error(refused, "requests were to be refused")
+		}
+		told := 0
+		for _, e := range g.all() {
+			if e.Kind == server.ForwardRefused && e.Code == adscodec.CodeAccessDenied && strings.Contains(e.Reason, "files") {
+				told++
+			}
+		}
+		if told == 0 {
+			t.Error("no event says why")
+		}
+	})
+}

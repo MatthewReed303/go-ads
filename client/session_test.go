@@ -1462,3 +1462,37 @@ func TestClientShutdownWithAHandlerThatDoesNotReturn(t *testing.T) {
 		})
 	}
 }
+
+// A Shutdown during another one takes part in it: the device confirms the removal of the
+// subscriptions, and both say so. One with less time ends both.
+func TestSessionShutdownTogether(t *testing.T) {
+	for _, within := range []time.Duration{time.Minute, time.Second} {
+		session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+			if _, err := s.Subscribe(t.Context(), plcAddr, "Main.x", client.SubscribeRequest{}, func(client.Update) {}); err != nil {
+				t.Fatal(err)
+			}
+			p.delay.Store(int64(2 * time.Second))
+			first := make(chan error, 1)
+			start := time.Now()
+			go func() { first <- s.Shutdown(context.Background()) }()
+			synctest.Wait()
+			ctx, cancel := context.WithTimeout(t.Context(), within)
+			defer cancel()
+			second := s.Shutdown(ctx)
+			cut := within == time.Second
+			// Two seconds at least for the answer of the device.
+			if took := time.Since(start); (took >= 2*time.Second) == cut || took > within {
+				t.Errorf("with %v: after %v", within, took)
+			}
+			for _, err := range []error{second, <-first} {
+				if (err != nil) != cut || errors.Is(err, client.ErrNotSent) {
+					t.Errorf("with %v: %v", within, err)
+				}
+			}
+			if err := s.Shutdown(t.Context()); !errors.Is(err, client.ErrNotSent) || !errors.Is(err, client.ErrClosed) {
+				t.Error("again:", err)
+			}
+			p.delay.Store(0)
+		})
+	}
+}
