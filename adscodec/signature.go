@@ -365,8 +365,8 @@ func elementaryValue(v valueType) described {
 	switch v.kind {
 	case kindString: // up to two bytes of UTF-8 for one of Latin-1
 		return described{v.id, 32 + 2*int64(v.size)}
-	case kindWString: // UTF-16, the runes and the string
-		return described{v.id, 64 + 5*int64(v.size)}
+	case kindWString: // up to three bytes of UTF-8 for two of UTF-16: the text is all that is made
+		return described{v.id, 32 + 2*int64(v.size)}
 	}
 	return described{v.id, 16} // 8, rounded up
 }
