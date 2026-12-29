@@ -113,23 +113,14 @@ func (c *Client) prune() {
 			return
 		}
 		for {
-			c.mu.Lock()
-			if len(p.todo) == 0 || c.err != nil {
-				c.mu.Unlock()
+			item, ok := c.nextPruned()
+			if !ok {
 				break
 			}
-			item := p.todo[0]
-			p.todo = p.todo[1:]
-			c.mu.Unlock()
 			ctx := context.WithValue(item.of.in(context.Background()), pruneRequest{}, item.key)
 			d := Device{c, item.key.source}
 			err := d.empty(ctx, "delete an unknown notification", adscodec.CmdDeleteNotification, raw(adscodec.AppendHandle(nil, item.key.handle)))
-			c.mu.Lock()
-			p.out = 0
-			if errors.Is(err, errPruneLater) {
-				delete(p.tried, item.key)
-			}
-			c.mu.Unlock()
+			c.pruned(item, errors.Is(err, errPruneLater))
 			switch {
 			case err == nil:
 				c.stats.pruned.Add(1)
@@ -137,5 +128,27 @@ func (c *Client) prune() {
 				c.stats.pruneFailed.Add(1)
 			}
 		}
+	}
+}
+
+// nextPruned takes the next notification to delete, while the connection lasts.
+func (c *Client) nextPruned() (item pruneItem, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.pruning
+	if len(p.todo) == 0 || c.err != nil {
+		return item, false
+	}
+	item, p.todo = p.todo[0], p.todo[1:]
+	return item, true
+}
+
+// pruned notes that the request for item has ended. One that was put off can be tried again.
+func (c *Client) pruned(item pruneItem, later bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pruning.out = 0
+	if later {
+		delete(c.pruning.tried, item.key)
 	}
 }

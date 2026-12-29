@@ -340,27 +340,10 @@ func wait(ctx context.Context, done <-chan struct{}) error {
 
 // fail ends the connection once, for the reason err.
 func (c *Client) fail(err error) {
-	c.mu.Lock()
-	if c.err != nil {
-		c.mu.Unlock()
+	calls, subs, within, giveBack, first := c.end(err)
+	if !first {
 		return
 	}
-	c.err = err
-	if len(c.subs)+c.changing > 0 {
-		c.kept = cmp.Or(c.kept, fmt.Errorf("the connection ended before they were removed: %w", err))
-	}
-	calls, subs, within := c.pending, c.subs, c.within
-	c.pending, c.subs = map[uint32]*call{}, map[subKey]*Subscription{}
-	giveBack := c.registered != nil && !c.broken.Load()
-	if giveBack { // write does it, and read ends when the answer is there
-		c.hangUp = time.AfterFunc(transport.GiveBack, func() { _ = transport.CloseContext(within, c.conn) })
-	}
-	close(c.dead)
-	for _, call := range calls {
-		c.free(call)
-	}
-	c.mu.Unlock()
-
 	if !giveBack {
 		_ = transport.CloseContext(within, c.conn)
 	}
@@ -372,6 +355,31 @@ func (c *Client) fail(err error) {
 	}
 	c.logEvent(slog.LevelInfo, "disconnected", err.Error())
 	c.log.Stop()
+}
+
+// end notes the end of the connection, and takes what waited for it. first is false when
+// it had ended before.
+func (c *Client) end(err error) (calls map[uint32]*call, subs map[subKey]*Subscription, within context.Context, giveBack, first bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err != nil {
+		return nil, nil, nil, false, false
+	}
+	c.err = err
+	if len(c.subs)+c.changing > 0 {
+		c.kept = cmp.Or(c.kept, fmt.Errorf("the connection ended before they were removed: %w", err))
+	}
+	calls, subs, within = c.pending, c.subs, c.within
+	c.pending, c.subs = map[uint32]*call{}, map[subKey]*Subscription{}
+	giveBack = c.registered != nil && !c.broken.Load()
+	if giveBack { // write does it, and read ends when the answer is there
+		c.hangUp = time.AfterFunc(transport.GiveBack, func() { _ = transport.CloseContext(within, c.conn) })
+	}
+	close(c.dead)
+	for _, call := range calls {
+		c.free(call)
+	}
+	return calls, subs, within, giveBack, true
 }
 
 // failed adds to err whether the device may have the request.
@@ -739,21 +747,26 @@ func (c *Client) frame(h ams.Header) error {
 // subscription returns who gets the samples with this number, or nil. s is one of them that
 // can be kept.
 func (c *Client) subscription(source ams.Addr, handle uint32, s *adscodec.Sample) *Subscription {
-	key := subKey{source, handle}
+	sub, kept := c.taker(subKey{source, handle}, s)
+	if sub == nil && !kept {
+		c.count(&c.stats.unmatched, "unmatched", errors.New("sample for an unknown notification handle"))
+	}
+	return sub
+}
+
+// taker returns the subscription of key. Without one, the sample is kept for a
+// subscription that is being made, or the notification is noted to be deleted.
+func (c *Client) taker(key subKey, s *adscodec.Sample) (sub *Subscription, kept bool) {
 	c.mu.Lock()
-	sub := c.subs[key]
+	defer c.mu.Unlock()
+	sub = c.subs[key]
 	if sub == nil && s != nil && c.keepLocked(key, *s) {
-		c.mu.Unlock()
-		return nil
+		return nil, true
 	}
 	if sub == nil && c.pruning != nil {
 		c.pruneLocked(key)
 	}
-	c.mu.Unlock()
-	if sub == nil {
-		c.count(&c.stats.unmatched, "unmatched", errors.New("sample for an unknown notification handle"))
-	}
-	return sub
+	return sub, false
 }
 
 // loseFrame reads over a notification that the memory limit has no room for.
@@ -779,15 +792,21 @@ func (c *Client) loseFrame(source ams.Addr) {
 	}
 }
 
-func (c *Client) answer(h ams.Header) error {
+// waiting returns the request that h answers, which the reader has from then on, or nil.
+func (c *Client) waiting(h ams.Header) *call {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	r := c.pending[h.InvokeID]
-	ours := r != nil && !r.oneWay && r.cmd == h.Command && r.target == h.Source && r.started.Load()
-	if ours {
-		r.reading = true
+	if r == nil || r.oneWay || r.cmd != h.Command || r.target != h.Source || !r.started.Load() {
+		return nil
 	}
-	c.mu.Unlock()
-	if !ours {
+	r.reading = true
+	return r
+}
+
+func (c *Client) answer(h ams.Header) error {
+	r := c.waiting(h)
+	if r == nil {
 		c.count(&c.stats.unmatched, "unmatched", errors.New("answer without a request"))
 		return c.lateAnswer(h)
 	}
@@ -840,9 +859,7 @@ func (c *Client) answer(h ams.Header) error {
 // lateAnswer looks whether a frame that nobody waits for is a valid answer to a
 // request that was given up. It keeps nothing of it.
 func (c *Client) lateAnswer(h ams.Header) error {
-	c.mu.Lock()
-	want, ok := c.late[h.InvokeID]
-	c.mu.Unlock()
+	want, ok := c.givenUp(h.InvokeID)
 	if !ok || want.cmd != h.Command || want.target != h.Source {
 		return nil
 	}
@@ -882,13 +899,25 @@ func complete(cmd uint16, b []byte, size uint64) bool {
 	}
 }
 
+// givenUp returns what is known of a request that was given up.
+func (c *Client) givenUp(id uint32) (expected, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	want, ok := c.late[id]
+	return want, ok
+}
+
 // works notes that a valid answer came.
 func (c *Client) works() {
 	if !c.answered.Swap(true) {
-		c.mu.Lock()
-		c.late = nil
-		c.mu.Unlock()
+		c.forgetLate()
 	}
+}
+
+func (c *Client) forgetLate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.late = nil
 }
 
 // wasRead ends the use of r by the reader. The device has the request, or it

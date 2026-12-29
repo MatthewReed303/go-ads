@@ -316,3 +316,22 @@ func TestShutdownWithoutMemory(t *testing.T) {
 		close(release)
 	})
 }
+
+// A sample for which the client has no memory left is counted as lost when the queue has
+// nothing to drop for it, and one for a subscription that has ended is not taken at all.
+func TestSampleWithoutRoom(t *testing.T) {
+	c := &Client{}
+	c.cfg.limits.Memory = 64
+	s := c.newSubscription(SubscribeRequest{Length: 2, QueueBytes: 1 << 20, QueueSamples: 8}, func(Sample) {})
+	c.memory.Store(64) // others have all of it
+	s.push(adscodec.Sample{Data: []byte{1, 2}})
+	if s.lost != 1 || len(s.queue) != 0 || c.Stats().SamplesLost != 1 {
+		t.Errorf("%d lost, %d in the queue", s.lost, len(s.queue))
+	}
+	c.memory.Store(0)
+	s.end(ErrClosed)
+	s.push(adscodec.Sample{Data: []byte{1, 2}})
+	if s.lost != 1 || len(s.queue) != 0 || c.memory.Load() != 0 {
+		t.Errorf("after its end: %d lost, %d in the queue, %d bytes", s.lost, len(s.queue), c.memory.Load())
+	}
+}

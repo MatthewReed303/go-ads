@@ -165,6 +165,13 @@ func (n *notes) silent() bool {
 	return n.quiet
 }
 
+// silence ends the calls of the function and of the logger.
+func (n *notes) silence() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.quiet = true
+}
+
 // hurry ends the time that a Close gives the function: its context has ended.
 func (n *notes) hurry() { n.rushed.Do(func() { close(n.rush) }) }
 
@@ -198,9 +205,7 @@ func (n *notes) wait(patience time.Duration) error {
 
 // settle ends the calls of the function, and says whether one still runs.
 func (n *notes) settle() error {
-	n.mu.Lock()
-	n.quiet = true
-	n.mu.Unlock()
+	n.silence()
 	if n.inside() {
 		return nil
 	}

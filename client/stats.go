@@ -252,12 +252,16 @@ func (c *Client) count(n *atomic.Uint64, kind string, err error) {
 	if c.log == nil {
 		return
 	}
-	c.logMu.Lock()
-	ok, suppressed := c.limit.Allow(kind, time.Now())
-	c.logMu.Unlock()
-	if ok {
+	if ok, suppressed := c.allow(kind); ok {
 		c.log.Put(record{slog.LevelWarn, "dropped", kind, err.Error(), c.remote, c.local.String(), suppressed})
 	}
+}
+
+// allow reports whether a record of this kind is logged now, and how many were not.
+func (c *Client) allow(kind string) (ok bool, suppressed uint64) {
+	c.logMu.Lock()
+	defer c.logMu.Unlock()
+	return c.limit.Allow(kind, time.Now())
 }
 
 func (c *Client) logRelease(err error) {

@@ -124,29 +124,35 @@ func (c Config) listen(ctx context.Context) (net.Listener, error) {
 	return l, nil
 }
 
+// peer returns the connection of a sender, which it makes for a new one, or why there is
+// none for it.
+func (l *listener) peer(id ams.NetID) (c *conn, refused string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if c = l.conns[id]; c != nil {
+		return c, ""
+	}
+	if len(l.conns) >= l.s.cfg.Limits.Peers {
+		return nil, "too many clients"
+	}
+	c = newConn(l.s, id, nil)
+	c.accepted, c.close = true, func() error { l.forget(id, c); return nil }
+	select {
+	case l.accept <- c:
+		l.conns[id] = c
+		return c, ""
+	default: // connections that have ended wait to be accepted
+		return nil, "too many new clients"
+	}
+}
+
 // frame gives a frame to the connection of its sender.
 func (l *listener) frame(h ams.Header, frame []byte) {
-	id := h.Source.NetID
-	l.mu.Lock()
-	c := l.conns[id]
+	c, refused := l.peer(h.Source.NetID)
 	if c == nil {
-		if len(l.conns) >= l.s.cfg.Limits.Peers {
-			l.mu.Unlock()
-			l.s.drop(h.Source, becausePeers, "too many clients")
-			return
-		}
-		c = newConn(l.s, id, nil)
-		c.accepted, c.close = true, func() error { l.forget(id, c); return nil }
-		select {
-		case l.accept <- c:
-			l.conns[id] = c
-		default: // connections that have ended wait to be accepted
-			l.mu.Unlock()
-			l.s.drop(h.Source, becausePeers, "too many new clients")
-			return
-		}
+		l.s.drop(h.Source, becausePeers, refused)
+		return
 	}
-	l.mu.Unlock()
 	if !c.put(frame) {
 		l.s.drop(h.Source, becauseQueue, "the queue is full")
 	}
@@ -168,16 +174,7 @@ func (l *listener) document(about Station, retained, restarted bool) {
 		}
 		return
 	}
-	l.mu.Lock()
-	c, known := l.conns[about.NetID], l.known[about.NetID]
-	if !about.Online {
-		delete(l.known, about.NetID)
-	}
-	answer := about.Online && !retained && !known && l.s.cfg.NoRetain && len(l.known) < maxKnown
-	if answer { // once, so that two devices do not answer each other for ever
-		l.known[about.NetID] = true
-	}
-	l.mu.Unlock()
+	c, answer := l.heard(about, retained)
 	if answer {
 		l.say()
 	}
@@ -213,15 +210,36 @@ func (l *listener) say() {
 }
 
 func (l *listener) endAll() {
+	for _, c := range l.all() {
+		c.gone()
+	}
+}
+
+// all returns the connections of now.
+func (l *listener) all() []*conn {
 	l.mu.Lock()
-	var all []*conn
+	defer l.mu.Unlock()
+	all := make([]*conn, 0, len(l.conns))
 	for _, c := range l.conns {
 		all = append(all, c)
 	}
-	l.mu.Unlock()
-	for _, c := range all {
-		c.gone()
+	return all
+}
+
+// heard notes what a station says of itself, and returns its connection, if it has one,
+// and whether to answer it with what this one is.
+func (l *listener) heard(about Station, retained bool) (c *conn, answer bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	c, known := l.conns[about.NetID], l.known[about.NetID]
+	if !about.Online {
+		delete(l.known, about.NetID)
 	}
+	answer = about.Online && !retained && !known && l.s.cfg.NoRetain && len(l.known) < maxKnown
+	if answer { // once, so that two devices do not answer each other for ever
+		l.known[about.NetID] = true
+	}
+	return c, answer
 }
 
 // Accept implements [net.Listener].

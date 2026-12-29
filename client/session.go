@@ -156,9 +156,7 @@ func (s *Session) run(c *Client) {
 				continue
 			}
 			if c, err = s.dial(); err != nil {
-				s.mu.Lock()
-				s.stats.FailedAttempts++
-				s.mu.Unlock()
+				s.count(func(st *SessionStats) { st.FailedAttempts++ })
 			}
 		}
 		s.lookAll(c)
@@ -599,16 +597,11 @@ func (s *Session) Subscribe(ctx context.Context, addr ams.Addr, name string, r S
 		u.cancel()
 		return fail(err)
 	}
-	s.mu.Lock()
-	if s.ending {
-		s.mu.Unlock()
+	if !s.begin() {
 		u.cancel()
 		in.release()
 		return fail(fmt.Errorf("%w: %w", ErrNotSent, ErrClosed))
 	}
-	s.running++
-	s.stats.Subscriptions++
-	s.mu.Unlock()
 	u.now = in
 	go u.run(in)
 	return u, nil
@@ -686,20 +679,41 @@ func (in *incarnation) release() {
 
 // run makes the subscription again after each interruption.
 func (u *SessionSubscription) run(in *incarnation) {
-	err := u.keep(in)
+	u.ended(u.keep(in))
+	u.cancel()
+	close(u.done)
+	u.s.count(func(st *SessionStats) { st.Subscriptions-- })
+	u.s.goroutineEnded()
+}
+
+// ended notes why the subscription ended: for no reason when it was removed.
+func (u *SessionSubscription) ended(err error) {
 	u.mu.Lock()
+	defer u.mu.Unlock()
 	u.err = err
 	if u.closed {
 		u.err = nil
 	}
 	u.now = nil
-	u.mu.Unlock()
-	u.cancel()
-	close(u.done)
-	u.s.mu.Lock()
-	u.s.stats.Subscriptions--
-	u.s.mu.Unlock()
-	u.s.goroutineEnded()
+}
+
+// count changes the counters of the session.
+func (s *Session) count(change func(*SessionStats)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	change(&s.stats)
+}
+
+// begin counts a subscription that starts, unless the session is ending.
+func (s *Session) begin() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ending {
+		return false
+	}
+	s.running++
+	s.stats.Subscriptions++
+	return true
 }
 
 // keep returns why the subscription ended.
@@ -787,13 +801,7 @@ func (u *SessionSubscription) again() (*incarnation, error) {
 		in, err := u.subscribe(context.WithValue(u.ctx, patient{}, true), c)
 		late.Stop()
 		if err == nil {
-			u.mu.Lock()
-			closed := u.closed
-			if !closed {
-				u.now, u.phase = in, 0
-			}
-			u.mu.Unlock()
-			if closed {
+			if closed := !u.back(in); closed {
 				in.release()
 				<-in.sub.Done()
 				return nil, ErrClosed
@@ -830,16 +838,33 @@ func (u *SessionSubscription) again() (*incarnation, error) {
 // It does not wait for the handler, so that the handler may call it. It is safe to
 // call more than once and from multiple goroutines.
 func (u *SessionSubscription) Unsubscribe(ctx context.Context) error {
-	u.mu.Lock()
-	in := u.now
-	first := !u.closed
-	u.closed, u.now = true, nil
-	u.mu.Unlock()
+	in, first := u.close()
 	u.cancel()
 	if connected := in != nil && in.client.Err() == nil; !first || !connected {
 		return nil // there is nothing to remove, or nobody to ask
 	}
 	return errors.Join(in.sub.Unsubscribe(ctx), in.handle.Close(ctx))
+}
+
+// close notes that the subscription is removed, and returns what it had on the connection
+// of now, and whether this is the first time.
+func (u *SessionSubscription) close() (in *incarnation, first bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	in, first = u.now, !u.closed
+	u.closed, u.now = true, nil
+	return in, first
+}
+
+// back notes that the subscription is there again, unless it was removed meanwhile.
+func (u *SessionSubscription) back(in *incarnation) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
+		return false
+	}
+	u.now, u.phase = in, 0
+	return true
 }
 
 // Done returns a channel that is closed when the subscription ended for good and

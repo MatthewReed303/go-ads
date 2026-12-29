@@ -297,45 +297,55 @@ func (s *Subscription) push(in adscodec.Sample) {
 		s.c.count(&s.c.stats.malformed, "malformed", fmt.Errorf("sample of %d bytes, %d were asked for", len(in.Data), s.req.Length))
 		return
 	}
+	switch queued, full := s.put(in); {
+	case full:
+		s.stop(ErrOverflow)
+	case queued:
+		select {
+		case s.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// put adds a sample to the queue. full says that it has no room for it, and that the
+// subscription ends for that.
+func (s *Subscription) put(in adscodec.Sample) (queued, full bool) {
 	cost := len(in.Data) + sampleOverhead
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.ended {
-		s.mu.Unlock()
-		return
+		return false, false
 	}
 	for len(s.queue) >= s.req.QueueSamples || s.bytes+cost > s.req.QueueBytes || !s.c.reserve(int64(cost)) {
-		if s.req.Overflow == FailOnOverflow {
-			s.lose()
-			s.mu.Unlock()
-			s.stop(ErrOverflow)
-			return
-		}
 		s.lose()
+		if s.req.Overflow == FailOnOverflow {
+			return false, true
+		}
 		if len(s.queue) == 0 { // the memory of the client is used up by others
-			s.mu.Unlock()
-			return
+			return false, false
 		}
 		s.dropFirst()
 	}
 	s.bytes += cost
 	s.queue = append(s.queue, Sample{Time: in.Time, Data: bytes.Clone(in.Data), Lost: s.gap})
 	s.gap = 0
-	s.mu.Unlock()
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
+	return true, false
 }
 
 // lost1 counts a sample that the client had no memory to read.
 func (s *Subscription) lost1() {
-	s.mu.Lock()
-	if !s.ended {
-		s.lose()
-	}
-	s.mu.Unlock()
+	s.loseOne()
 	if s.req.Overflow == FailOnOverflow {
 		s.stop(ErrOverflow)
+	}
+}
+
+func (s *Subscription) loseOne() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.ended {
+		s.lose()
 	}
 }
 
@@ -374,20 +384,26 @@ func (s *Subscription) run() {
 		close(s.done)
 	}()
 	for {
-		s.mu.Lock()
-		if s.ended {
-			s.mu.Unlock()
+		next, has, ended := s.next()
+		switch {
+		case ended:
 			return
-		}
-		if len(s.queue) == 0 {
-			s.mu.Unlock()
+		case has:
+			s.call(next)
+		default:
 			<-s.wake
-			continue
 		}
-		next := s.takeFirst()
-		s.mu.Unlock()
-		s.call(next)
 	}
+}
+
+// next takes the first sample of the queue, if it has one and the subscription lasts.
+func (s *Subscription) next() (next Sample, has, ended bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended || len(s.queue) == 0 {
+		return next, false, s.ended
+	}
+	return s.takeFirst(), true, false
 }
 
 func (s *Subscription) call(sample Sample) {
@@ -424,16 +440,7 @@ func (s *Subscription) end(err error) {
 // Then the caller has to tell the device, and to call changed; or background
 // does, on a goroutine of its own.
 func (s *Subscription) detach(err error, background func()) bool {
-	s.c.mu.Lock()
-	mine := s.c.subs[s.key] == s
-	if mine {
-		delete(s.c.subs, s.key)
-		s.c.changing++
-		if background != nil {
-			s.c.startLocked(true, background)
-		}
-	}
-	s.c.mu.Unlock()
+	mine := s.c.take(s, background)
 	if mine {
 		s.end(err)
 	}
@@ -499,9 +506,7 @@ func (s *Subscription) Unsubscribe(ctx context.Context) error {
 // more than once and from multiple goroutines.
 func (c *Client) Shutdown(ctx context.Context) error {
 	err := c.unsubscribeAll(ctx)
-	c.mu.Lock()
-	c.within = ctx // a connection that waits for application code when it closes has until then
-	c.mu.Unlock()
+	c.closeWithin(ctx)
 	_ = c.Close()
 	if err != nil {
 		return fmt.Errorf("shutdown: a device may have kept subscriptions: %w", err)
@@ -513,22 +518,10 @@ func (c *Client) Shutdown(ctx context.Context) error {
 // reason why a device may have kept one.
 func (c *Client) unsubscribeAll(ctx context.Context) error {
 	for {
-		c.mu.Lock()
-		c.ending = true
-		if c.err != nil || len(c.subs) == 0 && c.changing == 0 {
-			err := c.kept
-			if err == nil && !errors.Is(c.err, ErrClosed) {
-				err = c.err
-			}
-			c.mu.Unlock()
+		subs, quiet, done, err := c.remaining()
+		if done {
 			return err
 		}
-		subs := slices.Collect(maps.Values(c.subs))
-		if c.quiet == nil && c.changing > 0 {
-			c.quiet = make(chan struct{})
-		}
-		quiet := c.quiet
-		c.mu.Unlock()
 
 		if len(subs) > 0 {
 			c.removeAll(ctx, subs)
@@ -607,4 +600,49 @@ func (s *Subscription) Lost() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.lost
+}
+
+// take removes s from the subscriptions of the client, and reports whether it was there.
+// background then runs on a goroutine of the client.
+func (c *Client) take(s *Subscription, background func()) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.subs[s.key] != s {
+		return false
+	}
+	delete(c.subs, s.key)
+	c.changing++
+	if background != nil {
+		c.startLocked(true, background)
+	}
+	return true
+}
+
+// closeWithin gives a connection that waits for application code when it closes until ctx
+// ends.
+func (c *Client) closeWithin(ctx context.Context) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.within = ctx
+}
+
+// remaining returns the subscriptions that are left to remove, and a channel that is
+// closed when none is being added or removed. done says that there is nothing left, with
+// the first reason why a device may have kept one.
+func (c *Client) remaining() (subs []*Subscription, quiet chan struct{}, done bool, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ending = true
+	if c.err != nil || len(c.subs) == 0 && c.changing == 0 {
+		err = c.kept
+		if err == nil && !errors.Is(c.err, ErrClosed) {
+			err = c.err
+		}
+		return nil, nil, true, err
+	}
+	subs = slices.Collect(maps.Values(c.subs))
+	if c.quiet == nil && c.changing > 0 {
+		c.quiet = make(chan struct{})
+	}
+	return subs, c.quiet, false, nil
 }
