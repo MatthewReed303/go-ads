@@ -149,9 +149,10 @@ func TestShutdownWithEventsThatDoNotReturn(t *testing.T) {
 	cfg := b.config(plcID).WithEventsPatience(time.Hour)
 	cfg.Events = func(e adsmqtt.Event) {
 		_ = s.Stats() // it takes the lock of the server
-		if e.Kind == adsmqtt.Connected {
+		switch e.Kind {
+		case adsmqtt.Connected:
 			close(ready)
-		} else if e.Kind == adsmqtt.Lost {
+		case adsmqtt.Lost:
 			<-release
 		}
 	}
