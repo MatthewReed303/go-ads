@@ -2,6 +2,18 @@
 
 The tags of this module are `adsmqtt/vX.Y.Z`. It needs the version of go-ads in its `go.mod`.
 
+## v0.2.1
+
+**Status:** draft
+
+**Previous release:** v0.2.0
+
+### Changed
+
+- `golang.org/x/sync` v0.25.0, which Eclipse Paho needs.
+
+---
+
 ## v0.2.0
 
 **Date:** 2026-12-29

@@ -2,6 +2,36 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.29.0
+
+**Status:** draft
+
+**Previous release:** v0.28.0
+
+What the hardening round of v0.28.0 left open: how connections end, and fair shares of what a server has. A soak test runs every night. No new protocol functionality, and nothing here was validated on a TwinCAT device.
+
+### Breaking
+
+- **A router that forwards refuses requests about files whose form is not published**: the index groups 100 to 102, 124 to 130 and 135 to 139 of the system service, alone or in a sum, with 0x723. They went to the device unchanged, and a handle in them could be that of another client. A program on the machine of the router gets them as before.
+- **The handles of methods have a share of `Limits.Memory`:** one connection an eighth, one source (an IPv4 address or an IPv6 network of 64 bits) a quarter. One more is refused with `CodeNoMemory`. With names of 4000 bytes that is about 1970 handles for a connection at the defaults, where it was 4096; with short names nothing changes. Connections without an address, as over MQTT, are one source.
+- **`snapshot.Read` counts inherited members** against `Limits.Types`. A file with more is refused, and the error for a limit of types matches `ErrLimit` and `ErrFile`.
+- **A `Close` or `Shutdown` during another one returns when the connection has been closed**, and not before. `Shutdown` still returns when its context ends.
+
+### Added
+
+- **`make soak`**: clients that come, work and go against a device that stays, over TCP, TLS, MQTT and a serial line that loses frames, with memory, goroutines and open files compared between rounds. The Nightly workflow runs it for 2 hours. [TESTING.md](TESTING.md#soak-test) says what it finds and what not.
+- `adscodec.CodePage.SymbolLen` and `CodePage.DataTypeLen`: the length of an entry without making it.
+- `adscodec.TypeLimits.Entries`: a bound for types and members, inherited ones included. There is none by default.
+
+### Fixed
+
+- `client.Shutdown` closes the connection with its own context, also when another call ends at the same time. A `Session.Shutdown` during another one takes part in it, and a `Server.Shutdown` waits for another one that closes the listeners.
+- `server`: an entry of a symbol or a type is made when there is room for it in the answer and in `Limits.Memory`.
+- `server`: the first refused connection of a source has its event, also when others have used up the 32 of that second. 63 pass in a second at most.
+- `Snapshot.Validate` and `Restore` go through a type once, and not again for each variable that has it.
+
+---
+
 ## v0.28.0
 
 **Date:** 2026-12-29

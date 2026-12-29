@@ -55,10 +55,23 @@ func TestSoakSerial(t *testing.T) {
 		})
 		values := rand.New(rand.NewPCG(seed, 1))
 		ctx := t.Context()
-		c, err := Dial(ctx, l.side(1), cfg, local)
-		works(t, "dial", err)
+		var c *client.Client
+		var d *client.Device
+		for tries := 1; ; tries++ { // the reset at the beginning can be lost: TestLostReset
+			var err error
+			c, err = Dial(ctx, l.side(1), cfg, local)
+			works(t, "dial", err)
+			d = c.Device(ams.Addr{NetID: deviceID, Port: 851})
+			if _, err = d.State(ctx); err == nil {
+				break
+			}
+			_ = c.Close()
+			<-c.Done()
+			if tries == 5 || !errors.Is(err, ErrNoAcknowledge) && !errors.Is(err, client.ErrTimeout) {
+				t.Fatalf("the state, after %d connections: %v", tries, err)
+			}
+		}
 		defer func() { _ = c.Close(); <-c.Done() }()
-		d := c.Device(ams.Addr{NetID: deviceID, Port: 851})
 		const times = 60
 		for range times {
 			want := int32(values.Uint32())
@@ -90,6 +103,6 @@ func TestSoakSerial(t *testing.T) {
 				t.Errorf("%+v", who)
 			}
 		}
-		return 2*times + 2
+		return 2*times + 3
 	})
 }
