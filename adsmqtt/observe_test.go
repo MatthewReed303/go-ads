@@ -118,11 +118,11 @@ func TestEventsAreIsolated(t *testing.T) {
 	b := startBroker(t)
 	serve(t, b.config(plcID))
 	b.online(t)
-	log, m := new(logBuffer), new(adsmqtt.Metrics)
+	log, m := new(logBuffer), new(adsmqtt.Counters)
 	release := make(chan struct{})
 	var told atomic.Int32
 	cfg := b.config(clientID)
-	cfg.Metrics, cfg.Logger = m, slog.New(slog.NewJSONHandler(log, nil))
+	cfg.Counters, cfg.Logger = m, slog.New(slog.NewJSONHandler(log, nil))
 	cfg.Events = func(e adsmqtt.Event) {
 		switch told.Add(1) {
 		case 1:
@@ -183,10 +183,10 @@ func TestEventsAreIsolated(t *testing.T) {
 // The log and the counters say what happened, without what a peer or a login said.
 func TestLogAndMetrics(t *testing.T) {
 	b := startBroker(t)
-	log, m := new(logBuffer), new(adsmqtt.Metrics)
+	log, m := new(logBuffer), new(adsmqtt.Counters)
 	with := func(id ams.NetID) adsmqtt.Config {
 		cfg := b.config(id)
-		cfg.Metrics, cfg.Logger = m, slog.New(slog.NewJSONHandler(log, nil))
+		cfg.Counters, cfg.Logger = m, slog.New(slog.NewJSONHandler(log, nil))
 		cfg.Login = secure.NewLogin("operator", "hunter2")
 		cfg.Limits.Peers = 1
 		return cfg
@@ -263,7 +263,7 @@ func TestLogAndMetrics(t *testing.T) {
 			t.Errorf("the log has %q", secret)
 		}
 	}
-	if (*adsmqtt.Metrics)(nil).Stats() != (adsmqtt.Stats{}) {
-		t.Error("no Metrics has counted")
+	if (*adsmqtt.Counters)(nil).Stats() != (adsmqtt.Stats{}) {
+		t.Error("no Counters has counted")
 	}
 }

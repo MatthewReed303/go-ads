@@ -54,7 +54,7 @@ func example(t testing.TB) *Snapshot {
 	one := uint32(1)
 	return &Snapshot{
 		Taken:   Taken{By: "test", Begin: time.Unix(1, 0).UTC(), End: time.Unix(2, 0).UTC(), Commands: 1},
-		Device:  Device{Address: ams.Addr{NetID: ams.NetID{192, 0, 2, 1, 1, 1}, Port: 851}, Name: "PLC", Version: "3.1.4024"},
+		Device:  Device{Addr: ams.Addr{NetID: ams.NetID{192, 0, 2, 1, 1, 1}, Port: 851}, Name: "PLC", Version: "3.1.4024"},
 		Program: Program{SymbolVersion: 3, OnlineChanges: &one},
 		Types:   types,
 		Variables: []Variable{
@@ -147,7 +147,7 @@ func TestMemoryRefused(t *testing.T) {
 		if p, err := s.Validate(t.Context(), d, nil); p != nil || !errors.Is(err, tt.want) {
 			t.Errorf("Validate, %s: %v", name, err)
 		}
-		s.Device.Address = plc
+		s.Device.Addr = plc
 		if r, err := s.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup}); r != nil || !errors.Is(err, tt.want) {
 			t.Errorf("Restore, %s: %v", name, err)
 		}

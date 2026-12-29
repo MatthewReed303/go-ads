@@ -110,7 +110,7 @@ func run(ctx context.Context, w io.Writer, ln net.Listener, cfg config) error {
 		},
 		// Shorter than the timeout of the clients: a command must not go out
 		// after its caller gave up.
-		Wait: 2 * time.Second,
+		Timeout: 2 * time.Second,
 	})
 	if err != nil {
 		_ = ln.Close()

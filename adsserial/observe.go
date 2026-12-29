@@ -10,13 +10,13 @@ import (
 	"sync/atomic"
 )
 
-// Metrics counts what the connections with it in their [Config] do. The zero value is
+// Counters counts what the connections with it in their [Config] do. The zero value is
 // ready, and one can be in several configurations. Nothing in it has a label.
-type Metrics struct {
+type Counters struct {
 	connections, lost, sent, repeats, unconfirmed, received, duplicates, discarded, resets atomic.Uint64
 }
 
-// Stats is what a [Metrics] has counted.
+// Stats is what a [Counters] has counted.
 type Stats struct {
 	Connections uint64 `json:"connections"` // times that the port was taken over; for a session or a listener, those after the first are made again
 	Lost        uint64 `json:"lost"`        // of them, ended by the line or the other end and not by a Close
@@ -29,8 +29,8 @@ type Stats struct {
 	Resets      uint64 `json:"resets"`      // reset frames of the other end
 }
 
-// Stats returns the counters. A nil Metrics has none.
-func (m *Metrics) Stats() Stats {
+// Stats returns the counters. A nil Counters has none.
+func (m *Counters) Stats() Stats {
 	if m == nil {
 		return Stats{}
 	}
@@ -41,7 +41,7 @@ func (m *Metrics) Stats() Stats {
 // observe counts a connection, and writes its two records on a goroutine of its own: a
 // logger that is slow delays them and nothing else.
 func (c *conn) observe() {
-	m, l := c.cfg.Metrics, c.cfg.Logger
+	m, l := c.cfg.Counters, c.cfg.Logger
 	m.connections.Add(1)
 	go func() {
 		if l != nil {

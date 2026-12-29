@@ -148,7 +148,7 @@ The logger and the event function run on goroutines of their own behind a bounde
 
 ## The transports in modules of their own
 
-`adsmqtt.Config` and `adsserial.Config` have `Logger` and `Metrics`. Both are silent without them. A `Metrics` can be shared by several configurations, its `Stats` has no label, and counting never waits.
+`adsmqtt.Config` and `adsserial.Config` have `Logger` and `Counters`. Both are silent without them. A `Counters` can be shared by several configurations, its `Stats` has no label, and counting never waits.
 
 | `adsmqtt.Stats` | Meaning |
 |---|---|

@@ -13,7 +13,7 @@ import (
 )
 
 func testStation() *station {
-	cfg := Config{Network: "Line1", NetID: ams.NetID{1}, Limits: Limits{FrameData: 100, Queue: 100}, Events: func(Event) {}, Metrics: new(Metrics)}
+	cfg := Config{Network: "Line1", NetID: ams.NetID{1}, Limits: Limits{FrameData: 100, Queue: 100}, Events: func(Event) {}, Counters: new(Counters)}
 	return &station{cfg: cfg, done: make(chan struct{}), notes: &notes{cfg: cfg, closed: true}} // nobody listens
 }
 
