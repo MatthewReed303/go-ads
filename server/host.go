@@ -40,8 +40,8 @@ const DefaultSecureAddress = "127.0.0.1:8016"
 type guard struct {
 	sync.Mutex
 	once  sync.Once
-	fault func() // without the mutex, on the goroutine that panicked
-	probe func() // of a test: called in a section, on the goroutine of a connection
+	fault func()             // without the mutex, on the goroutine that panicked
+	probe func(where string) // of a test: called in two sections, with a request and with Close
 }
 
 // Unlock releases the mutex. It has to be deferred by the function that locked: only
@@ -585,6 +585,9 @@ func (h *host) Close() error {
 func (h *host) closing() (first bool, links []*link) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.mu.probe != nil {
+		h.mu.probe("close")
+	}
 	first = !h.closed
 	if first {
 		h.closed = true

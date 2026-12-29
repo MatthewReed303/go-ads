@@ -92,3 +92,16 @@ func TestNotifierPanics(t *testing.T) {
 		t.Errorf("%+v, %v", st, l.ctx.Err())
 	}
 }
+
+// A sum whose items were not all decided has none that is carried out.
+func TestVerdictOfUndecidedItems(t *testing.T) {
+	s := newTest(t, WithAuthorizer(func(context.Context, AccessRequest) error { return nil }))
+	c := newConn(&link{h: s.host, ctx: t.Context()}, s, ams.Addr{})
+	ok, no := adscodec.CodeOK, adscodec.CodeAccessDenied
+	if c.verdict(nil, 0, 2) != no || c.verdict([]adscodec.ReturnCode{ok}, 0, 2) != no || c.verdict([]adscodec.ReturnCode{ok, no}, 0, 2) != ok || c.verdict([]adscodec.ReturnCode{ok, no}, 1, 2) != no {
+		t.Error("with an authorizer")
+	}
+	if c := newConn(&link{h: newTest(t).host, ctx: t.Context()}, s, ams.Addr{}); c.verdict(nil, 0, 2) != ok {
+		t.Error("without one")
+	}
+}

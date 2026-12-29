@@ -487,7 +487,7 @@ func (c *link) device(addr, client ams.Addr) (*conn, adscodec.ReturnCode) {
 	c.h.mu.Lock()
 	defer c.h.mu.Unlock()
 	if c.h.mu.probe != nil {
-		c.h.mu.probe()
+		c.h.mu.probe("request")
 	}
 	s := c.h.devices[addr]
 	if s == nil {

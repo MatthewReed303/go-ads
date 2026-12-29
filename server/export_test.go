@@ -57,13 +57,22 @@ func (s *Server) FilesOfLinks() (n [2]int) {
 }
 
 // FailNextRequest makes the server panic with its mutex held, on the goroutine of the
-// connection that has the next request for a device.
-func (h *host) FailNextRequest() {
+// connection that has the next request for a device. With closeToo, the Close that
+// follows panics as well, once.
+func (h *host) FailNextRequest(closeToo bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.mu.probe = func() {
-		h.mu.probe = nil
-		panic("a fault of the test")
+	h.mu.probe = func(where string) {
+		switch {
+		case where == "request":
+			if !closeToo {
+				h.mu.probe = nil
+			}
+			panic("a fault of the test")
+		case closeToo:
+			h.mu.probe = nil
+			panic("another fault of the test")
+		}
 	}
 }
 

@@ -105,7 +105,7 @@ type AccessRequest struct {
 	InvokeID      uint32
 	Command       uint16 // an ADS command; see [adscodec.CommandName]. Of an item of a sum, the command that it stands for
 	Group, Offset uint32
-	Length        int // bytes of data in the request, or in the item
+	Length        int // bytes of data in the request; of an item, in the request that carries it alone
 	// Sum is the index group of the sum command that the request is an item of, and 0
 	// for a request of its own. Each item is asked about as if it had been sent alone,
 	// with the same InvokeID.
@@ -246,33 +246,49 @@ func sumUnits(r adscodec.ReadWriteRequest) ([]unit, error) {
 		}
 		items, err := adscodec.ParseSumReadRequest(r.Data, n)
 		for _, i := range items {
-			units = append(units, unit{command: adscodec.CmdRead, group: i.Group, offset: i.Offset})
+			units = append(units, unit{command: adscodec.CmdRead, group: i.Group, offset: i.Offset, length: alone(adscodec.CmdRead, 0)})
 		}
 		return units, err
 	case adscodec.GroupSumWrite:
 		items, err := adscodec.ParseSumWriteRequest(r.Data, r.Offset)
 		for _, i := range items {
-			units = append(units, unit{adscodec.CmdWrite, i.Group, i.Offset, i.Data, len(i.Data)})
+			units = append(units, unit{adscodec.CmdWrite, i.Group, i.Offset, i.Data, alone(adscodec.CmdWrite, len(i.Data))})
 		}
 		return units, err
 	case adscodec.GroupSumReadWrite:
 		items, err := adscodec.ParseSumReadWriteRequest(r.Data, r.Offset)
 		for _, i := range items {
-			units = append(units, unit{adscodec.CmdReadWrite, i.Group, i.Offset, i.Data, len(i.Data)})
+			units = append(units, unit{adscodec.CmdReadWrite, i.Group, i.Offset, i.Data, alone(adscodec.CmdReadWrite, len(i.Data))})
 		}
 		return units, err
 	case adscodec.GroupSumAddNotification:
 		items, err := adscodec.ParseSumAddNotificationRequest(r.Data, r.Offset)
 		for _, i := range items {
-			units = append(units, unit{command: adscodec.CmdAddNotification, group: i.Group, offset: i.Offset})
+			units = append(units, unit{command: adscodec.CmdAddNotification, group: i.Group, offset: i.Offset, length: alone(adscodec.CmdAddNotification, 0)})
 		}
 		return units, err
 	}
 	handles, err := adscodec.ParseSumDeleteNotificationRequest(r.Data, r.Offset)
 	for range handles {
-		units = append(units, unit{command: adscodec.CmdDeleteNotification})
+		units = append(units, unit{command: adscodec.CmdDeleteNotification, length: alone(adscodec.CmdDeleteNotification, 0)})
 	}
 	return units, err
+}
+
+// alone is how many bytes of data the request has that carries an item of a sum alone,
+// with data bytes of its own.
+func alone(command uint16, data int) int {
+	switch command {
+	case adscodec.CmdRead:
+		return 12
+	case adscodec.CmdWrite:
+		return 12 + data
+	case adscodec.CmdReadWrite:
+		return 16 + data
+	case adscodec.CmdAddNotification:
+		return adscodec.AddNotificationLen
+	}
+	return 4 // the handle of a notification
 }
 
 // about describes one request, or one item of the sum with the index group sum.
@@ -381,7 +397,7 @@ func classifyApart(h ams.Header, q *apart, length int) []AccessRequest {
 	for i, p := range q.parts {
 		u := unit{command: p.command, group: p.group, offset: p.offset, length: length}
 		if q.sum != 0 {
-			u.length = q.slots[i].data
+			u.length = alone(p.command, q.slots[i].data)
 		}
 		asked[i] = about(h, u, k, q.sum)
 		asked[i].Forwarded = true

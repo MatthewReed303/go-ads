@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"runtime"
 	"slices"
 	"testing"
@@ -114,10 +115,10 @@ func TestAuthorizerSumItems(t *testing.T) {
 		for i, q := range got {
 			sum, command, group, length := uint32(adscodec.GroupSumWrite), uint16(adscodec.CmdWrite), uint32(0), 0
 			if i < len(writes) {
-				group, length = writes[i].Group, len(writes[i].Data)
+				group, length = writes[i].Group, 12+len(writes[i].Data)
 			} else {
 				r := both[i-len(writes)]
-				sum, command, group, length = adscodec.GroupSumReadWrite, adscodec.CmdReadWrite, r.Group, len(r.Data)
+				sum, command, group, length = adscodec.GroupSumReadWrite, adscodec.CmdReadWrite, r.Group, 16+len(r.Data)
 			}
 			if q.Operation != alone[i] || q.Sum != sum || q.Command != command || q.Group != group || q.Length != length || q.Forwarded || q.ConnID != 1 || q.Target != plc {
 				t.Errorf("item %d: %+v", i, q)
@@ -171,6 +172,20 @@ func TestAuthorizerSumItems(t *testing.T) {
 			}
 		}
 
+		// A sum that cannot be read, or has more items than a sum may have, is refused
+		// without a question, and so is a request that is too short.
+		a.set(nil)
+		a.requests()
+		_, err = d.ReadWrite(ctx, adscodec.GroupSumWrite, 3, 12, []byte{1, 2, 3})
+		code(t, "a sum that cannot be read", err, adscodec.CodeInvalidSize)
+		_, err = d.ReadWrite(ctx, adscodec.GroupSumRead, 501, 4*501, make([]byte, 12*501))
+		code(t, "a sum of too many items", err, adscodec.CodeInvalidSize)
+		short := rawDial(t, b)
+		must(t, short.send(adscodec.CmdReadWrite, adscodec.FlagCommand, []byte{1, 2, 3}))
+		if got := short.code(); got == adscodec.CodeOK || len(a.requests()) != 0 {
+			t.Errorf("%v, and the authorizer was asked", got)
+		}
+
 		// A sum of reads without return codes cannot say which item was refused: nothing of
 		// it is answered.
 		reads := []adscodec.ReadRequest{{Group: server.SymbolGroup, Offset: 0, Length: 2}, {Group: server.SymbolGroup, Offset: 2, Length: 2}}
@@ -218,7 +233,7 @@ func TestAuthorizerSumItemsFail(t *testing.T) {
 		places := 0
 		a.set(func(_ context.Context, q server.AccessRequest) error {
 			places = max(places, b.Stats().Authorizers)
-			if q.Length == 2 {
+			if q.Length == 12+2 {
 				panic("policy")
 			}
 			return nil
@@ -227,7 +242,7 @@ func TestAuthorizerSumItemsFail(t *testing.T) {
 			t.Error(got, places)
 		}
 		a.set(func(_ context.Context, q server.AccessRequest) error {
-			if q.Length == 3 {
+			if q.Length == 12+3 {
 				runtime.Goexit()
 			}
 			return nil
@@ -238,7 +253,7 @@ func TestAuthorizerSumItemsFail(t *testing.T) {
 		a.requests()
 		start := time.Now()
 		a.set(func(ctx context.Context, q server.AccessRequest) error {
-			if q.Length == 2 {
+			if q.Length == 12+2 {
 				<-ctx.Done()
 			}
 			return nil
@@ -291,9 +306,17 @@ func TestAuthorizerSumItemsForwarded(t *testing.T) {
 			t.Fatalf("%+v", got)
 		}
 		for i, q := range got {
-			if q.Operation != server.OperationWrite || !q.Forwarded || q.Sum != adscodec.GroupSumWrite || q.Command != adscodec.CmdWrite || q.Group != server.SymbolGroup || q.Offset != writes[i].Offset || q.Length != 2 || q.Target != far {
+			if q.Operation != server.OperationWrite || !q.Forwarded || q.Sum != adscodec.GroupSumWrite || q.Command != adscodec.CmdWrite || q.Group != server.SymbolGroup || q.Offset != writes[i].Offset || q.Length != 14 || q.Target != far {
 				t.Errorf("item %d: %+v", i, q)
 			}
+		}
+		// A read of an index group that the router does not know may do anything at the
+		// device: it is a write, alone and in a sum.
+		a.set(nil)
+		_, _ = dev.Read(ctx, 0x9999, 0, 1)
+		_, _ = dev.SumRead(ctx, []adscodec.ReadRequest{{Group: 0x9999, Length: 1}, {Group: server.SymbolGroup, Length: 2}})
+		if got := a.classes(); !slices.Equal(got, []string{"write", "write", "read"}) {
+			t.Error(got)
 		}
 		// All refused: the device gets nothing, and the answer has a code for each.
 		a.set(func(_ context.Context, q server.AccessRequest) error {
@@ -314,10 +337,11 @@ func TestAuthorizerSumItemsForwarded(t *testing.T) {
 			}
 			return nil
 		})
+		before := d.Stats().Requests
 		_, err = dev.ReadWrite(ctx, adscodec.GroupSumRead, 0, 4, reads)
 		code(t, "without return codes", err, denied)
-		if x, _ := d.Value("Main.x"); x[0] != 8 || d.Stats().Requests != 2 {
-			t.Errorf("the device has %v, after %d requests", x, d.Stats().Requests)
+		if x, _ := d.Value("Main.x"); x[0] != 8 || d.Stats().Requests != before {
+			t.Errorf("the device has %v, after %d requests", x, d.Stats().Requests-before)
 		}
 		if n := g.Stats().Unauthorized; n != 4 || g.count(server.ForwardRefused) != 0 {
 			t.Errorf("%d refused, %v", n, g.all())
@@ -356,7 +380,7 @@ func TestAuthorizerSumItemsProgram(t *testing.T) {
 		})
 		code(t, "a sum for a program", err, denied)
 		got := a.requests()
-		if len(got) != 2 || got[0].Operation != server.OperationRead || got[1].Operation != server.OperationWrite || got[1].Sum != adscodec.GroupSumReadWrite || got[1].Group != 0x4040 || got[1].Length != 1 {
+		if len(got) != 2 || got[0].Operation != server.OperationRead || got[1].Operation != server.OperationWrite || got[1].Sum != adscodec.GroupSumReadWrite || got[1].Group != 0x4040 || got[1].Length != 17 {
 			t.Errorf("%+v", got)
 		}
 		a.set(nil)
@@ -433,6 +457,64 @@ func TestAuthorizerPlaces(t *testing.T) {
 		synctest.Wait()
 		if v, _ := b.Value("Main.rw"); !slices.Equal(v, []byte{7, 7}) || b.Stats().Authorizers != 0 || b.DecisionAddresses() != 0 {
 			t.Errorf("%v, %+v", v, b.Stats())
+		}
+		a.set(nil)
+	})
+}
+
+// A request whose address has a place, when the server has none, waits for one: it is
+// asked as soon as a place is free, or refused when the time of a decision is over.
+func TestAuthorizerPlacesOfServer(t *testing.T) {
+	a := new(asked)
+	opts := []server.Option{server.WithAuthorizer(a.authorize), server.InsecureAllowAnyClient(), server.WithAuthorizerTimeout(2 * time.Second), server.WithLimits(server.Limits{Handlers: 8})}
+	run(t, opts, func(t *testing.T, b *bench) {
+		ctx := t.Context()
+		release := make(chan struct{})
+		a.set(func(_ context.Context, q server.AccessRequest) error {
+			if q.Length == 12+2 {
+				<-release
+			}
+			return nil
+		})
+		from := func(address int) *client.Device {
+			c, err := client.Dial(ctx, "plc", client.WithRequestTimeout(time.Minute), client.WithDialer(b.ln.Dialer(fmt.Sprintf("192.0.2.%d:5000", 100+address))))
+			must(t, err)
+			t.Cleanup(func() { _ = c.Close(); <-c.Done() })
+			return c.Device(plc)
+		}
+		// Four addresses take their two places each: all eight of the server.
+		failed := make(chan error, 8)
+		for address := range 4 {
+			for range 2 {
+				d := from(address)
+				go func() { failed <- d.Write(ctx, server.SymbolGroup, 2, []byte{9, 9}) }()
+			}
+		}
+		synctest.Wait()
+		if s := b.Stats(); s.Authorizers != 8 || s.AuthorizerWaited != 0 || b.DecisionAddresses() != 4 {
+			t.Fatalf("%+v, %d addresses", s, b.DecisionAddresses())
+		}
+		// A fifth address waits, and is refused after the time of a decision, with the eight.
+		late, start := from(4), time.Now()
+		code(t, "no place of the server", late.Write(ctx, server.SymbolGroup, 2, []byte{1}), denied)
+		if s := b.Stats(); time.Since(start) != 2*time.Second || s.AuthorizerWaited != 1 || s.AuthorizerBusy != 1 || s.Authorizers != 8 {
+			t.Errorf("after %v: %+v", time.Since(start), s)
+		}
+		for range 8 {
+			code(t, "slow", <-failed, denied)
+		}
+		// The next one waits until a place is free, and is carried out then.
+		done := make(chan error, 1)
+		go func() { done <- late.Write(ctx, server.SymbolGroup, 2, []byte{1}) }()
+		synctest.Wait()
+		if s := b.Stats(); s.AuthorizerWaited != 2 || len(done) != 0 {
+			t.Errorf("%+v", s)
+		}
+		close(release)
+		must(t, <-done)
+		synctest.Wait()
+		if s := b.Stats(); s.Authorizers != 0 || s.AuthorizerBusy != 1 || b.DecisionAddresses() != 0 {
+			t.Errorf("%+v, %d addresses", s, b.DecisionAddresses())
 		}
 		a.set(nil)
 	})

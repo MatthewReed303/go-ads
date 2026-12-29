@@ -518,8 +518,7 @@ func TestRefusedRequestsFlood(t *testing.T) {
 }
 
 // A panic of the server while it holds its mutex leaves the mutex free, and the server
-// closes: nothing can say what its state is worth. It is counted and logged, and the
-// connection that it happened on has the cause.
+// closes: nothing can say what its state is worth. It is counted and logged.
 func TestFaultUnderLock(t *testing.T) {
 	var log logged
 	run(t, []server.Option{server.WithLogger(log.logger())}, func(t *testing.T, b *bench) {
@@ -527,7 +526,7 @@ func TestFaultUnderLock(t *testing.T) {
 		if _, err := other.State(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		b.FailNextRequest()
+		b.FailNextRequest(false)
 		if _, err := d.State(t.Context()); err == nil {
 			t.Error("an answer")
 		}
@@ -555,13 +554,35 @@ func TestFaultUnderLock(t *testing.T) {
 			}
 		}
 		b.mu.Unlock()
-		if causes[server.CauseFault] != 1 || causes[server.CauseClosed] != 1 {
+		// The connection of the fault ends by it, unless the end of the server is there first.
+		if causes[server.CauseFault]+causes[server.CauseClosed] != 2 || causes[server.CauseFault] > 1 {
 			t.Error(causes)
 		}
 		records, text := log.records(t)
 		if with(records, "ads server: fault in the state of the server: it closes", map[string]any{"level": "ERROR"}) == nil ||
 			with(records, "ads server: callback panicked", map[string]any{"callback": "connection"}) == nil {
 			t.Error(text)
+		}
+	})
+}
+
+// When the server cannot even close after such a fault, that is counted too, and no
+// mutex stays held: the application can still ask, and close.
+func TestFaultUnderLockAndInClose(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		d := dial(t, b)
+		b.FailNextRequest(true)
+		if _, err := d.State(t.Context()); err == nil {
+			t.Error("an answer")
+		}
+		synctest.Wait()
+		if st := b.Stats(); st.Panics != 2 || st.Faults != 1 {
+			t.Errorf("%+v", st)
+		}
+		select {
+		case <-b.Done():
+			t.Error("it closed")
+		default:
 		}
 	})
 }
