@@ -256,7 +256,6 @@ func TestRead(t *testing.T) {
 			if !tt.sized {
 				most = uint64(min(3*size+64<<10, 2*size+4<<20))
 			}
-			var before, after runtime.MemStats
 			var b []byte
 			var err error
 			calls := &asked{r: r}
@@ -286,15 +285,20 @@ func TestRead(t *testing.T) {
 				continue
 			}
 			// One byte too many is refused, and what that takes goes by the limit.
-			r = tt.r()
-			runtime.ReadMemStats(&before)
-			b, err = Read(r, size-1)
-			runtime.ReadMemStats(&after)
+			refused := func() {
+				if b, err = Read(tt.r(), size-1); !errors.Is(err, ErrSize) || b != nil {
+					t.Errorf("%s, %d bytes with a limit of one less: %d bytes read: %v", name, size, len(b), err)
+				}
+			}
+			var made uint64
 			if tt.sized {
 				most = 4096 // it says that it has too much: nothing is read
+				made = measure.Least(refused)
+			} else {
+				made = uint64(measure.Sum(func() any { refused(); return nil }).Allocated)
 			}
-			if made := after.TotalAlloc - before.TotalAlloc; !errors.Is(err, ErrSize) || b != nil || made > most {
-				t.Errorf("%s, %d bytes with a limit of one less: %d allocated: %v", name, size, made, err)
+			if made > most {
+				t.Errorf("%s, %d bytes with a limit of one less: %d allocated", name, size, made)
 			}
 			if _, err := Read(io.MultiReader(tt.r(), iotest.ErrReader(broken)), 2*size); !errors.Is(err, broken) {
 				t.Errorf("%s, %d bytes and an error: %v", name, size, err)
@@ -307,13 +311,13 @@ func TestRead(t *testing.T) {
 			t.Errorf("%q, %v", b, err)
 		}
 	}
-	var before, after runtime.MemStats
 	long := strings.NewReader(strings.Repeat("x", 1<<20))
-	runtime.ReadMemStats(&before)
-	_, err := Read(long, 100)
-	runtime.ReadMemStats(&after)
-	if made := after.TotalAlloc - before.TotalAlloc; !errors.Is(err, ErrSize) || made > 4096 {
-		t.Errorf("%d bytes allocated: %v", made, err)
+	if made := measure.Least(func() {
+		if _, err := Read(long, 100); !errors.Is(err, ErrSize) {
+			t.Error(err)
+		}
+	}); made > 4096 {
+		t.Errorf("%d bytes allocated", made)
 	}
 }
 

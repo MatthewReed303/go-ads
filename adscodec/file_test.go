@@ -7,10 +7,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/otfabric/go-ads/internal/measure"
 )
 
 func TestFileMode(t *testing.T) {
@@ -191,11 +192,11 @@ func FuzzFile(f *testing.F) {
 // The decoder of a rename looks for two zero bytes and keeps nothing for each other one.
 func TestFileRenameKeepsNothingForZeros(t *testing.T) {
 	zeros := make([]byte, 1<<20)
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	_, _, err := ParseFileRename(zeros)
-	runtime.ReadMemStats(&after)
-	if n := after.TotalAlloc - before.TotalAlloc; n > 4096 || !errors.Is(err, ErrMalformed) {
-		t.Errorf("%d bytes allocated for a megabyte of zeros: %v", n, err)
+	if n := measure.Least(func() {
+		if _, _, err := ParseFileRename(zeros); !errors.Is(err, ErrMalformed) {
+			t.Error(err)
+		}
+	}); n > 4096 {
+		t.Errorf("%d bytes allocated for a megabyte of zeros", n)
 	}
 }

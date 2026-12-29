@@ -55,6 +55,21 @@ func Of(f func() any) Taken { return measured(f, true) }
 // in use at one time cannot be more than. It is for what has one bound for both.
 func Sum(f func() any) Taken { return measured(f, false) }
 
+// Least returns the fewest bytes that one of five runs of f allocated. The runtime and the
+// goroutines of other tests allocate some KB of their own now and then, and what f does it
+// does in each run. It is for a bound that is as small as that.
+func Least(f func()) uint64 {
+	least := uint64(math.MaxUint64)
+	for range 5 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		f()
+		runtime.ReadMemStats(&after)
+		least = min(least, after.TotalAlloc-before.TotalAlloc)
+	}
+	return least
+}
+
 func measured(f func() any, looks bool) Taken {
 	var before, after, later runtime.MemStats
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
