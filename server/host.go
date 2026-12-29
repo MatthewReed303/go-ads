@@ -173,16 +173,17 @@ type host struct {
 	cfg config
 	tls *handshake.Server // nil without TLS
 
-	memory   atomic.Int64
-	stopping atomic.Bool
-	stats    counters
-	events   *events.Shared[Event]
-	logs     *events.Queue[record]
-	handlers chan struct{} // one element for each running handler
-	deciding chan struct{} // one for each authorizer that has not returned
-	shareMu  sync.Mutex
-	shares   map[netip.Addr]*quota // of the places in deciding, for each source address that uses or waits for one
-	methods  map[netip.Addr]int64  // memory of the handles of methods, for each source that has any
+	memory     atomic.Int64
+	stopping   atomic.Bool
+	stats      counters
+	events     *events.Shared[Event]
+	logs       *events.Queue[record]
+	handlers   chan struct{} // one element for each running handler
+	deciding   chan struct{} // one for each authorizer that has not returned
+	shareMu    sync.Mutex
+	shares     map[netip.Addr]*quota // of the places in deciding, for each source address that uses or waits for one
+	methods    map[netip.Addr]int64  // memory of the handles of methods, for each source that has any
+	subscribed map[netip.Addr]int64  // and that of the subscriptions
 
 	probe   atomic.Pointer[func(where string)] // of a test: see at
 	limitMu sync.Mutex
@@ -239,7 +240,7 @@ func newHost(opts []Option) (*host, error) {
 	if _, err := cfg.info.Append(nil); err != nil {
 		return nil, err
 	}
-	h := &host{cfg: cfg, handlers: make(chan struct{}, cfg.limits.Handlers), deciding: make(chan struct{}, cfg.limits.Handlers), shares: map[netip.Addr]*quota{}, methods: map[netip.Addr]int64{}, done: make(chan struct{}), drained: make(chan struct{}), refusal: events.Fair{Window: events.Window{Most: maxRefusedEvents}},
+	h := &host{cfg: cfg, handlers: make(chan struct{}, cfg.limits.Handlers), deciding: make(chan struct{}, cfg.limits.Handlers), shares: map[netip.Addr]*quota{}, methods: map[netip.Addr]int64{}, subscribed: map[netip.Addr]int64{}, done: make(chan struct{}), drained: make(chan struct{}), refusal: events.Fair{Window: events.Window{Most: maxRefusedEvents}},
 		links: map[*link]struct{}{}, listeners: map[*net.Listener]struct{}{}, devices: map[ams.Addr]*Server{}}
 	if cfg.tls != nil {
 		if h.tls, err = handshake.NewServer(*cfg.tls); err != nil {

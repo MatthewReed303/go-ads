@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -56,16 +57,35 @@ func (c *link) keepsMethod(n int64) bool {
 	if n == 0 {
 		return true
 	}
-	h, from := c.h, events.Source(c.remote.Addr())
-	h.shareMu.Lock()
-	defer h.shareMu.Unlock()
-	over := func(kept, part int64) bool { return kept > 0 && kept+n > int64(h.cfg.limits.Memory)/part }
-	if over(h.methods[from], 4) || over(c.methods, 8) {
+	return c.keeps(c.h.methods, &c.methods, 8, n)
+}
+
+// keeps takes n bytes of what a client can keep as long as it likes, when its connection has
+// no more than one of parts of [Limits].Memory then, and its source no more than two. The
+// first of each is always taken. sources has what every source has, and own what this
+// connection has.
+func (c *link) keeps(sources map[netip.Addr]int64, own *int64, parts, n int64) bool {
+	from, limit := events.Source(c.remote.Addr()), int64(c.h.cfg.limits.Memory)
+	c.h.shareMu.Lock()
+	defer c.h.shareMu.Unlock()
+	over := func(kept, most int64) bool { return kept > 0 && kept+n > most }
+	if over(sources[from], 2*limit/parts) || over(*own, limit/parts) {
 		return false
 	}
-	h.methods[from] += n
-	c.methods += n
+	sources[from] += n
+	*own += n
 	return true
+}
+
+// releases gives back what keeps took.
+func (c *link) releases(sources map[netip.Addr]int64, own *int64, n int64) {
+	from := events.Source(c.remote.Addr())
+	c.h.shareMu.Lock()
+	defer c.h.shareMu.Unlock()
+	*own -= n
+	if sources[from] -= n; sources[from] == 0 {
+		delete(sources, from)
+	}
 }
 
 // releasesMethod gives back what keepsMethod took.
@@ -73,13 +93,7 @@ func (c *link) releasesMethod(n int64) {
 	if n == 0 {
 		return
 	}
-	h, from := c.h, events.Source(c.remote.Addr())
-	h.shareMu.Lock()
-	defer h.shareMu.Unlock()
-	c.methods -= n
-	if h.methods[from] -= n; h.methods[from] == 0 {
-		delete(h.methods, from)
-	}
+	c.releases(c.h.methods, &c.methods, n)
 }
 
 type methodKey struct{ instance, method string }

@@ -2,6 +2,18 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.30.0
+
+**Status:** draft
+
+**Previous release:** v0.29.0
+
+### Breaking
+
+- **Subscriptions have a share of `Limits.Memory`:** one connection a quarter, one source (an IPv4 address or an IPv6 network of 64 bits) a half, at least one subscription each. One more is refused with `CodeNoMemory`. They counted against the limit before, but one client could take all of it. At the defaults a connection has room for 1024 subscriptions, the limit for their number, to values of 16,000 bytes. Connections without an address, as over MQTT, are one source.
+
+---
+
 ## v0.29.0
 
 **Date:** 2026-12-30
