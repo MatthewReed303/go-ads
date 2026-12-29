@@ -339,3 +339,53 @@ func TestList(t *testing.T) {
 type liar struct{ io.Reader }
 
 func (liar) Len() int { return 2 }
+
+// The memory of a walk is the same for a document of any depth: one that is as deep as a
+// document can be, and one that is deeper and refused, cost what a flat one costs. A level
+// that a Schema describes is one of the first Deep, and the names are those of these.
+func TestDepthTakesNoMemory(t *testing.T) {
+	const most = 8 << 10 // bytes for a walk: the names of Deep levels
+	nested := func(open, shut string, n int) []byte {
+		return []byte(strings.Repeat(open, n) + strings.Repeat(shut, n))
+	}
+	s := Of(reflect.TypeFor[listed]())
+	inList := func(n int) []byte { // n levels of items in items, which the Schema describes
+		return []byte(strings.Repeat(`{"items":[`, n) + strings.Repeat(`]}`, n))
+	}
+	for name, tt := range map[string]struct {
+		b    []byte
+		s    *Schema
+		want error
+		keys int // the most names that each is called with
+	}{
+		"arrays, as deep as a document is":      {nested("[", "]", MaxDepth), nil, nil, 0},
+		"arrays, one deeper":                    {nested("[", "]", MaxDepth+1), nil, ErrSyntax, 0},
+		"arrays that do not end":                {[]byte(strings.Repeat("[", MaxDepth+1)), nil, ErrSyntax, 0},
+		"objects, as deep as a document is":     {nested(`{"a":`, "}", MaxDepth-1), nil, ErrSyntax, 0}, // the innermost has no value
+		"objects around an array":               {[]byte(strings.Repeat(`{"a":`, MaxDepth-1) + "[1]" + strings.Repeat("}", MaxDepth-1)), nil, nil, Deep},
+		"arrays in objects":                     {nested(`{"a":[`, "]}", MaxDepth/2), nil, nil, Deep / 2},
+		"what a Schema describes, as deep":      {inList(Deep / 2), s, nil, Deep/2 - 1},
+		"what a Schema describes, one deeper":   {inList(Deep/2 + 1), s, ErrSyntax, Deep / 2},
+		"what a Schema does not describe there": {[]byte(`{"name":` + string(nested("[", "]", MaxDepth-1)) + `}`), s, nil, 1},
+	} {
+		var before, after runtime.MemStats
+		keys := 0
+		runtime.ReadMemStats(&before)
+		err := Elements(tt.b, tt.s, func(k [][]byte) error { keys = max(keys, len(k)); return nil })
+		runtime.ReadMemStats(&after)
+		if made := after.TotalAlloc - before.TotalAlloc; !errors.Is(err, tt.want) || (err == nil) != (tt.want == nil) || made > most || keys != tt.keys {
+			t.Errorf("%s: %d bytes allocated for %d, each with %d names at most: %v", name, made, len(tt.b), keys, err)
+		}
+		if got := json.Valid(tt.b); tt.s == nil && got != (err == nil) {
+			t.Errorf("%s: encoding/json says %t", name, got)
+		}
+	}
+	if b, err := Read(short{strings.NewReader("abcd")}, 16); !errors.Is(err, ErrSize) || b != nil {
+		t.Errorf("a reader that has less than nothing: %q, %v", b, err)
+	}
+}
+
+// short is a reader that says that it has fewer bytes than none.
+type short struct{ io.Reader }
+
+func (short) Len() int { return -2 }

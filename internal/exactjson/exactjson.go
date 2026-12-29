@@ -9,7 +9,8 @@
 // object has twice.
 //
 // It reads the bytes where they are: it makes no value of a name, a text or a
-// number, and what it takes of memory does not grow with the document. A document
+// number, and what it takes of memory does not grow with the document, however deep
+// that is. A document
 // that is refused here has cost its reader nothing but the bytes themselves.
 package exactjson
 
@@ -56,6 +57,9 @@ func Read(r io.Reader, most int) ([]byte, error) {
 	if l, ok := r.(interface{ Len() int }); ok {
 		if l.Len() > most {
 			return nil, fmt.Errorf("%w: more than %d", ErrSize, most)
+		}
+		if l.Len() < 0 {
+			return nil, fmt.Errorf("%w: a reader that says that it has %d bytes", ErrSize, l.Len())
 		}
 		next = l.Len() + 1 // one more: it ends there
 	}
@@ -180,10 +184,15 @@ func (l *List[T]) UnmarshalJSON(b []byte) error {
 
 // open is an array or an object that has begun.
 type open struct {
-	array bool
-	of    *Schema // nil: anything
-	had   uint64  // the members that an object had
+	of  *Schema // nil: anything
+	had uint64  // the members that an object had
 }
+
+// Deep is how many levels of a document a Schema can describe: the formats of this
+// module have far fewer. Below them a document is JSON of any kind, as in a value of
+// type any, down to MaxDepth; a level that a Schema describes there is an error that
+// matches ErrSyntax. The names that Elements gives are those of the first Deep levels.
+const Deep = 160
 
 // What comes next in a document.
 const (
@@ -201,15 +210,17 @@ const (
 // escapes: one with an escape is not that name here. A value of another kind than
 // s expects ends nothing: the decoder says what is wrong with it.
 func Elements(b []byte, s *Schema, each func(keys [][]byte) error) error {
+	// All of this has its size from the start, whatever the document is: what a level
+	// needs beyond the first Deep is one bit, for whether it is an array.
 	var (
-		levels [32]open
-		names  [32][]byte
+		levels [Deep]open
+		names  [Deep][]byte
+		arrays [MaxDepth/64 + 1]uint64
 	)
-	stack, keys := levels[:0], names[:0]
-	next := s // of the value that comes
+	keys, n := names[:0], 0 // n levels are open
+	next := s               // of the value that comes
 	i, state := space(b, 0), aValue
 	for {
-		n := len(stack)
 		switch state {
 		case aName:
 			key, plain, end := text(b, i)
@@ -220,8 +231,12 @@ func Elements(b []byte, s *Schema, each func(keys [][]byte) error) error {
 				return syntax(i)
 			}
 			i = space(b, i+1)
-			top := &stack[n-1]
 			next = nil
+			if n > Deep {
+				state = aValue
+				continue
+			}
+			top := &levels[n-1]
 			switch {
 			case top.of == nil:
 			case top.of.fields == nil:
@@ -236,10 +251,10 @@ func Elements(b []byte, s *Schema, each func(keys [][]byte) error) error {
 			}
 			keys, state = append(keys, key), aValue
 		case aValue:
-			if n > 0 && stack[n-1].array {
+			if n > 0 && arrays[(n-1)/64]&(1<<((n-1)%64)) != 0 {
 				next = nil
-				if of := stack[n-1].of; of != nil {
-					next = of.elem
+				if n <= Deep && levels[n-1].of != nil {
+					next = levels[n-1].of.elem
 				}
 				if err := each(keys); err != nil {
 					return err
@@ -273,7 +288,17 @@ func Elements(b []byte, s *Schema, each func(keys [][]byte) error) error {
 			if next != nil && (c == '{') != next.object {
 				next = nil
 			}
-			stack = append(stack, open{array: c == '[', of: next})
+			switch {
+			case n < Deep:
+				levels[n] = open{of: next}
+			case next != nil:
+				return fmt.Errorf("%w: more than %d levels of what the format describes", ErrSyntax, Deep)
+			}
+			arrays[n/64] &^= 1 << (n % 64)
+			if c == '[' {
+				arrays[n/64] |= 1 << (n % 64)
+			}
+			n++
 		case anEnd: // of a value
 			if n == 0 && i == len(b) {
 				return nil
@@ -281,15 +306,16 @@ func Elements(b []byte, s *Schema, each func(keys [][]byte) error) error {
 			if n == 0 || i == len(b) {
 				return syntax(i)
 			}
-			array, closes := stack[n-1].array, byte('}')
-			if array {
+			array, closes := arrays[(n-1)/64]&(1<<((n-1)%64)) != 0, byte('}')
+			switch {
+			case array:
 				closes = ']'
-			} else {
+			case n <= Deep:
 				keys = keys[:len(keys)-1] // it was the value of a member
 			}
 			switch c := b[i]; {
 			case c == closes:
-				stack = stack[:n-1]
+				n--
 			case c == ',' && array:
 				state = aValue
 			case c == ',':

@@ -503,9 +503,11 @@ func TestReadMemory(t *testing.T) {
 		"too many programs":   {file(`{"complete":true,"taken":{"changing":[` + list(2*parts, `""`) + `]},"types":[],"variables":[]}`), ErrLimit, -1, 0, 0},
 		"too deep":            {content(true, strings.Repeat(`{"members":[`, maxDepth+1)+list(MaxTypes/2, "{}")+strings.Repeat(`]}`, maxDepth+1), ""), ErrLimit, -1, 0, 0},
 		"another name":        {file(`{"complete":false,` + head + `,"types":[],"Variables":[` + list(4*MaxVariables, "{}") + `]}`), ErrFile, -1, 0, 0},
-		"a number that is too large, and too many": {file(`{"complete":false,"program":{"symbolVersion":1e999},` + head[:strings.Index(head, `,"program"`)] + `,"types":[],"variables":[` + list(4*MaxVariables, "{}") + `]}`), ErrLimit, -1, 0, 0},
-		"a number that is too large":               {content(false, "", list(MaxVariables/2, "{}")+`,{"size":1e999},`+list(MaxVariables/2-1, "{}")), ErrFile, 0, MaxVariables, 0},
-		"no JSON at its end":                       {content(false, "", list(MaxVariables, "{}")) + "}", ErrFile, -1, 0, 0},
+		"a number that is too large, and too many":    {file(`{"complete":false,"program":{"symbolVersion":1e999},` + head[:strings.Index(head, `,"program"`)] + `,"types":[],"variables":[` + list(4*MaxVariables, "{}") + `]}`), ErrLimit, -1, 0, 0},
+		"a number that is too large":                  {content(false, "", list(MaxVariables/2, "{}")+`,{"size":1e999},`+list(MaxVariables/2-1, "{}")), ErrFile, 0, MaxVariables, 0},
+		"no JSON at its end":                          {content(false, "", list(MaxVariables, "{}")) + "}", ErrFile, -1, 0, 0},
+		"arrays in arrays, deeper than a document is": {strings.Repeat("[", 10_001), ErrFile, -1, 0, 0},
+		"arrays in arrays in a value":                 {content(false, "", `{"name":"x","type":"X","indexGroup":0,"indexOffset":0,"size":1,"dataType":17,"flags":0,"missing":"x","value":`+strings.Repeat("[", 9_990)+strings.Repeat("]", 9_990)+`}`), ErrFile, -1, 0, 0},
 	} {
 		var before, after, later runtime.MemStats
 		r := strings.NewReader(tt.text)
