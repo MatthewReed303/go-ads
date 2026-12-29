@@ -46,12 +46,13 @@ func TestNoCallsAfterClose(t *testing.T) {
 	calls := 0
 	s := newTest(t, WithAuthorizer(func(context.Context, AccessRequest) error { calls++; return nil }))
 	l := &link{h: s.host, ctx: t.Context()}
-	if code, ok := l.allows(AccessRequest{}); !ok || code != adscodec.CodeOK {
-		t.Fatal(code)
+	one := questions{asked: []AccessRequest{{}}}
+	if r := l.rule(one, nil); r.code != adscodec.CodeOK || !r.asked {
+		t.Fatal(r.code)
 	}
 	_ = s.Close()
-	if code, ok := l.allows(AccessRequest{}); ok || code != adscodec.CodeAccessDenied || calls != 1 {
-		t.Error(code, ok, calls)
+	if r := l.rule(one, nil); r.code != adscodec.CodeAccessDenied || calls != 1 {
+		t.Error(r.code, calls)
 	}
 	if s.goApplication(func() { calls++ }) {
 		t.Error("it began")
@@ -73,12 +74,28 @@ func TestHandleOfDeviceThatLeft(t *testing.T) {
 	}
 }
 
-// A request that a router cannot read is a write for the authorizer: the class that an
-// application is most careful with.
-func TestClassOfUnreadable(t *testing.T) {
+// A request that cannot be read, and one that nothing can be asked about, is refused
+// without a question, whatever it is for.
+func TestRuleOfUnreadable(t *testing.T) {
+	calls := 0
+	s := newTest(t, WithAuthorizer(func(context.Context, AccessRequest) error { calls++; return nil }))
+	l := &link{h: s.host, ctx: t.Context()}
 	h := ams.Header{Target: ams.Addr{Port: 851}, Command: adscodec.CmdRead, InvokeID: 4}
-	if q := classifyApart(h, nil, 3); len(q) != 1 || q[0].Operation != OperationWrite || !q[0].Forwarded || q[0].Length != 3 || q[0].InvokeID != 4 {
-		t.Errorf("%+v", q)
+	for want, err := range map[adscodec.ReturnCode]error{
+		adscodec.CodeInvalidSize: adscodec.ErrMalformed, adscodec.CodeServiceNotSupported: errCommand, adscodec.CodeAccessDenied: errInside,
+	} {
+		if r := l.rule(questionsApart(h, nil, err, 3), nil); r.code != want || r.asked {
+			t.Errorf("%v: %+v", err, r)
+		}
+	}
+	if qs := questionsApart(h, nil, errSumItems, 3); qs.code != adscodec.CodeInvalidSize || qs.malformed {
+		t.Errorf("%+v", qs)
+	}
+	if r := l.rule(questionsApart(h, nil, nil, 3), nil); r.code != adscodec.CodeInvalidSize {
+		t.Errorf("nothing taken apart: %+v", r)
+	}
+	if r := l.rule(questions{}, nil); r.code != adscodec.CodeAccessDenied || r.asked || calls != 0 {
+		t.Errorf("no question: %+v, %d calls", r, calls)
 	}
 }
 

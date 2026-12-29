@@ -457,26 +457,36 @@ func (c *link) route(h ams.Header, from *program) error {
 	}
 	var verdicts []adscodec.ReturnCode // of the items of a sum
 	if c.h.cfg.authorizer != nil {     // without one, nothing is made for the question
-		q, items, ok := d.classify(h, body)
-		switch {
-		case !ok:
-		case items != nil:
-			verdicts = c.decide(items)
-		default:
-			if code, ok := c.allows(q); !ok {
-				if h.Command != adscodec.CmdNotification { // it has no answer
-					d.answer(h, code, nil)
-				}
-				c.h.memory.Add(-reserved)
-				return nil
-			}
+		qs := d.questions(h, body)
+		// Each item of a sum to a device has its code in the answer; sumRequest refuses
+		// the form that has no codes.
+		r := c.rule(qs, func(int, adscodec.ReturnCode) bool { return true })
+		if r.code != adscodec.CodeOK {
+			d.refused(h, qs, r)
+			c.h.memory.Add(-reserved)
+			return nil
 		}
+		verdicts = r.items
 	}
 	if d.command(h, body, verdicts) { // a handler has the body now
 		return nil
 	}
 	c.h.memory.Add(-reserved)
 	return nil
+}
+
+// refused answers a request that rule refused: as the device answers one that it cannot
+// read, or with the code of the decision.
+func (c *conn) refused(h ams.Header, qs questions, r ruling) {
+	if qs.malformed {
+		c.h.stats.malformed.Add(1)
+	}
+	if qs.change {
+		c.changeEvent(h, qs.group, qs.offset, r.code, "")
+	}
+	if h.Command != adscodec.CmdNotification || !r.asked { // a notification that was asked about has no answer
+		c.answer(h, r.code, nil)
+	}
 }
 
 // device returns what the device at addr keeps for a client of this connection, or

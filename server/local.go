@@ -567,10 +567,16 @@ func (c *link) forward(h ams.Header, from *program, to *program) error {
 		return refuse(adscodec.CodeNoMemory)
 	}
 	if c.h.cfg.authorizer != nil {
-		q, _ := takeApart(h, b[ams.HeaderLen:], c.h.cfg.limits.SumItems) // nil for what the router cannot read
-		if code, ok := c.allowsApart(h, q, len(b)-ams.HeaderLen, false); !ok {
+		// The router does not change the frames of a program, so no item can be left out:
+		// a sum with a refused item is refused. What the router cannot read is not passed on.
+		q, err := takeApart(h, b[ams.HeaderLen:], c.h.cfg.limits.SumItems)
+		qs := questionsApart(h, q, err, len(b)-ams.HeaderLen)
+		if r := c.rule(qs, nil); r.code != adscodec.CodeOK {
+			if qs.malformed {
+				c.h.stats.malformed.Add(1)
+			}
 			c.h.memory.Add(-reserved)
-			return refuse(code)
+			return refuse(r.code)
 		}
 	}
 	// All with the mutex: nothing of a client may come to the program after the frame that

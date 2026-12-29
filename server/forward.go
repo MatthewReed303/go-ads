@@ -321,22 +321,21 @@ func (c *link) forwardOut(f *forwarding, h ams.Header, from *program) error {
 		return refuse(code, reason)
 	}
 	q, err := takeApart(h, b[ams.HeaderLen:], c.h.cfg.limits.SumItems)
+	qs := questionsApart(h, q, err, len(b)-ams.HeaderLen)
 	switch {
-	case errors.Is(err, adscodec.ErrMalformed):
-		c.h.stats.malformed.Add(1)
-		return drop(adscodec.CodeInvalidSize, "")
-	case errors.Is(err, errSumItems):
-		return drop(adscodec.CodeInvalidSize, "")
-	case errors.Is(err, errCommand):
-		return drop(adscodec.CodeServiceNotSupported, err.Error())
-	case err != nil:
-		return drop(adscodec.CodeAccessDenied, err.Error())
+	case qs.code != adscodec.CodeOK:
+		if qs.malformed {
+			c.h.stats.malformed.Add(1)
+		}
+		return drop(qs.code, qs.reason)
 	case p.access == Observe && !q.observes(p.groups):
 		return drop(adscodec.CodeAccessDenied, "more than the client may do")
 	}
 	if c.h.cfg.authorizer != nil {
-		if code, ok := c.allowsApart(h, q, len(b)-ams.HeaderLen, true); !ok {
-			return drop(code, "")
+		// An item that is refused is left out of what the device gets, with its code in
+		// the answer; a sum without return codes cannot say which, and is refused.
+		if r := c.rule(qs, q.refuse); r.code != adscodec.CodeOK {
+			return drop(r.code, "")
 		}
 	}
 	if code = f.admit(who, h, q, b, reserved); code != adscodec.CodeOK {
