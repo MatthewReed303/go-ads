@@ -8,8 +8,8 @@
 // that carries bytes. ADS has no login and the line no protection: whoever is on it can do
 // what a client can.
 //
-// It is experimental. No other implementation has it and no device was asked, so it was
-// tested with itself and with the example of Beckhoff only.
+// No other implementation has it and no device was asked, so it was tested with itself
+// and with the example of Beckhoff only.
 //
 // [go-serial]: https://github.com/otfabric/go-serial
 package adsserial

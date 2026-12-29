@@ -252,9 +252,9 @@ func (r *Registry) forgetLocked(k *registryKey) {
 	}
 }
 
-// ServeRegistry gives clients the registry in r, or takes it away with nil. TwinCAT has it
-// at AMS port [adscodec.PortSystemService]. This is experimental: the requests come from the
-// source of AdsLib.
+// ServeRegistry gives clients the registry in r, or takes it away with nil. TwinCAT has
+// it at AMS port [adscodec.PortSystemService]. The requests come from the source of
+// AdsLib.
 func (s *Server) ServeRegistry(r *Registry) error {
 	if r == nil {
 		return s.serve("registry")

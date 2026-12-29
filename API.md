@@ -56,8 +56,8 @@ The packages use one word for one thing:
 | `WritePointer` | Writes an address to a pointer or a reference. Nothing else does |
 | `ReadVariant`, `WriteVariant` | The value of a `VARIANT` with its type, as an `adscodec.Variant` |
 | `SizedElements` | The names of the elements of an array whose length another variable has, for `ReadMany` and `WriteMany` |
-| `Device.JSON` | **Experimental.** Sends a request of the JSON data interface (0xF070), and returns the answer |
-| `Device.JSONDocument`, `SetJSONDocument`, `DeleteJSONDocument`, `ClearJSONDocument` | **Experimental.** The JSON document of a device: a part of it by path |
+| `Device.JSON` | Sends a request of the JSON data interface (0xF070), and returns the answer |
+| `Device.JSONDocument`, `SetJSONDocument`, `DeleteJSONDocument`, `ClearJSONDocument` | The JSON document of a device: a part of it by path |
 | `ItemsError` | Which of several variables failed |
 | `Source` | Where the types come from: a `Types`, or a `Device` that reads what one call needs |
 | `Device.Types`, `Types` | The type table of a device, tied to the device, the client and the revision of the program |
@@ -69,7 +69,7 @@ The packages use one word for one thing:
 | `Types.Method` | The description of a method, if it can be called. Sends nothing |
 | `Types.Find` | The symbols, members and elements whose names match a pattern, such as `Main.*.speed` or `Main.motors[*].on` |
 | `Types.Check` | Whether the revision has changed since. Once anything of the client found a change, every table of the device that was read before is stale |
-| `Device.OpenMethod`, `MethodHandle` | **Experimental.** Calls of a method of a function block. `Call` takes the inputs by name, checks the revision before and after, and sends the call once; `Method`, `Check`, `Types`, `Revision`, `Close` |
+| `Device.OpenMethod`, `MethodHandle` | Calls of a method of a function block. `Call` takes the inputs by name, checks the revision before and after, and sends the call once; `Method`, `Check`, `Types`, `Revision`, `Close` |
 | `Device.CallMethod`, `MethodResult` | The same for one call; the return value and the outputs by name |
 | `AllowUndetectedOnlineChange`, `MethodOption` | Permits calls on a device without a counter of online changes |
 | `WithInputCheck` | A check of the application on the encoded inputs of each call, before it is sent. It gets the bytes that go out |
@@ -83,14 +83,14 @@ The packages use one word for one thing:
 | `Client.Shutdown` | Removes the subscriptions at the device, then ends the connection. For the orderly end of a program. It returns when its context ends at the latest, with the connection closed; `ErrPortKept` says that the router had not confirmed by then that it took the port of `WithRegistration` back |
 | `Client.Close`, `Disconnected`, `Done`, `Wait`, `Err` | The end of a connection. `Close` ends it at once and tells the device nothing about subscriptions |
 | `Client.SystemService`, `SystemService` | The system service of a device, on AMS port 10000: `State`, `TargetDescription`, `Files`, `BootFiles`, and `Device` for its route table |
-| `Files` | **Experimental.** Files of the device: `ReadFile`, `WriteFile`, `AppendFile`, `DeleteFile`, `RenameFile`, `List`, `Stat`. See [Files](#files) |
+| `Files` | Files of the device: `ReadFile`, `WriteFile`, `AppendFile`, `DeleteFile`, `RenameFile`, `List`, `Stat`. See [Files](#files) |
 | `ReadOptions`, `WriteOptions`, `AppendOptions`, `RenameOptions` | What a caller permits: a file that grows, replacing a file, checking the size only |
 | `FileReport`, `FileState`, `FileUnchanged`, `FileChanged`, `FileUnknown`, `Verification`, `VerificationNone`, `VerificationSize`, `VerificationSHA256` | What was sent, acknowledged and verified, and what is known about the file |
 | `FileError`, `ErrFileContent`, `ErrFileChanged`, `ErrFileExists`, `ErrDirectory`, `ErrSearchOpen`, `ErrFileOpen` | See [ERRORS.md](ERRORS.md#files) |
 | `Client.Stats`, `Stats`, `Latency`, `LatencyBounds` | Counters, how requests ended, and a histogram of the time of the answers with fixed buckets; see [OBSERVABILITY.md](OBSERVABILITY.md) |
-| `WithTLS`, `DefaultSecurePort`, `Client.Secure` | **Experimental.** Secure ADS, and what is known about the router at the other end. See [Package `secure`](#package-secure) |
-| `WithRegistration`, `LocalRouterAddress` | **Experimental.** For a program on the machine of an AMS router: it gets a port of that router and needs no route |
-| `RegisterSecure` | **Experimental.** The first route with Secure ADS: sends a user and a password once, after the certificate matched a fingerprint. `Dial` never sends a password |
+| `WithTLS`, `DefaultSecurePort`, `Client.Secure` | Secure ADS, and what is known about the router at the other end. See [Package `secure`](#package-secure) |
+| `WithRegistration`, `LocalRouterAddress` | For a program on the machine of an AMS router: it gets a port of that router and needs no route |
+| `RegisterSecure` | The first route with Secure ADS: sends a user and a password once, after the certificate matched a fingerprint. `Dial` never sends a password |
 | `Session.WatchRestarts`, `RestartWatch`, `Restart`, `DefaultRestartInterval` | Notices that TwinCAT started again while the connection stayed, and ends what came from before: see [Restarts](#restarts) |
 | `Session.Restart` | Asks a device to start TwinCAT again, once, and waits until it did |
 | `WithSingleRequests` | For devices without sum commands: a request for each item instead |
@@ -200,7 +200,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 
 ### Services of the system
 
-**Experimental.** What TwinCAT has besides the PLC. Beckhoff documents only a part of the requests, and no device was tested: [STANDARDS.md](docs/STANDARDS.md#services-of-the-system) has the source of each. Reads are ordinary reads. A change is sent once, and is `ErrOutcomeUnknown` without an answer. What ends or stops the whole device or bus, starts a program or deletes a key needs `Confirm: true`, and returns `ErrNotConfirmed` without it. Other changes do not, and can still matter to a machine: a slave whose state changes can switch its outputs off. None of it is in a `Session`.
+What TwinCAT has besides the PLC. Beckhoff documents only a part of the requests, and no device was tested: [STANDARDS.md](docs/STANDARDS.md#services-of-the-system) has the source of each. Reads are ordinary reads. A change is sent once, and is `ErrOutcomeUnknown` without an answer. What ends or stops the whole device or bus, starts a program or deletes a key needs `Confirm: true`, and returns `ErrNotConfirmed` without it. Other changes do not, and can still matter to a machine: a slave whose state changes can switch its outputs off. None of it is in a `Session`.
 
 | Identifier | Purpose |
 |---|---|
@@ -214,7 +214,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `Client.RouterService`, `RouterService`, `RouterService.Status`, `RouterService.Ports`, `RouterService.SearchPCI` | The router of a device: memory, ports, and a search for PCI devices |
 | `Client.Licenses`, `Licenses`, `Licenses.SystemID`, `Licenses.Platform`, `Licenses.Volume`, `Licenses.List`, `Licenses.Name`, `Licenses.OrderNumber` | The licences. The system ID identifies a device: do not publish it |
 | `Client.Log`, `Log`, `Log.Subscribe`, `LogMessage`, `Log.Write` | The messages of the logger from now on, and a line of your own. The logger does not answer a line, so nobody knows whether it took it |
-| `Client.NC`, `NC`, `NC.Axes`, `NC.CycleTimes` | **Experimental.** The NC, which moves the axes |
+| `Client.NC`, `NC`, `NC.Axes`, `NC.CycleTimes` | The NC, which moves the axes |
 | `NC.Axis`, `Axis`, `Axis.ID`, `Axis.Info`, `Axis.State`, `Axis.Status`, `Axis.WatchState`, `AxisSample` | What an axis is, where it is, and what it is ready for |
 | `Axis.Reset`, `Axis.Stop` | End the error of an axis, and stop it. No safety functions. Nothing here moves an axis |
 | `Client.IO`, `IO`, `IO.Devices`, `IODevice` | The I/O devices, with the NetID of an EtherCAT master |
@@ -247,23 +247,23 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `WithAuthorizer`, `Authorizer`, `AccessRequest`, `Operation`, `Identity`, `WithAuthorizerTimeout` | A function of the application that can refuse a request before the server acts on it, by its class (`OperationRead`, `OperationWrite`, `OperationControl`, `OperationSubscribe`, `OperationFile`, `OperationMethod`, `OperationRoute`) and by who sent it. `Identity` says what the source is worth: `IdentityClaimed` on plain ADS, `IdentityVerified` with Secure ADS, `IdentityTransport`, `IdentityLocal`. It only restricts, and a call that fails refuses. A sum command is decided item by item: it is asked about each item as if the item had been sent alone, with the index group of the sum in `AccessRequest.Sum`, and an item that it refuses has the code in its place in the answer. See [SECURITY.md](SECURITY.md#access-decisions) |
 | `WithLogger` | A `*slog.Logger` for a server or a router. See [OBSERVABILITY.md](OBSERVABILITY.md#log-records-of-the-server) |
 | `WithFirstFrameTimeout` | Closes a connection that sends nothing in this time. The default is no limit |
-| `Server.Register`, `Registration` | **Experimental.** Serves at the AMS router of this machine, under a port of it |
-| `Router.ServeLocal` | **Experimental.** Is such a router for the programs of this machine, on a Unix socket or a loopback address |
+| `Server.Register`, `Registration` | Serves at the AMS router of this machine, under a port of it |
+| `Router.ServeLocal` | Is such a router for the programs of this machine, on a Unix socket or a loopback address |
 | `Clients`, `ReleaseClient`, `ClientInfo` | Who holds what: handles, subscriptions and files belong to an AMS address on a connection. Ends what one of them has |
 | `NewRouter`, `Router` | Several devices behind one address. It has the routes, limits and events, and the lifecycle of a `Server` |
 | `Router.Add`, `Remove`, `Devices` | Its devices, each a `Server` with an address of its own |
-| `Router.Forward`, `StopForwarding`, `Forwarding`, `ForwardRule`, `Access`, `Observe`, `Full` | **Experimental.** Lets named clients reach a device on another machine, over one connection. See [ARCHITECTURE.md](ARCHITECTURE.md#forwarding) and [SECURITY.md](SECURITY.md#forwarding) |
-| `WithTLS`, `DefaultSecureAddress` | **Experimental.** Secure ADS, on loopback without another address. See [Package `secure`](#package-secure) |
+| `Router.Forward`, `StopForwarding`, `Forwarding`, `ForwardRule`, `Access`, `Observe`, `Full` | Lets named clients reach a device on another machine, over one connection. See [ARCHITECTURE.md](ARCHITECTURE.md#forwarding) and [SECURITY.md](SECURITY.md#forwarding) |
+| `WithTLS`, `DefaultSecureAddress` | Secure ADS, on loopback without another address. See [Package `secure`](#package-secure) |
 | `Stats`, `WithEvents`, `Event`, `EventKind`, `Cause` | See [OBSERVABILITY.md](OBSERVABILITY.md). `Cause` says why a connection ended or something was refused, as a value to compare: `CauseNoRoute`, `CauseLogin`, `CauseCertificate`, `CauseAuthorizer`, `CauseConnectionLimit` and the others. `CauseFault` is a connection that a panic of the server ended; `Stats.Faults` counts the one after which the server closes, because it came while the server changed what all connections share |
 | `WithInfo`, `WithLimits`, `WithHandlerTimeout`, `WithFrameTimeout`, `WithMinCycle` | Options (`Option`, `Limits`) |
 | `WithUTF8Strings`, `WithUTF8Names` | Say that every `STRING` is UTF-8; write names and comments in UTF-8 |
 | `WithCompatibility`, `Compatibility`, `DotNetAddNotification` | Accept a known deviation |
-| `Server.ServeFiles`, `OpenFiles`, `Files`, `FileOptions` | **Experimental.** Gives clients the files of a directory. Reading, `Write` and `Delete` are separate permissions, and there are limits. Those for open files and listings are for a connection, all its source addresses together. A new call of `ServeFiles` closes what clients have open. `Files.Close` ends it |
+| `Server.ServeFiles`, `OpenFiles`, `Files`, `FileOptions` | Gives clients the files of a directory. Reading, `Write` and `Delete` are separate permissions, and there are limits. Those for open files and listings are for a connection, all its source addresses together. A new call of `ServeFiles` closes what clients have open. `Files.Close` ends it |
 | `ErrClosed`, `ErrDevice`, `ErrForwarding`, `ErrSymbol`, `ErrType`, `ErrRegistry`, `ErrPortRefused`, `ErrRouterStopped`, `ErrDecisionFailed`, `ErrDecisionTimedOut`, `ErrDecisionEnded`, `ErrDecisionBusy` | See [ERRORS.md](ERRORS.md) |
 
 ### Services of the system, in the server
 
-**Experimental.** A server has a service only after the application enabled it. In each `...Service`, a function that is nil is refused for clients, so the reads can be enabled without the changes. **Nothing here reaches the operating system of the computer that runs the server**: a request calls the function that you give, and no other. Any client with a route can send one.
+A server has a service only after the application enabled it. In each `...Service`, a function that is nil is refused for clients, so the reads can be enabled without the changes. **Nothing here reaches the operating system of the computer that runs the server**: a request calls the function that you give, and no other. Any client with a route can send one.
 
 | Identifier | Purpose |
 |---|---|
@@ -272,8 +272,8 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `Server.ServeRegistry`, `Registry`, `NewRegistry`, `RegistryOptions`, `Registry.SetValue`, `Registry.Keys`, `Registry.Values`, `Registry.DeleteKey` | A registry in memory, with limits. Clients can write and delete only when the options say so |
 | `Server.ServeRealtime`, `RealtimeService`, `Server.ServeTask`, `TaskService` | The real-time system and a task |
 | `Server.ServeSystemState` | The state of the system service, with the index of its starts |
-| `Server.ServeNC`, `NCService`, `NCAxis`, `Server.SetAxis` | **Experimental.** An NC with axes, whose state the application sets |
-| `Server.ServeJSON`, `JSONService` | **Experimental.** The JSON data interface and the JSON document. The application answers |
+| `Server.ServeNC`, `NCService`, `NCAxis`, `Server.SetAxis` | An NC with axes, whose state the application sets |
+| `Server.ServeJSON`, `JSONService` | The JSON data interface and the JSON document. The application answers |
 | `Server.ServeRouterInfo`, `RouterInfo` | The state of a router. It says nothing of the `Router` by itself |
 | `Server.ServeLicenses`, `LicenseService`, `Product` | Licences |
 | `Server.ServeLog`, `LogService`, `LogLine`, `Server.Log` | A logger: messages for the clients that subscribed, and the lines that clients write |
@@ -283,7 +283,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 
 ## Package `secure`
 
-**Experimental.** Who is trusted with Secure ADS. See [SECURITY.md](SECURITY.md#secure-ads).
+Who is trusted with Secure ADS. See [SECURITY.md](SECURITY.md#secure-ads).
 
 | Identifier | Purpose |
 |---|---|
@@ -313,7 +313,7 @@ Every call sends each datagram once and repeats nothing. `Close` does not wait f
 
 ## Package `connect`
 
-**Experimental.** Reaches a device by its network address: asks for the NetID, connects, reads the state, and adds a route when you permit it.
+Reaches a device by its network address: asks for the NetID, connects, reads the state, and adds a route when you permit it.
 
 | Identifier | Purpose |
 |---|---|
@@ -448,7 +448,7 @@ Parsing accepts the canonical text only: no leading zeros, signs or spaces. `Par
 
 ## Package `snapshot`
 
-**Experimental.** Keeps the values of variables in a file, compares such files with each other and with a device, and restores them. [ADR 0014](docs/adr/0014-snapshots.md) has the rules and the reasons.
+Keeps the values of variables in a file, compares such files with each other and with a device, and restores them. [ADR 0014](docs/adr/0014-snapshots.md) has the rules and the reasons.
 
 | Identifier | Purpose |
 |---|---|
@@ -480,7 +480,7 @@ if err == nil && !r.Complete() {
 
 ## Package `bootproject`
 
-**Experimental.** Keeps the boot directory of a device in a ZIP with a manifest and checksums, compares such archives with each other and with a device, and puts them back. [ADR 0017](docs/adr/0017-boot-project-archives.md) has the rules and the reasons.
+Keeps the boot directory of a device in a ZIP with a manifest and checksums, compares such archives with each other and with a device, and puts them back. [ADR 0017](docs/adr/0017-boot-project-archives.md) has the rules and the reasons.
 
 | Identifier | Purpose |
 |---|---|
@@ -518,7 +518,7 @@ Two transports are Go modules of their own, each with its version, release notes
 
 ## Package `capture`
 
-**Experimental.** Says what a recording of ADS traffic has in it, from a pcap, pcapng or Network Monitor file. It opens no connection. [ADR 0019](docs/adr/0019-analysis-of-captures.md) has the rules and the reasons.
+Says what a recording of ADS traffic has in it, from a pcap, pcapng or Network Monitor file. It opens no connection. [ADR 0019](docs/adr/0019-analysis-of-captures.md) has the rules and the reasons.
 
 | Identifier | Purpose |
 |---|---|

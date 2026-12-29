@@ -29,8 +29,8 @@ func changing(op string, err error) error {
 	return fmt.Errorf("%s: %w", op, noAnswer(err))
 }
 
-// ProductVersion reads the version of TwinCAT. This is experimental: one other
-// implementation, tcads-rs, is all that is known about the request.
+// ProductVersion reads the version of TwinCAT. One other implementation, tcads-rs, is all
+// that is known about the request.
 func (s *SystemService) ProductVersion(ctx context.Context) (adscodec.ProductVersion, error) {
 	return readAs(ctx, s.d, "product version", adscodec.GroupProductVersion, 0, adscodec.ProductVersionLen, adscodec.ParseProductVersion)
 }
@@ -52,15 +52,15 @@ func (s *SystemService) HostName(ctx context.Context) (string, error) {
 	return s.text(ctx, "host name", adscodec.GroupHostName, 0)
 }
 
-// Time reads the clock of the device, in UTC. The answer was on its way, so it is a little
-// late. This is experimental: tcads-rs is the only source of the request, and of those of
-// [SystemService.LocalTime] and [SystemService.SetTime]. No other program was tested with it.
+// Time reads the clock of the device, in UTC. The answer was on its way, so it is a
+// little late. The only source of the request, and of those of [SystemService.LocalTime]
+// and [SystemService.SetTime], is tcads-rs. No other program was tested with it.
 func (s *SystemService) Time(ctx context.Context) (time.Time, error) {
 	return readAs(ctx, s.d, "time", adscodec.GroupTime, adscodec.OffsetTimeUTC, adscodec.FileTimeLen, adscodec.ParseFileTime)
 }
 
-// LocalTime reads what the clock of the device shows, in the time zone of the device. That is
-// not known here: the result says UTC, as with the dates of a PLC. This is experimental; see
+// LocalTime reads what the clock of the device shows, in the time zone of the device.
+// That is not known here: the result says UTC, as with the dates of a PLC. See
 // [SystemService.Time].
 func (s *SystemService) LocalTime(ctx context.Context) (time.Time, error) {
 	return readAs(ctx, s.d, "local time", adscodec.GroupTime, adscodec.OffsetTimeLocal, adscodec.FileTimeLen, adscodec.ParseFileTime)
@@ -74,8 +74,8 @@ type SetTime struct {
 	Confirm bool // has to be true: programs, logs and certificates go by the clock
 }
 
-// SetTime sets the clock of the device. A program that measures with it sees a jump. This is
-// experimental: tcads-rs is the only source of the request.
+// SetTime sets the clock of the device. A program that measures with it sees a jump.
+// The only source of the request is tcads-rs.
 func (s *SystemService) SetTime(ctx context.Context, to SetTime) error {
 	const op = "set the time"
 	if err := confirmed(op, to.Confirm); err != nil {
@@ -115,9 +115,8 @@ type StartProgram struct {
 	Confirm   bool // has to be true: the program can do anything on the device
 }
 
-// StartProgram starts a program on the device. The device tells whether it started
-// it, and not what became of it. This is experimental: the request comes from the source
-// of AdsLib.
+// StartProgram starts a program on the device. The device tells whether it started it,
+// and not what became of it. The request comes from the source of AdsLib.
 func (s *SystemService) StartProgram(ctx context.Context, p StartProgram) error {
 	const op = "start a program"
 	if err := confirmed(op, p.Confirm); err != nil {
@@ -142,10 +141,10 @@ type ShutDown struct {
 }
 
 // ShutDown asks the device to shut down or restart its computer. Without an error the
-// device took the request, and no more is known. With [ErrOutcomeUnknown] it may do
-// it all the same: it can go down before it answers. To start only TwinCAT again, use
-// [Session.Restart]. This is experimental: one other implementation, tcads-rs, is all
-// that is known about the request.
+// device took the request, and no more is known. With [ErrOutcomeUnknown] it may do it
+// all the same: it can go down before it answers. To start only TwinCAT again, use
+// [Session.Restart]. One other implementation, tcads-rs, is all that is known about the
+// request.
 func (s *SystemService) ShutDown(ctx context.Context, how ShutDown) error {
 	const op = "shut down the computer"
 	if err := confirmed(op, how.Confirm); err != nil {
@@ -170,8 +169,8 @@ type SharedCores struct {
 }
 
 // SetSharedCores sets the number of processor cores for the operating system, from the
-// next start of the computer on. [Realtime.Settings] reads it. This is experimental: the
-// request comes from the source of AdsLib.
+// next start of the computer on. [Realtime.Settings] reads it. The request comes from the
+// source of AdsLib.
 func (s *SystemService) SetSharedCores(ctx context.Context, c SharedCores) error {
 	const op = "set the shared cores"
 	if err := confirmed(op, c.Confirm); err != nil {

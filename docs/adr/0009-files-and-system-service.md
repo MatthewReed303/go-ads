@@ -61,7 +61,7 @@ The test script that Beckhoff has for AdsLib runs against a target with TwinCAT.
 2. Seek, tell, directories and the time are not in it, and the documentation says so. We send no request whose bytes we would have to guess.
 3. **Left out on purpose:** starting a process, the registry, e-mail, changing the NetID, the number of CPU cores, and shutting down the operating system. They do not belong in a file API and get no convenience function.
 4. The functions belong to a type of their own, `client.SystemService`, made with `Client.SystemService(netID)`. It always uses port 10000, so a file request never goes to a PLC by mistake.
-5. Files are **experimental** in v0.13.0: the bytes come from code, and no TwinCAT device was tested. A test with a device is what ends that, and no condition for v0.13.0. Amended by the maintainer on 2026-12-27: v1.0.0 ends it, with a stable API and the evidence said beside it.
+5. Files have a mark in the documentation of v0.13.0: the bytes come from code, and no TwinCAT device was tested. A test with a device is what ends that, and no condition for v0.13.0. Amended by the maintainer on 2026-12-27: v1.0.0 ends it, with a stable API and the evidence said beside it. Amended by the maintainer on 2026-12-29: no part of go-ads has a mark of its own for its maturity from v0.28.0 on.
 
 ### Opening and handles
 

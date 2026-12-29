@@ -30,9 +30,9 @@ const jsonLength = 1 << 20
 // not documented, and neither is how it writes an enumeration or a TIME: look at the answer before
 // you take a write for done. A device without the interface refuses the request.
 //
-// Experimental: no device and no other implementation was there to test it with. Prefer [Read], [Write] and
-// [Device.CallMethod], which check the types of the program. As it can write and call, JSON
-// is sent once, and an error is as for [Device.ReadWrite].
+// No device and no other implementation was there to test it with. Prefer [Read], [Write]
+// and [Device.CallMethod], which check the types of the program. As it can write and
+// call, JSON is sent once, and an error is as for [Device.ReadWrite].
 func (d *Device) JSON(ctx context.Context, value any) (json.RawMessage, error) {
 	request, err := json.Marshal(value)
 	if err != nil {
@@ -59,7 +59,7 @@ func (d *Device) jsonAnswer(b []byte, err error) (json.RawMessage, error) {
 // names; all of it for "". It is not the JSON of [Device.JSON]. The .NET packages describe
 // it, without the form of a path.
 //
-// Experimental, as Device.JSON.
+// No device and no other implementation was there to test it with.
 func (d *Device) JSONDocument(ctx context.Context, path string) (json.RawMessage, error) {
 	data, err := jsonTexts(path)
 	if err != nil {
@@ -84,7 +84,7 @@ func (d *Device) JSONDocument(ctx context.Context, path string) (json.RawMessage
 // empty path is the whole document, and an empty member replaces what the path names. value
 // is as for [Device.JSON]. It is sent once.
 //
-// Experimental, as Device.JSON.
+// No device and no other implementation was there to test it with.
 func (d *Device) SetJSONDocument(ctx context.Context, path, member string, value any) error {
 	text, err := json.Marshal(value)
 	if err != nil {
@@ -101,7 +101,7 @@ func (d *Device) SetJSONDocument(ctx context.Context, path, member string, value
 // keeps. Both empty is refused with [adscodec.ErrValue], as it would delete the whole document:
 // use [Device.ClearJSONDocument] for that.
 //
-// Experimental, as Device.JSON.
+// No device and no other implementation was there to test it with.
 func (d *Device) DeleteJSONDocument(ctx context.Context, path, member string) error {
 	if path == "" && member == "" {
 		return fmt.Errorf("json: %w: %w: neither a path nor a member", ErrNotSent, adscodec.ErrValue)
@@ -115,7 +115,7 @@ func (d *Device) DeleteJSONDocument(ctx context.Context, path, member string) er
 
 // ClearJSONDocument deletes the whole document that a device keeps.
 //
-// Experimental, as Device.JSON.
+// No device and no other implementation was there to test it with.
 func (d *Device) ClearJSONDocument(ctx context.Context) error {
 	return d.Write(ctx, adscodec.GroupJSONDelete, 0, []byte{0, 0})
 }

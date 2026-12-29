@@ -7,7 +7,7 @@ Each release gets a section here before it is made. The Release workflow publish
 **Date:** 2026-12-29
 **Previous release:** v0.27.0
 
-A hardening round: no new protocol functionality. The server and the responder get what an application needs to run them (access decisions, events with a cause, log records, counters, an orderly shutdown), every bound that a peer can reach has a documented limit, and the server answers as the pinned references and the recorded tables of TwinCAT 3 expect in six places. The experimental packages stay experimental.
+A hardening round: no new protocol functionality. The server and the responder get what an application needs to run them (access decisions, events with a cause, log records, counters, an orderly shutdown), every bound that a peer can reach has a documented limit, and the server answers as the pinned references and the recorded tables of TwinCAT 3 expect in six places. No package is marked as experimental any longer: [FEATURE-STATUS.md](docs/FEATURE-STATUS.md) says what each was tested with.
 
 What is said here about other implementations comes from the interoperability suite against the pinned references of ads-interop, and from recorded traffic. **Nothing in this release was validated on a TwinCAT device.**
 

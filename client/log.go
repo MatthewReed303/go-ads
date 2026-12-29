@@ -11,9 +11,9 @@ import (
 	"github.com/otfabric/go-ads/ams"
 )
 
-// Log is the logger of a TwinCAT device, on AMS port [adscodec.PortLog]. This is
-// experimental: the layouts come from the source of other implementations. Only the
-// subscription was seen in a recording, and no message.
+// Log is the logger of a TwinCAT device, on AMS port [adscodec.PortLog]. The layouts come
+// from the source of other implementations. Only the subscription was seen in a
+// recording, and no message.
 type Log struct{ d *Device }
 
 // Log returns the logger of the device with a NetID. It sends nothing.

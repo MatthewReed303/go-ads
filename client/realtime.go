@@ -34,9 +34,8 @@ func parseUint32(b []byte) (uint32, error) {
 }
 
 // Realtime is the real-time system of a TwinCAT device, on AMS port
-// [adscodec.PortRealtime]. This is experimental: Beckhoff does not publish the
-// requests. They come from the source of other implementations, and only the
-// load was seen in a recording of a device.
+// [adscodec.PortRealtime]. Beckhoff does not publish the requests. They come from the
+// source of other implementations, and only the load was seen in a recording of a device.
 type Realtime struct{ d *Device }
 
 // Realtime returns the real-time system of the device with a NetID. It sends
@@ -86,9 +85,8 @@ func (r *Realtime) latency(ctx context.Context, op string, offset, processor uin
 	return l, nil
 }
 
-// Task is a task of the real-time system. This is experimental: Beckhoff does
-// not publish the requests. They were seen in a recording of a device, and in the
-// source of other implementations.
+// Task is a task of the real-time system. Beckhoff does not publish the requests. They
+// were seen in a recording of a device, and in the source of other implementations.
 type Task struct{ d *Device }
 
 // Task returns the task with an AMS address. A task has a port of its own, which

@@ -94,8 +94,8 @@ const (
 // before leads anywhere, whatever the device keeps, and each subscription gets a sample
 // without data.
 //
-// It is experimental: see docs/adr/0015. How a TwinCAT router forwards is not published,
-// and this does not claim to do the same.
+// See docs/adr/0015. How a TwinCAT router forwards is not published, and this does not
+// claim to do the same.
 func (r *Router) Forward(f Forwarding) error {
 	fail := func(format string, args ...any) error {
 		return fmt.Errorf("%w to %s: %s", ErrForwarding, f.Target, fmt.Sprintf(format, args...))

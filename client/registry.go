@@ -12,9 +12,8 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 )
 
-// Registry is the registry of Windows on a TwinCAT device. This is experimental:
-// the requests come from the source of AdsLib, and only [Registry.Data] was seen in
-// recordings of devices.
+// Registry is the registry of Windows on a TwinCAT device. The requests come from the
+// source of AdsLib, and only [Registry.Data] was seen in recordings of devices.
 //
 // A key is a path below a root, with backslashes and without the root, such as
 // `Software\Beckhoff\TwinCAT3`. Names are ASCII when they are sent.

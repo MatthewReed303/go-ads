@@ -13,7 +13,7 @@ It needs no new bytes on the wire: `BootFiles` lists, reads and writes files bel
 
 ### The archive
 
-1. A package `bootproject`, experimental, and `adsctl project backup`, `inspect`, `diff`, `validate` and `restore`. Everything but `restore` only reads from the device.
+1. A package `bootproject`, and `adsctl project backup`, `inspect`, `diff`, `validate` and `restore`. Everything but `restore` only reads from the device.
 2. An archive is a ZIP, so that any tool opens it. `manifest.json` in it has a version, the time, the tool, the device (NetID, name, version), and for each file its path, size, time of change and SHA-256. The files are below `boot/`, byte for byte.
 3. **An archive is never called consistent.** The files are read one after the other. A file that changes while it is read is an error of that file. At the end the directories are listed again, and what is new, gone or changed is named.
 4. A file that could not be read is in the manifest with the reason, and the archive is not complete. A name that no request can carry (not printable ASCII, or too long) is such a file.

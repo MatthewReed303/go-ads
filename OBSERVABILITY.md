@@ -67,7 +67,7 @@ No counter has a label, and no name in it comes from a peer: the set is fixed. A
 
 ## Traffic of the client
 
-`client.WithRecorder` keeps the last frames in memory, for the moment when something goes wrong (experimental):
+`client.WithRecorder` keeps the last frames in memory, for the moment when something goes wrong:
 
 ```go
 r := capture.NewRecorder(0) // the last 4 MiB

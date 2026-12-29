@@ -112,8 +112,7 @@ func (f *Files) Close() error { return f.root.Close() }
 // as before: their handles are not valid any more. A request that already runs is
 // carried out with the files from before.
 //
-// This is experimental: the bytes of the requests come from the source of other
-// implementations.
+// The bytes of the requests come from the source of other implementations.
 func (s *Server) ServeFiles(f *Files) error {
 	old, err := s.setFiles(f)
 	if old != nil {

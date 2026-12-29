@@ -141,7 +141,7 @@ A capture of a real device has 4 as the index and 0 as the flags. So neither cou
 - Any program on the machine that can open the local channel can send as any free port. That is how the channel of TwinCAT works; ADS has no users.
 - A server that several clients reach over one connection now separates them. Before, the .NET router could be such a connection, and its clients shared their handles.
 - An SSH tunnel or proxy that ends at a loopback listener makes everybody at its other end a local program. The documentation says it.
-- Everything here is experimental: the bytes come from a package, a measurement and other implementations, not from a protocol specification.
+- The bytes come from a package, a measurement and other implementations, not from a protocol specification.
 
 ## Tests
 

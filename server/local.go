@@ -253,7 +253,7 @@ const (
 // quarter of [Limits].Clients at one program, a request from one more address gets
 // [adscodec.CodeNoMemory].
 //
-// It is experimental: see docs/adr/0012.
+// See docs/adr/0012.
 func (r *Router) ServeLocal(ln net.Listener, id ams.NetID) error {
 	if err := localListener(ln.Addr()); err != nil {
 		_ = ln.Close()
@@ -1064,8 +1064,6 @@ type Registration struct{ link *link }
 // for the others see [Server.Clients].
 //
 // It does not register again when the router stops: see [Registration.Done].
-//
-// It is experimental, as client.WithRegistration is.
 func (s *Server) Register(ctx context.Context, address string) (*Registration, error) {
 	fail := func(err error) (*Registration, error) {
 		return nil, fmt.Errorf("ads: register %s at %s: %w", s.addr, address, err)

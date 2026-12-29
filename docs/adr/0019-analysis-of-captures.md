@@ -11,7 +11,7 @@ go-ads has a reader for pcap, pcapng and Network Monitor files (`internal/captur
 
 ## Decision
 
-1. A package `capture`, experimental. `capture.Read` gives a `Recording` with the exchanges and subscriptions, and `Recording.Traffic` what they say together. It reads a file, opens no connection, and needs no rights. The reader stays where it is, and is used by both.
+1. A package `capture`. `capture.Read` gives a `Recording` with the exchanges and subscriptions, and `Recording.Traffic` what they say together. It reads a file, opens no connection, and needs no rights. The reader stays where it is, and is used by both.
 2. **What the file does not have is said, and not guessed.** `Recording.Quality` has the packets that were not read with their reason, gaps, directions that end in a message, requests without an answer, answers without a request, and samples of subscriptions from before the recording.
 3. **A request without an answer is not called lost.** It can have been answered after the end of the recording. The time of the request and the end of the recording are both there, to judge that.
 4. **Times are those of the place of the recording.** From the last packet of a request to the last packet of its answer. Recorded at the client, the network is in it, and at the device it is not. Nothing in the file says which it was, and the documentation says that. The clock of a recording can jump: a negative time is counted and is in no statistics.

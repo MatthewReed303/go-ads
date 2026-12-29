@@ -13,9 +13,9 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 )
 
-// NCService is what clients see of an NC. TwinCAT has it at AMS port [adscodec.PortNC], and
-// the PLC at another one: a server of its own, behind the same [Router], is the way to have
-// both. This is experimental; see docs/adr/0018-nc-axes.md.
+// NCService is what clients see of an NC. TwinCAT has it at AMS port [adscodec.PortNC],
+// and the PLC at another one: a server of its own, behind the same [Router], is the way
+// to have both. See docs/adr/0018-nc-axes.md.
 type NCService struct {
 	SAF, SVB time.Duration // the cycle times of its tasks, in steps of 100 ns
 	Axes     []NCAxis

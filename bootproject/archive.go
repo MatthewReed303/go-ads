@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // Package bootproject keeps the boot project of a TwinCAT device in an archive, compares
-// such archives, and puts them back. It is experimental: the API and the form of the
-// archive can still change.
+// such archives, and puts them back.
 //
 // An archive is never a state of one moment: the files are read one after the other. A
 // restore replaces the program that a machine runs after its next start. ADR 0017 has the

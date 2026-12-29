@@ -64,7 +64,7 @@ How a TwinCAT router passes a frame on to a third machine, and whose address the
 
 ### Shape
 
-21. `Router.Forward(Forwarding) error` and `Router.StopForwarding(target)`, experimental. `adsctl serve --config` takes the same rules.
+21. `Router.Forward(Forwarding) error` and `Router.StopForwarding(target)`. `adsctl serve --config` takes the same rules.
 22. UDP is not forwarded: neither the search nor a request for a route. Credentials for a device never pass through the gateway.
 23. Events say who was refused, and why, and who sent something that changes a device: client, target, command, index group and offset, return code. Never a value.
 

@@ -13,7 +13,7 @@
 // A broker does not say who published a message. Everybody who may publish to the
 // topic of a device can speak there in the name of every client that the device lets
 // in: the rights at the broker are the access control, and the broker reads every
-// value. ADS over MQTT is experimental here.
+// value.
 package main
 
 import (

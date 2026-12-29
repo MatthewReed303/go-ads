@@ -10,24 +10,24 @@
 
 A Go implementation of ADS (Automation Device Specification) and AMS, the protocol of Beckhoff TwinCAT devices. No cgo, no dependencies outside the standard library, except in the separate modules `adsmqtt` and `adsserial`.
 
-**Status: v0, the API may change.** The client and the server work over TCP. They are tested against eight other implementations, Beckhoff's own among them, but not against a TwinCAT runtime or a real device: see [INTEROPERABILITY.md](INTEROPERABILITY.md). [LIMITATIONS.md](LIMITATIONS.md) lists what is missing.
+**Status: close to production use.** Until v1.0.0 a minor version may still change the API. The client and the server work over TCP. They are tested against eight other implementations, Beckhoff's own among them, but not against a TwinCAT runtime or a real device: see [INTEROPERABILITY.md](INTEROPERABILITY.md). [LIMITATIONS.md](LIMITATIONS.md) lists what is missing.
 
-- `client`: a session that reconnects and can notice a restart of the device, a program on a local router (experimental), device information and state, reads and writes by address or symbol name, several of them in one command, symbol table, structures, unions and arrays, notifications, the route table, calls of PLC methods (experimental), files of the device (experimental), and the services of the system such as the registry, load, logger, licences and EtherCAT (experimental)
+- `client`: a session that reconnects and can notice a restart of the device, a program on a local router, device information and state, reads and writes by address or symbol name, several of them in one command, symbol table, structures, unions and arrays, notifications, the route table, calls of PLC methods, files of the device, and the services of the system such as the registry, load, logger, licences and EtherCAT
 - `discovery`: finds devices over UDP and adds routes to them
-- `connect`: reaches a device by its address alone, and adds a route when you permit it (experimental)
-- `server`: one or several devices, a program on a local router, or a router that forwards to devices on other machines (experimental), with symbols, handlers for index groups and methods, files of a directory, services of the system that the application enables, notifications, and an allow list of clients
-- `secure`: who is trusted with Secure ADS (experimental), for the client and the server
+- `connect`: reaches a device by its address alone, and adds a route when you permit it
+- `server`: one or several devices, a program on a local router, or a router that forwards to devices on other machines, with symbols, handlers for index groups and methods, files of a directory, services of the system that the application enables, notifications, and an allow list of clients
+- `secure`: who is trusted with Secure ADS, for the client and the server
 - `tmc`: reads the types and symbols of a TwinCAT project from its `.tmc` file
-- `snapshot`: keeps the persistent variables of a device in a file, compares them, and restores them (experimental)
-- `bootproject`: keeps the boot project of a device in an archive with checksums, compares it, and puts it back (experimental)
-- `capture`: says what a recording of ADS traffic has in it: who asked what, how long it took, and what failed. Its recorder does that for a running client, and writes a file for Wireshark (experimental)
+- `snapshot`: keeps the persistent variables of a device in a file, compares them, and restores them
+- `bootproject`: keeps the boot project of a device in an archive with checksums, compares it, and puts it back
+- `capture`: says what a recording of ADS traffic has in it: who asked what, how long it took, and what failed. Its recorder does that for a running client, and writes a file for Wireshark
 - `adscodec` and `ams`: the wire format, without I/O
-- [`adsmqtt`](adsmqtt/README.md): ADS over MQTT (experimental), a module of its own with its own version and dependencies
-- [`adsserial`](adsserial/README.md): ADS over a serial line (experimental), a module of its own on [go-serial](https://github.com/otfabric/go-serial)
+- [`adsmqtt`](adsmqtt/README.md): ADS over MQTT, a module of its own with its own version and dependencies
+- [`adsserial`](adsserial/README.md): ADS over a serial line, a module of its own on [go-serial](https://github.com/otfabric/go-serial)
 
 New to ADS? Start with [PROTOCOL.md](PROTOCOL.md).
 
-ADS has no encryption and no authentication. Use it on a protected network, and read [SECURITY.md](SECURITY.md). Secure ADS, which is ADS over TLS, is experimental here, and **a TwinCAT router with its default settings cannot be reached with it**: see [LIMITATIONS.md](LIMITATIONS.md#secure-ads).
+ADS has no encryption and no authentication. Use it on a protected network, and read [SECURITY.md](SECURITY.md). Secure ADS, which is ADS over TLS, encrypts and proves both sides, but **a TwinCAT router with its default settings cannot be reached with it**: see [LIMITATIONS.md](LIMITATIONS.md#secure-ads).
 
 ## Install
 
@@ -254,7 +254,7 @@ speeds, err := client.ReadMany[float64](ctx, types, []string{"Main.motor.speed",
 
 A Go type is compared with the type table of the device first. When a name, a type or a size does not fit, the error says which, and nothing is read or written. With `any` in place of `Motor`, a structure is a `map[string]any`.
 
-Without the NetID, and with a route that is made when it is missing (experimental):
+Without the NetID, and with a route that is made when it is missing:
 
 ```go
 found, err := connect.Dial(ctx, "192.0.2.1", connect.Options{
@@ -268,13 +268,13 @@ defer found.Client.Close()
 plc := found.Client.Device(ams.Addr{NetID: found.NetID, Port: 851})
 ```
 
-On the machine of a TwinCAT router no route is needed (experimental):
+On the machine of a TwinCAT router no route is needed:
 
 ```go
 c, err := client.Dial(ctx, client.LocalRouterAddress(), client.WithRegistration(0))
 ```
 
-A method of a function block with the attribute `TcRpcEnable` can be called. This is experimental, and the error says what is known about the call: see [ERRORS.md](ERRORS.md#method-calls).
+A method of a function block with the attribute `TcRpcEnable` can be called. The error says what is known about the call: see [ERRORS.md](ERRORS.md#method-calls).
 
 ```go
 result, err := plc.CallMethod(ctx, types, "Main.pump", "Start", map[string]any{"speed": 1200})

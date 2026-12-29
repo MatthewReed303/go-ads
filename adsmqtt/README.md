@@ -1,6 +1,6 @@
 # adsmqtt
 
-ADS over an MQTT broker for [go-ads](../README.md), as TwinCAT has it from build 4022 on. **Experimental**, and not tested with a TwinCAT device: see [the evidence](../INTEROPERABILITY.md). It is a Go module of its own, because it needs an MQTT library and go-ads has no dependencies.
+ADS over an MQTT broker for [go-ads](../README.md), as TwinCAT has it from build 4022 on. It was not tested with a TwinCAT device: see [the evidence](../INTEROPERABILITY.md). It is a Go module of its own, because it needs an MQTT library and go-ads has no dependencies.
 
 ```bash
 go get github.com/otfabric/go-ads/adsmqtt

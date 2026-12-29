@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-// Package adsmqtt carries ADS over an MQTT broker, as TwinCAT does from build 4022 on. It is
-// experimental, and a module of its own, so that programs without it get no MQTT library.
+// Package adsmqtt carries ADS over an MQTT broker, as TwinCAT does from build 4022 on. It is a
+// module of its own, so that programs without it get no MQTT library.
 //
 // Everybody who uses the same broker and the same network name can talk. A client:
 //

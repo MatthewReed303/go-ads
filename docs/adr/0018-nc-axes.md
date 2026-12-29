@@ -32,7 +32,7 @@ What people ask an NC from another computer is where the axes are, whether they 
 5. The ID of an axis is from 1 to 255: more would be another index group. Everything else is refused before it is sent.
 6. An answer shorter than what the documentation lists is an error. What follows after the known members is ignored.
 7. `Server.ServeNC` is the other side, for tests and simulators. The application sets the state of each axis with `Server.SetAxis`, and the server holds it, so that clients can subscribe to it. It gives the structure, the flags, and the values that the documentation also has at offsets of their own. It moves nothing. Such a server has no `%M` for clients: the parameters of the axes 32, 33 and 37 have the index groups of the memory of a PLC.
-8. Experimental, until an independent implementation or a recording confirms it.
+8. The evidence is our own tests, until an independent implementation or a recording confirms it.
 
 ## Not chosen
 

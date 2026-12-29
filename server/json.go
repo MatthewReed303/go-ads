@@ -20,7 +20,7 @@ import (
 // sends something else gets [adscodec.CodeInvalidData]. What a function returns has to be
 // valid JSON, and to fit in the answer that the client asked for.
 //
-// It is experimental: no other implementation has it.
+// No other implementation has it.
 type JSONService struct {
 	// Request answers a request such as {"symbol":"MAIN.nCounter"}. It can read, write and
 	// call methods, as the request says.

@@ -86,7 +86,7 @@ W7, the traffic inside a router, stays open until something public says how a ro
 | It holds for long | A run of eight hours with 100 connections, forced losses and 10,000 subscriptions ends with the goroutines, memory and handles that it had after the first ten minutes |
 | What is known about each feature is said | The four answers below, in [FEATURE-STATUS.md](FEATURE-STATUS.md) |
 
-**Method calls, files and Secure ADS get a stable API with it**, like everything else that is mature. That no TwinCAT device was used is a fact beside the API, and no reason to call it experimental. Four questions, which have nothing to do with each other:
+**Method calls, files and Secure ADS get a stable API with it**, like everything else that is mature. That no TwinCAT device was used is a fact beside the API, and says nothing against its use. Four questions, which have nothing to do with each other:
 
 | Question | Answered by |
 |---|---|
@@ -95,7 +95,7 @@ W7, the traffic inside a router, stays open until something public says how a ro
 | Does it work with the software of others? | ads-interop, for each feature and direction |
 | Was it seen with a device? | Recordings and reports. Reports of users answer it over time |
 
-Until v1.0.0 they keep the mark "experimental", because their API may still change. For the services of the system, v1.0.0 alone does not end it: each needs evidence from others first ([ADR 0013](adr/0013-services-of-the-system.md), point 3).
+Until v1.0.0 any API of this module may still change in a minor version. No part of it has a mark of its own for that since v0.28.0: what each was tested with stands in [FEATURE-STATUS.md](FEATURE-STATUS.md), also for the services of the system.
 
 ## References to add
 

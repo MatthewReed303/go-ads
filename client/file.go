@@ -73,9 +73,8 @@ func (s *SystemService) Files() *Files { return &Files{s.d, adscodec.FileRootGen
 // next start.
 func (s *SystemService) BootFiles() *Files { return &Files{s.d, adscodec.FileRootBoot} }
 
-// Files reads and changes files of a TwinCAT device. This is experimental: the
-// bytes of the requests come from the source of other implementations, and no
-// TwinCAT device was tested.
+// Files reads and changes files of a TwinCAT device. The bytes of the requests come from
+// the source of other implementations, and no TwinCAT device was tested.
 //
 // Paths are printable ASCII with 255 bytes at most, because the encoding is not
 // published. Nothing is repeated. An error of a change is a [*FileError], which

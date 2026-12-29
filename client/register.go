@@ -30,8 +30,7 @@ import (
 // that matches [secure.ErrRefused] and neither of them is a refusal, with
 // [secure.RefusedLogin] for a wrong user or password.
 //
-// It is experimental: it was tested with software of Beckhoff, and not with a TwinCAT
-// router.
+// It was tested with software of Beckhoff, and not with a TwinCAT router.
 func RegisterSecure(ctx context.Context, address string, target ams.NetID, login secure.Login, opts ...Option) (secure.Connection, error) {
 	fail := func(format string, args ...any) (secure.Connection, error) {
 		return secure.Connection{}, fmt.Errorf("ads: register at %s: %w", address, fmt.Errorf(format, args...))

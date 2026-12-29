@@ -54,7 +54,7 @@ A decision keeps one of `Limits.Handlers` places (32) until the function returns
 
 ### Secure ADS
 
-`client.WithTLS` and `server.WithTLS` encrypt the connection, and both sides prove who they are. This is experimental, and was not tested with a TwinCAT router: do not rely on it in production ([LIMITATIONS.md](LIMITATIONS.md#secure-ads)). The cryptography is that of the Go standard library.
+`client.WithTLS` and `server.WithTLS` encrypt the connection, and both sides prove who they are. It was tested with software of Beckhoff, and not with a TwinCAT router: try it with yours before you rely on it ([LIMITATIONS.md](LIMITATIONS.md#secure-ads)). The cryptography is that of the Go standard library.
 
 - TLS 1.2 and 1.3, or 1.3 only with `TLS13Only`. TLS 1.3 is the recommended setting.
 - Each side verifies the certificate of the other one, by its SHA-256 fingerprint or by a CA that you name. The CAs of the operating system are not used. Both ways check the dates. With a CA, the certificate also has to have the expected name and purpose. `AllowLegacyCommonName` takes a common name instead, and only from CAs without name constraints. No option turns this off, and no certificate is trusted because it is the first.

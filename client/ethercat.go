@@ -37,8 +37,8 @@ func parseUint16s(b []byte) ([]uint16, error) {
 	return all, nil
 }
 
-// IO is the I/O server of a TwinCAT device, on AMS port [adscodec.PortIO]. This is
-// experimental: the requests come from the source of AdsLib, and no device was tested.
+// IO is the I/O server of a TwinCAT device, on AMS port [adscodec.PortIO]. The requests
+// come from the source of AdsLib, and no device was tested.
 type IO struct{ d *Device }
 
 // IO returns the I/O server of the device with a NetID. It sends nothing.
@@ -120,9 +120,8 @@ func absolute(id, system ams.NetID) ams.NetID {
 }
 
 // EtherCATMaster is an EtherCAT master, which has a NetID of its own and AMS port
-// [adscodec.PortEtherCATMaster]. This is experimental: Beckhoff documents the requests,
-// except for those of the clocks and of [EtherCATMaster.Command], and no device was
-// tested.
+// [adscodec.PortEtherCATMaster]. Beckhoff documents the requests, except for those of the
+// clocks and of [EtherCATMaster.Command], and no device was tested.
 type EtherCATMaster struct{ d *Device }
 
 // EtherCATMaster returns the EtherCAT master with a NetID, which [IO.Devices] reads. It
@@ -370,9 +369,8 @@ func (m *EtherCATMaster) command(ctx context.Context, op string, c adscodec.Ethe
 }
 
 // EtherCATSlave is a slave of an EtherCAT master, for the objects and parameters behind
-// its mailbox. An error of the slave comes as the error of ADS that the master makes of it.
-// This is experimental: Beckhoff documents the requests; only one for an object was seen
-// in recordings.
+// its mailbox. An error of the slave comes as the error of ADS that the master makes of
+// it. Beckhoff documents the requests; only one for an object was seen in recordings.
 type EtherCATSlave struct{ d *Device }
 
 // Slave returns the slave with an address. It sends nothing.
@@ -465,8 +463,7 @@ func (s *EtherCATSlave) WriteParameter(ctx context.Context, p Parameter, data []
 }
 
 // Diagnosis is the hardware diagnosis of an industrial PC of Beckhoff, the modular device
-// profile (MDP). This is experimental: Beckhoff documents the tables, and no device was
-// tested.
+// profile (MDP). Beckhoff documents the tables, and no device was tested.
 type Diagnosis struct{ d *Device }
 
 // Diagnosis returns the hardware diagnosis of the device.

@@ -13,8 +13,8 @@ import (
 	"github.com/otfabric/go-ads/ams"
 )
 
-// LogService is the logger of a device, at AMS port [adscodec.PortLog]. This is
-// experimental: the layouts come from the source of other implementations.
+// LogService is the logger of a device, at AMS port [adscodec.PortLog]. The layouts come
+// from the source of other implementations.
 type LogService struct {
 	// Subscribe lets clients subscribe to the messages of [Server.Log]. They can hold names
 	// and values of the application.

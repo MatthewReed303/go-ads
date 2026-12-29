@@ -7,7 +7,7 @@
 // The rules are by AMS NetID. Plain ADS does not prove a NetID: the router knows a
 // client by the IP address it connects from and by the NetID it claims, and whoever
 // has both has the rights of that client. The PLC sees the router only, never the
-// client behind a request. Forwarding is experimental.
+// client behind a request.
 package main
 
 import (

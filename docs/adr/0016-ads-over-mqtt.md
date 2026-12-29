@@ -84,7 +84,7 @@ So the sources differ about the response: the manual has `/ams/res`, and aioads 
 
 ### Shape
 
-18. A nested module `github.com/otfabric/go-ads/adsmqtt`, with a version of its own, tags `adsmqtt/vX.Y.Z`, experimental. The core module keeps no dependency.
+18. A nested module `github.com/otfabric/go-ads/adsmqtt`, with a version of its own, tags `adsmqtt/vX.Y.Z`. The core module keeps no dependency.
 19. **No transport interface is exported for it.** The core already takes a `net.Conn` from the caller: `client.WithDialer` and `server.Serve(net.Listener)`. The module gives both sides one that carries frames of AMS/TCP inside the process, and turns each into a message. ADR 0001 expected to export the interface here. This does without, and keeps the core free to change it.
 20. The core needs one addition: a server has to accept a peer that has no IP address, by the NetID that the listener vouches for. It is an option of its own, so that no TCP server can get it by mistake.
 21. A connection for each peer on the server side, inside one connection to the broker. Limits for the number of peers and the bytes that wait hold for all together. When the queue is full, frames are dropped and counted. A client then has "outcome unknown", as with every lost message.

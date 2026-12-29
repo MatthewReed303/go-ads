@@ -40,7 +40,7 @@ Apart from these runs, the client and the server are tested with [traffic that o
 
 ## Our client's transactions
 
-The package `internal/transaction`, which is [not supported for use](docs/TRANSACTIONS.md), against a program in C# of [ads-interop](https://github.com/otfabric/ads-interop/blob/main/docs/TRANSACTIONS.md), behind the .NET server. It is a second implementation of the rules in [ADR 0007](docs/adr/0007-plc-side-transactions.md), written from that record without code of this module. It has the same maintainer. The contract is experimental and not from Beckhoff, and **this is no evidence that it works with TwinCAT**.
+The package `internal/transaction`, which is [not supported for use](docs/TRANSACTIONS.md), against a program in C# of [ads-interop](https://github.com/otfabric/ads-interop/blob/main/docs/TRANSACTIONS.md), behind the .NET server. It is a second implementation of the rules in [ADR 0007](docs/adr/0007-plc-side-transactions.md), written from that record without code of this module. It has the same maintainer. The contract is our own and not from Beckhoff, and **this is no evidence that it works with TwinCAT**.
 
 | What | Result |
 |---|---|
@@ -68,7 +68,7 @@ The server of ads-rs is the device that the tests of that crate run against.
 
 ## Files
 
-Experimental. The files are on AMS port 10000. The test looks at the directory of our server itself, and not only at the answers.
+The files are on AMS port 10000. The test looks at the directory of our server itself, and not only at the answers.
 
 | Client | Server | Result |
 |---|---|---|
@@ -84,7 +84,7 @@ Experimental. The files are on AMS port 10000. The test looks at the directory o
 
 ## Services of the system
 
-Experimental. The registry, licences, the real-time system, the logger, EtherCAT and the rest that TwinCAT has besides the PLC. The client is `adstool`, the command-line program of AdsLib, which ads-interop builds from Beckhoff's source without a change, and ads-async for the logger. The tests compare all that `adstool` prints, and look at what the server's application was asked for: an answer without an error is not enough.
+The registry, licences, the real-time system, the logger, EtherCAT and the rest that TwinCAT has besides the PLC. The client is `adstool`, the command-line program of AdsLib, which ads-interop builds from Beckhoff's source without a change, and ads-async for the logger. The tests compare all that `adstool` prints, and look at what the server's application was asked for: an answer without an error is not enough.
 
 | Client | What it did at the server here | How the effect was checked |
 |---|---|---|
@@ -111,7 +111,7 @@ What this does not show:
 
 ## Secure ADS
 
-Experimental. `TestInteropSecure` runs the tests above over TLS, as far as the other side has it.
+`TestInteropSecure` runs the tests above over TLS, as far as the other side has it.
 
 | Client | Server | Trust | What runs |
 |---|---|---|---|
@@ -162,7 +162,7 @@ A router of `server` is between a client and a server that others wrote, or betw
 
 ## ADS over MQTT
 
-Experimental, in the module [adsmqtt](adsmqtt/README.md). `make mqtt-interop` runs the broker Mosquitto 2.1.4, Beckhoff's .NET packages 7.0.172, which are the last ones with AdsOverMqtt, and aioads 0.1.0. CI runs it on linux/amd64 and linux/arm64 for every pull request that changes code, with the images of ads-interop v0.13.0, pinned by digest.
+In the module [adsmqtt](adsmqtt/README.md). `make mqtt-interop` runs the broker Mosquitto 2.1.4, Beckhoff's .NET packages 7.0.172, which are the last ones with AdsOverMqtt, and aioads 0.1.0. CI runs it on linux/amd64 and linux/arm64 for every pull request that changes code, with the images of ads-interop v0.13.0, pinned by digest.
 
 | | Result |
 |---|---|

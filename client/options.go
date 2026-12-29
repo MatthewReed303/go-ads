@@ -118,8 +118,8 @@ func WithLocalAddr(a ams.Addr) Option { return func(c *config) { c.local = &a } 
 // program that ends without it can leave the port taken for a while, so prefer 0 to a
 // fixed port. A [Session] gets another port with each connection when it is 0.
 //
-// It is experimental. Beckhoff names these frames and does not describe them; what is in
-// them was measured at the router of its .NET packages, and at no TwinCAT router.
+// Beckhoff names these frames and does not describe them; what is in them was measured at
+// the router of its .NET packages, and at no TwinCAT router.
 func WithRegistration(port uint16) Option { return func(c *config) { c.register = &port } }
 
 // WithRequestTimeout sets the limit of a request whose context has no earlier
@@ -156,20 +156,20 @@ func WithPruning() Option { return func(c *config) { c.pruning = true } }
 // nothing.
 func WithLogger(l *slog.Logger) Option { return func(c *config) { c.logger = l } }
 
-// WithRecorder keeps the frames of each connection in r, which can be that of more than one
-// client. A request is recorded when it is given to the connection, and an answer or a
-// notification when all of it is there. It is experimental; see docs/adr/0020-live-tracing.md.
+// WithRecorder keeps the frames of each connection in r, which can be that of more than
+// one client. A request is recorded when it is given to the connection, and an answer or
+// a notification when all of it is there. See docs/adr/0020-live-tracing.md.
 //
 // The connection waits for r only while a frame is copied, never for a report or a file. r has
 // the values that are read and written, also with TLS. With it, a frame that comes is in memory
 // before Limits.Memory is looked at: one at a time, and at most Limits.FrameData.
 func WithRecorder(r *capture.Recorder) Option { return func(c *config) { c.recorder = r } }
 
-// WithTLS connects with Secure ADS, to port [DefaultSecurePort] when the address has
-// no other. It is experimental, and does not reach a TwinCAT router with its default
-// settings: see package secure. When it fails, [Dial] fails: nothing is sent without
-// TLS. The time of [WithFrameTimeout] limits the TLS handshake, and what follows it
-// before the first request.
+// WithTLS connects with Secure ADS, to port [DefaultSecurePort] when the address has no
+// other. It does not reach a TwinCAT router with its default settings: see package secure.
+// When it fails, [Dial] fails: nothing is sent without TLS. The time of
+// [WithFrameTimeout] limits the TLS handshake, and what follows it before the first
+// request.
 func WithTLS(s secure.Client) Option { return func(c *config) { c.tls = &s } }
 
 // WithUTF8Strings takes every STRING for UTF-8, whatever the device says: for PLC

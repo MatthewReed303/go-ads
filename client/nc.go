@@ -14,8 +14,8 @@ import (
 )
 
 // NC is the part of TwinCAT that moves axes, on AMS port [adscodec.PortNC]. Beckhoff
-// documents the requests. This is experimental: no other implementation and no device was
-// there to test it with.
+// documents the requests. No other implementation and no device was there to test it
+// with.
 //
 // It tells what the axes do, and can reset and stop them. Nothing here moves an axis: see
 // docs/adr/0018-nc-axes.md.

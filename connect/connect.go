@@ -19,7 +19,7 @@
 // refuse another device, and Secure ADS where that is not enough: the first route for it
 // is added with [client.RegisterSecure], which this package never does by itself.
 //
-// It is experimental: see docs/adr/0012.
+// See docs/adr/0012.
 package connect
 
 import (

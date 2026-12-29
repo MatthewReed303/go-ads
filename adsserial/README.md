@@ -1,6 +1,6 @@
 # adsserial
 
-ADS over a serial line for [go-ads](../README.md), as [Beckhoff specifies it](https://infosys.beckhoff.com/content/1033/tcadscommon/12441287435.html). **Experimental**: no other implementation has it, and no device was asked. It was tested with itself, over a pseudo-terminal, and with the example in the specification. It is a Go module of its own, because it opens ports with [go-serial](https://github.com/otfabric/go-serial) and go-ads has no dependencies.
+ADS over a serial line for [go-ads](../README.md), as [Beckhoff specifies it](https://infosys.beckhoff.com/content/1033/tcadscommon/12441287435.html). No other implementation has it, and no device was asked. It was tested with itself, over a pseudo-terminal, and with the example in the specification. It is a Go module of its own, because it opens ports with [go-serial](https://github.com/otfabric/go-serial) and go-ads has no dependencies.
 
 ```bash
 go get github.com/otfabric/go-ads/adsserial

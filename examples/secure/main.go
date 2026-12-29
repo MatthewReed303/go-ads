@@ -12,8 +12,8 @@
 // one with that certificate, and the client is one that the device knows, with the
 // NetID that the device has for it. What it does not add: users and rights. A client
 // that is let in can do everything that plain ADS allows, and the password is used
-// once, to add a route, not to log in. Secure ADS is experimental here and was not
-// tested with a TwinCAT router.
+// once, to add a route, not to log in. Secure ADS was not tested with a
+// TwinCAT router.
 package main
 
 import (

@@ -10,8 +10,8 @@
 //		}
 //	}
 //
-// It reads pcap, pcapng and Network Monitor files, opens no connection and needs no rights.
-// Traffic in TLS stays closed. It is experimental; see docs/adr/0019-analysis-of-captures.md.
+// It reads pcap, pcapng and Network Monitor files, opens no connection and needs no
+// rights. Traffic in TLS stays closed. See docs/adr/0019-analysis-of-captures.md.
 //
 // # Security
 //

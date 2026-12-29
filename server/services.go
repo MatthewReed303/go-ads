@@ -141,9 +141,9 @@ func written(do func(context.Context) error, size int) Handler {
 // [adscodec.PortRealtime]. A function that is nil is not there for clients. An
 // [adscodec.ReturnCode] that a function returns goes to the client; see [Handler].
 //
-// The services of the system in this package are experimental: Beckhoff documents few of
-// the requests. None reaches the operating system of this computer: a server knows
-// what the application tells it.
+// Beckhoff documents few of the requests for the services of the system in this package.
+// None reaches the operating system of this computer: a server knows what the application
+// tells it.
 type RealtimeService struct {
 	Load      func(context.Context) (percent uint32, err error)
 	LoadLimit func(context.Context) (percent uint32, err error)

@@ -3,8 +3,8 @@
 // Package secure says who is trusted with Secure ADS, which is ADS in TLS on TCP
 // port 8016. Give a [Client] to client.WithTLS, and a [Server] to server.WithTLS.
 //
-// It is experimental: it was tested with software of Beckhoff, and not with a
-// TwinCAT router. The API can change in any version. See docs/adr/0010.
+// It was tested with software of Beckhoff, and not with a TwinCAT router. See
+// docs/adr/0010.
 //
 // # TwinCAT
 //

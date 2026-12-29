@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // Package snapshot keeps the values of variables of a device in a file, and compares such
-// files. It is experimental: the API and the form of the file can still change.
+// files.
 //
 // A snapshot is never a state of one moment. The variables are read one sum command after
 // the other, and no source says that a PLC answers even one of them in one cycle.

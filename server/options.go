@@ -155,11 +155,10 @@ func InsecureAllowAnyClient() Option {
 	return func(c *config) { c.anyClient, c.ofHost = true, append(c.ofHost, "InsecureAllowAnyClient") }
 }
 
-// WithTLS serves Secure ADS, and nothing without TLS. It is experimental: see package
-// secure. A client has to be one of the peers and needs a route: the peer says who
-// it is, and [WithRoute] from where it may come. With [secure.Server].Login, a new peer
-// can get both with a password. A request with another NetID than
-// that of the connection ends it.
+// WithTLS serves Secure ADS, and nothing without TLS. See package secure. A client has to
+// be one of the peers and needs a route: the peer says who it is, and [WithRoute] from
+// where it may come. With [secure.Server].Login, a new peer can get both with a password.
+// A request with another NetID than that of the connection ends it.
 //
 // The time of [WithFrameTimeout] limits the TLS handshake together with what follows
 // it before the first request, and [Limits].Handshakes how many run at the same time.

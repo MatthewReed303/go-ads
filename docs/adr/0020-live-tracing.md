@@ -9,7 +9,7 @@ An error in a plant is rare, and nobody records at that moment. Recording on the
 
 ## Decision
 
-1. **`capture.Recorder` keeps the last traffic in memory, and `client.WithRecorder` gives it that of a client.** `Recorder.Recording` returns the report of ADR 0019, and `Recorder.WriteTo` a pcapng file for Wireshark. Without the option nothing is kept. It is experimental.
+1. **`capture.Recorder` keeps the last traffic in memory, and `client.WithRecorder` gives it that of a client.** `Recorder.Recording` returns the report of ADR 0019, and `Recorder.WriteTo` a pcapng file for Wireshark. Without the option nothing is kept. 
 2. **No function of the application is called.** A callback for each frame could stop the protocol, or would need a queue that loses frames. A program asks the recorder when it wants, as after an error. The connection waits only while a frame is copied into memory, or the list of frames is: never for a report, a file or a disk.
 3. **There is one way to a report.** `Recording` writes the file and reads it. So the numbers of the packets in both are the same, and a report cannot say something else than the file.
 4. **The memory is limited**: 4 MiB unless told otherwise, 32 MiB at most, so that a file can always be read again. The oldest frames go, and `Quality.Dropped` counts them. `Quality.Complete` tells whether anything is known to be missing, for a file too.
