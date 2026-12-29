@@ -459,7 +459,7 @@ Parsing accepts the canonical text only: no leading zeros, signs or spaces. `Par
 | `Snapshot.Restore`, `RestoreOptions`, `NoBackup` | Writes what differs, by handle. Every risk needs a consent of its own, a field of `RestoreOptions`: `OtherDevice` for another AMS address, `WhileRunning` for a PLC in Run, `UndetectedOnlineChange` for a device that does not tell about online changes, and `ByAddress` for writes to addresses when the device has no handles |
 | `Result`, `Write`, `Outcome`, `Verification`, `ProblemsError` | What happened to each variable. Only `Result.Complete` says that all of it is written and verified |
 | `ErrFile`, `ErrLimit`, `ErrNotFound`, `ErrNotRestorable`, `ErrOtherDevice`, `ErrState`, `ErrBackup`, `ErrOverlap` | See [ERRORS.md](ERRORS.md#snapshots) |
-| `MaxFile`, `MaxVariables`, `MaxTypes` | What a file can have. A file also has at most 16 enumeration values, attributes and dimensions for each of `MaxTypes`, and its values at most 5,000,000 parts beyond eight for each of their bytes: more is `ErrLimit` |
+| `MaxFile`, `MaxVariables`, `MaxTypes` | What a file can have. A file also has at most 16 enumeration values, attributes and dimensions for each of `MaxTypes`, and its values at most 5,000,000 parts beyond eight for each of their bytes: more is `ErrLimit`. The names of the members are exact: one in other letters, such as `Variables`, one that is not known, and one that an object has twice are `ErrFile` |
 
 ```go
 s, err := snapshot.Take(ctx, plc, snapshot.Options{})
@@ -489,7 +489,7 @@ if err == nil && !r.Complete() {
 | `Archive.Restore`, `RestoreOptions`, `NoBackup` | Writes what differs or is missing. Every risk needs a consent of its own, a field of `RestoreOptions`: `OtherDevice` for another NetID, `NotInConfig` for a TwinCAT that is not in Config, and `UndetectedRestart` for a device that does not tell about its starts |
 | `Result`, `Write`, `Outcome`, `ProblemsError` | What happened to each file. Only `Result.Complete` says that all of it is written and was read back |
 | `ErrArchive`, `ErrLimit`, `ErrNotFound`, `ErrNotRestorable`, `ErrOtherDevice`, `ErrState`, `ErrBackup`, `ErrChanged` | See [ERRORS.md](ERRORS.md#boot-projects) |
-| `MaxBytes`, `MaxFiles` | What an archive can have. All of it is kept in memory |
+| `MaxBytes`, `MaxFiles` | What an archive can have. All of it is kept in memory. The names of the members of the manifest are exact: one in other letters, such as `Files`, one that is not known, and one that an object has twice are `ErrArchive` |
 
 ```go
 system := c.SystemService(netID)

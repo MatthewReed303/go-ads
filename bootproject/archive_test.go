@@ -275,3 +275,36 @@ func TestPathsOfWindows(t *testing.T) {
 		}
 	}
 }
+
+// encoding/json takes the name of a member in any case and any number of times. A
+// manifest has each name as it is written here, and once: what is counted is what is
+// decoded.
+func TestNamesAreExact(t *testing.T) {
+	many := strings.TrimSuffix(strings.Repeat(`{"missing":"x"},`, 20*MaxFiles), ",")
+	for name, text := range map[string]string{
+		"Files":           strings.Replace(index(), `"files":[`, `"Files":[`+many+",", 1),
+		"FILES":           strings.Replace(index(), `"files":[`, `"FILES":[`+many+",", 1),
+		"a folded letter": strings.Replace(index(), `"files":[`, `"file`+"\u017f"+`":[`+many+",", 1),
+		"Directories":     strings.Replace(index(), `"directories":[`, `"Directories":[`+strings.ReplaceAll(many, `{"missing":"x"}`, `"d"`), 1),
+		"twice":           strings.Replace(index(), `"files":[`, strings.Repeat(`"files":[`+many[:len(many)/40]+`],`, 30)+`"files":[`, 1),
+		"twice in a file": strings.Replace(index(), `"path":"a"`, `"path":"b","path":"a"`, 1),
+		"Path":            strings.Replace(index(), `"path":"a"`, `"Path":"a"`, 1),
+		"NetID":           strings.Replace(index(), `"netId"`, `"netid"`, 1),
+		"unknown":         strings.Replace(index(), `"files":[`, `"more":[`+many+`],"files":[`, 1),
+	} {
+		b := zipped(t, entry1{manifest, text}, entry1{folder + "a", "x"})
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := read(b)
+		runtime.ReadMemStats(&after)
+		if !errors.Is(err, ErrArchive) || errors.Is(err, ErrLimit) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if n := after.TotalAlloc - before.TotalAlloc; n > uint64(64*len(text))+1<<20 {
+			t.Errorf("%s: %d bytes allocated for a manifest of %d", name, n, len(text))
+		}
+	}
+	if _, err := read(zipped(t, entry1{manifest, index()}, entry1{folder + "a", "x"})); err != nil {
+		t.Error(err)
+	}
+}

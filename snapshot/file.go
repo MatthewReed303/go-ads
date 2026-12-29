@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/exactjson"
 )
 
 // Errors of this package. Match them with [errors.Is].
@@ -321,6 +323,9 @@ func (l limits) read(r io.Reader) (*Snapshot, error) {
 	if len(b) > l.file {
 		return nil, fmt.Errorf("%w: more than %d bytes", ErrLimit, l.file)
 	}
+	if err := exact(b, fileNames); err != nil {
+		return nil, err
+	}
 	var f fileJSON
 	if err := strict(b, &f); err != nil {
 		return nil, err
@@ -350,9 +355,11 @@ const smallParts = 16
 
 // counted refuses a content with more variables, types or members than the limits before
 // anything is made of them: each is small in the file and larger in memory.
+// The names are those of the content letter for letter, so what is counted here is what
+// is decoded afterwards.
 func (l limits) counted(content []byte) error {
 	variables, types, small := 0, 0, 0
-	return elements(content, func(keys []string) error {
+	return named(exactjson.Elements(content, contentNames, func(keys []string) error {
 		if len(keys) == 0 {
 			return nil
 		}
@@ -369,43 +376,27 @@ func (l limits) counted(content []byte) error {
 				ErrLimit, l.variables, l.types, smallParts)
 		}
 		return nil
-	})
+	}))
 }
 
-// elements goes through the JSON in b before anything is made of it, and calls each for
-// every element of an array, with the names of the members that lead to the array. It
-// ends with the error of each. JSON that is not valid, or nested deeper than encoding/json
-// reads, ends it without an error: the decoder says what is wrong with it.
-func elements(b []byte, each func(keys []string) error) error {
-	d := json.NewDecoder(bytes.NewReader(b))
-	var arrays []bool // for what is open: whether it is an array
-	var keys []string
-	name := false // the next text is the name of a member
-	for t, err := d.Token(); err == nil; t, err = d.Token() {
-		n := len(arrays)
-		delim, opens := t.(json.Delim)
-		switch {
-		case delim == '}' || delim == ']':
-			arrays, n = arrays[:n-1], n-1
-		case n > 0 && !arrays[n-1] && name:
-			keys, name = append(keys, t.(string)), false
-			continue
-		default: // a value begins
-			if n > 0 && arrays[n-1] {
-				if err := each(keys); err != nil {
-					return err
-				}
-			}
-			if opens {
-				arrays, name = append(arrays, delim == '['), delim == '{'
-				continue
-			}
-		}
-		if n > 0 && !arrays[n-1] { // the value of a member has ended
-			keys, name = keys[:len(keys)-1], true
-		}
+// The names of a file, and of its content: a member under another name, in other letters
+// or twice, is refused before anything is decoded.
+var (
+	fileNames    = exactjson.Of(reflect.TypeFor[fileJSON]())
+	contentNames = exactjson.Of(reflect.TypeFor[contentJSON]())
+)
+
+// exact refuses a document with a member that names does not have under exactly its name,
+// or twice. encoding/json would take both.
+func exact(b []byte, names *exactjson.Schema) error {
+	return named(exactjson.Elements(b, names, func([]string) error { return nil }))
+}
+
+func named(err error) error {
+	if errors.Is(err, exactjson.ErrName) {
+		return fmt.Errorf("%w: %w", ErrFile, err)
 	}
-	return nil
+	return err
 }
 
 func strict(b []byte, into any) error {

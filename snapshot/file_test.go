@@ -19,6 +19,7 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/internal/exactjson"
 )
 
 func table(t testing.TB, list ...adscodec.DataType) *adscodec.Types {
@@ -341,6 +342,50 @@ func TestValuesShareParts(t *testing.T) {
 	}
 	// What is no more than its bytes and a little is free.
 	if _, err := Read(bytes.NewReader(file(5, 2000))); !errors.Is(err, ErrFile) || !strings.Contains(err.Error(), "the value of v0") {
+		t.Error(err)
+	}
+}
+
+// encoding/json takes the name of a member in any case and any number of times. A file
+// has each name as it is written here, and once: what is counted is what is decoded.
+func TestNamesAreExact(t *testing.T) {
+	many := func(n int) string { return strings.TrimSuffix(strings.Repeat("{},", n), ",") }
+	const head = `"complete":true,"taken":{"begin":"2026-01-01T00:00:00Z","end":"2026-01-01T00:00:00Z","commands":0},"device":{"address":"192.0.2.10.1.1:851"},"program":{"symbolVersion":0},"strings":"Latin-1"`
+	file := func(content string) string {
+		return `{"format":"` + format + `","version":1,"sha256":"` + sum(compact([]byte(content))) + `","content":` + content + `}`
+	}
+	good := file(`{` + head + `,"types":[],"variables":[]}`)
+	if _, err := Read(strings.NewReader(good)); err != nil {
+		t.Fatal(err)
+	}
+	over := 2 * MaxVariables
+	for name, text := range map[string]string{
+		"Variables":       file(`{` + head + `,"types":[],"Variables":[` + many(over) + `]}`),
+		"VARIABLES":       file(`{` + head + `,"types":[],"VARIABLES":[` + many(over) + `]}`),
+		"a folded letter": file(`{` + head + `,"types":[],"variable` + "\u017f" + `":[` + many(over) + `]}`),
+		"Types":           file(`{` + head + `,"Types":[{"name":"T","size":1,"dataType":65,"members":[` + many(over) + `]}],"variables":[]}`),
+		"Members":         file(`{` + head + `,"types":[{"name":"T","size":1,"dataType":65,"Members":[` + many(over) + `]}],"variables":[]}`),
+		"Enum":            file(`{` + head + `,"types":[{"name":"T","size":1,"dataType":65,"ENUM":[` + many(over) + `]}],"variables":[]}`),
+		"Attributes":      file(`{` + head + `,"types":[],"variables":[{"Attributes":[` + many(over) + `]}]}`),
+		"twice":           file(`{` + head + `,"types":[]` + strings.Repeat(`,"variables":[`+many(MaxVariables/2)+`]`, 4) + `}`),
+		"twice in a type": file(`{` + head + `,"types":[{"name":"T","name":"U","size":1,"dataType":65}],"variables":[]}`),
+		"twice in a file": strings.Replace(good, `"version":1`, `"version":1,"version":1`, 1),
+		"Content":         strings.Replace(good, `"content"`, `"Content"`, 1),
+		"Format":          strings.Replace(good, `"format"`, `"FORMAT"`, 1),
+		"unknown":         file(`{` + head + `,"types":[],"variables":[],"more":[` + many(over) + `]}`),
+	} {
+		var err error
+		n := allocated(func() { _, err = Read(strings.NewReader(text)) })
+		if !errors.Is(err, ErrFile) || errors.Is(err, ErrLimit) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if most := uint64(64*len(text)) + 1<<20; n > most {
+			t.Errorf("%s: %d bytes allocated for a file of %d", name, n, len(text))
+		}
+	}
+	// The names inside a value are those of the program, and are not looked at.
+	value := file(`{` + head + `,"types":[],"variables":[{"name":"Main.x","type":"INT","indexGroup":1,"indexOffset":0,"size":2,"dataType":2,"flags":0,"value":{"Value":1,"value":2}}]}`)
+	if _, err := Read(strings.NewReader(value)); errors.Is(err, exactjson.ErrName) {
 		t.Error(err)
 	}
 }
