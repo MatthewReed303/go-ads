@@ -438,7 +438,6 @@ func allocated(f func()) uint64 {
 
 // What a file has too many of is counted before anything is made of it.
 func TestFileCountedFirst(t *testing.T) {
-	t.Parallel()
 	many := func(n int) string { return strings.TrimSuffix(strings.Repeat("{},", n), ",") }
 	file := func(content string) string {
 		return string(signed(`{"format":"` + format + `","version":1,"content":` + content + `}`))

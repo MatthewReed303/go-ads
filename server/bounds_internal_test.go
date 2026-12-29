@@ -326,7 +326,10 @@ func TestBoundsOfDecisions(t *testing.T) {
 	if cumulative > 256<<10 || peak.Load() > 256<<10 || peak.Load() == 0 {
 		t.Errorf("a sum of 500 items: %d bytes allocated and %d kept at most, want at most %d each", cumulative, peak.Load(), 256<<10)
 	}
-	if s.DecisionAddresses() != 0 || len(s.deciding) != 0 {
-		t.Error("a place for a decision is still taken")
+	// The goroutine that asked gives its place back after it has said what the answer is.
+	for end := time.Now().Add(10 * time.Second); s.DecisionAddresses() != 0 || len(s.deciding) != 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("a place for a decision is still taken")
+		}
 	}
 }

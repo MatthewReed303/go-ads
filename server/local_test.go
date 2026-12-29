@@ -640,6 +640,7 @@ func TestReleaseClient(t *testing.T) {
 		answer := make(chan error)
 		go func() { _, err := c.Device(helper).Read(t.Context(), 0x4000, 0, 1); answer <- err }()
 		<-running
+		synctest.Wait() // the request before it has its answer, and ends after that
 		list := s.Clients()
 		if len(list) != 1 || list[0].Requests != 1 || list[0].Device != helper || list[0].LastRequest.IsZero() {
 			t.Fatalf("%+v", list)

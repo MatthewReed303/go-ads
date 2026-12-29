@@ -129,7 +129,6 @@ func TestValueWithoutAForm(t *testing.T) {
 // A snapshot that is large for Read is written, and ReadWithin reads it. One that is too
 // large for any file is refused before a text is made of it, or as soon as the text is.
 func TestWriteLarge(t *testing.T) {
-	t.Parallel()
 	large := func(bytes uint32) *Snapshot {
 		s := example(t)
 		s.Types = table(t, append(axisTypes(), adscodec.DataType{Name: "T_Large", Type: "BYTE", DataType: 17, Size: bytes, Dimensions: []adscodec.Dimension{{Length: bytes}}})...)
@@ -153,7 +152,11 @@ func TestWriteLarge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for n := range 2 * len(bare) {
+	step := 1
+	if measure.Race { // every place is tried without the race detector
+		step = 7
+	}
+	for n := 0; n < 2*len(bare); n += step {
 		in, out := most, new(bytes.Buffer)
 		in.file = n
 		err := in.write(example(t), out)

@@ -385,7 +385,6 @@ func allocated(b []byte) (uint64, error) {
 // Many short aliases of the first of a chain of long ones: each must not walk
 // the chain again.
 func TestAliasChain(t *testing.T) {
-	t.Parallel()
 	const links = 60
 	file := func(size, aliases int) []byte {
 		var b strings.Builder

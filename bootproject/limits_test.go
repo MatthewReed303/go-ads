@@ -134,21 +134,21 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 				a.Directories = numbered(n, "d%d")
 				return a.check()
 			}},
-			{of: "files of the file of an archive", limit: MaxFiles, with: func(t *testing.T, n int) error {
+			{of: "files of the file of an archive", limit: MaxFiles, slow: true, with: func(t *testing.T, n int) error {
 				_, err := read(unchecked(t, archive(empty(n)...)))
 				return err
 			}},
-			{of: "files of a manifest", limit: MaxFiles, with: func(t *testing.T, n int) error {
+			{of: "files of a manifest", limit: MaxFiles, slow: true, with: func(t *testing.T, n int) error {
 				// They are counted before the ZIP is asked for them.
 				list := strings.Join(numbered(n, `{"path":"f%d","size":0,"modified":"2026-12-28T10:00:00Z","missing":"x"}`), ",")
 				_, err := read(zipped(t, entry1{manifest, strings.Replace(manifestOf("", "", list), `"complete":true`, `"complete":false`, 1)}))
 				return err
 			}},
-			{of: "directories of a manifest", limit: MaxFiles, with: func(t *testing.T, n int) error {
+			{of: "directories of a manifest", limit: MaxFiles, slow: true, with: func(t *testing.T, n int) error {
 				_, err := read(zipped(t, entry1{manifest, manifestOf("", quoted(n, "d%d"), "")}))
 				return err
 			}},
-			{of: "entries of a ZIP, of which one is the manifest", limit: MaxFiles + 1, with: func(t *testing.T, n int) error {
+			{of: "entries of a ZIP, of which one is the manifest", limit: MaxFiles + 1, slow: true, with: func(t *testing.T, n int) error {
 				b := unchecked(t, archive(empty(n-1)...))
 				return directory(bytes.NewReader(b), int64(len(b)))
 			}},
@@ -164,7 +164,7 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 			}},
 		},
 		"maxDirectory": {
-			{of: "bytes of the directory of a ZIP", limit: maxDirectory, with: func(t *testing.T, n int) error {
+			{of: "bytes of the directory of a ZIP", limit: maxDirectory, slow: true, with: func(t *testing.T, n int) error {
 				// The entries of an archive of 100 files, with comments that fill it.
 				a := archive(empty(100)...)
 				plain := unchecked(t, a)
@@ -199,7 +199,7 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 			}},
 		},
 		"maxIndex": {
-			{of: "bytes of a manifest", limit: maxIndex, refused: ErrArchive, with: func(t *testing.T, n int) error {
+			{of: "bytes of a manifest", limit: maxIndex, slow: true, refused: ErrArchive, with: func(t *testing.T, n int) error {
 				text := manifestOf("", "", "")
 				_, err := read(zipped(t, entry1{manifest, text + strings.Repeat(" ", n-len(text))}))
 				return err
@@ -211,7 +211,7 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 				a.Taken.Changed = numbered(n, "f%d")
 				return a.check()
 			}},
-			{of: "files that changed, of a manifest", limit: maxChanged, with: func(t *testing.T, n int) error {
+			{of: "files that changed, of a manifest", limit: maxChanged, slow: true, with: func(t *testing.T, n int) error {
 				_, err := read(zipped(t, entry1{manifest, strings.Replace(manifestOf(`,"changed":[`+quoted(n, "f%d")+`]`, "", ""), `"complete":true`, `"complete":false`, 1)}))
 				return err
 			}},
