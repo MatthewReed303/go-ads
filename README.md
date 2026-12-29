@@ -6,7 +6,9 @@
 [![CI Status](https://github.com/otfabric/go-ads/actions/workflows/ci.yml/badge.svg)](https://github.com/otfabric/go-ads/actions/workflows/ci.yml)
 [![Interop](https://github.com/otfabric/go-ads/actions/workflows/interop.yml/badge.svg)](https://github.com/otfabric/go-ads/actions/workflows/interop.yml)
 [![Code Coverage](https://codecov.io/gh/otfabric/go-ads/graph/badge.svg)](https://codecov.io/gh/otfabric/go-ads)
-[![Latest Release](https://img.shields.io/github/v/release/otfabric/go-ads?label=release)](https://github.com/otfabric/go-ads/releases)
+[![go-ads release](https://img.shields.io/github/v/release/otfabric/go-ads?filter=v*&label=go-ads)](https://github.com/otfabric/go-ads/releases)
+[![adsmqtt release](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fproxy.golang.org%2Fgithub.com%2Fotfabric%2Fgo-ads%2Fadsmqtt%2F%40latest&query=%24.Version&label=adsmqtt&color=blue)](https://github.com/otfabric/go-ads/releases?q=adsmqtt%2F)
+[![adsserial release](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fproxy.golang.org%2Fgithub.com%2Fotfabric%2Fgo-ads%2Fadsserial%2F%40latest&query=%24.Version&label=adsserial&color=blue)](https://github.com/otfabric/go-ads/releases?q=adsserial%2F)
 
 A Go implementation of ADS (Automation Device Specification) and AMS, the protocol of Beckhoff TwinCAT devices. No cgo, no dependencies outside the standard library, except in the separate modules `adsmqtt` and `adsserial`.
 
