@@ -86,6 +86,8 @@ It needs no rights. It is tested with TCP and with TLS. With MQTT and a serial l
 | Warn | `ads client: dropped` | `kind` (`malformed`, `unmatched`), `reason`, `suppressed`: how many of this kind were not logged. At most one of a kind each second |
 | Warn | `ads client: not released on the device` | `reason`: a handle or subscription that may still exist on the device |
 
+`reason` is the text of an error of this library. It can quote what the device sent where that is what was wrong: a name, or the beginning of a text that is not in its code page. It has no control character, no character that changes the direction of text and no byte that is no UTF-8: each is written as an escape such as `\u000a` or `\xff`, and the whole is 256 bytes at most.
+
 ## Log records of the server
 
 `server.WithLogger` takes a `*slog.Logger`, for a server or a router. The default logs nothing. The messages and the names of the attributes are fixed, and part of the API:

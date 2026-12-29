@@ -104,13 +104,17 @@ func (p CodePage) encode(s string) ([]byte, error) {
 	return nil, fmt.Errorf("%w: %q %v", ErrUnsupportedType, s, p)
 }
 
+// shown is the beginning of a text of a device for an error: quoted with %q, it has
+// escapes in place of what cannot be printed, and it stays short.
+func shown(b []byte) []byte { return b[:min(len(b), 32)] }
+
 func (p CodePage) decode(b []byte) (string, error) {
 	switch {
 	case ascii(string(b)):
 	case p == 0:
 		return fromLatin1(b), nil
 	case p == CodePageASCII:
-		return "", malformed("text %q is not ASCII", b)
+		return "", malformed("text %q is not ASCII", shown(b))
 	case p != CodePageUTF8:
 		var out strings.Builder
 		for _, c := range b {
@@ -126,7 +130,7 @@ func (p CodePage) decode(b []byte) (string, error) {
 		}
 		return out.String(), nil
 	case !utf8.Valid(b):
-		return "", malformed("text %q is no valid UTF-8", b)
+		return "", malformed("text %q is no valid UTF-8", shown(b))
 	}
 	return string(b), nil
 }

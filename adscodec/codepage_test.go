@@ -5,7 +5,9 @@ package adscodec
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -132,5 +134,17 @@ func TestOtherCodePages(t *testing.T) {
 	}
 	if b, err := types.Encode("E", "b"); err != nil || !bytes.Equal(b, []byte{2, 0}) {
 		t.Errorf("%x, %v", b, err)
+	}
+}
+
+// The error for a text that is not in its code page quotes its beginning: no control
+// character of a device, and no more than a few bytes of it.
+func TestErrorOfTextIsShort(t *testing.T) {
+	text := append([]byte("ok\r\n\x1b[2J\xff"), bytes.Repeat([]byte{0xfe}, 10_000)...)
+	for _, page := range []CodePage{CodePageASCII, CodePageUTF8} {
+		_, err := page.decode(text)
+		if err == nil || len(err.Error()) > 300 || strings.ContainsAny(err.Error(), "\r\n\x1b") || !strings.Contains(err.Error(), `ok\r\n\x1b[2J\xff`) {
+			t.Errorf("%v: %d bytes: %q", page, len(fmt.Sprint(err)), fmt.Sprint(err)[:min(len(fmt.Sprint(err)), 120)])
+		}
 	}
 }
