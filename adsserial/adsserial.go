@@ -8,8 +8,8 @@
 // that carries bytes. ADS has no login and the line no protection: whoever is on it can do
 // what a client can.
 //
-// It is experimental. No other implementation has it and no device was asked, so it was
-// tested with itself and with the example of Beckhoff only.
+// No other implementation has it and no device was asked, so it was tested with itself
+// and with the example of Beckhoff only.
 //
 // [go-serial]: https://github.com/otfabric/go-serial
 package adsserial
@@ -46,6 +46,12 @@ func Dial(ctx context.Context, open Open, cfg Config, opts ...client.Option) (*c
 
 // DialSession is [Dial] for a [client.Session], which opens the port again after an error.
 // It sends no request again.
+//
+// A line does not tell the device that the client began again. What the earlier connection
+// subscribed to stays at the device, so after each reconnect one more notification is there
+// and its samples come as well, up to the limits of the device. [client.WithPruning] deletes
+// them; it is not the default, because it is right only for a client that is the only user of
+// its AMS address.
 func DialSession(ctx context.Context, open Open, cfg Config, r client.Reconnect, opts ...client.Option) (*client.Session, error) {
 	opts, err := options(open, cfg, opts)
 	if err != nil {
@@ -63,12 +69,13 @@ func options(o Open, cfg Config, opts []client.Option) ([]client.Option, error) 
 		return nil, errNoOpen
 	}
 	all := append([]client.Option{client.WithLimits(client.Limits{FrameData: MaxData})}, opts...)
+	came := &numbers{} // of the line: a session opens one connection after the other
 	return append(all, client.WithDialer(func(ctx context.Context, _, _ string) (net.Conn, error) {
 		port, err := o(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return open(port, cfg, ams.NetID{}), nil
+		return open(port, cfg, ams.NetID{}, came), nil
 	})), nil
 }
 
@@ -95,7 +102,7 @@ func Listen(ctx context.Context, open Open, cfg Config, peer ams.NetID) (net.Lis
 	if err != nil {
 		return nil, fmt.Errorf("ads over a serial line: open the port: %w", err)
 	}
-	l := &listener{open: open, cfg: cfg, peer: peer, first: port}
+	l := &listener{open: open, cfg: cfg, peer: peer, first: port, came: &numbers{}}
 	l.ctx, l.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	return l, nil
 }
@@ -110,6 +117,7 @@ type listener struct {
 	mu    sync.Mutex
 	first io.ReadWriteCloser // the port that Listen opened, until it is used
 	last  *conn
+	came  *numbers // of the line, for one connection after the other
 }
 
 var _ server.PeerConn = (*conn)(nil)
@@ -135,20 +143,25 @@ func (l *listener) Accept() (net.Conn, error) {
 			return nil, fmt.Errorf("ads over a serial line: open the port: %w", err)
 		}
 	}
-	l.last = open(port, l.cfg, l.peer)
+	l.last = open(port, l.cfg, l.peer, l.came)
 	return l.last, nil
 }
 
 func (l *listener) Close() error {
 	l.cancel() // it ends an Accept that waits
+	if port := l.unused(); port != nil {
+		return port.Close() // without the mutex: the port is of the application
+	}
+	return nil
+}
+
+// unused takes the first port, when no Accept has it.
+func (l *listener) unused() io.ReadWriteCloser {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.first == nil {
-		return nil
-	}
 	port := l.first
 	l.first = nil
-	return port.Close()
+	return port
 }
 
 func (l *listener) Addr() net.Addr { return address{} }

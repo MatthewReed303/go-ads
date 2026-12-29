@@ -41,7 +41,8 @@ The reason comes with the first two:
 | Error | Returned when |
 |---|---|
 | `client.ErrPortRefused` | The local router did not give the port, most likely because another program has it. It says no reason |
-| `client.ErrRouterStopped` | The local router said that it stops. It comes with `client.ErrConnectionLost` |
+| `client.ErrPortKept` | `Client.Shutdown` and `Session.Shutdown`: the router did not confirm that it took the port of `WithRegistration` back before the context ended, or within a second. The connection is closed and nothing of the client is left; the router frees the port when it sees the end of the connection. The error of the context is in it when the context ended first. It can come together with the error for subscriptions that a device may have kept |
+| `client.ErrRouterStopped` | The local router said that it stops. It comes with `client.ErrConnectionLost`. A client whose own write failed first has `client.ErrConnectionLost` alone |
 | `client.ErrNoRestartCounter` | The device does not count its starts, so a restart could not be seen. `Restart` sent nothing then |
 
 `Subscription.Err` also gives:
@@ -87,6 +88,7 @@ So go by `Report.Target` here, and not by `client.ErrNotSent`: that is about the
 | `client.ErrFileChanged` | The size or the time of the file changed while it was read. What was written to the `io.Writer` can be a mixture of two states |
 | `client.ErrFileExists` | The new name exists, and `Overwrite` was not set |
 | `client.ErrDirectory` | The path is a directory |
+| an `adscodec.ReturnCode` that matches `adscodec.CodeNotFound`, from `List` | The directory of the pattern is not there. An empty directory, or a pattern without a match, is an empty list and no error |
 | `client.ErrSearchOpen` | A listing ended before its last entry. The device may keep it open: no request that ends it is known |
 | `client.ErrFileOpen` | Opening or closing a file was not confirmed, so the device may keep it open |
 
@@ -152,8 +154,16 @@ Only `ErrRouteMissing` makes `Dial` add the route of its options. With Secure AD
 | `server.ErrRegistry` | A key or value cannot be in a `Registry`, is not there, or a limit is reached |
 | `server.ErrSymbol` | A symbol cannot be added, does not exist, or has another size |
 | `server.ErrType` | A type cannot be added; none of the call was |
+| `server.ErrDecisionFailed` | Never returned. The reason of a `RequestRefused` event when the `Authorizer` panicked or ended its goroutine |
+| `server.ErrDecisionTimedOut` | The same, when it did not allow the request within `WithAuthorizerTimeout` |
+| `server.ErrDecisionEnded` | The same, when the connection or the server ended before it answered |
+| `server.ErrDecisionBusy` | The same, when the request got no place for its decision: its connection had its share of `Limits.Handlers` with decisions that did not return, or none came free in the time of a decision |
 
-A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to the client. Any other error becomes `adscodec.CodeDeviceError`: its text stays in the server. The same holds for a `MethodHandler`. When what that returned does not fit the declaration, the client also gets `adscodec.CodeDeviceError`, and the event has the reason.
+A request that an `Authorizer` refuses is answered with `adscodec.CodeAccessDenied`, or with the `adscodec.ReturnCode` that its error wraps. A decision that fails in one of the four ways above is always answered with `adscodec.CodeAccessDenied`. A request that was malformed, for an unknown port or for a server that shuts down has its own answer, and the authorizer is not asked. During `Shutdown` a new request gets `adscodec.CodeTargetPortNotFound`, the answer for a request that was not carried out.
+
+A write to a symbol that is not `Writable` is answered with its `Symbol.Refusal`, and with `adscodec.CodeInvalidAccess` (0x704) when it has none. A refusal is a documented error of a device (0x701 to 0x73F): `AddSymbol` takes no other code. For a write that touches several symbols, the innermost one that refuses gives the code, a member before its structure.
+
+A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to the client: that is how a handler of `HandleChange`, `HandleSymbol` or `HandleMethod` chooses the code of a refusal. Any other error becomes `adscodec.CodeDeviceError`: its text stays in the server. The same holds for a `MethodHandler`. When what that returned does not fit the declaration, the client also gets `adscodec.CodeDeviceError`, and the event has the reason.
 
 ## Codecs
 
@@ -163,7 +173,7 @@ A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to t
 | `adscodec.ErrUnsupportedType` | The type cannot be converted: it is not described, extends a type that is not, or `Types.Encode` cannot write it safely. Also a `STRING` that is not ASCII when its encoding is not clear |
 | `adscodec.ErrValue` | The value does not fit the type or is outside its subrange, or a member or an element is missing |
 | `adscodec.ErrMapping` | The Go type cannot hold the values of the type of the symbol, or a field or a member has no counterpart. The text names each. The client returns it with `client.ErrNotSent`, before anything is read or written. Also for a write of a struct with `ads:",partial"` |
-| `adscodec.ErrTypeLimit` | Types nest too deeply, or a value has too many parts or bytes; `Device.Types` returns it with `client.ErrLimit` |
+| `adscodec.ErrTypeLimit` | Types nest too deeply, a value has too many parts or bytes, or a type table would take more memory than its size allows (`ParseDataTypes`, and `NewTypes` with `TypeLimits.Memory`); `Device.Types` returns it with `client.ErrLimit` |
 | `adscodec.ErrNoMethod` | The type does not list the method |
 | `ams.ErrInvalidAddress` | The text is not a canonical AMS NetID or `<NetID>:<port>` address |
 | `ams.ErrShortHeader` | Fewer than `ams.HeaderLen` bytes were given |
@@ -193,6 +203,15 @@ Of the module [adsserial](adsserial/README.md):
 |---|---|
 | `adsserial.ErrNoAcknowledge` | The other end did not confirm a frame, and the connection ended. Whether it carried out the request is not known, unless the error is also `client.ErrNotSent` |
 | `adsserial.ErrTooLong` | A frame has more than `adsserial.MaxData` bytes of data. The connection ended. `Limits.FrameData` prevents it |
+
+## MQTT
+
+Of the module [adsmqtt](adsmqtt/README.md):
+
+| Error | Returned when |
+|---|---|
+| `adsmqtt.ErrConfig` | The configuration cannot work, with what is wrong in the text: `Dial`, `Listen` and `Serve` return it |
+| `adsmqtt.ErrEventsRunning` | `Close` or `CloseContext` of the listener of `Listen` returned while the function of events of its configuration, or the logger, had not returned for the last event: after `EventsPatience`, or when the context ended. Everything else is closed, and that one call may still run. A client of `Dial`, `Shutdown` of a server and `Serve` do not return it |
 
 ## Recordings
 

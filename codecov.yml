@@ -11,6 +11,11 @@ coverage:
 
 ignore:
   - "e2e/**"
+  - "examples/**"
+  - "adsmqtt/examples/**"
+  - "adsserial/examples/**"
+  - "adsmqtt/internal/testbroker/**"
+  - "internal/simplc/**"
   - "interop/**"
   - "internal/cmd/**"
   - "internal/pipe/**"

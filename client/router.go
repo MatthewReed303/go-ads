@@ -12,10 +12,9 @@ import (
 	"github.com/otfabric/go-ads/ams"
 )
 
-// RouterService is the AMS router of a TwinCAT device, on AMS port
-// [adscodec.PortRouter]. This is experimental: no device was tested. Beckhoff's
-// .NET packages have the layouts of the status and the ports, and AdsLib has the
-// search for PCI devices.
+// RouterService is the AMS router of a TwinCAT device, on AMS port [adscodec.PortRouter].
+// No device was tested. Beckhoff's .NET packages have the layouts of the status and the
+// ports, and AdsLib has the search for PCI devices.
 type RouterService struct{ d *Device }
 
 // RouterService returns the router of the device with a NetID. It sends nothing.
@@ -48,10 +47,9 @@ func (r *RouterService) SearchPCI(ctx context.Context, id adscodec.PCIID) (all [
 	return all, found, nil
 }
 
-// Licenses is the licence server of a TwinCAT device, on AMS port
-// [adscodec.PortLicense]. This is experimental: the requests come from the source
-// of AdsLib, and no device was tested. The IDs identify the device, so treat them
-// as private.
+// Licenses is the licence server of a TwinCAT device, on AMS port [adscodec.PortLicense].
+// The requests come from the source of AdsLib, and no device was tested. The IDs identify
+// the device, so treat them as private.
 type Licenses struct{ d *Device }
 
 // Licenses returns the licence server of the device with a NetID. It sends nothing.
@@ -95,7 +93,7 @@ func (l *Licenses) List(ctx context.Context) ([]adscodec.License, error) {
 		return nil, err
 	}
 	if n > maxLicenses {
-		return nil, fmt.Errorf("%s: %w: %d, at most %d", op, ErrLimit, n, maxLicenses)
+		return nil, l.d.over(fmt.Errorf("%s: %w: %d, at most %d", op, ErrLimit, n, maxLicenses))
 	}
 	return readAs(ctx, l.d, op, adscodec.GroupLicenses, 0, int(n)*adscodec.LicenseLen, func(b []byte) ([]adscodec.License, error) {
 		all, err := adscodec.ParseLicenses(b)

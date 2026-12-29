@@ -11,6 +11,7 @@ package contract
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -283,8 +284,9 @@ func (r *reader) fail(name string) {
 
 func (r *reader) uint(name string) uint32 {
 	n, ok := r.m[name].(uint64)
-	if !ok || n > 1<<32-1 {
+	if !ok || n > math.MaxUint32 {
 		r.fail(name)
+		return 0
 	}
 	return uint32(n)
 }
@@ -297,8 +299,9 @@ func (r *reader) bytes(name string, to []byte) {
 	}
 	for i, v := range from {
 		n, ok := v.(uint64)
-		if !ok || n > 255 {
+		if !ok || n > math.MaxUint8 {
 			r.fail(name)
+			return
 		}
 		to[i] = byte(n)
 	}

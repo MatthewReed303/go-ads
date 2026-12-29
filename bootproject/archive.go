@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // Package bootproject keeps the boot project of a TwinCAT device in an archive, compares
-// such archives, and puts them back. It is experimental: the API and the form of the
-// archive can still change.
+// such archives, and puts them back.
 //
 // An archive is never a state of one moment: the files are read one after the other. A
 // restore replaces the program that a machine runs after its next start. ADR 0017 has the
@@ -11,20 +10,23 @@ package bootproject
 
 import (
 	"archive/zip"
-	"bytes"
 	"cmp"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/exactjson"
 )
 
 // Errors of this package. Match them with [errors.Is].
@@ -42,8 +44,17 @@ var (
 const (
 	MaxBytes = 512 << 20 // of all files together
 	MaxFiles = 10_000    // and as many directories
-	maxDepth = 16
-	maxIndex = 32 << 20 // of manifest.json
+	// MaxArchive is how many bytes an archive has as a file: those of its files, which
+	// may not be packed, of its manifest and of its directory.
+	MaxArchive = MaxBytes + 2*maxIndex
+	// maxDirectory is how many bytes the directory of the ZIP has: an entry of it has 46
+	// bytes and its path, and no path of a device comes near the rest.
+	maxDirectory = (MaxFiles + 1) * 512
+	maxDepth     = 16
+	maxIndex     = 32 << 20 // of manifest.json
+	// maxChanged is how many files can have changed while a backup was taken: each can
+	// be new, gone or different.
+	maxChanged = 2 * MaxFiles
 )
 
 const (
@@ -125,6 +136,8 @@ type (
 	}
 )
 
+var manifestNames = exactjson.Of(reflect.TypeFor[manifestJSON]())
+
 func invalid(form string, args ...any) error {
 	return fmt.Errorf("%w: %w", ErrArchive, fmt.Errorf(form, args...))
 }
@@ -146,8 +159,38 @@ func checkPath(p string) error {
 		if s == "" || strings.HasSuffix(s, ".") || strings.HasSuffix(s, " ") {
 			return fmt.Errorf("%w: %q as a part of a path", adscodec.ErrValue, s)
 		}
+		if deviceName(s) || shortName(s) {
+			return fmt.Errorf("%w: %q is a device or a short name for Windows", adscodec.ErrValue, s)
+		}
 	}
 	return nil
+}
+
+// deviceName reports whether Windows takes a part of a path for a device and not for a
+// file: CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9, in any case, and also with an
+// extension. What a TwinCAT device does with such a path is not documented, so no
+// archive has one: this is a precaution.
+func deviceName(s string) bool {
+	base, _, _ := strings.Cut(s, ".")
+	base = strings.ToUpper(strings.TrimRight(base, " "))
+	switch base {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	return len(base) == 4 && (base[:3] == "COM" || base[:3] == "LPT") && base[3] >= '1' && base[3] <= '9'
+}
+
+// shortName reports whether a part of a path has the form of the short name that
+// Windows gives a file beside its own, such as PROGRA~1 or REPORT~2.XML: at most eight
+// characters that end in a tilde and digits, and an extension of at most three. Such a
+// name can be another file than the archive means. This is a precaution as well.
+func shortName(s string) bool {
+	base, ext, _ := strings.Cut(s, ".")
+	i := strings.LastIndexByte(base, '~')
+	if i < 0 || len(base) > 8 || len(ext) > 3 || strings.Contains(ext, ".") || i == len(base)-1 {
+		return false
+	}
+	return strings.Trim(base[i+1:], "0123456789") == ""
 }
 
 // fold makes the paths equal that are one file for Windows. Paths are ASCII.
@@ -160,6 +203,9 @@ func parent(p string) string { return p[:max(0, strings.LastIndexByte(p, '/'))] 
 func (a *Archive) check() error {
 	if len(a.Files) > MaxFiles || len(a.Directories) > MaxFiles {
 		return fmt.Errorf("%w: %d files and %d directories, %d of each at most", ErrLimit, len(a.Files), len(a.Directories), MaxFiles)
+	}
+	if len(a.Taken.Changed) > maxChanged {
+		return fmt.Errorf("%w: %d files that changed, %d at most", ErrLimit, len(a.Taken.Changed), maxChanged)
 	}
 	dirs, seen, missing, total := map[string]bool{"": true}, map[string]bool{}, map[string]bool{}, 0
 	for _, d := range a.Directories {
@@ -214,6 +260,11 @@ func (a *Archive) Write(w io.Writer) error {
 	if err := a.check(); err != nil {
 		return err
 	}
+	return a.write(w)
+}
+
+// write writes an archive that was checked.
+func (a *Archive) write(w io.Writer) error {
 	m := manifestJSON{
 		Format: format, Version: version, Complete: a.Complete(), Directories: a.Directories,
 		Taken:  takenJSON{a.Taken.By, a.Taken.Begin, a.Taken.End, a.Taken.Changed},
@@ -250,9 +301,89 @@ func (a *Archive) Write(w io.Writer) error {
 	return nil
 }
 
+// directory reads what the end of a ZIP says about its directory, as archive/zip finds
+// it, and refuses an archive, a directory or a number of entries that is over the limits
+// before that package reads the directory: it makes a value of every entry, however many
+// the end counts, from where the directory begins. What is no ZIP is left to it.
+func directory(r io.ReaderAt, size int64) error {
+	const (
+		end     = 22 // bytes of the record at the end, without its comment
+		locator = 20 // of the one before it that says where the record of ZIP64 is
+		end64   = 56
+	)
+	if size > MaxArchive {
+		return fmt.Errorf("%w: an archive of %d bytes, %d at most", ErrLimit, size, MaxArchive)
+	}
+	var tail []byte
+	at := int64(-1) // where the record at the end begins
+	for _, n := range []int64{1024, 65 * 1024} {
+		n = min(n, size)
+		tail = make([]byte, n)
+		if _, err := r.ReadAt(tail, size-n); err != nil && err != io.EOF {
+			return invalid("%w", err)
+		}
+		for i := len(tail) - end; i >= 0; i-- {
+			if string(tail[i:i+4]) == "PK\x05\x06" {
+				if comment := int(binary.LittleEndian.Uint16(tail[i+end-2:])); i+end+comment <= len(tail) {
+					at, tail = size-n+int64(i), tail[i:]
+				}
+				break
+			}
+		}
+		if at >= 0 || n == size {
+			break
+		}
+	}
+	if at < 0 {
+		return nil
+	}
+	records := uint64(binary.LittleEndian.Uint16(tail[10:]))
+	length, begin := uint64(binary.LittleEndian.Uint32(tail[12:])), uint64(binary.LittleEndian.Uint32(tail[16:]))
+	last := uint64(at) // where the directory can reach to at most, wherever a record of ZIP64 is
+	within := func(records, length, begin, end uint64) error {
+		// The entries are read from where the directory begins: the place that the end
+		// names, or the one that its length gives when something stands before the ZIP, from
+		// where the record is that says all this.
+		for _, from := range []uint64{begin, end - length} {
+			if from <= last { // no place is over it, and none is under 0
+				length = max(length, last-from)
+			}
+		}
+		if records > MaxFiles+1 || length > maxDirectory {
+			return fmt.Errorf("%w: %d files in a directory of %d bytes, %d files in %d bytes at most", ErrLimit, records, length, MaxFiles+1, maxDirectory)
+		}
+		return nil
+	}
+	large := records == 0xFFFF || length == 0xFFFFFFFF || begin == 0xFFFFFFFF
+	if large || length == 0xFFFF { // Go 1.26 takes the last one for ZIP64 too
+		var l [locator]byte
+		if n, _ := r.ReadAt(l[:], max(at-locator, 0)); at >= locator && n == locator && string(l[:4]) == "PK\x06\x07" &&
+			binary.LittleEndian.Uint32(l[4:]) == 0 && binary.LittleEndian.Uint32(l[16:]) == 1 {
+			var e [end64]byte
+			far := binary.LittleEndian.Uint64(l[8:])
+			n := 0
+			if far <= math.MaxInt64 {
+				n, _ = r.ReadAt(e[:], min(int64(far), size))
+			}
+			if n == end64 && string(e[:4]) == "PK\x06\x06" {
+				if err := within(binary.LittleEndian.Uint64(e[32:]), binary.LittleEndian.Uint64(e[40:]), binary.LittleEndian.Uint64(e[48:]), far); err != nil {
+					return err
+				}
+			}
+			if large && far <= math.MaxInt64 { // else archive/zip takes the numbers of the older end
+				return nil // what is wrong with the record, archive/zip says
+			}
+		}
+	}
+	return within(records, length, begin, last)
+}
+
 // Read reads an archive, and checks that it is whole and does not contradict itself. It can
 // be from anybody: nothing in it proves who made it. Nothing is written to a disk.
 func Read(r io.ReaderAt, size int64) (*Archive, error) {
+	if err := directory(r, size); err != nil {
+		return nil, err
+	}
 	z, err := zip.NewReader(r, size)
 	if err != nil {
 		return nil, invalid("%w", err)
@@ -271,14 +402,33 @@ func Read(r io.ReaderAt, size int64) (*Archive, error) {
 	if err != nil {
 		return nil, err
 	}
-	var m manifestJSON
-	d := json.NewDecoder(bytes.NewReader(index))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&m); err != nil {
+	// Counted before anything is made of them: an entry is small in the file. The names
+	// are those of the manifest letter for letter, and none is there twice: what is
+	// counted is what is decoded. Until then the manifest has cost its bytes and no more.
+	files, directories, changed := 0, 0, 0
+	err = exactjson.Elements(index, manifestNames, func(keys [][]byte) error {
+		switch {
+		case len(keys) == 1 && string(keys[0]) == "files":
+			files++
+		case len(keys) == 1 && string(keys[0]) == "directories":
+			directories++
+		case len(keys) == 2 && string(keys[0]) == "taken":
+			changed++
+		}
+		if files > MaxFiles || directories > MaxFiles || changed > maxChanged {
+			return fmt.Errorf("%w: more than %d files or directories, or than %d files that changed", ErrLimit, MaxFiles, maxChanged)
+		}
+		return nil
+	})
+	if errors.Is(err, exactjson.ErrName) || errors.Is(err, exactjson.ErrSyntax) {
 		return nil, invalid("%s: %w", manifest, err)
+	} else if err != nil {
+		return nil, err
 	}
-	if _, err := d.Token(); !errors.Is(err, io.EOF) {
-		return nil, invalid("%s has something behind its end", manifest)
+	// The lists have their size from the start: one that grows is allocated several times.
+	m := manifestJSON{Directories: make([]string, 0, directories), Files: make([]fileJSON, 0, files)}
+	if err := json.Unmarshal(index, &m); err != nil {
+		return nil, invalid("%s: %w", manifest, err)
 	}
 	if m.Format != format || m.Version != version {
 		return nil, invalid("format %q, version %d; want %q, version %d", m.Format, m.Version, format, version)
@@ -288,6 +438,7 @@ func Read(r io.ReaderAt, size int64) (*Archive, error) {
 		return nil, invalid("%w", err)
 	}
 	left := MaxBytes
+	a.Files = make([]File, 0, len(m.Files))
 	for _, j := range m.Files {
 		f := File{Path: j.Path, Modified: j.Modified, Missing: j.Missing}
 		if j.Missing == "" {
@@ -332,12 +483,12 @@ func unpack(entries map[string]*zip.File, name string, limit int) ([]byte, error
 		return nil, invalid("%q: %w", name, err)
 	}
 	defer func() { _ = r.Close() }()
-	b, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	b, err := exactjson.Read(r, limit)
 	switch {
+	case errors.Is(err, exactjson.ErrSize):
+		return nil, invalid("%q has more than %d bytes", name, limit)
 	case err != nil:
 		return nil, invalid("%q: %w", name, err)
-	case len(b) > limit:
-		return nil, invalid("%q has more than %d bytes", name, limit)
 	}
 	return b, nil
 }
@@ -372,7 +523,7 @@ type Difference struct {
 
 // Version is a file on one side. It is zero when that side does not have it.
 type Version struct {
-	Size     int64
+	Size     uint64 // in bytes, as the device or the archive has it
 	Modified time.Time
 }
 
@@ -409,7 +560,7 @@ func Diff(old, now *Archive) []Difference {
 	return out
 }
 
-func (f File) version() Version { return Version{int64(len(f.Data)), f.Modified} }
+func (f File) version() Version { return Version{uint64(len(f.Data)), f.Modified} }
 
 func sortByPath(d []Difference) {
 	slices.SortFunc(d, func(a, b Difference) int { return cmp.Compare(a.Path, b.Path) })

@@ -5,6 +5,7 @@ package capture
 import (
 	"bytes"
 	"io"
+	"math"
 	"net/netip"
 	"slices"
 	"sync"
@@ -45,6 +46,7 @@ type Recorder struct {
 	open        map[request]bool // requests of that kind without an answer yet
 	dropped     int
 	now         func() time.Time
+	room        uint64 // of a test: the interfaces that a file can have, when it is not 0
 }
 
 // request names a request of a connection.
@@ -111,7 +113,7 @@ func (r *Recorder) Connection(transport string) *Tap {
 func (t *Tap) Record(sent bool, data []byte) {
 	r := t.r
 	h, err := ams.ParseHeader(data)
-	whole := err == nil && int64(len(data)) == ams.HeaderLen+int64(h.Length)
+	whole := err == nil && int64(len(data)) == ams.HeaderLen+int64(h.Length) && uint64(len(data)) <= math.MaxUint32 // the length in front of a frame has 32 bits
 	data = slices.Clone(data)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -163,7 +165,7 @@ func (r *Recorder) retire(x frame) {
 // that are not in it any more. The report has no Request and Answer of an [Exchange], since
 // they have values, and no IP addresses, since they are not known.
 func (r *Recorder) Recording() *Recording {
-	b, dropped := r.file()
+	b, dropped, _ := r.file()          // what has no place in a file counts as dropped
 	all, _ := Read(bytes.NewReader(b)) // it reads what writer makes
 	all.Quality.Dropped = dropped
 	for i := range all.Exchanges {
@@ -182,19 +184,29 @@ func (r *Recorder) Recording() *Recording {
 // around them are made up, between two addresses of the loopback network, and the interface
 // names the transport.
 func (r *Recorder) WriteTo(w io.Writer) (int64, error) {
-	b, _ := r.file()
+	b, _, err := r.file()
+	if err != nil {
+		return 0, err // no file that looks whole and is not
+	}
 	n, err := w.Write(b)
 	return int64(n), err
 }
 
-func (r *Recorder) file() (b []byte, dropped int) {
+// file makes the file of the frames. With an error, it has the frames before the one
+// that had no place, and dropped counts the others too.
+func (r *Recorder) file() (b []byte, dropped int, err error) {
 	r.mu.Lock()
 	all := slices.Concat(r.opening.all, r.recent.all) // the bytes of a frame never change
 	dropped = r.dropped
 	r.mu.Unlock()
 	w := newWriter()
-	for i := range all {
-		w.frame(&all[i])
+	if r.room != 0 {
+		w.room = r.room
 	}
-	return w.b, dropped
+	for i := range all {
+		if !w.frame(&all[i]) {
+			dropped++
+		}
+	}
+	return w.b, dropped, w.err
 }

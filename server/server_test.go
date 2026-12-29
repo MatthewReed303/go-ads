@@ -219,7 +219,8 @@ func TestSymbolServices(t *testing.T) {
 		if got, err := d.Read(ctx, adscodec.GroupUploadInfo, 0, 8); err != nil || got[0] != 5 {
 			t.Error(got, err)
 		}
-		if got, err := d.Read(ctx, adscodec.GroupTypeUpload, 0, 9); err != nil || len(got) != 0 {
+		// The elementary types of the symbols: DINT, INT and STRING(9).
+		if got, err := d.Read(ctx, adscodec.GroupTypeUpload, 0, 200); err != nil || len(got) != 49+48+54 {
 			t.Error(got, err)
 		}
 		if got, err := d.Read(ctx, server.SymbolGroup, 1, 2); err != nil || !bytes.Equal(got, []byte{0, 0}) {
@@ -344,6 +345,9 @@ func TestNotifications(t *testing.T) {
 		if len(got) != n || b.Stats().Notifications != 8 {
 			t.Errorf("%d samples after unsubscribing, %+v", len(got)-n, b.Stats())
 		}
+		if c := b.Clients(); len(c) != 1 || c[0].Client != source || c[0].Subscriptions != 0 || c[0].Handles != 1 {
+			t.Errorf("the device keeps a subscription, or lost the handle: %+v", c)
+		}
 		sub := func(r client.SubscribeRequest) error {
 			_, err := d.Subscribe(ctx, r, func(client.Sample) {})
 			return err
@@ -389,7 +393,7 @@ func TestHandlers(t *testing.T) {
 		if got, err := d.Read(ctx, group, 9, 4); err != nil || !bytes.Equal(got, []byte{9}) {
 			t.Error(got, err)
 		}
-		if want := (server.Request{ConnID: 1, Remote: netip.MustParseAddrPort("192.0.2.20:5000"), Source: source, Command: 2, Group: group, Offset: 9, ReadLength: 4}); !reflect.DeepEqual(seen, want) {
+		if want := (server.Request{ConnID: 1, Remote: netip.MustParseAddrPort("192.0.2.20:5000"), Source: source, Identity: server.IdentityClaimed, Command: 2, Group: group, Offset: 9, ReadLength: 4}); !reflect.DeepEqual(seen, want) {
 			t.Errorf("%+v", seen)
 		}
 		read := func(offset uint32) error { _, err := d.Read(ctx, group, offset, 4); return err }
@@ -829,10 +833,22 @@ func TestAddSymbolRefused(t *testing.T) {
 
 func TestNewRefused(t *testing.T) {
 	for _, o := range []server.Option{server.WithHandlerTimeout(0), server.WithFrameTimeout(0), server.WithMinCycle(0),
-		server.WithLimits(server.Limits{Memory: -1}), server.WithInfo(adscodec.DeviceInfo{Name: strings.Repeat("x", 17)})} {
+		server.WithLimits(server.Limits{Memory: -1}), server.WithInfo(adscodec.DeviceInfo{Name: strings.Repeat("x", 17)}),
+		server.WithLimits(server.Limits{FrameData: 1}), server.WithLimits(server.Limits{FrameData: adscodec.AddNotificationLen - 1})} {
 		if _, err := server.New(plc, o); err == nil {
 			t.Error("accepted an invalid option")
 		}
+		if _, err := server.NewRouter(o); err == nil {
+			t.Error("a router accepted an invalid option")
+		}
+	}
+	// The least frame has room for the longest fixed part of a command.
+	small, err := server.New(plc, server.WithLimits(server.Limits{FrameData: adscodec.AddNotificationLen}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := small.Close(); err != nil {
+		t.Error(err)
 	}
 	s, err := server.New(plc)
 	if err != nil {
@@ -840,7 +856,7 @@ func TestNewRefused(t *testing.T) {
 	}
 	_ = s.Close()
 	<-s.Done()
-	if server.EventKind(14).String() != "EventKind(14)" || server.DeviceLost.String() != "DeviceLost" {
+	if server.EventKind(17).String() != "EventKind(17)" || server.RouteForgotten.String() != "RouteForgotten" {
 		t.Error("event kind")
 	}
 }
@@ -896,14 +912,15 @@ func TestBlockedEvents(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if n := s.Stats().EventsDropped; n < 76 {
-			t.Errorf("%d events dropped", n)
+		// The changes have 512 places, and one event is with the function.
+		if st := s.Stats(); st.EventsDropped != 1100-512 || st.SecurityEventsDropped != 0 || st.RefusedEventsDropped != 0 {
+			t.Errorf("%+v", st)
 		}
 		_ = s.Close()
 		close(gate)
 		<-s.Done()
 	})
-	if calls != 1025 {
+	if calls != 1+512+1 { // the connection, the changes that had room, and its end
 		t.Errorf("%d calls", calls)
 	}
 }

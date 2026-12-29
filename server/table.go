@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/bits"
 	"slices"
@@ -32,6 +33,11 @@ type Symbol struct {
 	Size int
 	// Writable lets clients write the symbol, by name and by address.
 	Writable bool
+	// Refusal is the return code for a write to a symbol that is not writable, such as
+	// [adscodec.CodeAccessDenied] for a variable that the program protects. It is
+	// [adscodec.CodeInvalidAccess] when 0. Only an error of a device (0x701 to 0x73F)
+	// that [adscodec.ReturnCode.Documented] knows is taken, and none with Writable.
+	Refusal adscodec.ReturnCode
 	// Persistent tells clients that the value outlives a restart. The server only says so.
 	Persistent bool
 	// Flags are what else clients are told: the task context of [adscodec.SymbolFlagsContext],
@@ -52,10 +58,21 @@ type supplied struct {
 	read, change Handler
 }
 
-func (t *table) application(name string) *supplied {
+// application returns the symbol of the application with a name in lower case, or nil.
+func (t *table) application(lower string) *supplied {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.supplied[strings.ToLower(name)]
+	return t.supplied[lower]
+}
+
+// applicationNamed is application for a name as a request has it. One that is longer than
+// those of all these symbols is not decoded.
+func (t *table) applicationNamed(raw []byte) *supplied {
+	w, ok := t.wireName(raw)
+	if !ok || w.characters > t.longestNames().supplied {
+		return nil
+	}
+	return t.application(strings.ToLower(w.decode()))
 }
 
 // maxMemory is how many bytes the symbols can have: each bit of them has an offset.
@@ -64,9 +81,11 @@ const maxMemory = math.MaxUint32 / 8
 // table holds the symbols and their memory.
 type table struct {
 	mu    sync.RWMutex
-	frame int // the limit of the server or its router
+	probe func(where string) // see host.at; nil in a table without a server
+	frame int                // the limit of the server or its router
 	symbols
 	byName   map[string]int  // lower case
+	names    names           // the keys of byName, for the symbol that a name begins with
 	begins   map[string]bool // what the names of symbols begin with; see beginsLocked
 	parts    map[int][]int   // the symbols with their bytes in another one, by its index
 	mem      []byte
@@ -74,12 +93,18 @@ type table struct {
 	streams  map[string]*stream   // of each VARIANT; by its name in lower case
 	supplied map[string]*supplied // symbols of the application; by name in lower case
 	noMemory atomic.Bool          // clients see no %M, because an NC has its index groups
-	utf8     bool                 // every STRING is
+	longest  lengths
+	utf8     bool // every STRING is
 	page     adscodec.CodePage
 	version  uint8
 
 	types      *adscodec.Types
-	typeUpload []byte
+	shapes     shapes // of types: see setTypes
+	typeUpload []byte // the entries of the application
+	// implied are entries for the elementary types that symbols and types name and the
+	// application has not described, and typeServed is typeUpload with these behind it.
+	implied    []adscodec.DataType
+	typeServed []byte
 	methods    map[methodKey]method // with a handler
 	points     bool                 // SetPointer was called
 }
@@ -94,13 +119,9 @@ type symbols struct {
 type entry struct {
 	adscodec.Symbol
 	writable  bool
-	whole     int    // the entry that it is a part of, or less than 0
-	inherited uint32 // flags for being a part
-}
-
-// same reports whether two entries are the same variable.
-func (e entry) same(other entry) bool {
-	return e.Type == other.Type && e.DataType == other.DataType && e.region() == other.region()
+	refusal   adscodec.ReturnCode // for a write when it is not writable
+	whole     int                 // the entry that it is a part of, or less than 0
+	inherited uint32              // flags for being a part
 }
 
 // region returns where the bytes of the symbol are.
@@ -175,6 +196,10 @@ func (t *table) entry(sym Symbol) (entry, error) {
 	switch {
 	case sym.Name == "" || strings.ContainsAny(sym.Name, reserved):
 		return entry{}, errors.New("invalid name")
+	case len(sym.Name) > MaxNameLength || len(sym.Type) > MaxNameLength:
+		return entry{}, fmt.Errorf("a name of more than %d bytes", MaxNameLength)
+	case strings.ContainsRune(sym.Type, 0):
+		return entry{}, errors.New("invalid type name") // a name ends with a zero on the wire
 	case err == nil && sym.Size != 0 && sym.Size != size:
 		return entry{}, fmt.Errorf("size %d, but %s has %d", sym.Size, sym.Type, size)
 	case err != nil:
@@ -189,6 +214,13 @@ func (t *table) entry(sym Symbol) (entry, error) {
 	if sym.Flags&^toldFlags != 0 {
 		return entry{}, fmt.Errorf("the flags %#x are not for the application", sym.Flags&^toldFlags)
 	}
+	refusal := adscodec.CodeInvalidAccess
+	if sym.Refusal != 0 {
+		if sym.Writable || sym.Refusal <= 0x700 || sym.Refusal >= 0x740 || !sym.Refusal.Documented() {
+			return entry{}, fmt.Errorf("the refusal %#x: want a documented error of a device, for a symbol that is not writable", uint32(sym.Refusal))
+		}
+		refusal = sym.Refusal
+	}
 	flags |= sym.Flags
 	if !sym.Writable {
 		flags |= adscodec.SymbolFlagReadOnly
@@ -196,7 +228,7 @@ func (t *table) entry(sym Symbol) (entry, error) {
 	if sym.Persistent {
 		flags |= adscodec.SymbolFlagPersistent
 	}
-	return entry{Symbol: adscodec.Symbol{Name: sym.Name, Type: sym.Type, Comment: sym.Comment, Group: SymbolGroup, Size: uint32(size), DataType: id, Flags: flags, Attributes: slices.Clone(sym.Attributes)}, writable: sym.Writable, whole: -1}, nil
+	return entry{Symbol: adscodec.Symbol{Name: sym.Name, Type: sym.Type, Comment: sym.Comment, Group: SymbolGroup, Size: count32(size), DataType: id, Flags: flags, Attributes: slices.Clone(sym.Attributes)}, writable: sym.Writable, refusal: refusal, whole: -1}, nil
 }
 
 const (
@@ -224,14 +256,90 @@ func (t *table) contextOf(r region) int {
 // the type table have nothing else to go by.
 func describe(types *adscodec.Types, typ string) (size int, id, flags uint32, err error) {
 	size, err = types.SizeOf(typ)
-	id, _ = adscodec.DataTypeID(typ)
-	if e, ok := types.Lookup(typ); ok && id == 0 && len(e.Dimensions) == 0 {
-		id = e.DataType
+	return size, typeID(types, typ), types.AddressFlags(adscodec.DataType{Type: typ}), err
+}
+
+// idOther is the data type ID of a type without one of its own (ADST_BIGTYPE).
+const idOther = 65
+
+// typeID returns the data type ID of a symbol with a type. An array has that of
+// its elements, as in the symbol tables of TwinCAT: see docs/STANDARDS.md.
+func typeID(types *adscodec.Types, typ string) uint32 {
+	for range maxArrayDepth {
+		if id, err := adscodec.DataTypeID(typ); err == nil {
+			return id
+		}
+		e, ok := types.Lookup(typ)
+		if !ok {
+			break
+		}
+		if len(e.Dimensions) == 0 {
+			if e.DataType != 0 {
+				return e.DataType
+			}
+			break
+		}
+		typ = e.Type
 	}
-	if id == 0 {
-		id = 65 // a type without an ID of its own
+	return idOther
+}
+
+// maxArrayDepth is how many arrays of arrays typeID follows. A type table has
+// no type that contains itself, and none as deep as this.
+const maxArrayDepth = 64
+
+// impliedTypes returns an entry for each elementary type that a symbol, or an entry
+// of the type table, names and that the table does not describe, in the order of
+// their names, and the type table with them. A TwinCAT device lists these types, and
+// so does Beckhoff's .NET server: see docs/STANDARDS.md. upload has the entries of
+// types, and more are types of symbols that are not in entries.
+func (t *table) impliedTypes(types *adscodec.Types, upload []byte, entries []entry, more ...string) ([]adscodec.DataType, []byte, error) {
+	found := map[string]adscodec.DataType{}
+	add := func(typ string) {
+		name := strings.ToUpper(strings.TrimSpace(typ))
+		if _, ok := found[name]; ok || name == "" {
+			return
+		}
+		id, err := adscodec.DataTypeID(name)
+		if _, described := types.Lookup(name); err != nil || described {
+			return
+		}
+		size, _ := adscodec.SizeOf(name) // it has an ID, so it has a size
+		found[name] = adscodec.DataType{Name: name, DataType: id, Size: count32(size), Flags: adscodec.TypeFlagDataType}
 	}
-	return size, id, types.AddressFlags(adscodec.DataType{Type: typ}), err
+	for _, e := range entries {
+		add(e.Type)
+	}
+	for _, v := range t.supplied {
+		add(v.entry.Type)
+	}
+	for _, typ := range more {
+		add(typ)
+	}
+	for _, e := range types.List() {
+		add(e.Type)
+		for _, m := range e.Members {
+			add(m.Type)
+		}
+		for _, m := range e.Methods {
+			add(m.ReturnType)
+			for _, p := range m.Parameters {
+				add(p.Type)
+			}
+		}
+	}
+	list := make([]adscodec.DataType, 0, len(found))
+	for _, name := range slices.Sorted(maps.Keys(found)) {
+		list = append(list, found[name])
+	}
+	served := slices.Clip(upload)
+	for _, e := range list {
+		served, _ = t.page.AppendDataType(served, e) // a name of capitals and digits, and no more
+	}
+	if len(served) > t.frame/2 {
+		return nil, nil, errors.New("the type table is too large for a frame")
+	}
+	return list, served, nil
 }
 
 // symbolsHoldLocked reports a symbol that says something else about its type than
@@ -246,7 +354,7 @@ func (t *table) symbolsHoldLocked() error {
 		if err != nil {
 			size = int(e.Size) // the table does not describe the type
 		}
-		if uint64(size) != uint64(e.Size) || id != e.DataType || flags|e.inherited != e.Flags&^declaredFlags|e.inherited {
+		if int64(size) != int64(e.Size) || id != e.DataType || flags|e.inherited != e.Flags&^declaredFlags|e.inherited {
 			return fmt.Errorf("it changes the type %s of the symbol %s: add types before their symbols", e.Type, e.Name)
 		}
 	}
@@ -258,6 +366,11 @@ func (t *table) symbolsHoldLocked() error {
 // that members are in their type, that no type contains itself, that an elementary
 // type is not described as another one, and that no two methods of a type have the
 // same name. It may be called while the server runs; a type cannot be changed.
+//
+// Clients see an entry for each elementary type and string that a symbol or a type
+// names too, as a TwinCAT 3 device lists them: the server makes these, with the
+// name, the data type ID and the size. An entry here with such a name takes the
+// place of that one.
 //
 // Add the types before their symbols. A type is refused when a symbol that exists
 // already would get another size, data type or flag with it: clients may have read
@@ -272,8 +385,11 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 		fail := func(format string, args ...any) error {
 			return fmt.Errorf("%w %q: %s", ErrType, e.Name, fmt.Sprintf(format, args...))
 		}
-		if e.Name == "" || strings.ContainsRune(e.Name, 0) {
+		if e.Name == "" || strings.ContainsRune(e.Name, 0) || strings.ContainsRune(e.Type, 0) {
 			return fail("invalid name")
+		}
+		if len(e.Name) > MaxNameLength || len(e.Type) > MaxNameLength || slices.ContainsFunc(e.Members, func(m adscodec.DataType) bool { return len(m.Name) > MaxNameLength || len(m.Type) > MaxNameLength }) {
+			return fmt.Errorf("%w: a name of more than %d bytes", ErrType, MaxNameLength)
 		}
 		methods := map[string]bool{}
 		for _, m := range e.Methods {
@@ -287,8 +403,8 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 			}
 		}
 		for _, m := range e.Members {
-			if strings.ContainsAny(m.Name, reserved) {
-				return fail("the member %q has an invalid name", m.Name)
+			if strings.ContainsAny(m.Name, reserved) || strings.ContainsRune(m.Type, 0) {
+				return fail("the member %q has an invalid name or type", m.Name)
 			}
 			size := uint64(e.Size)
 			if m.Flags&adscodec.TypeFlagBitValues != 0 {
@@ -306,7 +422,7 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 	if len(upload) > t.frame/2 {
 		return fmt.Errorf("%w: the type table is too large for a frame", ErrType)
 	}
-	list, err := t.page.ParseDataTypes(upload, uint32(len(t.types.List())+len(types)))
+	list, err := t.page.ParseDataTypes(upload, count32(len(t.types.List())+len(types)))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrType, err)
 	}
@@ -328,17 +444,21 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 	if t.utf8 {
 		all = all.WithUTF8Strings()
 	}
+	implied, served, err := t.impliedTypes(all, upload, t.entries)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrType, err)
+	}
 	before := t.types
-	t.types = all
+	t.setTypes(all)
 	err = t.symbolsHoldLocked()
 	if err == nil {
 		err = t.methodsHoldLocked()
 	}
 	if err != nil {
-		t.types = before
+		t.setTypes(before)
 		return fmt.Errorf("%w: %w", ErrType, err)
 	}
-	t.typeUpload = upload
+	t.typeUpload, t.implied, t.typeServed = upload, implied, served
 	t.version++
 	return nil
 }
@@ -370,15 +490,35 @@ func (s *Server) SetValue(name string, data []byte) error {
 }
 
 func (t *table) find(name string) (entry, bool) {
+	return t.findNamed(named{name, strings.ToLower(name)})
+}
+
+func (t *table) findNamed(a named) (entry, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.findLocked(name)
+	if t.probe != nil {
+		t.probe("table")
+	}
+	return t.findNamedLocked(a)
 }
 
 func (t *table) findLocked(name string) (entry, bool) {
-	i, ok := t.byName[strings.ToLower(name)]
-	if t.points && (!ok || t.isReference(t.entries[i].Type)) {
-		if e, followed, found := t.follow(name); followed {
+	return t.findNamedLocked(named{name, strings.ToLower(name)})
+}
+
+func (t *table) findNamedLocked(a named) (entry, bool) {
+	i, ok := t.byName[a.lower]
+	// The small letters are looked up from here on, so that no piece is made of them again.
+	// They name the same, but for one character: the small letter of the capital I with a
+	// dot is an i for a symbol, and another name for a member.
+	name := a.lower
+	if strings.ContainsRune(a.name, '\u0130') {
+		name = a.name
+	}
+	if t.points && (!ok || t.shapeOf(t.entries[i].Type).reference) {
+		// Without a pointer on the way, it is the part that member finds, by the same
+		// steps: the name is not gone over twice.
+		if e, followed, found := t.follow(name); followed || !ok {
 			return e, found
 		}
 	}
@@ -404,32 +544,33 @@ func (t *table) write(r region, data []byte) adscodec.ReturnCode {
 		t.setLocked(r, data)
 		return adscodec.CodeOK
 	}
-	r.size = uint32(len(data))
-	if !t.mayWrite(r) {
-		return adscodec.CodeInvalidAccess
+	r.size = count32(len(data))
+	if code := t.mayWrite(r); code != adscodec.CodeOK {
+		return code
 	}
 	t.setLocked(r, data)
 	return adscodec.CodeOK
 }
 
-// mayWrite reports whether clients may write to a region of the symbols.
-func (t *table) mayWrite(r region) bool {
+// mayWrite returns CodeOK when clients may write to a region of the symbols, and
+// otherwise the code of the first symbol there that refuses it.
+func (t *table) mayWrite(r region) adscodec.ReturnCode {
 	from, to := 8*uint64(r.offset), 8*(uint64(r.offset)+uint64(r.size))
 	if r.mask != 0 {
 		from += uint64(bits.TrailingZeros8(r.mask))
 		to = from + 1
 	}
 	first := sort.Search(len(t.owners), func(i int) bool { return t.entries[t.owners[i]].Offset > r.offset }) - 1
-	for _, i := range t.owners[first:] {
+	for _, i := range t.owners[max(first, 0):] { // an owner is at offset 0 whenever there is one
 		a, b := t.entries[i].bits()
 		if a >= to {
 			break
 		}
-		if !t.writable(i, max(a, from), min(b, to)) {
-			return false
+		if code := t.writable(i, max(a, from), min(b, to)); code != adscodec.CodeOK {
+			return code
 		}
 	}
-	return true
+	return adscodec.CodeOK
 }
 
 func (t *table) uploadInfo() adscodec.UploadInfo {
@@ -439,8 +580,8 @@ func (t *table) uploadInfo() adscodec.UploadInfo {
 	if t.utf8 {
 		flags = adscodec.UploadFlagUTF8Strings
 	}
-	return adscodec.UploadInfo{CodePage: t.page, Flags: flags, Symbols: uint32(len(t.entries)), SymbolBytes: uint32(len(t.upload)),
-		Types: uint32(len(t.types.List())), TypeBytes: uint32(len(t.typeUpload))}
+	return adscodec.UploadInfo{CodePage: t.page, Flags: flags, Symbols: count32(len(t.entries)), SymbolBytes: count32(len(t.upload)),
+		Types: count32(len(t.types.List()) + len(t.implied)), TypeBytes: count32(len(t.typeServed))}
 }
 
 // uploadBytes returns the encoded symbols. They are only ever appended to, so
@@ -455,13 +596,23 @@ func (t *table) uploadBytes() []byte {
 func (t *table) typeBytes() []byte {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.typeUpload
+	return t.typeServed
 }
 
+// typeByName returns the entry of a type: one of the application, or one of the
+// elementary types that the table lists.
 func (t *table) typeByName(name string) (adscodec.DataType, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.types.Lookup(name)
+	if e, ok := t.types.Lookup(name); ok {
+		return e, true
+	}
+	name = strings.ToUpper(strings.TrimSpace(name))
+	i, ok := slices.BinarySearchFunc(t.implied, name, func(e adscodec.DataType, name string) int { return strings.Compare(e.Name, name) })
+	if !ok {
+		return adscodec.DataType{}, false
+	}
+	return t.implied[i], true
 }
 
 func (t *table) currentVersion() uint8 {

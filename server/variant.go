@@ -13,8 +13,16 @@ import (
 // stream is the value of a VARIANT, in the form that clients read and write under the name
 // of the symbol with a "$". The mutex of the table guards the value.
 type stream struct {
-	value    []byte
-	writable bool
+	value   []byte
+	refusal adscodec.ReturnCode // for a write; CodeOK when clients may write
+}
+
+// refusalOf returns the code for a write to a symbol.
+func refusalOf(writable bool, refusal adscodec.ReturnCode) adscodec.ReturnCode {
+	if writable {
+		return adscodec.CodeOK
+	}
+	return refusal
 }
 
 // SetVariant sets the value of a symbol that is a VARIANT, writable or not. A symbol is one
@@ -35,7 +43,7 @@ func (s *Server) SetVariant(name string, value adscodec.Variant) error {
 		if !found || !t.types.IsVariant(e.Type) {
 			return fmt.Errorf("%w %q: no VARIANT with that name", ErrSymbol, name)
 		}
-		v = &stream{writable: t.mayWrite(e.region())}
+		v = &stream{refusal: t.mayWrite(e.region())}
 	}
 	b, err := t.types.EncodeVariant(value)
 	if err == nil && len(b) > t.frame/2 {
@@ -50,6 +58,7 @@ func (s *Server) SetVariant(name string, value adscodec.Variant) error {
 			t.streams = map[string]*stream{}
 		}
 		t.streams[key] = v
+		longer(&t.longest.symbol, adscodec.VariantName(name))
 	}
 	return nil
 }
@@ -67,11 +76,11 @@ func (s *Server) Variant(name string) (adscodec.Variant, error) {
 	return t.types.DecodeVariant(v.value)
 }
 
-// stream finds the value of a VARIANT by its name on the wire.
-func (t *table) stream(name string) (*stream, bool) {
+// stream finds the value of a VARIANT by its name on the wire, in lower case.
+func (t *table) stream(lower string) (*stream, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	symbol, ok := strings.CutSuffix(strings.ToLower(name), adscodec.VariantName(""))
+	symbol, ok := strings.CutSuffix(lower, adscodec.VariantName(""))
 	v := t.streams[symbol]
 	return v, ok && v != nil
 }
@@ -87,8 +96,8 @@ func (t *table) readStream(v *stream, length uint32) outcome {
 func (t *table) writeStream(v *stream, data []byte) adscodec.ReturnCode {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !v.writable {
-		return adscodec.CodeInvalidAccess
+	if v.refusal != adscodec.CodeOK {
+		return v.refusal
 	}
 	if len(data) > t.frame/2 {
 		return adscodec.CodeInvalidSize

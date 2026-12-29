@@ -26,7 +26,7 @@ func Discover(ctx context.Context, cfg Config, listen time.Duration) ([]Station,
 	if err != nil {
 		return nil, err
 	}
-	defer s.leave(nil)
+	defer func() { _ = s.leave(nil, nil) }()
 	var mu sync.Mutex
 	found := map[ams.NetID]Station{}
 	first, cancel := context.WithTimeout(ctx, cfg.Timeout)
@@ -40,7 +40,7 @@ func Discover(ctx context.Context, cfg Config, listen time.Duration) ([]Station,
 	}); err != nil {
 		return nil, err
 	}
-	cfg.Events(Event{Kind: Connected})
+	s.notes.put(note{Event: Event{Kind: Connected}})
 	t := time.NewTimer(listen)
 	defer t.Stop()
 	select {

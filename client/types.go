@@ -208,7 +208,7 @@ func (d *Device) ElementaryTypes(ctx context.Context) (*Types, error) {
 
 func (d *Device) typeLimits() adscodec.TypeLimits {
 	l := d.c.cfg.limits
-	return adscodec.TypeLimits{Depth: l.TypeDepth, Values: l.TypeValues, Bytes: l.FrameData}
+	return adscodec.TypeLimits{Depth: l.TypeDepth, Values: l.TypeValues, Bytes: l.FrameData, Memory: l.TypeMemory}
 }
 
 // Revision returns the state of the program that the table was read from.
@@ -285,8 +285,8 @@ func (d *Device) typeTable(ctx context.Context) (*adscodec.Types, error) {
 		return nil, err
 	}
 	l := d.c.cfg.limits
-	if uint64(info.Types) > uint64(l.Types) || uint64(info.TypeBytes) > uint64(l.FrameData) {
-		return nil, fmt.Errorf("read types %s: %w: the device has %d types in %d bytes", d.addr, ErrLimit, info.Types, info.TypeBytes)
+	if int64(info.Types) > int64(l.Types) || int64(info.TypeBytes) > int64(l.FrameData) {
+		return nil, d.over(fmt.Errorf("read types %s: %w: the device has %d types in %d bytes", d.addr, ErrLimit, info.Types, info.TypeBytes))
 	}
 	var list []adscodec.DataType
 	if info.Types > 0 {
@@ -400,7 +400,7 @@ func (t *Types) describes(s adscodec.Symbol) error {
 		}
 		return fmt.Errorf("symbol %q: %w: %w", s.Name, ErrNotSent, err)
 	}
-	if uint64(n) != uint64(s.Size) {
+	if int64(n) != int64(s.Size) {
 		return fmt.Errorf("symbol %q: %w: %w: it has %d bytes, its type %s has %d", s.Name, ErrNotSent, adscodec.ErrUnsupportedType, s.Size, s.Type, n)
 	}
 	return nil

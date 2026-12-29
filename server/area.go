@@ -182,7 +182,7 @@ func (t *table) areaSize(group uint32) (uint32, bool) {
 	defer t.mu.RUnlock()
 	for i, a := range areaKinds {
 		if mem := t.memLocked(i); group == a.size && (i == 0 && !t.noMemory.Load() || i != 0 && mem != nil) {
-			return uint32(len(mem)), true
+			return count32(len(mem)), true
 		}
 	}
 	return 0, false

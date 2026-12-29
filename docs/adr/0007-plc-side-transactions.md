@@ -1,6 +1,6 @@
 # ADR 0007: Transactions that the PLC program applies
 
-- Status: Accepted (maintainer, 2026-12-26), with the amendments of two reviews, two corrections after the review of the model, the API of the client after its review, and its move out of the public API. Experimental: contract version 0, not validated with TwinCAT
+- Status: Accepted (maintainer, 2026-12-26), with the amendments of two reviews, two corrections after the review of the model, the API of the client after its review, and its move out of the public API. Contract version 0, not validated with TwinCAT
 - Date: 2026-12-26
 
 ## Context

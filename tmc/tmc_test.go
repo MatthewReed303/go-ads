@@ -347,6 +347,7 @@ func TestMalformed(t *testing.T) {
 }
 
 func TestLimits(t *testing.T) {
+	t.Parallel()
 	var levels, chain strings.Builder
 	for i := range maxPointer + 1 {
 		levels.WriteString(`<ArrayInfo Level="` + string(rune('a'+i)) + `"><LBound>0</LBound><Elements>1</Elements></ArrayInfo>`)
@@ -607,6 +608,7 @@ func kept(f *File) int {
 
 // Everything that a file holds counts for the limit.
 func TestBudget(t *testing.T) {
+	t.Parallel()
 	many := func(s string) string { return strings.Repeat(s, 1000) }
 	files := map[string][]byte{
 		"layouts":     doc(layouts, ""),
@@ -630,10 +632,16 @@ func TestBudget(t *testing.T) {
 			t.Errorf("%s: %d bytes counted, %d kept, %v", name, made, n, err)
 		}
 	}
-	// Few enough elements, and still too much.
+	// Few enough elements, and still too much. What an element takes follows the
+	// size of a pointer, so the number that is too much does too: one more than
+	// fits, when each takes no more than an entry of a type.
+	over := maxMetadata/entrySize + 1
+	if over >= 1_000_000 {
+		t.Fatalf("%d elements, which the limit on elements refuses first", over)
+	}
 	for name, b := range map[string][]byte{
-		"members": doc("<DataType><Name>T</Name>"+strings.Repeat("<SubItem/>", 900_000)+"</DataType>", ""),
-		"comment": doc("<DataType><Name>T</Name></DataType>"+strings.Repeat("<DataType><Name>T</Name></DataType>", 900_000), ""),
+		"members": doc("<DataType><Name>T</Name>"+strings.Repeat("<SubItem/>", over)+"</DataType>", ""),
+		"comment": doc("<DataType><Name>T</Name></DataType>"+strings.Repeat("<DataType><Name>T</Name></DataType>", over), ""),
 	} {
 		if _, err := Parse(b, Options{}); !errors.Is(err, adscodec.ErrTypeLimit) || !strings.Contains(err.Error(), "memory") {
 			t.Errorf("%s: %v", name, err)

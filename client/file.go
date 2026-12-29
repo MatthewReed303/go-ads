@@ -73,9 +73,8 @@ func (s *SystemService) Files() *Files { return &Files{s.d, adscodec.FileRootGen
 // next start.
 func (s *SystemService) BootFiles() *Files { return &Files{s.d, adscodec.FileRootBoot} }
 
-// Files reads and changes files of a TwinCAT device. This is experimental: the
-// bytes of the requests come from the source of other implementations, and no
-// TwinCAT device was tested.
+// Files reads and changes files of a TwinCAT device. The bytes of the requests come from
+// the source of other implementations, and no TwinCAT device was tested.
 //
 // Paths are printable ASCII with 255 bytes at most, because the encoding is not
 // published. Nothing is repeated. An error of a change is a [*FileError], which
@@ -331,6 +330,11 @@ func (f *Files) content(ctx context.Context, path string, w io.Writer, limit int
 // returns [ErrFileChanged] when they differ: w can then have a mixture of two
 // states. Without an error it is still no snapshot: a change that leaves size and
 // time as they were, or that the device shows later, is not noticed.
+//
+// The comparison needs the search of the device. A server that answers that it has
+// no such service ([adscodec.CodeServiceNotSupported] or
+// [adscodec.CodeInvalidIndexGroup]) is read without it, as with
+// [ReadOptions.AllowGrowing]: the search changes nothing, and nothing is sent twice.
 func (f *Files) ReadFile(ctx context.Context, path string, w io.Writer, opts ReadOptions) (int64, error) {
 	ctx, _ = f.d.hold(ctx)
 	fail := func(n int64, err error) (int64, error) { return n, fmt.Errorf("read file %q: %w", path, err) }
@@ -338,9 +342,12 @@ func (f *Files) ReadFile(ctx context.Context, path string, w io.Writer, opts Rea
 		return fail(0, err)
 	}
 	var before adscodec.FileEntry
-	if !opts.AllowGrowing {
+	compare := !opts.AllowGrowing
+	if compare {
 		var err error
-		if before, err = f.file(ctx, path); err != nil {
+		if before, err = f.file(ctx, path); noSearch(err) {
+			compare = false
+		} else if err != nil {
 			return fail(0, err)
 		}
 	}
@@ -348,7 +355,7 @@ func (f *Files) ReadFile(ctx context.Context, path string, w io.Writer, opts Rea
 	if err != nil {
 		return fail(n, err)
 	}
-	if opts.AllowGrowing {
+	if !compare {
 		return n, nil
 	}
 	after, err := f.file(ctx, path)
@@ -361,34 +368,63 @@ func (f *Files) ReadFile(ctx context.Context, path string, w io.Writer, opts Rea
 	return n, nil
 }
 
+// noSearch reports whether err is the answer of a server that has no search.
+func noSearch(err error) bool {
+	return !errors.Is(err, ErrOutcomeUnknown) && (errors.Is(err, adscodec.CodeServiceNotSupported) || errors.Is(err, adscodec.CodeInvalidIndexGroup))
+}
+
 // List returns the files and directories that match a pattern, for example
-// everything in a directory for "C:\Data\*". It leaves out "." and "..", and does
-// not look into directories.
+// everything in a directory for "C:\Data\*". It leaves out "." and "..", which a
+// device can list, and does not look into directories.
+//
+// A device ends a list with [adscodec.CodeNotFound], and says the same when there
+// is no such directory. So when nothing at all was listed for a pattern in a
+// directory, List looks the directory up, as AdsLib does before it lists one.
+// Without it the error matches [adscodec.CodeNotFound]; an empty directory is an
+// empty list.
 func (f *Files) List(ctx context.Context, pattern string) ([]adscodec.FileEntry, error) {
-	entries, err := f.search(ctx, pattern)
+	entries, nothing, err := f.search(ctx, pattern)
+	if dir, ok := directoryOf(pattern); ok && nothing && err == nil {
+		if _, nothing, err = f.search(ctx, dir); nothing && err == nil {
+			err = fmt.Errorf("no directory %q: %w", dir, adscodec.CodeNotFound)
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("list files %q: %w", pattern, err)
 	}
 	return entries, nil
 }
 
-func (f *Files) search(ctx context.Context, pattern string) ([]adscodec.FileEntry, error) {
+// directoryOf returns the directory of a pattern whose last part has a wildcard, such
+// as "C:\Data" for "C:\Data\*.txt". It is false for a pattern without a directory,
+// and for one in the root of a drive or of the device: there is nothing to look up.
+func directoryOf(pattern string) (string, bool) {
+	i := strings.LastIndexAny(pattern, `\/`)
+	if i < 0 || !strings.ContainsAny(pattern[i:], "*?") {
+		return "", false
+	}
+	dir := strings.TrimRight(pattern[:i], `\/`)
+	return dir, dir != "" && !strings.HasSuffix(dir, ":") && !strings.ContainsAny(dir, "*?")
+}
+
+// search reads a list to its end. nothing is true when the device had no entry at
+// all: the first request was answered with [adscodec.CodeNotFound].
+func (f *Files) search(ctx context.Context, pattern string) (entries []adscodec.FileEntry, nothing bool, err error) {
 	ctx, _ = f.d.hold(ctx)
 	if err := checkPath(pattern, true); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var entries []adscodec.FileEntry
 	offset, data := uint32(f.root), []byte(pattern)
 	for n := 0; ; n++ {
 		b, err := f.d.ReadWrite(ctx, adscodec.GroupFileFind, offset, adscodec.FileEntryLen, data)
 		if errors.Is(err, adscodec.CodeNotFound) {
-			return entries, nil
+			return entries, n == 0, nil
 		}
 		if err = noAnswer(err); err != nil {
 			if n > 0 || errors.Is(err, ErrOutcomeUnknown) {
 				err = fmt.Errorf("%w: %w", ErrSearchOpen, err)
 			}
-			return nil, err
+			return nil, false, err
 		}
 		e, err := adscodec.ParseFileEntry(b)
 		if err == nil && bytes.ContainsAny(e.Name, `/\`) {
@@ -396,9 +432,9 @@ func (f *Files) search(ctx context.Context, pattern string) ([]adscodec.FileEntr
 		}
 		switch {
 		case err != nil:
-			return nil, fmt.Errorf("%w: %w", ErrSearchOpen, f.d.invalid("list files", err))
+			return nil, false, fmt.Errorf("%w: %w", ErrSearchOpen, f.d.invalid("list files", err))
 		case n >= f.d.c.cfg.limits.FileEntries:
-			return nil, fmt.Errorf("%w: %w: more than %d entries", ErrSearchOpen, ErrLimit, n)
+			return nil, false, f.d.over(fmt.Errorf("%w: %w: more than %d entries", ErrSearchOpen, ErrLimit, n))
 		}
 		offset, data = e.Handle, nil
 		if s := string(e.Name); s != "." && s != ".." {
@@ -413,7 +449,7 @@ func (f *Files) Stat(ctx context.Context, path string) (adscodec.FileEntry, erro
 	err := checkPath(path, false)
 	var entries []adscodec.FileEntry
 	if err == nil {
-		entries, err = f.search(ctx, path)
+		entries, _, err = f.search(ctx, path)
 	}
 	switch {
 	case err != nil:
@@ -616,7 +652,7 @@ func (f *Files) AppendFile(ctx context.Context, path string, r io.Reader, opts A
 		return fail(err)
 	}
 	if before.Size > uint64(f.limit()) {
-		return fail(fmt.Errorf("%w: the file has %d bytes", ErrLimit, before.Size))
+		return fail(f.d.over(fmt.Errorf("%w: the file has %d bytes", ErrLimit, before.Size)))
 	}
 	// look finds out after an error whether the file is another one now.
 	look := func(err error) (FileReport, error) {

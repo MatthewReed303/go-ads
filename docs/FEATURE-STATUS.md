@@ -48,17 +48,17 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Memory and process image by address | tested; bytes of `%M` independently verified | the same |
 | The end of symbol and type entries: extended flags, task, comments of values | tested; no recording has them | tested |
 | Symbols of older devices, without 0xF00F and 0xF009 | tested; the .NET server and ads-async have no 0xF00C | n/a |
-| JSON data interface and JSON document, experimental | tested. No other implementation has them | tested; the application answers |
-| Axes of the NC: state, flags, reset and stop, experimental | tested. No other implementation has them | tested |
+| JSON data interface and JSON document | tested. No other implementation has them | tested; the application answers |
+| Axes of the NC: state, flags, reset and stop | tested. No other implementation has them | tested |
 | Parts of a symbol by name, such as `Main.motor.speed` | independently verified: the device finds them | independently verified |
-| Method calls, experimental, with arrays and `VAR_IN_OUT` | independently verified, methods of the fixture | independently verified, same |
-| Method calls with a pointer to bytes of a given length, experimental | tested | tested, also with the bytes that the .NET client sent |
-| Transactions applied by the PLC program, experimental, contract version 0 | tested, with the reference server and a program of ads-interop, not with TwinCAT | internal reference server, for tests |
+| Method calls, with arrays and `VAR_IN_OUT` | independently verified, methods of the fixture | independently verified, same |
+| Method calls with a pointer to bytes of a given length | tested | tested, also with the bytes that the .NET client sent |
+| Transactions applied by the PLC program, contract version 0 | tested, with the reference server and a program of ads-interop, not with TwinCAT | internal reference server, for tests |
 | Reconnection, with subscriptions by name | independently verified for a lost connection; a program that stops or changes: tested, not with TwinCAT | n/a |
 | Several devices behind one address | independently verified | independently verified |
-| A program on a local router, experimental: TCP and Unix socket | independently verified, on the .NET router | independently verified, on the .NET router and with four clients of others |
-| Router for local programs, experimental | n/a | independently verified, with programs of .NET, ads-rs and ads-client |
-| Forwarding to a device on another machine, experimental | n/a | independently verified, with the eight clients and the servers of .NET, ads-rs, ads-async and pyads; over plain ADS, and with Secure ADS on both sides |
+| A program on a local router: TCP and Unix socket | independently verified, on the .NET router | independently verified, on the .NET router and with four clients of others |
+| Router for local programs | n/a | independently verified, with programs of .NET, ads-rs and ads-client |
+| Forwarding to a device on another machine | n/a | independently verified, with the eight clients and the servers of .NET, ads-rs, ads-async and pyads; over plain ADS, and with Secure ADS on both sides |
 | A restart of the device while the connection stays; restart and wait | tested | with handlers of the application |
 | Delete notifications of an earlier connection | tested | n/a |
 | Connect with an address only, and add a route | tested; the steps independently verified | n/a |
@@ -69,40 +69,40 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | Adding a route with a password (UDP) | independently verified, refusal too | independently verified, refusal too |
 | A route over MQTT of a device enabled and disabled (`Device.SwitchRoute`, `RouteService.Switch`) | tested. No server of another implementation has the service | independently verified, with aioads |
 | Route table over ADS: list, add, remove | the list independently verified, with Beckhoff's package SystemServer; add and remove tested | tested |
-| Files, experimental: open, read, close | independently verified, with one file that never changes | independently verified, also what is on the disk |
-| Files, experimental: write a whole file, append, delete | tested, with the file server of ads-interop, whose files are our own code; AdsLib reads the content back | independently verified, also what is on the disk |
-| Files, experimental: rename, with and without replacing | the same | independently verified with AdsLib, also what is on the disk |
-| Files, experimental: list a directory | tested, with the same server | independently verified |
+| Files: open, read, close | independently verified, with one file that never changes | independently verified, also what is on the disk |
+| Files: write a whole file, append, delete | tested, with the file server of ads-interop, whose files are our own code; AdsLib reads the content back | independently verified, also what is on the disk |
+| Files: rename, with and without replacing | the same | independently verified with AdsLib, also what is on the disk |
+| Files: list a directory | tested, with the same server | independently verified |
 | State of the system service (index group 240) | tested, with the same server | `Server.ServeSystemState`: tested, and its answer read by Beckhoff .NET |
 | Target description (700) | independently verified, with Beckhoff's package SystemServer | tested; the same bytes as recorded |
-| Registry, experimental: list, read, write and delete keys and values | tested | independently verified with Beckhoff's adstool, also what is in the registry after an import. One value by name: tested, the same bytes as recorded from devices |
-| Licences, experimental | tested | independently verified with Beckhoff's adstool |
-| Real-time system, experimental: settings, latency and its reset, shared cores | tested | independently verified with Beckhoff's adstool, also what the application was asked for |
-| Load of the processor, counters of a task, name of the computer; experimental | tested | tested; the same bytes as recorded from devices |
-| PCI search and EtherCAT masters among the I/O devices, experimental | tested | independently verified with Beckhoff's adstool |
-| EtherCAT master, experimental: addresses and states of the slaves, clocks, and the command that counts slaves | tested | independently verified with Beckhoff's adstool |
-| EtherCAT master, experimental: its own state and changing states, frame counters, errors and identity of slaves, other commands | tested | tested |
-| Objects (CoE) and drive parameters (SoE) of a slave, hardware diagnosis; experimental | tested | tested |
-| Starting a program, experimental | tested | independently verified with Beckhoff's adstool: path, directory, arguments and hidden |
-| Messages of the logger, experimental | tested | independently verified with ads-async: time, port, sender and text, not the kind of a message |
-| Lines of one's own for the logger, memory and ports of a router, version of TwinCAT, project, clock of the device (one source), shutdown; experimental | tested | tested |
+| Registry: list, read, write and delete keys and values | tested | independently verified with Beckhoff's adstool, also what is in the registry after an import. One value by name: tested, the same bytes as recorded from devices |
+| Licences | tested | independently verified with Beckhoff's adstool |
+| Real-time system: settings, latency and its reset, shared cores | tested | independently verified with Beckhoff's adstool, also what the application was asked for |
+| Load of the processor, counters of a task, name of the computer | tested | tested; the same bytes as recorded from devices |
+| PCI search and EtherCAT masters among the I/O devices | tested | independently verified with Beckhoff's adstool |
+| EtherCAT master: addresses and states of the slaves, clocks, and the command that counts slaves | tested | independently verified with Beckhoff's adstool |
+| EtherCAT master: its own state and changing states, frame counters, errors and identity of slaves, other commands | tested | tested |
+| Objects (CoE) and drive parameters (SoE) of a slave, hardware diagnosis | tested | tested |
+| Starting a program | tested | independently verified with Beckhoff's adstool: path, directory, arguments and hidden |
+| Messages of the logger | tested | independently verified with ads-async: time, port, sender and text, not the kind of a message |
+| Lines of one's own for the logger, memory and ports of a router, version of TwinCAT, project, clock of the device (one source), shutdown | tested | tested |
 | Position in a file, directories | not implemented | not implemented |
-| Secure ADS, experimental: shared CA | independently verified, with Beckhoff's .NET router | independently verified, with Beckhoff's .NET router and AdsLib |
-| Secure ADS, experimental: fingerprint | independently verified as far as the test target of AdsLib goes: the handshake, the identification and the state | independently verified, with Beckhoff's .NET router and AdsLib |
-| Secure ADS, experimental: a login that adds a route | tested; no independent server that accepts one is known | independently verified, with AdsLib and Beckhoff's .NET router |
+| Secure ADS: shared CA | independently verified, with Beckhoff's .NET router | independently verified, with Beckhoff's .NET router and AdsLib |
+| Secure ADS: fingerprint | independently verified as far as the test target of AdsLib goes: the handshake, the identification and the state | independently verified, with Beckhoff's .NET router and AdsLib |
+| Secure ADS: a login that adds a route | tested; no independent server that accepts one is known | independently verified, with AdsLib and Beckhoff's .NET router |
 | Secure ADS: pre-shared key | not implemented: `crypto/tls` of Go has no external keys | not implemented |
-| ADS over MQTT, experimental, in the module [adsmqtt](../adsmqtt/README.md) | independently verified, with Beckhoff's .NET server | independently verified, with Beckhoff's .NET client and aioads |
-| ADS over a serial line, experimental, in the module [adsserial](../adsserial/README.md) | tested, also with the example of Beckhoff. No other implementation has it | tested |
+| ADS over MQTT, in the module [adsmqtt](../adsmqtt/README.md) | independently verified, with Beckhoff's .NET server | independently verified, with Beckhoff's .NET client and aioads |
+| ADS over a serial line, in the module [adsserial](../adsserial/README.md) | tested, also with the example of Beckhoff. No other implementation has it | tested |
 | ADS over MQTT: TLS, login and rights at the broker | tested, with Mosquitto | tested, with Mosquitto |
 
 Packages that work through the client. They have no server side of their own:
 
 | Feature | Evidence |
 |---|---|
-| Snapshots of persistent variables (package `snapshot`), experimental: take, compare, validate, restore | independently verified with Beckhoff's .NET server: all variables saved, four changed and restored. A restore that is cut at each request: tested, with the server here |
-| Archives of the boot project (package `bootproject`), experimental | tested, with the server here only |
-| A recording explained (package `capture`), experimental | tested with the [recorded traffic](#recorded-devices) of devices: its counts are those of the manifest, which was compared with Wireshark (tshark 5.0.1). Every night the same for the recordings that are not in the repository |
-| The traffic of a running client (`capture.Recorder`, `client.WithRecorder`), experimental | tested, with TCP. Every night its file is compared with what tshark 5.0.1 finds in it, for TCP and for TLS. With MQTT and a serial line it was tried once by hand ([ADR 0020](adr/0020-live-tracing.md)): no test in the repository |
+| Snapshots of persistent variables (package `snapshot`): take, compare, validate, restore | independently verified with Beckhoff's .NET server: all variables saved, four changed and restored. A restore that is cut at each request: tested, with the server here |
+| Archives of the boot project (package `bootproject`) | tested, with the server here only |
+| A recording explained (package `capture`) | tested with the [recorded traffic](#recorded-devices) of devices: its counts are those of the manifest, which was compared with Wireshark (tshark 5.0.1). Every night the same for the recordings that are not in the repository |
+| The traffic of a running client (`capture.Recorder`, `client.WithRecorder`) | tested, with TCP. Every night its file is compared with what tshark 5.0.1 finds in it, for TCP and for TLS. With MQTT and a serial line it was tried once by hand ([ADR 0020](adr/0020-live-tracing.md)): no test in the repository |
 
 ## Recorded devices
 

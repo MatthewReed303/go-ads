@@ -45,6 +45,7 @@ type Client struct {
 	once     sync.Once
 	sent     chan struct{} // closed when the first request is on the connection as a whole
 	conn     transport.Conn
+	within   context.Context // of Shutdown: until then the connection may take to close
 	cfg      config
 	local    ams.Addr
 	remote   string
@@ -55,6 +56,7 @@ type Client struct {
 	registered *transport.TCP
 	broken     atomic.Bool
 	hangUp     *time.Timer // closes the connection when the router does not answer; set before dead is closed
+	returned   atomic.Bool // the router has confirmed that it has the port again
 
 	out  chan *call    // to the writer
 	dead chan struct{} // closed when the connection ended
@@ -172,7 +174,7 @@ func Dial(ctx context.Context, address string, opts ...Option) (*Client, error) 
 		return nil, fmt.Errorf("ads: connect to %s: %w", address, err)
 	}
 	cfg.transport = "TLS over " + conn.RemoteAddr().Network()
-	c := start(transport.NewBare(protected, uint32(cfg.limits.FrameData), cfg.ioTimeout), *local, address, cfg)
+	c := start(transport.NewBare(protected, cfg.limits.frame(), cfg.ioTimeout), *local, address, cfg)
 	c.router = &about
 	return c, nil
 }
@@ -212,7 +214,7 @@ func withPort(address, port string) (full, host string) {
 func plain(ctx context.Context, conn net.Conn, address string, cfg config) (*Client, error) {
 	cfg.transport = conn.RemoteAddr().Network()
 	if cfg.register != nil {
-		t, local, err := transport.Register(ctx, conn, *cfg.register, uint32(cfg.limits.FrameData), cfg.ioTimeout)
+		t, local, err := transport.Register(ctx, conn, *cfg.register, cfg.limits.frame(), cfg.ioTimeout)
 		if err != nil {
 			return nil, fmt.Errorf("ads: connect to %s: %w", address, err)
 		}
@@ -222,7 +224,7 @@ func plain(ctx context.Context, conn net.Conn, address string, cfg config) (*Cli
 	if err != nil {
 		return nil, err
 	}
-	return start(transport.NewTCP(conn, uint32(cfg.limits.FrameData), cfg.ioTimeout), *local, address, cfg), nil
+	return start(transport.NewTCP(conn, cfg.limits.frame(), cfg.ioTimeout), *local, address, cfg), nil
 }
 
 // from returns the address of the client on a connection, which it closes when there
@@ -339,29 +341,12 @@ func wait(ctx context.Context, done <-chan struct{}) error {
 
 // fail ends the connection once, for the reason err.
 func (c *Client) fail(err error) {
-	c.mu.Lock()
-	if c.err != nil {
-		c.mu.Unlock()
+	calls, subs, within, giveBack, first := c.end(err)
+	if !first {
 		return
 	}
-	c.err = err
-	if len(c.subs)+c.changing > 0 {
-		c.kept = cmp.Or(c.kept, fmt.Errorf("the connection ended before they were removed: %w", err))
-	}
-	calls, subs := c.pending, c.subs
-	c.pending, c.subs = map[uint32]*call{}, map[subKey]*Subscription{}
-	giveBack := c.registered != nil && !c.broken.Load()
-	if giveBack { // write does it, and read ends when the answer is there
-		c.hangUp = time.AfterFunc(transport.GiveBack, func() { _ = c.conn.Close() })
-	}
-	close(c.dead)
-	for _, call := range calls {
-		c.free(call)
-	}
-	c.mu.Unlock()
-
 	if !giveBack {
-		_ = c.conn.Close()
+		_ = c.conn.CloseContext(within)
 	}
 	for _, call := range calls {
 		call.result <- result{err: call.failed(err)}
@@ -371,6 +356,31 @@ func (c *Client) fail(err error) {
 	}
 	c.logEvent(slog.LevelInfo, "disconnected", err.Error())
 	c.log.Stop()
+}
+
+// end notes the end of the connection, and takes what waited for it. first is false when
+// it had ended before.
+func (c *Client) end(err error) (calls map[uint32]*call, subs map[subKey]*Subscription, within context.Context, giveBack, first bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err != nil {
+		return nil, nil, nil, false, false
+	}
+	c.err = err
+	if len(c.subs)+c.changing > 0 {
+		c.kept = cmp.Or(c.kept, fmt.Errorf("the connection ended before they were removed: %w", err))
+	}
+	calls, subs, within = c.pending, c.subs, c.within
+	c.pending, c.subs = map[uint32]*call{}, map[subKey]*Subscription{}
+	giveBack = c.registered != nil && !c.broken.Load()
+	if giveBack { // write does it, and read ends when the answer is there
+		c.hangUp = time.AfterFunc(transport.GiveBack, func() { _ = c.conn.CloseContext(within) })
+	}
+	close(c.dead)
+	for _, call := range calls {
+		c.free(call)
+	}
+	return calls, subs, within, giveBack, true
 }
 
 // failed adds to err whether the device may have the request.
@@ -425,6 +435,11 @@ func raw(data []byte) payload {
 	return payload{len(data), func(b []byte) ([]byte, error) { return append(b, data...), nil }}
 }
 
+// patient is the key of a context whose requests wait for their answer as long as the
+// connection and the context last, and not for the request timeout: see
+// [SessionSubscription.again].
+type patient struct{}
+
 // request sends one request and waits for its answer, whose data after the
 // return code has at most maxAnswer bytes.
 func (c *Client) request(ctx context.Context, target ams.Addr, cmd uint16, data payload, maxAnswer uint32, confirm func(*call, []byte) error) ([]byte, error) {
@@ -437,15 +452,26 @@ func (c *Client) tell(ctx context.Context, target ams.Addr, cmd uint16, data []b
 	return err
 }
 
+// exchange sends r and waits for its answer, and counts how that ended.
 func (c *Client) exchange(ctx context.Context, r *call, data payload, maxAnswer uint32) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.cfg.timeout)
-	defer cancel()
+	start := time.Now()
+	b, err := c.carry(ctx, r, data, maxAnswer)
+	c.ended(start, r.oneWay, err)
+	return b, err
+}
+
+func (c *Client) carry(ctx context.Context, r *call, data payload, maxAnswer uint32) ([]byte, error) {
+	if ctx.Value(patient{}) == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.cfg.timeout)
+		defer cancel()
+	}
 	notSent := func(err error) ([]byte, error) { return nil, fmt.Errorf("%w: %w", ErrNotSent, err) }
 	if ctx.Err() != nil {
 		return notSent(contextError(ctx))
 	}
-	limit := uint64(c.cfg.limits.FrameData)
-	if uint64(data.size) > limit || uint64(maxAnswer)+4 > limit {
+	limit := int64(c.cfg.limits.FrameData)
+	if int64(data.size) > limit || int64(maxAnswer)+4 > limit {
 		return notSent(fmt.Errorf("%w: %d bytes to send and %d to receive, a frame has %d", ErrLimit, data.size, maxAnswer, limit))
 	}
 	r.maxAnswer, r.reserved, r.result = maxAnswer+4, int64(maxAnswer)+4+ams.HeaderLen+int64(data.size), make(chan result, 1)
@@ -529,6 +555,9 @@ func (c *Client) claim(r *call) bool {
 	}
 	r.writing = true
 	r.started.Store(true)
+	// Counted before it leaves: its answer can come before Write has returned, and its
+	// caller can give up.
+	c.add(nRequests, 1)
 	return true
 }
 
@@ -615,10 +644,12 @@ func (c *Client) transmit(r *call) error {
 	defer c.written(r)
 	n, err := c.conn.Write(r.frame)
 	if err != nil {
+		if n == 0 {
+			c.add(nRequests, ^uint64(0)) // nothing of it has left
+		}
 		r.started.Store(n > 0)
 		return err
 	}
-	c.stats.requests.Add(1)
 	if r.oneWay { // an answer to it is not expected, and tells nothing
 		if c.forget(r) {
 			r.result <- result{}
@@ -639,7 +670,7 @@ func (c *Client) read() {
 		}
 		if err != nil {
 			if errors.Is(err, transport.ErrFraming) {
-				c.count(&c.stats.malformed, "malformed", err)
+				c.count(nMalformed, "malformed", err)
 			}
 			c.lose(err)
 			return
@@ -663,6 +694,7 @@ var errGivenBack = errors.New("the router has the port again")
 func (c *Client) control(kind uint16, data []byte) error {
 	switch kind {
 	case transport.KindPortClose:
+		c.returned.Store(true)
 		return errGivenBack
 	case transport.KindRouterNote:
 		return transport.ParseNote(data)
@@ -677,15 +709,15 @@ func (c *Client) frame(h ams.Header) error {
 	case c.registered != nil && c.Err() != nil: // it has ended, and waits for the port
 		return nil
 	case h.Target != c.local || h.StateFlags&adscodec.FlagCommand == 0:
-		c.count(&c.stats.unmatched, "unmatched", errors.New("frame for another address"))
+		c.count(nUnmatched, "unmatched", errors.New("frame for another address"))
 		return nil
 	case h.StateFlags&adscodec.FlagResponse != 0:
 		return c.answer(h)
 	case h.Command != adscodec.CmdNotification:
-		c.count(&c.stats.unmatched, "unmatched", errors.New("request sent to a client"))
+		c.count(nUnmatched, "unmatched", errors.New("request sent to a client"))
 		return nil
 	}
-	c.stats.notifications.Add(1)
+	c.add(nNotifications, 1)
 	if !c.reserve(int64(h.Length)) {
 		c.loseFrame(h.Source)
 		return nil
@@ -701,11 +733,11 @@ func (c *Client) frame(h ams.Header) error {
 		if errors.As(err, &wrong) && wrong.Short() {
 			err = fmt.Errorf("%w: see WithCompatibility(DotNetNotificationLength)", err)
 		}
-		c.count(&c.stats.malformed, "malformed", err)
+		c.count(nMalformed, "malformed", err)
 		return nil
 	}
 	if n.Length == adscodec.LengthShort {
-		c.stats.compatibility.Add(1)
+		c.add(nCompatibility, 1)
 	}
 	for s := range n.Samples() {
 		if sub := c.subscription(h.Source, s.Handle, &s); sub != nil {
@@ -718,21 +750,26 @@ func (c *Client) frame(h ams.Header) error {
 // subscription returns who gets the samples with this number, or nil. s is one of them that
 // can be kept.
 func (c *Client) subscription(source ams.Addr, handle uint32, s *adscodec.Sample) *Subscription {
-	key := subKey{source, handle}
+	sub, kept := c.taker(subKey{source, handle}, s)
+	if sub == nil && !kept {
+		c.count(nUnmatched, "unmatched", errors.New("sample for an unknown notification handle"))
+	}
+	return sub
+}
+
+// taker returns the subscription of key. Without one, the sample is kept for a
+// subscription that is being made, or the notification is noted to be deleted.
+func (c *Client) taker(key subKey, s *adscodec.Sample) (sub *Subscription, kept bool) {
 	c.mu.Lock()
-	sub := c.subs[key]
+	defer c.mu.Unlock()
+	sub = c.subs[key]
 	if sub == nil && s != nil && c.keepLocked(key, *s) {
-		c.mu.Unlock()
-		return nil
+		return nil, true
 	}
 	if sub == nil && c.pruning != nil {
 		c.pruneLocked(key)
 	}
-	c.mu.Unlock()
-	if sub == nil {
-		c.count(&c.stats.unmatched, "unmatched", errors.New("sample for an unknown notification handle"))
-	}
-	return sub
+	return sub, false
 }
 
 // loseFrame reads over a notification that the memory limit has no room for.
@@ -758,16 +795,22 @@ func (c *Client) loseFrame(source ams.Addr) {
 	}
 }
 
-func (c *Client) answer(h ams.Header) error {
+// waiting returns the request that h answers, which the reader has from then on, or nil.
+func (c *Client) waiting(h ams.Header) *call {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	r := c.pending[h.InvokeID]
-	ours := r != nil && !r.oneWay && r.cmd == h.Command && r.target == h.Source && r.started.Load()
-	if ours {
-		r.reading = true
+	if r == nil || r.oneWay || r.cmd != h.Command || r.target != h.Source || !r.started.Load() {
+		return nil
 	}
-	c.mu.Unlock()
-	if !ours {
-		c.count(&c.stats.unmatched, "unmatched", errors.New("answer without a request"))
+	r.reading = true
+	return r
+}
+
+func (c *Client) answer(h ams.Header) error {
+	r := c.waiting(h)
+	if r == nil {
+		c.count(nUnmatched, "unmatched", errors.New("answer without a request"))
 		return c.lateAnswer(h)
 	}
 	defer c.wasRead(r)
@@ -791,7 +834,7 @@ func (c *Client) answer(h ams.Header) error {
 			res.err = code
 		default:
 			res.data = rest
-			valid = complete(r.cmd, rest, uint32(len(rest)))
+			valid = complete(r.cmd, rest, uint64(len(rest)))
 		}
 	}
 	valid = valid && !errors.Is(res.err, ErrInvalidAnswer)
@@ -799,18 +842,18 @@ func (c *Client) answer(h ams.Header) error {
 		if valid {
 			c.works()
 		}
-		c.count(&c.stats.unmatched, "unmatched", errors.New("answer after its request ended"))
+		c.count(nUnmatched, "unmatched", errors.New("answer after its request ended"))
 		return nil
 	}
 	if r.confirm != nil && res.err == nil {
 		res.err = r.confirm(r, res.data)
 	}
 	if errors.Is(res.err, ErrInvalidAnswer) {
-		c.count(&c.stats.malformed, "malformed", res.err)
+		c.count(nMalformed, "malformed", res.err)
 	} else if valid { // else the caller finds out, and counts it
 		c.works()
 	}
-	c.stats.answers.Add(1)
+	c.add(nAnswers, 1)
 	c.wasRead(r) // before the caller goes on
 	r.result <- res
 	return nil
@@ -819,9 +862,7 @@ func (c *Client) answer(h ams.Header) error {
 // lateAnswer looks whether a frame that nobody waits for is a valid answer to a
 // request that was given up. It keeps nothing of it.
 func (c *Client) lateAnswer(h ams.Header) error {
-	c.mu.Lock()
-	want, ok := c.late[h.InvokeID]
-	c.mu.Unlock()
+	want, ok := c.givenUp(h.InvokeID)
 	if !ok || want.cmd != h.Command || want.target != h.Source {
 		return nil
 	}
@@ -837,7 +878,7 @@ func (c *Client) lateAnswer(h ams.Header) error {
 		if _, err := io.CopyN(io.Discard, c.conn, int64(h.Length)-int64(len(head))); err != nil {
 			return err
 		}
-		if code := binary.LittleEndian.Uint32(head); code == 0 && !complete(h.Command, head[4:], h.Length-4) {
+		if code := binary.LittleEndian.Uint32(head); code == 0 && !complete(h.Command, head[4:], uint64(h.Length-4)) {
 			return nil
 		}
 	}
@@ -848,26 +889,38 @@ func (c *Client) lateAnswer(h ams.Header) error {
 // complete reports whether the answer to a command that succeeded has the size that
 // Beckhoff specifies for it. size is that of the data after the return code, and b
 // its beginning, at least 4 bytes if it has them.
-func complete(cmd uint16, b []byte, size uint32) bool {
+func complete(cmd uint16, b []byte, size uint64) bool {
 	switch cmd {
 	case adscodec.CmdReadDeviceInfo: // version, build and name
 		return size == 20
 	case adscodec.CmdReadState, adscodec.CmdAddNotification: // two states; a handle
 		return size == 4
 	case adscodec.CmdRead, adscodec.CmdReadWrite: // a length, and as many bytes
-		return size >= 4 && binary.LittleEndian.Uint32(b) == size-4
+		return size >= 4 && uint64(binary.LittleEndian.Uint32(b)) == size-4
 	default: // the return code is all
 		return size == 0
 	}
 }
 
+// givenUp returns what is known of a request that was given up.
+func (c *Client) givenUp(id uint32) (expected, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	want, ok := c.late[id]
+	return want, ok
+}
+
 // works notes that a valid answer came.
 func (c *Client) works() {
 	if !c.answered.Swap(true) {
-		c.mu.Lock()
-		c.late = nil
-		c.mu.Unlock()
+		c.forgetLate()
 	}
+}
+
+func (c *Client) forgetLate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.late = nil
 }
 
 // wasRead ends the use of r by the reader. The device has the request, or it

@@ -131,7 +131,7 @@ func testTransactions(t *testing.T, net lan) {
 		// ParseFixture takes the types apart for tests of values, and has no
 		// arrays in structures.
 		var f Fixture
-		if err := json.Unmarshal([]byte(docker(t, "run", "--rm", image("beckhoff-dotnet"), "print-fixture", name)), &f); err != nil {
+		if err := json.Unmarshal([]byte(docker(t, "run", "--rm", image(chosen.Any(stand)), "print-fixture", name)), &f); err != nil {
 			t.Fatal(err)
 		}
 		target, err := f.Addr()

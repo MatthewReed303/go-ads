@@ -131,7 +131,7 @@ Three observations with the .NET server shape the decision:
 
     ads-client asks for 0xFFFFFFFF bytes where the .NET server wants the exact number, and gets 0x705. The adapter of ads-interop gets the handle itself, so that these two test each other too.
 
-17. Method calls are **experimental** until they are validated with TwinCAT. The documentation of v0.8.0 says so, names the implementations they were tested with, and lists the layout as observed. Amended by the maintainer on 2026-12-27: v1.0.0 gives them a stable API and waits for no test with a device. What was tested, and with what, is said beside it ([roadmap](../ROADMAP.md#v100-the-api-as-it-stays)).
+17. Method calls have a mark in the documentation until they are validated with TwinCAT. The documentation of v0.8.0 says so, names the implementations they were tested with, and lists the layout as observed. Amended by the maintainer on 2026-12-27: v1.0.0 gives them a stable API and waits for no test with a device. What was tested, and with what, is said beside it ([roadmap](../ROADMAP.md#v100-the-api-as-it-stays)). Amended by the maintainer on 2026-12-29: no part of go-ads has a mark of its own for its maturity from v0.28.0 on.
 
 ## Consequences
 

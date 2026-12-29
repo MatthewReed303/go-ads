@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -158,6 +159,31 @@ func TestMaskRefuses(t *testing.T) {
 	} {
 		if b, err := newMasker().capture(c.packets); err == nil || !strings.Contains(err.Error(), c.want) || b != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// Each station gets a number of one byte in its new address, so 255 can be told apart.
+	for _, stations := range []int{math.MaxUint8, math.MaxUint8 + 1} {
+		var packets []capture.Packet
+		for i := range stations {
+			p := packet(17, 0, route(secretName, secretPassword))
+			station := []byte{0x10, 0x20, 0x30, 0, byte(i >> 8), byte(i)}
+			copy(p.Data[0:6], station)
+			copy(p.Data[6:12], station)
+			packets = append(packets, p)
+		}
+		b, err := newMasker().capture(packets)
+		if fits := stations <= math.MaxUint8; fits != (err == nil) || !fits && (b != nil || !strings.Contains(err.Error(), "hardware addresses")) {
+			t.Errorf("%d stations: %v", stations, err)
+		}
+		if err == nil {
+			after, _ := capture.Packets(bytes.NewReader(b))
+			seen := map[[6]byte]bool{}
+			for _, p := range after {
+				seen[[6]byte(p.Data[6:12])] = true
+			}
+			if len(seen) != stations {
+				t.Errorf("%d stations have %d addresses", stations, len(seen))
+			}
 		}
 	}
 	// A name that was replaced in one place is found in another, also as UTF-16.

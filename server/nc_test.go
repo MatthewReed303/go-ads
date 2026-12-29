@@ -8,9 +8,11 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -240,5 +242,89 @@ func TestRouterStopsWithoutReader(t *testing.T) {
 			t.Error("Close took", d)
 		}
 		_ = c.Close()
+	})
+}
+
+// A subscription to a value that the application takes away, or serves shorter, ends with
+// a sample without data. The device goes on.
+func TestSubscriptionEndsWithItsValue(t *testing.T) {
+	x := server.NCService{Axes: []server.NCAxis{{Info: adscodec.AxisInfo{ID: 1, Name: []byte("X")}}}}
+	y := server.NCService{Axes: []server.NCAxis{{Info: adscodec.AxisInfo{ID: 2, Name: []byte("Y")}}}}
+	state := adscodec.GroupNCAxisState + 1
+	for name, c := range map[string]struct {
+		first, next server.NCService
+		publish     int // bytes of a value of the application at the address, when the NC is not there
+		ends        bool
+	}{
+		"the NC is taken away":               {x, server.NCService{}, 0, true},
+		"another axis":                       {x, y, 0, true},
+		"the same axis again":                {x, x, 0, false},
+		"a shorter value of the application": {x, y, 4, true},
+		"a value of the application":         {x, y, 8, false},
+	} {
+		for _, mode := range []adscodec.TransMode{adscodec.TransCyclic, adscodec.TransOnChange} {
+			t.Run(fmt.Sprint(name, ", mode ", mode), func(t *testing.T) {
+				system(t, []uint16{adscodec.PortNC}, func(t *testing.T, on map[uint16]*server.Server, cl *client.Client, r *routed) {
+					s := on[adscodec.PortNC]
+					works(t, "serve", s.ServeNC(c.first))
+					samples := make(chan client.Sample, 999)
+					_, err := at(cl, adscodec.PortNC).Subscribe(t.Context(), client.SubscribeRequest{Group: state, Offset: 0x0A, Length: 8, Mode: mode, Cycle: 50 * time.Millisecond},
+						func(v client.Sample) { samples <- v })
+					works(t, "subscribe", err)
+					if v := <-samples; len(v.Data) != 8 {
+						t.Fatalf("the first sample has % X", v.Data)
+					}
+					works(t, "serve again", s.ServeNC(c.next))
+					if c.publish > 0 {
+						works(t, "publish", s.Publish(state, 0x0A, make([]byte, c.publish)))
+					}
+					time.Sleep(time.Second)
+					synctest.Wait()
+					ended := false
+					for len(samples) > 0 {
+						if v := <-samples; len(v.Data) == 0 {
+							ended = true
+						} else if ended {
+							t.Error("a sample after the end")
+						}
+					}
+					if left := r.Clients(); ended != c.ends || len(left) != 1 || (left[0].Subscriptions == 0) != c.ends {
+						t.Errorf("ended: %t, and the client has %+v", ended, left)
+					}
+					if _, err := at(cl, adscodec.PortNC).State(t.Context()); err != nil {
+						t.Error("the device afterwards:", err)
+					}
+				})
+			})
+		}
+	}
+}
+
+// A service does not take an index group that has published values: clients may be
+// subscribed to them, and an address cannot be taken away.
+func TestServiceOverPublishedValues(t *testing.T) {
+	system(t, []uint16{adscodec.PortNC}, func(t *testing.T, on map[uint16]*server.Server, cl *client.Client, _ *routed) {
+		s := on[adscodec.PortNC]
+		group := adscodec.GroupNCAxisState + 1
+		works(t, "publish", s.Publish(group, 1, make([]byte, 64)))
+		samples := make(chan client.Sample, 999)
+		_, err := at(cl, adscodec.PortNC).Subscribe(t.Context(), client.SubscribeRequest{Group: group, Offset: 1, Length: 64, Mode: adscodec.TransCyclic, Cycle: 50 * time.Millisecond},
+			func(v client.Sample) { samples <- v })
+		works(t, "subscribe", err)
+		x := server.NCService{Axes: []server.NCAxis{{Info: adscodec.AxisInfo{ID: 1, Name: []byte("X")}}}}
+		if err := s.ServeNC(x); err == nil || !strings.Contains(err.Error(), "published") {
+			t.Error("an axis over a published value:", err)
+		}
+		works(t, "another axis", s.ServeNC(server.NCService{Axes: []server.NCAxis{{Info: adscodec.AxisInfo{ID: 2, Name: []byte("Y")}}}}))
+		if err := s.Publish(adscodec.GroupNCAxisState+2, 1, make([]byte, 4)); err == nil {
+			t.Error("a value in an index group of the NC was published")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		for len(samples) > 0 {
+			if v := <-samples; len(v.Data) != 64 {
+				t.Fatalf("a sample of %d bytes", len(v.Data))
+			}
+		}
 	})
 }

@@ -1,0 +1,96 @@
+name: Self-interop
+run-name: "Self-interop against ads-interop-otfabric:latest, by @${{ github.actor }} on ${{ github.ref_name }}"
+
+# Manual only. This commit against the latest published image of go-ads itself
+# (ghcr.io/otfabric/ads-interop-otfabric:latest, from otfabric/ads-interop),
+# in both roles, and adsmqtt with it. The e2e tests run both sides from one
+# commit; this one finds a change on the wire that breaks an earlier release.
+#
+# Not part of the Interop workflow, which runs against the independent
+# references, and never a required check. Nothing is pinned or committed, so it
+# cannot ask for a release. A pass is internal evidence: the same engine is on
+# every side, and that is no independent verification (TESTING.md).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/otfabric/ads-interop-otfabric:latest
+
+jobs:
+  self-interop:
+    name: This commit against ads-interop-otfabric:latest (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # Without a login: the image has to be public.
+      - name: Pull the image
+        run: docker pull "${IMAGE}"
+
+      - name: Versions
+        id: versions
+        env:
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref_name }}
+        run: |
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE}")
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Versions"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| go-ads under test | \`${REF}\` at \`${SHA}\` (\`$(git describe --tags --always)\`) |"
+            echo "| Go | \`$(go env GOVERSION)\` |"
+            echo "| Image | \`${IMAGE}\` |"
+            echo "| Image digest | \`${digest}\` |"
+            docker run --rm "${IMAGE}" print-capabilities | jq -r '"| go-ads in the image | `\(.upstream.version)` at `\(.upstream.revision)` |"'
+            echo
+            echo "Internal evidence: the engine of go-ads is on every side."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run the interop suite
+        env:
+          ADS_INTEROP_OTFABRIC_IMAGE: ${{ steps.versions.outputs.digest }}
+          ADS_INTEROP_ADAPTERS: otfabric
+        run: |
+          set -o pipefail
+          make interop 2>&1 | tee interop.log
+
+      - name: Run the interop suite of adsmqtt
+        env:
+          ADS_INTEROP_OTFABRIC_IMAGE: ${{ steps.versions.outputs.digest }}
+          ADS_INTEROP_ADAPTERS: otfabric
+        run: |
+          set -o pipefail
+          make mqtt-interop 2>&1 | tee mqtt-interop.log
+
+      - name: Result
+        if: always()
+        run: |
+          {
+            echo "## Result"
+            echo
+            for f in interop.log mqtt-interop.log; do
+              [ -f "$f" ] || { echo "- ${f%.log}: not run"; continue; }
+              echo "- ${f%.log}: $(grep -c -- '--- PASS' "$f") passed, $(grep -c -- '--- SKIP' "$f") skipped, $(grep -c -- '--- FAIL' "$f") failed"
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"

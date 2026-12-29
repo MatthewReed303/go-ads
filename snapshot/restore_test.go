@@ -119,7 +119,7 @@ func TestRestoreRefused(t *testing.T) {
 	yes := RestoreOptions{Backup: NoBackup}
 	try("no backup", saved, RestoreOptions{}, ErrBackup)
 	try("a backup that fails", saved, RestoreOptions{Backup: func(context.Context, *Snapshot) error { return io.ErrShortWrite }}, io.ErrShortWrite)
-	for name, edit := range map[string]func(d *Device){"NetID": func(d *Device) { d.Address.NetID[3]++ }, "port": func(d *Device) { d.Address.Port++ }} {
+	for name, edit := range map[string]func(d *Device){"NetID": func(d *Device) { d.Addr.NetID[3]++ }, "port": func(d *Device) { d.Addr.Port++ }} {
 		other := *saved
 		edit(&other.Device)
 		try(name, &other, yes, ErrOtherDevice)
@@ -139,7 +139,7 @@ func TestRestoreRefused(t *testing.T) {
 
 	// With the consent, it is written.
 	s.SetState(adscodec.DeviceState{ADS: adscodec.StateRun})
-	missing.Device.Address.Port++
+	missing.Device.Addr.Port++
 	r, err := missing.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup, WhileRunning: true, OtherDevice: true, Except: []string{"m.V1"}})
 	if err != nil || !r.Complete() || r.Plan.Variables[1].Status != LeftOut {
 		t.Errorf("%+v, %v", r, err)
@@ -455,13 +455,13 @@ func TestRestoreStops(t *testing.T) {
 // The connection ends at every request of a restore in turn. What the result says is what
 // the device has.
 func TestRestoreCut(t *testing.T) {
+	leakcheck.Check(t) // of both, which run at the same time
 	for name, how := range map[string]error{"not sent": io.ErrClosedPipe, "answer lost": errAnswerLost} {
-		t.Run(name, func(t *testing.T) { testRestoreCut(t, how) })
+		t.Run(name, func(t *testing.T) { t.Parallel(); testRestoreCut(t, how) })
 	}
 }
 
 func testRestoreCut(t *testing.T, how error) {
-	leakcheck.Check(t)
 	seen := map[Outcome]bool{}
 	carriedOut := 0 // of the writes whose outcome is unknown
 	for at, cut := 1, true; cut; at++ {
@@ -746,4 +746,106 @@ func TestSettle(t *testing.T) {
 			t.Errorf("%v: %+v", tt.err, w)
 		}
 	}
+}
+
+// A name below an array of the device is found by its index: the other elements, which can
+// be very many, are not looked at.
+func TestFinderTakesOneElement(t *testing.T) {
+	const n = 10_000_000
+	types := table(t,
+		adscodec.DataType{Name: "T_Buf", Type: "BYTE", DataType: 17, Size: n, Dimensions: []adscodec.Dimension{{Length: n}}},
+		adscodec.DataType{Name: "ST_Motor", DataType: 65, Size: 8, Members: []adscodec.DataType{{Name: "speed", Type: "REAL", DataType: 4, Size: 4, Offset: 4}}},
+		adscodec.DataType{Name: "T_Motors", Type: "ST_Motor", DataType: 65, Size: 8 * n, Dimensions: []adscodec.Dimension{{Lower: 1, Length: n}}},
+	)
+	symbols := []adscodec.Symbol{
+		{Name: "Main.buf", Type: "T_Buf", Size: n, Group: 0x4040, Offset: 16},
+		{Name: "Main.motors", Type: "T_Motors", Size: 8 * n, Group: 0x4040, Offset: 1 << 28},
+	}
+	var find func(string) (adscodec.Symbol, bool)
+	check := func() {
+		find = finder(types, symbols)
+		for name, want := range map[string]uint32{"Main.buf[9999999]": 16 + 9999999, "MAIN.BUF[0]": 16, "Main.motors[10000000].speed": 1<<28 + 8*9999999 + 4, "Main.motors[1]": 1 << 28} {
+			if s, ok := find(name); !ok || s.Offset != want || !strings.EqualFold(s.Name, name) {
+				t.Errorf("%s: %+v, %t", name, s, ok)
+			}
+		}
+		for _, name := range []string{"Main.buf[10000000]", "Main.buf.x", "Main.motors[0]", "Main.motors[2].none", "Main.motors[2].speed.x", "Main.none[1]"} {
+			if s, ok := find(name); ok {
+				t.Errorf("%s: %+v", name, s)
+			}
+		}
+	}
+	if looked := testing.AllocsPerRun(1, check); looked > 1000 {
+		t.Errorf("%v allocations to find a few names", looked)
+	}
+}
+
+// A snapshot from a file without the texts of its values is restored as the one with
+// them: the same comparison with the device, the same writes, the same bytes in the
+// device afterwards. The texts are for people, and no check of a restore reads them.
+func TestRestoreWithoutTheTexts(t *testing.T) {
+	leakcheck.Check(t)
+	s, d := connect(t)
+	machine(t, s, 3)
+	file := written(t, take(t, d, Options{}))
+	with, err := Read(bytes.NewReader(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare := withoutTexts(t, file)
+	if bytes.Contains(bare, []byte(`"value"`)) || !bytes.Contains(file, []byte(`"value"`)) {
+		t.Fatalf("%s", bare)
+	}
+	without, err := Read(bytes.NewReader(bare))
+	if err != nil {
+		t.Fatal(err)
+	}
+	set(t, s, "M.v0", dint(7))
+	set(t, s, "M.v2", dint(9))
+	plans := [2]*Plan{}
+	for i, saved := range []*Snapshot{with, without} {
+		if plans[i], err = saved.Validate(t.Context(), d, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(plans[0].Variables, plans[1].Variables) || !reflect.DeepEqual(statuses(plans[1]), map[string]Status{"M.v0": Differs, "M.v1": Same, "M.v2": Differs}) {
+		t.Errorf("%+v\nwant %+v", plans[1].Variables, plans[0].Variables)
+	}
+	r, err := without.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup})
+	if err != nil || !r.Complete() {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	if want := []Write{{"M.v0", Written, Verified, nil}, {"M.v2", Written, Verified, nil}}; !reflect.DeepEqual(r.Writes, want) {
+		t.Errorf("%+v", r)
+	}
+	holds(t, s, "M.v0", dint(0))
+	holds(t, s, "M.v2", dint(0))
+
+	// Bytes of another size than the variable and its type have are refused where the
+	// file is read, and in a snapshot in memory before the device is asked: nothing is
+	// written.
+	set(t, s, "M.v0", dint(7))
+	short := changed(t, bare, func(c map[string]any) {
+		v := c["variables"].([]any)[0].(map[string]any)
+		v["hex"], v["size"] = "0000", 2
+	})
+	if got, err := Read(bytes.NewReader(short)); got != nil || !errors.Is(err, ErrFile) {
+		t.Error(err)
+	}
+	without.Variables[0].Data, without.Variables[0].Symbol.Size = []byte{0, 0}, 2
+	if r, err := without.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup}); r != nil || !errors.Is(err, ErrFile) {
+		t.Error(r, err)
+	}
+	without.Variables[0].Data = []byte{0, 0, 0, 0} // and the size that the variable says is not that of its bytes
+	if r, err := without.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup}); r != nil || !errors.Is(err, ErrFile) {
+		t.Error(r, err)
+	}
+	// A variable that says another size than the device has for it, with the bytes of
+	// an unknown type that no table can contradict: the comparison with the device
+	// finds it, and nothing is written.
+	without.Variables[0].Symbol.Size, without.Variables[0].Symbol.Type, without.Variables[0].Data = 2, "T_Other", []byte{0, 0}
+	if r, err := without.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup}); !errors.Is(err, ErrNotRestorable) {
+		t.Error(r, err)
+	}
+	holds(t, s, "M.v0", dint(7))
 }

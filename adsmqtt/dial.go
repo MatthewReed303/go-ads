@@ -63,11 +63,11 @@ func (c Config) dial(ctx context.Context) (net.Conn, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
-	conn := newConn(s, ams.NetID{}, func() { s.leave(&farewell) })
+	conn := newConn(s, ams.NetID{}, func(hurry <-chan struct{}) error { return s.leave(&farewell, hurry) })
 	if err := s.receive(ctx, func(h ams.Header, frame []byte) {
 		conn.heard(h.Source.NetID)
 		if !conn.put(frame) {
-			s.drop(h.Source, "the queue is full")
+			s.drop(h.Source, becauseQueue, "the queue is full")
 		}
 	}); err != nil {
 		_ = conn.Close()
@@ -87,7 +87,7 @@ func (c Config) dial(ctx context.Context) (net.Conn, error) {
 		if !own && (!spoke || about.Online && !answered) {
 			return
 		}
-		c.Events(peerGone(about))
+		s.notes.put(note{Event: peerGone(about)})
 		reason := fmt.Errorf("ads over mqtt: the station %s is gone", about.NetID)
 		if about.Online {
 			reason = fmt.Errorf("ads over mqtt: the station %s seems to have started again", about.NetID)
@@ -103,7 +103,7 @@ func (c Config) dial(ctx context.Context) (net.Conn, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("ads over mqtt: publish the document: %w", err)
 	}
-	c.Events(Event{Kind: Connected})
+	s.notes.put(note{Event: Event{Kind: Connected}})
 	go func() {
 		<-s.done
 		conn.end(s.err)

@@ -65,7 +65,8 @@ func TestUnsubscribeInBetween(t *testing.T) {
 }
 
 // A request can hold memory before the connection knows of it, and outlive the
-// connection. The statistics of the session do not keep that.
+// connection. The statistics of the session do not keep that, and they have how the
+// request ended.
 func TestSessionStatsAfterRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var peers []net.Conn
@@ -109,7 +110,8 @@ func TestSessionStatsAfterRequest(t *testing.T) {
 		}
 		_ = s.Close()
 		<-s.Done()
-		if st := s.Stats(); st.Total != (Stats{}) || c.Stats().Memory != 0 {
+		// The request ended after its connection, and the session has how it ended.
+		if st := s.Stats(); st.Total != (Stats{ConnectionLost: 1}) || c.Stats().Memory != 0 || c.Stats().ConnectionLost != 1 {
 			t.Errorf("at the end: %+v, %+v", st, c.Stats())
 		}
 	})

@@ -14,14 +14,14 @@ It needs no new bytes on the wire. A symbol says whether it is persistent (the f
 
 ### What it is
 
-1. A package `snapshot` in go-ads, experimental, and `adsctl snapshot save`, `inspect`, `diff`, `validate` and `restore`. Everything but `restore` only reads.
+1. A package `snapshot` in go-ads, and `adsctl snapshot save`, `inspect`, `diff`, `validate` and `restore`. Everything but `restore` only reads.
 2. A snapshot has the symbols with the persistent flag. A caller can give a pattern instead, or leave some out. When a structure is not persistent as a whole and one of its members is, the member is taken by its own name. A variable that is a part of another one in the snapshot is not taken twice: its bytes are there already.
 3. **A snapshot is never called atomic, consistent or from one moment**, also when one sum command read it: no source says that a PLC answers that in one cycle. The file says how many commands it took, and when the first and the last were sent. With `ReadTwice`, everything is read a second time and compared; what differs is named. It is not repeated until it fits.
 
 ### The file
 
 4. JSON, with a version. It has the time, the tool, the device (NetID, port, name, version), the revision of the program, and for each variable the name, type, size, value and bytes.
-5. Both the value and the bytes, because each does what the other cannot. The value is for people and for `diff`. The bytes are exact for a REAL, for a text that is not valid, and for a part that no type describes. A file in which they contradict each other is refused.
+5. Both the value and the bytes, because each does what the other cannot. The value is for people and for `diff`. The bytes are exact for a REAL, for a text that is not valid, and for a part that no type describes. A file in which they contradict each other is refused. Since v0.28.0 the value is optional in a file: `Write` writes it for every variable whose bytes its type describes, and a file without it is read without a conversion, since reading must not cost more than the bytes of the file say, and the bytes are what is compared and restored. With the text or without it the bytes have the size that the variable says, and that of its type where the table of the file has the type; `Validate` and `Restore` never read the text. `Read` has default limits for a small device since then, and `ReadWithin` reads up to the most.
 6. The description of every type that a value uses is in the file. So `inspect` and `diff` need no device, and a restore can tell whether a type is still the same: the same size alone does not say it.
 7. A pointer, a reference and an interface are listed as left out, with the reason. An address from before means nothing after a restart.
 8. A snapshot says whether it is complete. A variable that could not be read, or that the caller left out, is in it with its reason and without a value.

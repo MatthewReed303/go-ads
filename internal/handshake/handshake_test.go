@@ -79,7 +79,7 @@ func meet(t *testing.T, w sides, newest uint16) (client, server end) {
 	a, b := tcp(t)
 	done := make(chan end)
 	go func() {
-		conn, about, err := s.Accept(t.Context(), b, 5*time.Second, func(id ams.NetID, _ bool) bool { return w.route && id == plc })
+		conn, about, err := s.Accept(t.Context(), b, 5*time.Second, may(func(id ams.NetID, _ bool) bool { return w.route && id == plc }))
 		done <- end{conn, about, err}
 	}()
 	conn, about, err := c.Connect(t.Context(), a, 5*time.Second, plc)
@@ -222,7 +222,7 @@ func TestTLS13Only(t *testing.T) {
 	go func() {
 		_ = tls.Client(a, &tls.Config{InsecureSkipVerify: true, MaxVersion: tls.VersionTLS12}).HandshakeContext(t.Context())
 	}()
-	if _, _, err := server.Accept(t.Context(), b, 5*time.Second, nil); err == nil {
+	if _, _, err := server.Accept(t.Context(), b, 5*time.Second, Asked{}); err == nil {
 		t.Error("the server took TLS 1.2")
 	}
 }
@@ -362,7 +362,7 @@ func TestRequests(t *testing.T) {
 				i, err := readInfo(client, true, nil)
 				got <- reply{i, err}
 			}()
-			conn, _, err := server.Accept(t.Context(), b, 5*time.Second, func(ams.NetID, bool) bool { return true })
+			conn, _, err := server.Accept(t.Context(), b, 5*time.Second, may(func(ams.NetID, bool) bool { return true }))
 			if !errors.Is(err, c.want) || (err == nil) != (c.want == nil) || (conn == nil) != (err != nil) {
 				t.Errorf("%v", err)
 			}
@@ -407,7 +407,7 @@ func TestConnectEnds(t *testing.T) {
 			t.Errorf("client, %s: the connection is open: %v", name, err)
 		}
 		_, b := tcp(t)
-		if _, _, err := server.Accept(c.ctx, b, c.limit, nil); !errors.Is(err, c.want) {
+		if _, _, err := server.Accept(c.ctx, b, c.limit, Asked{}); !errors.Is(err, c.want) {
 			t.Errorf("server, %s: %v", name, err)
 		}
 	}
@@ -416,7 +416,7 @@ func TestConnectEnds(t *testing.T) {
 	go func() {
 		_ = tls.Client(a, &tls.Config{Certificates: []tls.Certificate{w.c.Certificate}, InsecureSkipVerify: true}).HandshakeContext(t.Context())
 	}()
-	if _, _, err := server.Accept(t.Context(), b, 300*time.Millisecond, nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, err := server.Accept(t.Context(), b, 300*time.Millisecond, Asked{}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("no identification: %v", err)
 	}
 }
@@ -480,7 +480,7 @@ func TestWriteOutcome(t *testing.T) {
 	for _, left := range []int{0, 1, 5, 40} {
 		a, b := tcp(t)
 		go func() {
-			if c, _, err := server.Accept(t.Context(), b, 5*time.Second, func(ams.NetID, bool) bool { return true }); err == nil {
+			if c, _, err := server.Accept(t.Context(), b, 5*time.Second, may(func(ams.NetID, bool) bool { return true })); err == nil {
 				_, _ = io.Copy(io.Discard, c)
 			}
 		}()
@@ -502,7 +502,7 @@ func TestWriteOutcome(t *testing.T) {
 		ends[side] = &afterTLS{Conn: ends[side], skip: map[string]int{"client": 2, "server": 1}[side]}
 		failed := make(chan error, 1)
 		go func() {
-			_, _, err := server.Accept(t.Context(), ends["server"], 5*time.Second, func(ams.NetID, bool) bool { return true })
+			_, _, err := server.Accept(t.Context(), ends["server"], 5*time.Second, may(func(ams.NetID, bool) bool { return true }))
 			failed <- err
 		}()
 		_, _, err := client.Connect(t.Context(), ends["client"], 5*time.Second, plc)
@@ -535,5 +535,86 @@ func TestVerifyNoCertificate(t *testing.T) {
 	}
 	if err := c.VerifyConnection(tls.ConnectionState{}); !errors.Is(err, secure.ErrUntrusted) {
 		t.Error(err)
+	}
+}
+
+// A refusal that the other side is told is given to Refusing first: the other side has
+// no answer while Refusing runs. One that is not refused, and one that fails without an
+// answer, is none for Refusing.
+func TestRefusingComesFirst(t *testing.T) {
+	stranger := ams.NetID{192, 0, 2, 99, 1, 1}
+	for name, x := range map[string]struct {
+		route bool
+		as    ams.NetID
+		want  error
+	}{
+		"no route":        {false, plc, secure.ErrRefused},
+		"no peer with it": {true, stranger, secure.RefusedCertificate},
+		"accepted":        {true, plc, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			peer := testcert.New(t, nil)
+			w := fingerprints(peer, testcert.New(t, nil))
+			c, err := NewClient(w.c, "plc.example")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := NewServer(w.s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, b := tcp(t)
+			refusing, release, answered := make(chan error, 1), make(chan struct{}), make(chan error, 1)
+			asked := may(func(ams.NetID, bool) bool { return x.route })
+			asked.Refusing = func(about secure.Connection, err error) {
+				if about.Router != x.as || about.Fingerprint != peer.Fingerprint() {
+					t.Errorf("%+v", about)
+				}
+				refusing <- err
+				<-release
+			}
+			go func() {
+				_, _, err := c.Connect(t.Context(), a, 5*time.Second, x.as)
+				answered <- err
+			}()
+			done := make(chan error, 1)
+			go func() {
+				_, _, err := s.Accept(t.Context(), b, 5*time.Second, asked)
+				done <- err
+			}()
+			if x.want == nil {
+				if err, served := <-answered, <-done; err != nil || served != nil || len(refusing) != 0 {
+					t.Errorf("%v, %v, %d refusals", err, served, len(refusing))
+				}
+				return
+			}
+			select {
+			case err := <-refusing:
+				if !errors.Is(err, x.want) {
+					t.Errorf("refusing: %v", err)
+				}
+			case err := <-done:
+				t.Fatalf("refused without telling: %v", err)
+			}
+			select {
+			case err := <-answered:
+				t.Errorf("the other side has its answer before the refusal is told here: %v", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			close(release)
+			if err, served := <-answered, <-done; !errors.Is(err, x.want) || !errors.Is(served, x.want) {
+				t.Errorf("%v, %v", err, served)
+			}
+		})
+	}
+	// TLS that fails has no answer, and is no refusal to tell of.
+	s, err := NewServer(fingerprints(testcert.New(t, nil), testcert.New(t, nil)).s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := tcp(t)
+	_ = a.Close()
+	if _, _, err := s.Accept(t.Context(), b, 5*time.Second, Asked{Refusing: func(secure.Connection, error) { t.Error("refusing") }}); err == nil {
+		t.Error("accepted")
 	}
 }

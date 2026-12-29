@@ -25,6 +25,13 @@ func enum(typ string, size uint32, values ...EnumValue) DataType {
 	return DataType{Name: "E", Type: typ, Size: size, DataType: id, Enum: values}
 }
 
+// Go types that are defined as integers, as an application has them for an enumeration.
+type (
+	mode  int16
+	flags uint32
+	text  string
+)
+
 // The first of several names for a value wins, and so does the first of
 // several values for a name, whatever order the index has.
 func TestEnumDuplicates(t *testing.T) {
@@ -34,7 +41,8 @@ func TestEnumDuplicates(t *testing.T) {
 	}
 	values = append(values, EnumValue{Name: "SAME", Value: int64(100)}, EnumValue{Name: "other", Value: int64(-7)}, EnumValue{Name: "OTHER", Value: int64(8)}, EnumValue{Name: "Other", Value: uint64(9)})
 	types := table(t, enum("INT", 2, values...), DataType{Name: "T", Type: "E", Size: 2, DataType: 2})
-	for v, want := range map[any]string{int64(7): "Seven39", uint64(7): "Seven39", 7: "Seven39", int64(-20): "Same", int64(-7): "Same", int64(100): "SAME", 8: "Same", 101: "", int64(math.MinInt64): "", uint64(math.MaxUint64): "", "7": "", nil: ""} {
+	for v, want := range map[any]string{int64(7): "Seven39", uint64(7): "Seven39", 7: "Seven39", int64(-20): "Same", int64(-7): "Same", int64(100): "SAME", 8: "Same", 101: "", int64(math.MinInt64): "", uint64(math.MaxUint64): "", "7": "", nil: "",
+		mode(7): "Seven39", mode(-20): "Same", mode(101): "", flags(7): "Seven39", flags(100): "SAME", flags(101): "", text("7"): ""} {
 		for _, typ := range []string{"E", "e", "T"} {
 			if got, ok := types.EnumName(typ, v); got != want || ok != (want != "") {
 				t.Errorf("name of %v in %s: %q, %v, want %q", v, typ, got, ok, want)

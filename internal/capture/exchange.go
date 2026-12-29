@@ -50,6 +50,8 @@ func (m *Message) Key() Key {
 // Exchange is a request with its answer. One of them can be missing.
 type Exchange struct {
 	Request, Response *Message
+	// The places of the two in the messages of the file, each for the one that is there.
+	RequestAt, ResponseAt int
 }
 
 // Exchanges pairs the requests and answers. Notifications, which have no answer,
@@ -61,7 +63,19 @@ type Exchange struct {
 // Messages without a whole AMS header are not in it; the second result counts
 // them.
 func (f *File) Exchanges() (all []Exchange, short int) {
-	waiting := map[Key][]int{} // places in all
+	// The lists have their size from the start, and a key has the first and the last of
+	// its requests that wait, each of which knows the next: nothing grows with a copy,
+	// and no request has memory of its own.
+	requests := 0
+	steps.Add(int64(len(f.Messages)))
+	for i := range f.Messages {
+		if m := &f.Messages[i]; !m.UDP && len(m.Data) >= HeaderLen && !m.Notification() {
+			requests++
+		}
+	}
+	type queue struct{ first, last int32 } // places in all
+	waiting, next := map[Key]queue{}, make([]int32, 0, requests)
+	all = make([]Exchange, 0, requests)
 	for i := range f.Messages {
 		m := &f.Messages[i]
 		if m.UDP {
@@ -75,17 +89,29 @@ func (f *File) Exchanges() (all []Exchange, short int) {
 			continue
 		}
 		k := m.Key()
+		w, some := waiting[k]
 		if !m.Response() {
-			waiting[k] = append(waiting[k], len(all))
-			all = append(all, Exchange{Request: m})
+			at := int32(len(all))
+			if some {
+				next[w.last] = at
+			} else {
+				w.first = at
+			}
+			w.last = at
+			waiting[k] = w
+			all, next = append(all, Exchange{Request: m, RequestAt: i}), append(next, -1)
 			continue
 		}
-		if w := waiting[k]; len(w) > 0 {
-			all[w[0]].Response = m
-			waiting[k] = w[1:]
+		if some {
+			all[w.first].Response, all[w.first].ResponseAt = m, i
+			if w.first = next[w.first]; w.first < 0 {
+				delete(waiting, k)
+			} else {
+				waiting[k] = w
+			}
 			continue
 		}
-		all = append(all, Exchange{Response: m})
+		all, next = append(all, Exchange{Response: m, ResponseAt: i}), append(next, -1)
 	}
 	return all, short
 }

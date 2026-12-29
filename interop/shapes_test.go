@@ -16,7 +16,7 @@ import (
 // structures by name.
 func testShapes(t *testing.T, net lan) {
 	f, _ := fixture(t, "shapes")
-	for i, adapter := range net.only([]string{"beckhoff-dotnet", "ads-client"}, secureClients) {
+	for i, adapter := range net.only(t, []string{"beckhoff-dotnet", "ads-client"}, secureClients) {
 		t.Run(adapter, func(t *testing.T) {
 			t.Parallel()
 			// refused has what a client cannot do, with a part of its message.

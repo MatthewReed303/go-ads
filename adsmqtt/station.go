@@ -39,9 +39,10 @@ type station struct {
 	leaving atomic.Bool   // set before the last word
 	saying  chan struct{} // capacity 1: held while a document leaves, so that none follows the last word
 
-	once sync.Once
-	done chan struct{} // the connection has ended
-	err  error         // why; for those who have seen done
+	once  sync.Once
+	done  chan struct{} // the connection has ended
+	err   error         // why; for those who have seen done
+	notes *notes        // to the application
 }
 
 // errStopped is the end of a connection that somebody closed here.
@@ -49,7 +50,7 @@ var errStopped = errors.New("ads over mqtt: closed")
 
 // join connects to the broker. will is published for this station when it is cut off.
 func join(ctx context.Context, cfg Config, will *message) (*station, error) {
-	s := &station{cfg: cfg, done: make(chan struct{}), saying: make(chan struct{}, 1)}
+	s := &station{cfg: cfg, done: make(chan struct{}), saying: make(chan struct{}, 1), notes: newNotes(cfg)}
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	o := mqtt.NewClientOptions().
@@ -60,7 +61,7 @@ func join(ctx context.Context, cfg Config, will *message) (*station, error) {
 		SetOrderMatters(true). // one message after the other, and none before it was handled
 		SetKeepAlive(cfg.KeepAlive).SetPingTimeout(cfg.Timeout).
 		SetConnectTimeout(cfg.Timeout).SetWriteTimeout(cfg.Timeout).
-		SetMaxIncomingPacketSize(uint32(cfg.Limits.FrameData + ams.HeaderLen + maxNetwork + 64)).
+		SetMaxIncomingPacketSize(uint32(min(max(cfg.Limits.FrameData, 0), maxFrameData) + ams.HeaderLen + maxNetwork + 64)). // the range of the limit
 		SetConnectionLostHandler(func(_ mqtt.Client, err error) {
 			s.end(fmt.Errorf("ads over mqtt: the connection to the broker is lost: %w", err))
 		}).
@@ -71,7 +72,7 @@ func join(ctx context.Context, cfg Config, will *message) (*station, error) {
 	}
 	s.mqtt = mqtt.NewClient(o)
 	if err := s.wait(ctx, s.mqtt.Connect()); err != nil {
-		s.leave(nil)
+		_ = s.leave(nil, nil)
 		return nil, fmt.Errorf("ads over mqtt: connect to the broker: %w", err)
 	}
 	return s, nil
@@ -132,12 +133,18 @@ func (s *station) publish(ctx context.Context, m message) error {
 // say publishes a document of this station, one after the other. After the last word there is
 // no other one: the station hears that itself, and it is no reason to say that it is there.
 func (s *station) say(ctx context.Context, m message) error {
+	return s.sayThen(ctx, m, func() {})
+}
+
+// sayThen is say that calls turn when it is the turn of this document, before it leaves.
+func (s *station) sayThen(ctx context.Context, m message, turn func()) error {
 	select {
 	case s.saying <- struct{}{}:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 	defer func() { <-s.saying }()
+	turn()
 	if s.leaving.Load() && !m.acked {
 		return errStopped
 	}
@@ -156,17 +163,23 @@ func (s *station) subscribe(ctx context.Context, topic string, fn func(m mqtt.Me
 	return nil
 }
 
+// end ends the connection for a reason. The application is told last of all, and after
+// that nothing: who waits for s.notes.done knows that its function has returned.
 func (s *station) end(err error) {
 	s.once.Do(func() {
 		s.err = err
 		close(s.done)
-		s.cfg.Events(Event{Kind: Lost, Reason: err.Error()})
+		s.notes.put(note{Event: Event{Kind: Lost, Reason: err.Error()}, closed: errors.Is(err, errStopped)})
+		s.notes.stop()
 	})
 }
 
 // leave ends the connection, after a last message if there is one. The broker confirms that,
-// so that a connection made afterwards does not hear it as news. It waits a short time only: a broker that does not hear the end publishes the will, which says the same.
-func (s *station) leave(last *message) {
+// so that a connection made afterwards does not hear it as news. It waits a short time only
+// for the broker: one that does not hear the end publishes the will, which says the same. It
+// returns when the application has been told, and its function has returned: see
+// notes.wait for a function that does not return, and for one that called this.
+func (s *station) leave(last *message, hurry <-chan struct{}) error {
 	const patience = 250 * time.Millisecond
 	gone := make(chan struct{})
 	go func() {
@@ -187,7 +200,11 @@ func (s *station) leave(last *message) {
 	select {
 	case <-gone:
 	case <-t.C:
+		s.end(errStopped) // the broker takes its time: nothing more is heard from it here
+	case <-hurry:
+		s.end(errStopped) // and the caller has none
 	}
+	return s.notes.wait(s.cfg.patience(), hurry)
 }
 
 // watch calls fn for the documents of all stations. A broker may forbid to read them: then
@@ -207,7 +224,7 @@ func (s *station) watch(ctx context.Context, fn func(about Station, retained, re
 		}
 		about, err := parseInfo(id, m.Payload())
 		if err != nil {
-			s.drop(ams.Addr{NetID: id}, err.Error())
+			s.drop(ams.Addr{NetID: id}, becauseDocument, err.Error())
 			return
 		}
 		restarted := false
@@ -220,12 +237,13 @@ func (s *station) watch(ctx context.Context, fn func(about Station, retained, re
 }
 
 func (s *station) limited(err error) {
-	s.cfg.Events(Event{Kind: Limited, Reason: err.Error()})
+	s.notes.put(note{Event: Event{Kind: Limited, Reason: err.Error()}})
 }
 
-func (s *station) drop(source ams.Addr, reason string) {
+// drop reports a message that goes nowhere: because is for the log, and reason for people.
+func (s *station) drop(source ams.Addr, because, reason string) {
 	s.dropped.Add(1)
-	s.cfg.Events(Event{Kind: Dropped, Source: source, Reason: reason})
+	s.notes.put(note{Event: Event{Kind: Dropped, Source: source, Reason: reason}, because: because})
 }
 
 func (s *station) topic(id ams.NetID, name string) string {
@@ -252,13 +270,13 @@ func (s *station) receive(ctx context.Context, fn func(h ams.Header, frame []byt
 		switch {
 		case m.Retained(): // the broker has kept it from another time
 			s.retained.Add(1)
-			s.drop(h.Source, "a retained message")
+			s.drop(h.Source, becauseRetained, "a retained message")
 		case err != nil || uint64(len(b)) != ams.HeaderLen+uint64(h.Length):
-			s.drop(h.Source, "no AMS frame")
+			s.drop(h.Source, becauseNoFrame, "no AMS frame")
 		case h.Target.NetID != s.cfg.NetID:
-			s.drop(h.Source, "for another AMS NetID")
+			s.drop(h.Source, becauseOther, "for another AMS NetID")
 		case int(h.Length) > s.cfg.Limits.FrameData:
-			s.drop(h.Source, "a frame over the limit")
+			s.drop(h.Source, becauseTooLong, "a frame over the limit")
 		default:
 			fn(h, tcpFrame(b))
 		}

@@ -92,7 +92,7 @@ func (s *Server) join(frame int) error {
 	t := &s.table
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	largest := max(len(t.upload), len(t.typeUpload))
+	largest := max(len(t.upload), len(t.typeServed))
 	for _, e := range t.entries {
 		largest = max(largest, int(e.Size))
 	}
@@ -111,17 +111,21 @@ func (s *Server) join(frame int) error {
 //
 // The server can be added again, here or elsewhere. It keeps its symbols.
 func (r *Router) Remove(addr ams.Addr) error {
+	left, err := r.remove(addr)
+	for _, c := range left {
+		c.releaseFiles()
+	}
+	return err
+}
+
+// remove is Remove, but for the files that the clients of the device had open: the
+// caller releases those of what it returns.
+func (r *Router) remove(addr ams.Addr) (left []*conn, err error) {
 	r.mu.Lock()
-	var left []*conn
-	defer func() {
-		r.mu.Unlock()
-		for _, c := range left {
-			c.releaseFiles()
-		}
-	}()
+	defer r.mu.Unlock()
 	s := r.devices[addr]
 	if s == nil {
-		return fmt.Errorf("%w %s: the router does not have it", ErrDevice, addr)
+		return nil, fmt.Errorf("%w %s: the router does not have it", ErrDevice, addr)
 	}
 	delete(r.devices, addr)
 	for l := range r.links {
@@ -134,10 +138,15 @@ func (r *Router) Remove(addr ams.Addr) error {
 			}
 		}
 	}
+	s.left()
+	return left, nil
+}
+
+// left notes that the server is in no router any more.
+func (s *Server) left() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.joined = false
-	s.mu.Unlock()
-	return nil
 }
 
 // Devices returns the addresses of the devices, sorted.

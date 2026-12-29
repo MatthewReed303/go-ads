@@ -12,7 +12,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -21,6 +20,7 @@ import (
 	"time"
 
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/events"
 	"github.com/otfabric/go-ads/secure"
 )
 
@@ -199,10 +199,26 @@ type Server struct {
 	legacy bool
 	login  func(context.Context, secure.LoginRequest) bool // or nil
 	failed failures
+	logins chan struct{} // one for each call of login that has not returned
 
-	mu    sync.Mutex
-	peers map[ams.NetID]secure.Peer // more after a login
+	// Go starts a call of login on a goroutine that the caller accounts for, and returns
+	// false when it does not; nil is a plain goroutine. Panicked is told of a call that
+	// panicked; nil is nobody. Set them before the first Accept.
+	Go       func(func()) bool
+	Panicked func()
+
+	mu      sync.Mutex
+	peers   map[ams.NetID]secure.Peer          // as configured
+	learned map[ams.NetID][]secure.Fingerprint // of logins, the last one used first
 }
+
+const (
+	// MaxLogins is how many calls of the login function run at the same time, with those
+	// that did not return in time.
+	MaxLogins = 8
+	// MaxLearned is how many certificates of logins a server keeps for one NetID.
+	MaxLearned = 8
+)
 
 // NewServer checks the settings.
 func NewServer(s secure.Server) (*Server, error) {
@@ -222,7 +238,7 @@ func NewServer(s secure.Server) (*Server, error) {
 	if s.Roots == nil && s.AllowLegacyCommonName {
 		return nil, fmt.Errorf("%w: a name is only compared with roots", secure.ErrConfig)
 	}
-	v := &Server{hello: info{flags: flagResponse, netID: s.NetID, name: name}, peers: map[ams.NetID]secure.Peer{}, legacy: s.AllowLegacyCommonName, login: s.Login}
+	v := &Server{hello: info{flags: flagResponse, netID: s.NetID, name: name}, peers: map[ams.NetID]secure.Peer{}, learned: map[ams.NetID][]secure.Fingerprint{}, legacy: s.AllowLegacyCommonName, login: s.Login, logins: make(chan struct{}, MaxLogins)}
 	var known []secure.Fingerprint
 	for _, p := range s.Peers {
 		if p.NetID == (ams.NetID{}) || (p.Name != "") != (s.Roots != nil) || (len(p.Fingerprints) > 0) != (s.Roots == nil) {
@@ -255,10 +271,20 @@ func NewServer(s secure.Server) (*Server, error) {
 	return v, nil
 }
 
-// Accept makes the connection on nc within ctx and limit. allowed tells whether the
-// router with a Net ID, whose certificate was verified, may send requests; login is
-// true when it gets a route now. Accept closes nc when it fails.
-func (s *Server) Accept(ctx context.Context, nc net.Conn, limit time.Duration, allowed func(id ams.NetID, login bool) bool) (*Conn, secure.Connection, error) {
+// Asked is what Accept asks about one connection.
+type Asked struct {
+	// Allowed tells whether the router whose certificate was verified, with the Net ID
+	// about.Router, may send requests, or why not; login is true when it gets a route now.
+	Allowed func(about secure.Connection, login bool) error
+	// Refusing is called, when it is set, with a refusal that the other side is told,
+	// before it is: what counts refusals has this one when the other side sees it.
+	Refusing func(about secure.Connection, err error)
+}
+
+// Accept makes the connection on nc within ctx and limit, and asks about the other side
+// what asked has. Accept closes nc when it fails. What it returns about the other side
+// is as far as it came: in an error, nothing of it was accepted.
+func (s *Server) Accept(ctx context.Context, nc net.Conn, limit time.Duration, asked Asked) (*Conn, secure.Connection, error) {
 	conn := newConn(nc, tls.Server, s.tls)
 	var about secure.Connection
 	err := conn.within(ctx, limit, func(ctx context.Context) error {
@@ -277,7 +303,7 @@ func (s *Server) Accept(ctx context.Context, nc net.Conn, limit time.Duration, a
 			if entering && login != nil {
 				err = s.enter(ctx, request, *login, about.Fingerprint, nc.RemoteAddr())
 			} else {
-				err = s.identify(request, conn.tls.ConnectionState().PeerCertificates)
+				about.Name, err = s.identify(request, conn.tls.ConnectionState().PeerCertificates)
 			}
 		}
 		switch reason, ok := errors.AsType[secure.Refusal](err); {
@@ -285,13 +311,18 @@ func (s *Server) Accept(ctx context.Context, nc net.Conn, limit time.Duration, a
 			answer.error = uint8(reason)
 		case err != nil:
 			return err // not an identification: there is nothing to answer
-		case !allowed(request.netID, entering):
-			err = fmt.Errorf("%w: no route for AMS NetID %s", secure.ErrRefused, request.netID)
 		default:
+			if why := asked.Allowed(about, entering); why != nil {
+				err = fmt.Errorf("%w: AMS NetID %s: %w", secure.ErrRefused, request.netID, why)
+				break
+			}
 			answer.flags |= flagAllowed
 			if entering {
 				s.trust(request.netID, about.Fingerprint)
 			}
+		}
+		if err != nil && asked.Refusing != nil {
+			asked.Refusing(about, err)
 		}
 		if _, failed := conn.Write(answer.append(nil)); err == nil && failed != nil {
 			err = fmt.Errorf("identification: %w", failed)
@@ -314,42 +345,114 @@ func (s *Server) enter(ctx context.Context, request info, login secure.Login, f 
 	if login.User() == "" || request.flags&flagAddRemote == 0 {
 		return refuse("it has no user, or does not ask for a route")
 	}
-	at, ok := s.failed.begin(from.Addr())
+	source := events.Source(from.Addr())
+	at, ok := s.failed.begin(source)
 	if !ok {
 		return refuse("too many logins failed")
 	}
-	if !s.login(ctx, secure.LoginRequest{NetID: request.netID, Fingerprint: f, Remote: from.Addr().Unmap(), Hostname: request.name, Login: login}) {
-		return refuse("the application refused it")
+	if why := s.ask(ctx, secure.LoginRequest{NetID: request.netID, Fingerprint: f, Remote: from.Addr().Unmap(), Hostname: request.name, Login: login}); why != "" {
+		return refuse(why)
 	}
-	s.failed.forget(from.Addr(), at)
+	s.failed.forget(source, at)
 	return nil
 }
 
-// trust adds a peer that logged in.
+// LoginTimeout is how long the login function of the application has.
+const LoginTimeout = 5 * time.Second
+
+// ask calls the login function of the application, on a goroutine of its own, and
+// returns why the login is refused, or nothing. It waits LoginTimeout at most. A call
+// that panics, ends its goroutine or returns after that has refused; until it returns,
+// it keeps one of MaxLogins places.
+func (s *Server) ask(ctx context.Context, r secure.LoginRequest) string {
+	// The answer has to reach the peer before the handshake ends: the application has
+	// half of what is left of it, and LoginTimeout at most.
+	wait := LoginTimeout
+	if end, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(end)/2)
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	select {
+	case s.logins <- struct{}{}:
+	default:
+		return "too many logins wait for the application"
+	}
+	result := make(chan bool, 1)
+	call := func() {
+		ok, returned := false, false
+		defer func() {
+			// recover does not tell the end of the goroutine.
+			if _ = recover(); !returned && s.Panicked != nil {
+				s.Panicked()
+			}
+			<-s.logins
+			result <- ok // has room: nobody may wait for it any more
+		}()
+		ok = s.login(ctx, r)
+		returned = true
+	}
+	if s.Go == nil {
+		go call()
+	} else if !s.Go(call) {
+		<-s.logins
+		return "the server closed"
+	}
+	select {
+	case ok := <-result:
+		if ok && ctx.Err() == nil {
+			return ""
+		}
+		return "the application refused it"
+	case <-ctx.Done():
+		return "the application did not answer in time"
+	}
+}
+
+// known returns what is configured for a NetID, and the certificates that logins added.
+func (s *Server) known(id ams.NetID) (p secure.Peer, ok bool, learned []secure.Fingerprint) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok = s.peers[id]
+	return p, ok, slices.Clone(s.learned[id])
+}
+
+// trust adds the certificate of a peer that logged in, and makes it the first of its
+// NetID. It keeps MaxLearned of them: the one that was used longest ago goes.
 func (s *Server) trust(id ams.NetID, f secure.Fingerprint) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := s.peers[id]
-	p.NetID = id
-	if !slices.Contains(p.Fingerprints, f) {
-		p.Fingerprints = append(slices.Clip(p.Fingerprints), f)
-	}
-	s.peers[id] = p
+	l := slices.DeleteFunc(s.learned[id], func(known secure.Fingerprint) bool { return known == f })
+	l = slices.Insert(l, 0, f)
+	s.learned[id] = l[:min(len(l), MaxLearned)]
+}
+
+// Forget drops the certificates that logins added for a NetID: its route is gone.
+func (s *Server) Forget(id ams.NetID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.learned, id)
 }
 
 const (
-	maxFailures = 5 // of an address within failureTime
+	maxFailures = 5 // of a source within failureTime
 	failureTime = time.Minute
-	maxFailing  = 1024 // addresses that are remembered
+	maxFailing  = 1024 // sources that are remembered
 )
 
-// failures counts logins that failed, or run, for each address.
+// failures counts logins that failed, or run, for each source: see [events.Source].
 type failures struct {
 	mu   sync.Mutex
 	last map[netip.Addr][]time.Time
 }
 
 // begin counts a login, and returns its time, or false when there were too many.
+//
+// With maxFailing sources, a new one takes the place of another: so nobody who fails often
+// from many keeps the others out. The one with the fewest logins goes, and of these the one
+// whose first is the oldest. So a source that has too many stays refused until its minute is
+// over, unless maxFailing sources have as many: who can use more than that at once is not
+// held to the limit of each.
 func (f *failures) begin(from netip.Addr) (time.Time, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -359,9 +462,20 @@ func (f *failures) begin(from netip.Addr) (time.Time, bool) {
 		f.last = map[netip.Addr][]time.Time{}
 	}
 	if _, known := f.last[from]; !known && len(f.last) >= maxFailing {
-		maps.DeleteFunc(f.last, func(_ netip.Addr, l []time.Time) bool { return old(l[len(l)-1]) })
+		var least netip.Addr
+		var fewest []time.Time
+		for source, l := range f.last {
+			if l = slices.DeleteFunc(l, old); len(l) == 0 {
+				delete(f.last, source)
+				continue
+			}
+			f.last[source] = l
+			if fewest == nil || len(l) < len(fewest) || len(l) == len(fewest) && l[0].Before(fewest[0]) {
+				least, fewest = source, l
+			}
+		}
 		if len(f.last) >= maxFailing {
-			return now, false
+			delete(f.last, least)
 		}
 	}
 	l := slices.DeleteFunc(f.last[from], old)
@@ -389,29 +503,33 @@ func (f *failures) forget(from netip.Addr, at time.Time) {
 	f.last[from] = l
 }
 
-// identify decides whether who sent the certificates is who it says.
-func (s *Server) identify(request info, chain []*x509.Certificate) error {
-	refuse := func(r secure.Refusal, err error) error { return fmt.Errorf("%w: %w: %w", secure.ErrRefused, r, err) }
+// identify decides whether who sent the certificates is who it says. It returns the name
+// that the certificate was verified to have, with roots.
+func (s *Server) identify(request info, chain []*x509.Certificate) (string, error) {
+	refuse := func(r secure.Refusal, err error) (string, error) {
+		return "", fmt.Errorf("%w: %w: %w", secure.ErrRefused, r, err)
+	}
 	if request.login || request.flags&(flagAddRemote|flagForceLogin) != 0 {
 		return refuse(secure.RefusedLogin, errors.New("it asks for a route, or has a login"))
 	}
 	if request.error != 0 || request.flags&flagAllowed != 0 {
-		return malformed("a request has the error %d and the flags %#x", request.error, request.flags)
+		return "", malformed("a request has the error %d and the flags %#x", request.error, request.flags)
 	}
-	s.mu.Lock()
-	p, ok := s.peers[request.netID]
-	s.mu.Unlock()
-	if !ok {
+	p, ok, learned := s.known(request.netID)
+	if !ok && len(learned) == 0 {
 		return refuse(secure.RefusedCertificate, fmt.Errorf("AMS NetID %s is no peer", request.netID))
 	}
 	if p.Name == "" {
-		if err := pinned(chain[0], p.Fingerprints); err != nil {
+		if err := pinned(chain[0], append(learned, p.Fingerprints...)); err != nil {
 			return refuse(secure.RefusedCertificate, fmt.Errorf("AMS NetID %s: %w", request.netID, err))
 		}
-		return nil
+		if f := secure.FingerprintOf(chain[0]); slices.Contains(learned, f) {
+			s.trust(request.netID, f) // used now
+		}
+		return "", nil
 	}
 	if err := certified(chain, s.roots, x509.ExtKeyUsageClientAuth, p.Name, s.legacy); err != nil {
 		return refuse(secure.RefusedName, fmt.Errorf("AMS NetID %s: %w", request.netID, err))
 	}
-	return nil
+	return p.Name, nil
 }

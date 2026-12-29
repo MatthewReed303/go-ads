@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"math"
 	"net/netip"
 	"slices"
 	"strings"
@@ -72,6 +73,10 @@ func (k *masker) capture(packets []capture.Packet) ([]byte, error) {
 		if k.packet(p.Data) {
 			kept = append(kept, p)
 		}
+	}
+	// A replaced address has the number of its station in one byte.
+	if len(k.macs) > math.MaxUint8 {
+		return nil, fmt.Errorf("%d hardware addresses to replace, and there are numbers for %d", len(k.macs), math.MaxUint8)
 	}
 	return pcap(kept), nil
 }

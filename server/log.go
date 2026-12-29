@@ -13,8 +13,8 @@ import (
 	"github.com/otfabric/go-ads/ams"
 )
 
-// LogService is the logger of a device, at AMS port [adscodec.PortLog]. This is
-// experimental: the layouts come from the source of other implementations.
+// LogService is the logger of a device, at AMS port [adscodec.PortLog]. The layouts come
+// from the source of other implementations.
 type LogService struct {
 	// Subscribe lets clients subscribe to the messages of [Server.Log]. They can hold names
 	// and values of the application.
@@ -120,7 +120,8 @@ func (l *logger) after(c *logCursor) (e adscodec.LogEntry, lost uint64, ok bool)
 // fitLog encodes a message in at most size bytes.
 func fitLog(e adscodec.LogEntry, size int) []byte {
 	e.Text = e.Text[:min(len(e.Text), size-minLogSample)]
-	return e.Append(nil)
+	b, _ := e.Append(nil) // the text fits a frame
+	return b
 }
 
 // logLine gives a line to the application. It returns true when that has the body.

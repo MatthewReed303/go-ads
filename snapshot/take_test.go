@@ -324,6 +324,7 @@ func TestTakeCut(t *testing.T) {
 
 // What the picker does with tables that are larger or stranger than those of a device here.
 func TestPicker(t *testing.T) {
+	t.Parallel()
 	array := func(typ string, size, n uint32) adscodec.DataType {
 		return adscodec.DataType{Name: "T_Many", Type: typ, DataType: 65, Size: size * n, Dimensions: []adscodec.Dimension{{Length: n}}}
 	}
@@ -384,6 +385,21 @@ func TestPicker(t *testing.T) {
 		if !errors.Is(err, tt.want) || tt.names != nil && !reflect.DeepEqual(names(&Snapshot{Variables: list}), tt.names) {
 			t.Errorf("%s: %d variables, %v", name, len(list), err)
 		}
+	}
+	// A symbol of another size than its type has no value of the type. It is missing, and
+	// the others are taken.
+	types, err := adscodec.NewTypes([]adscodec.DataType{array("BYTE", 1, 9)}, adscodec.TypeLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	symbols := []adscodec.Symbol{
+		{Name: "M.a", Type: "T_Many", Size: 9, DataType: 65}, {Name: "M.b", Type: "T_Many", Size: 8, DataType: 65},
+		{Name: "M.c", Type: "INT", Size: 4, DataType: 2}, {Name: "M.d", Type: "T_Unknown", Size: 3, DataType: 65},
+	}
+	want := map[string]string{"M.a": "", "M.b": "it has 8 bytes, and its type T_Many has 9", "M.c": "it has 4 bytes, and its type INT has 2", "M.d": ""}
+	p := newPicker(t.Context(), types)
+	if list, _, err := p.pick(symbols, Options{Patterns: []string{"M.*"}}); err != nil || p.bytes != 12 || !reflect.DeepEqual(names(&Snapshot{Variables: list}), want) {
+		t.Error(list, p.bytes, err)
 	}
 	for _, types := range []*adscodec.Types{table(t).WithUTF8Strings(), table(t).WithUnknownStrings()} {
 		if got, err := used(types, nil); err != nil || got.StringEncoding() != types.StringEncoding() {

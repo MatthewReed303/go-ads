@@ -35,8 +35,9 @@ type frame struct {
 func (f frame) append(b []byte) []byte {
 	start := len(b)
 	b = binary.LittleEndian.AppendUint16(b, f.cookie)
-	b = append(b, f.from, f.to, f.number, byte(len(f.data)))
-	b = append(b, f.data...)
+	n := min(len(f.data), maxUser) // what the byte for the length can say
+	b = append(b, f.from, f.to, f.number, byte(n))
+	b = append(b, f.data[:n]...)
 	return binary.BigEndian.AppendUint16(b, checksum(b[start:]))
 }
 

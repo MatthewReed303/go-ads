@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"runtime"
 	"testing"
 
 	"github.com/otfabric/go-ads/adscodec"
@@ -93,6 +94,39 @@ func TestJSONDocument(t *testing.T) {
 		}
 		if len(sent) != 0 {
 			t.Errorf("%q", sent)
+		}
+	})
+}
+
+// A request is refused by the number of its texts before anything is made of them.
+func TestJSONKeepsNothingForZeros(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		called := 0
+		if err := b.ServeJSON(server.JSONService{Request: func(context.Context, json.RawMessage) (json.RawMessage, error) {
+			called++
+			return json.RawMessage("1"), nil
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		d, ctx := dial(t, b), t.Context()
+		const size = 1 << 20
+		allocated := func(data []byte, want error) uint64 {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			_, err := d.ReadWrite(ctx, adscodec.GroupJSON, 0, 16, data)
+			runtime.ReadMemStats(&after)
+			if !errors.Is(err, want) {
+				t.Error(err)
+			}
+			return after.TotalAlloc - before.TotalAlloc
+		}
+		text := append(bytes.Repeat([]byte{' '}, size-1), 0)
+		control := allocated(text, adscodec.CodeInvalidData) // no JSON
+		if zeros := allocated(make([]byte, size), adscodec.CodeInvalidData); zeros > control+2*size {
+			t.Errorf("%d bytes allocated for a megabyte of zeros, and %d for one of text", zeros, control)
+		}
+		if called != 0 {
+			t.Error("the function was called")
 		}
 	})
 }

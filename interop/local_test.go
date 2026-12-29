@@ -16,10 +16,10 @@ import (
 // machine is a container with a router. Programs that share its network and its
 // /run/ads-interop are programs of the same machine.
 type machine struct {
-	id, name string
-	router   string   // address for programs
-	program  []string // docker run arguments of the test server, as such a program
-	target   string   // NetID of the devices
+	id      string
+	router  string   // address for programs
+	program []string // docker run arguments of the test server, as such a program
+	target  string   // NetID of the devices
 }
 
 // shared are the arguments of docker run for a program.
@@ -78,9 +78,9 @@ func testLocal(t *testing.T, net lan) {
 	program := slices.Clone(server[2:])
 	const tcp, socket = "127.0.0.1:48900", "/run/ads-interop/ams.sock"
 	for i, channel := range []string{"tcp", "unix"} {
-		router, peers := tcp, []string{"beckhoff-dotnet", "ads-rs", "ads-client"}
+		router, peers := tcp, chosen.Of([]string{"beckhoff-dotnet", "ads-rs", "ads-client"}, false)
 		if channel == "unix" {
-			router, peers = "unix:"+socket, peers[:1] // the others have TCP only
+			router, peers = "unix:"+socket, chosen.Of([]string{"beckhoff-dotnet"}, false) // the others have TCP only
 		}
 		t.Run("the .NET router, "+channel, func(t *testing.T) {
 			t.Parallel()
@@ -90,7 +90,7 @@ func testLocal(t *testing.T, net lan) {
 				flags = append(flags, "--local-socket", socket)
 			}
 			host := fmt.Sprintf("%s%d", net.subnet, 70+i)
-			id := container(t, slices.Concat(net.at(host), volume(t, net.name+"-dotnet-"+channel), []string{image("beckhoff-dotnet")}, flags)...)
+			id := container(t, slices.Concat(net.at(host), volume(t, net.name+"-dotnet-"+channel), []string{image(serverOf(t, stand))}, flags)...)
 			healthy(t, id)
 			m := machine{id: id, router: router, program: program, target: f.NetID}
 			m.serve(t, "registered", append(slices.Clone(program), "-register", router, "-port", "26000", "-dotnet")...)
@@ -100,6 +100,10 @@ func testLocal(t *testing.T, net lan) {
 				m.peer(t, a, 26000, true)
 			}
 			// From another machine, through that router.
+			if !chosen.Has("adslib") {
+				t.Logf("not tested: through that router from another machine, %s", chosen.Client("adslib"))
+				return
+			}
 			p := newPeer(t, net, "adslib", 74+i, fmt.Sprintf("192.0.2.%d.1.1", 74+i), host, f)
 			if a := p.run(t, "state", "--target-port", "26000"); !a.OK || !strings.Contains(string(a.Result), `"adsState":5`) {
 				t.Errorf("AdsLib: %+v", a)
@@ -111,7 +115,7 @@ func testLocal(t *testing.T, net lan) {
 			id := container(t, slices.Concat([]string{"--ip", host}, volume(t, net.name+"-here-"+channel), server, []string{"-dotnet", "-local", router})...)
 			eventually(t, "the server runs", func() bool { return docker(t, "inspect", "-f", "{{.State.Running}}", id) == "true" })
 			m := machine{id: id, router: router, program: program, target: f.NetID}
-			m.serve(t, `"ready"`, image("beckhoff-dotnet"), "server", "--local-router", router, "--ads-port", "26000")
+			m.serve(t, `"ready"`, image(serverOf(t, stand)), "server", "--local-router", router, "--ads-port", "26000")
 			m.here(t, f.Port)
 			m.here(t, 26000)
 			for _, a := range peers {
@@ -129,7 +133,7 @@ func volume(t *testing.T, name string) []string {
 	args := []string{"--volume", name + ":/run/ads-interop"}
 	docker(t, "volume", "create", name)
 	t.Cleanup(func() { docker(t, "volume", "rm", name) })
-	docker(t, slices.Concat([]string{"run", "--rm"}, args, []string{image("beckhoff-dotnet"), "version"})...) // its user owns the directory then
+	docker(t, slices.Concat([]string{"run", "--rm"}, args, []string{image(serverOf(t, stand)), "version"})...) // its user owns the directory then
 	return args
 }
 

@@ -32,7 +32,8 @@ func (s *Server) ServeIO(devices ...IODevice) error {
 	constant := func(b []byte) Handler {
 		return func(_ context.Context, r Request) ([]byte, error) { return fixed(r, b) }
 	}
-	ids := encodeUint16(uint16(len(devices)))
+	var count uint16 // an ID is there once, so there are fewer devices than IDs
+	var ids []byte
 	seen := map[uint16]bool{}
 	var all []service
 	for _, d := range devices {
@@ -40,6 +41,7 @@ func (s *Server) ServeIO(devices ...IODevice) error {
 			return fmt.Errorf("ads: I/O device %d: its ID is not possible, or there twice, or its name is too long", d.ID)
 		}
 		seen[d.ID] = true
+		count++
 		ids = binary.LittleEndian.AppendUint16(ids, d.ID)
 		m := map[uint32]Handler{adscodec.OffsetIODeviceName: constant(encodeText(d.Name)), adscodec.OffsetIODeviceType: constant(encodeUint16(d.Type))}
 		if d.NetID != (ams.NetID{}) {
@@ -48,8 +50,8 @@ func (s *Server) ServeIO(devices ...IODevice) error {
 		all = append(all, service{adscodec.GroupIODevices + uint32(d.ID), offsets(m), nil, nil})
 	}
 	all = append(all, service{adscodec.GroupIODevices, offsets(map[uint32]Handler{
-		adscodec.OffsetIODeviceCount: constant(encodeUint32(uint32(len(devices)))),
-		adscodec.OffsetIODeviceIDs:   constant(ids),
+		adscodec.OffsetIODeviceCount: constant(encodeUint32(uint32(count))),
+		adscodec.OffsetIODeviceIDs:   constant(append(encodeUint16(count), ids...)),
 	}), nil, nil})
 	return s.serve(name, all...)
 }
@@ -138,7 +140,7 @@ func (s *Server) ServeEtherCAT(m EtherCATService) error {
 			if !knownState(r.Offset) {
 				return nil, adscodec.CodeInvalidIndexOffset
 			}
-			return nil, m.SetState(ctx, adscodec.EtherCATState(r.Offset))
+			return nil, m.SetState(ctx, adscodec.EtherCATState(r.Offset&0xFF))
 		}
 	}
 	var slaveState Handler
@@ -154,7 +156,7 @@ func (s *Server) ServeEtherCAT(m EtherCATService) error {
 			if !knownState(uint32(v)) {
 				return nil, adscodec.CodeInvalidData
 			}
-			return nil, m.SetSlaveState(ctx, uint16(r.Offset), adscodec.EtherCATState(v))
+			return nil, m.SetSlaveState(ctx, uint16(r.Offset), adscodec.EtherCATState(v&0xFF))
 		}
 	}
 	var command Handler

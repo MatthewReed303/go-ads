@@ -9,7 +9,8 @@ linters:
     - errcheck      # unchecked errors
     - govet         # vet analyzers
     - ineffassign   # ineffectual assignments
-    - staticcheck   # includes gosimple and unused
+    - staticcheck   # includes gosimple
+    - unused        # dead code; its own linter since golangci-lint v2
     - misspell
     - nilerr        # returns nil when err != nil
     - errorlint     # errors.Is/As and %w
@@ -33,3 +34,8 @@ issues:
 
 run:
   timeout: 5m
+  # The files behind build tags too: the interoperability suites (Docker) and the tests
+  # with captures that are not in the repository.
+  build-tags:
+    - interop
+    - captures

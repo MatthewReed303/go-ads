@@ -29,7 +29,7 @@ var errSumItems = errors.New("ads: too many items")
 // sumItems decodes a sum command. It returns the command each item stands for,
 // and the length of the longest answer.
 func (c *conn) sumItems(r adscodec.ReadWriteRequest) (cmd uint16, items []sumItem, length uint64, err error) {
-	if uint64(r.Offset) > uint64(c.h.cfg.limits.SumItems) {
+	if int64(r.Offset) > int64(c.h.cfg.limits.SumItems) {
 		return 0, nil, 0, errSumItems
 	}
 	add := func(i adscodec.ReadWriteRequest) {
@@ -78,7 +78,7 @@ func (c *conn) sumItems(r adscodec.ReadWriteRequest) (cmd uint16, items []sumIte
 // longer than the client or a frame allows. With an item for the application
 // the whole command runs in one handler slot, under one time limit. It returns
 // true when that took over the body.
-func (c *conn) sumRequest(h ams.Header, r adscodec.ReadWriteRequest) bool {
+func (c *conn) sumRequest(h ams.Header, r adscodec.ReadWriteRequest, verdicts []adscodec.ReturnCode) bool {
 	// Of the command as a whole, when it fails; the items have their own.
 	event := func(code adscodec.ReturnCode, reason string) {
 		if code != adscodec.CodeOK && reason == "" && !readsOnly(r.Group) {
@@ -94,7 +94,7 @@ func (c *conn) sumRequest(h ams.Header, r adscodec.ReadWriteRequest) bool {
 	// number of items, and the answer has no return codes. An item that fails has zeros.
 	bare := r.Group == adscodec.GroupSumRead && r.Offset == 0 && len(r.Data) > 0
 	if bare {
-		r.Offset = uint32(len(r.Data) / 12)
+		r.Offset = count32(len(r.Data) / 12)
 	}
 	cmd, items, length, err := c.sumItems(r)
 	if err != nil {
@@ -103,6 +103,14 @@ func (c *conn) sumRequest(h ams.Header, r adscodec.ReadWriteRequest) bool {
 		}
 		return refuse(adscodec.CodeInvalidSize)
 	}
+	for n := range items {
+		// Without return codes the client cannot be told which item was refused: then
+		// nothing of the sum is carried out.
+		if code := c.verdict(verdicts, n, len(items)); bare && code != adscodec.CodeOK {
+			c.answer(h, code, nil)
+			return false
+		}
+	}
 	head := 8 // of each item, before all data: a code and a length
 	switch {
 	case bare:
@@ -110,57 +118,77 @@ func (c *conn) sumRequest(h ams.Header, r adscodec.ReadWriteRequest) bool {
 	case r.Group == adscodec.GroupSumRead || r.Group == adscodec.GroupSumWrite:
 		head = 4
 	}
-	if length > uint64(r.ReadLength) || length+8 > uint64(c.frame) {
+	if length > uint64(r.ReadLength) || length+8 > uint64(max(c.frame, 0)) {
 		return refuse(adscodec.CodeInvalidSize)
 	}
-	reserved := int64(length)
-	if !c.h.reserve(reserved) {
+	answer, ok := c.h.held(int64(length))
+	if !ok {
 		return refuse(adscodec.CodeNoMemory)
 	}
+	defer answer.free()
+	c.h.at("sum")
 	external := false
 	for _, i := range items {
 		external = external || i.fn != nil
 	}
 	item := h
 	item.Command = cmd
-	held := int64(h.Length) + reserved
+	held := int64(h.Length) + answer.n
 	if external && c.run(h, int(length), &held, event, func(ctx context.Context) (adscodec.ReturnCode, []byte) {
-		return c.sum(ctx, r.Group, head, item, items, int(length))
+		return c.sum(ctx, r.Group, head, item, items, int(length), verdicts)
 	}) {
+		answer.pass() // the handler gives it back
 		return true
 	}
 	if !external {
-		_, data := c.sum(c.ctx, r.Group, head, item, items, int(length))
+		_, data := c.sum(c.ctx, r.Group, head, item, items, int(length), verdicts)
 		c.counted(h, data, r.ReadLength)
 	}
-	c.h.memory.Add(-reserved)
 	return false
 }
 
 // sum carries out the items and returns the answer. h is the header of the
 // request with the command of the items, group that of the sum command, and head the bytes in front of all data for each item. When ctx ends, the items that have not
-// begun are left out: nobody waits for the answer.
-func (c *conn) sum(ctx context.Context, group uint32, head int, h ams.Header, items []sumItem, length int) (adscodec.ReturnCode, []byte) {
+// begun are left out: nobody waits for the answer. An item that the authorizer refused
+// is not carried out, and has the code of the refusal.
+func (c *conn) sum(ctx context.Context, group uint32, head int, h ams.Header, items []sumItem, length int, verdicts []adscodec.ReturnCode) (adscodec.ReturnCode, []byte) {
 	b := make([]byte, head*len(items), length)
 	for n, i := range items {
 		if ctx.Err() != nil {
 			return adscodec.CodeDeviceTimeout, nil
 		}
 		start := len(b)
-		var code adscodec.ReturnCode
-		code, b = c.sumItem(ctx, h, i, b)
+		code := c.verdict(verdicts, n, len(items))
+		if code == adscodec.CodeOK {
+			code, b = c.sumItem(ctx, h, i, b)
+		}
 		if head > 0 {
 			binary.LittleEndian.PutUint32(b[n*head:], uint32(code))
-		}
-		if head == 8 {
-			binary.LittleEndian.PutUint32(b[n*head+4:], uint32(len(b)-start))
 		}
 		if group == adscodec.GroupSumRead || group == adscodec.GroupSumReadEx {
 			// As many bytes as asked for, zeros if need be.
 			b = append(b, make([]byte, start+int(i.ReadLength)-len(b))...)
 		}
+		if head == 8 {
+			// Of the bytes in the answer: for 0xF083 the length asked for, also when the
+			// item failed, so the lengths lead to the same bytes as the request does.
+			binary.LittleEndian.PutUint32(b[n*head+4:], count32(len(b)-start))
+		}
 	}
 	return adscodec.CodeOK, b
+}
+
+// verdict returns what was decided about item n of a sum: CodeOK for one that is
+// carried out. With an authorizer, a sum whose items were not all decided has none
+// that is.
+func (c *conn) verdict(verdicts []adscodec.ReturnCode, n, items int) adscodec.ReturnCode {
+	switch {
+	case c.h.cfg.authorizer == nil:
+		return adscodec.CodeOK
+	case len(verdicts) != items:
+		return adscodec.CodeAccessDenied
+	}
+	return verdicts[n]
 }
 
 // sumItem carries out one item and appends the bytes it read to b, at most
@@ -182,17 +210,18 @@ func (c *conn) sumItem(ctx context.Context, h ams.Header, i sumItem, b []byte) (
 		return code, append(b, data...)
 	case o.code != adscodec.CodeOK || o.add == nil:
 		return o.code, b
-	case uint64(o.size) > uint64(i.ReadLength):
+	case int64(o.size) > int64(i.ReadLength):
 		return adscodec.CodeInvalidSize, b
 	}
 	return adscodec.CodeOK, o.add(b)
 }
 
-// sumHandler runs the handler of one item. A panic fails the item only.
+// sumHandler runs the handler of one item. A panic fails the item only. A handler that ends
+// the goroutine ends the sum with it, which run sees and counts.
 func (c *conn) sumHandler(ctx context.Context, h ams.Header, i sumItem) (code adscodec.ReturnCode, data []byte) {
 	code = adscodec.CodeDeviceError
 	defer func() {
-		_ = recover() // code is still CodeDeviceError
+		c.h.gone("handler", recover(), true) // code is still CodeDeviceError then
 		looks := h.Command == adscodec.CmdReadWrite && c.s.group(i.Group).onlyLooks(i.Offset, i.Data)
 		if h.Command != adscodec.CmdRead && i.Group != adscodec.GroupValueByName && !looks {
 			reason := ""
@@ -205,7 +234,7 @@ func (c *conn) sumHandler(ctx context.Context, h ams.Header, i sumItem) (code ad
 	if i.fn == nil {
 		return i.none, nil
 	}
-	r := Request{ConnID: c.id, Remote: c.remote, Source: h.Source, Command: h.Command, Group: i.Group, Offset: i.Offset, ReadLength: int(i.ReadLength), Data: i.Data}
+	r := c.requestOf(h, i.Group, i.Offset, i.ReadLength, i.Data)
 	out, err := i.fn(ctx, r)
 	if h.Command == adscodec.CmdWrite {
 		out = nil

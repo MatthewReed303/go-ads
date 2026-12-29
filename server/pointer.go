@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/otfabric/go-ads/adscodec"
@@ -50,7 +51,7 @@ func (s *Server) SetPointer(name, target string) error {
 			return fail(fmt.Errorf("the target %q: not found", target))
 		case r.mask != 0:
 			return fail(fmt.Errorf("the target %q is a bit, which has no address", target))
-		case uint64(size) > uint64(r.size):
+		case int64(size) > int64(r.size):
 			return fail(fmt.Errorf("the target %q has %d bytes, and %s has %d", target, r.size, typ, size))
 		default:
 			address = pointerBase + uint64(r.offset)
@@ -88,39 +89,37 @@ func (t *table) pointsTo(typ string) (target string, reference, ok bool) {
 	return "", false, false
 }
 
-func (t *table) isReference(typ string) bool {
-	_, reference, _ := t.pointsTo(typ)
-	return reference
-}
-
-// behind returns what a pointer or a reference points to, with the name that it has there. ok
-// is false when the bytes in it are no address of a symbol, or too close to the end.
-func (t *table) behind(e entry, name string) (entry, bool) {
-	typ, _, ok := t.pointsTo(e.Type)
-	size, id, flags, err := describe(t.types, typ)
+// behind returns what a pointer or a reference points to, with the name that it has there,
+// and its shape. ok is false when the bytes in it are no address of a symbol, or too close to
+// the end.
+func (t *table) behind(e entry, sh *shape, name string) (entry, *shape, bool) {
 	r := e.region()
-	if !ok || err != nil || r.size != 4 && r.size != 8 {
-		return entry{}, false
+	if !sh.points || r.size != 4 && r.size != 8 {
+		return entry{}, nil, false
+	}
+	to := t.targetOf(sh)
+	if to.err != nil {
+		return entry{}, nil, false
 	}
 	var b [8]byte
 	copy(b[:], t.mem[r.offset:][:r.size])
 	address := binary.LittleEndian.Uint64(b[:])
-	if address < pointerBase || address-pointerBase >= uint64(len(t.mem)) || uint64(size) > uint64(len(t.mem))-(address-pointerBase) {
-		return entry{}, false
+	if address < pointerBase || address-pointerBase >= uint64(len(t.mem)) || uint64(to.size) > uint64(len(t.mem))-(address-pointerBase) {
+		return entry{}, nil, false
 	}
-	to := entry{Symbol: adscodec.Symbol{Name: name, Type: typ, Group: SymbolGroup, Offset: uint32(address - pointerBase), Size: uint32(size), DataType: id, Flags: flags}, whole: -1}
-	if !t.mayWrite(to.region()) {
-		to.Flags |= adscodec.SymbolFlagReadOnly
+	at := entry{Symbol: adscodec.Symbol{Name: name, Type: sh.target, Group: SymbolGroup, Offset: uint32(address - pointerBase), Size: uint32(to.size), DataType: to.id, Flags: to.address}, whole: -1}
+	if t.mayWrite(at.region()) != adscodec.CodeOK {
+		at.Flags |= adscodec.SymbolFlagReadOnly
 	}
-	return to, true
+	return at, to, true
 }
 
 // follow finds a name that leads over pointers or references. followed is false when it does
 // not, or only to a reference that points to nothing: then the name is that of its bytes.
 func (t *table) follow(name string) (e entry, followed, found bool) {
-	e, followed, found = t.steps(name)
-	if found && t.isReference(e.Type) {
-		if to, ok := t.behind(e, e.Name); ok {
+	e, sh, followed, found := t.stepsShape(name)
+	if found && sh.reference {
+		if to, _, ok := t.behind(e, sh, e.Name); ok {
 			return to, true, true
 		}
 	}
@@ -130,30 +129,52 @@ func (t *table) follow(name string) (e entry, followed, found bool) {
 // steps goes from the longest symbol that a name begins with to the part that it names, one
 // step for each member, element or "^".
 func (t *table) steps(name string) (e entry, followed, found bool) {
+	e, _, followed, found = t.stepsShape(name)
+	return e, followed, found
+}
+
+// stepsShape is steps, with the shape of what it found. A name with more than maxSteps
+// steps, or one that follows more than maxPointers pointers and references, is not found:
+// each step costs the same, whatever the types are, and so a name costs no more than these
+// say.
+func (t *table) stepsShape(name string) (e entry, sh *shape, followed, found bool) {
 	if len(name) > maxMemberName {
-		return entry{}, false, false
+		return entry{}, nil, false, false
 	}
 	rest := ""
-	for end := len(name); end > 0 && !found; end-- {
-		if end == len(name) || strings.IndexByte(".[^", name[end]) >= 0 {
-			var i int
-			if i, found = t.byName[strings.ToLower(name[:end])]; found {
-				e, rest = t.entries[i], name[end:]
-			}
-		}
+	if i, end, ok := t.symbolIn(name, ".[^", true); ok {
+		e, rest, found = t.entries[i], name[end:], true
+		sh = t.shapeOf(e.Type)
 	}
-	for found && rest != "" {
+	if !found || rest == "" {
+		return e, sh, followed, found
+	}
+	// The name grows with each step. It is put together once, at the end: a step that
+	// copied what the ones before made would cost the more the longer the name is.
+	var full strings.Builder
+	full.Grow(len(e.Name) + len(rest))
+	full.WriteString(e.Name)
+	steps, pointers := maxSteps, maxPointers
+	point := func() {
+		if pointers--; pointers < 0 {
+			found = false
+			return
+		}
+		e, sh, found = t.behind(e, sh, "")
+	}
+	for found && rest != "" && full.Len() <= math.MaxUint16 {
 		if rest[0] == '^' {
 			followed, rest = true, rest[1:]
-			if t.isReference(e.Type) {
-				return entry{}, true, false // it has no "^"
+			if steps--; sh.reference || steps < 0 {
+				return entry{}, nil, true, false // a reference has no "^"
 			}
-			e, found = t.behind(e, e.Name+"^")
+			full.WriteByte('^')
+			point()
 			continue
 		}
-		if t.isReference(e.Type) {
+		if sh.reference {
 			followed = true
-			if e, found = t.behind(e, e.Name); !found {
+			if point(); !found {
 				break
 			}
 		}
@@ -164,8 +185,11 @@ func (t *table) steps(name string) (e entry, followed, found bool) {
 			}
 		}
 		var r relation
-		e, r = t.walk(e, rest[:n])
+		e, sh, r = t.walkShape(e, sh, rest[:n], &steps, &full)
 		found, rest = r == inside, rest[n:]
 	}
-	return e, followed, found
+	if found = found && full.Len() <= math.MaxUint16; found {
+		e.Name = full.String()
+	}
+	return e, sh, followed, found
 }

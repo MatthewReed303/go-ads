@@ -19,7 +19,7 @@ import (
 func TestTypes(t *testing.T) {
 	run(t, nil, func(t *testing.T, b *bench) {
 		d, ctx := dial(t, b), t.Context()
-		if types, err := d.Types(ctx); err != nil || len(types.List()) != 0 {
+		if types, err := d.Types(ctx); err != nil || len(types.List()) != 3 { // the elementary types of the symbols
 			t.Errorf("%+v, %v", types, err)
 		}
 		state := adscodec.DataType{Name: "E_State", Type: "INT", DataType: 2, Size: 2, Enum: []adscodec.EnumValue{{Name: "Off", Value: 0}, {Name: "On", Value: 1}}}
@@ -42,7 +42,7 @@ func TestTypes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if e, ok := types.Lookup("ST_Motor"); len(types.List()) != 3 || !ok || e.Members[0].Name != "state" || e.Flags != adscodec.TypeFlagDataType {
+		if e, ok := types.Lookup("ST_Motor"); len(types.List()) != 3+4 || !ok || e.Members[0].Name != "state" || e.Flags != adscodec.TypeFlagDataType {
 			t.Errorf("%+v", types.List())
 		}
 		if err := client.Write[any](ctx, types, "T.motors", []any{map[string]any{"state": "On", "speed": 1.5}, map[string]any{"state": 0, "speed": 0}}); err != nil {
@@ -152,14 +152,16 @@ func TestTypesRefused(t *testing.T) {
 	}
 	bits := adscodec.DataType{Name: "b", Type: "BIT", DataType: 33, Offset: 15, Size: 1, Flags: adscodec.TypeFlagBitValues}
 	for name, e := range map[string]adscodec.DataType{
-		"no name":   {},
-		"zero byte": {Name: "a\x00"},
-		"exists":    {Name: "t"},
-		"member":    {Name: "a", Size: 2, Members: []adscodec.DataType{{Name: "m", Offset: 1, Size: 2}}},
-		"bit":       {Name: "a", Size: 1, Members: []adscodec.DataType{bits}},
-		"not 1252":  {Name: "\u4e2d"},
-		"itself":    {Name: "a", Type: "b", Dimensions: []adscodec.Dimension{{Length: 1}}, Members: nil},
-		"too large": {Name: "a", Comment: strings.Repeat("x", 3000)},
+		"no name":                         {},
+		"zero byte":                       {Name: "a\x00"},
+		"zero byte in the type":           {Name: "a", Type: "IN\x00T", Size: 2},
+		"zero byte in the type of a part": {Name: "a", Size: 2, Members: []adscodec.DataType{{Name: "m", Type: "IN\x00T", Size: 2}}},
+		"exists":                          {Name: "t"},
+		"member":                          {Name: "a", Size: 2, Members: []adscodec.DataType{{Name: "m", Offset: 1, Size: 2}}},
+		"bit":                             {Name: "a", Size: 1, Members: []adscodec.DataType{bits}},
+		"not 1252":                        {Name: "\u4e2d"},
+		"itself":                          {Name: "a", Type: "b", Dimensions: []adscodec.Dimension{{Length: 1}}, Members: nil},
+		"too large":                       {Name: "a", Comment: strings.Repeat("x", 3000)},
 	} {
 		list := []adscodec.DataType{e}
 		if name == "itself" {
@@ -341,5 +343,29 @@ func TestUTF8Names(t *testing.T) {
 		}
 		_, err := d.ReadWrite(ctx, adscodec.GroupHandleByName, 0, 4, []byte{'M', '.', 0xff, 0})
 		code(t, "no UTF-8", err, adscodec.CodeSymbolNotFound)
+	})
+}
+
+// A type name with a zero byte is refused where the table takes it, also in a table that
+// was read from a device: a name ends with a zero on the wire.
+func TestTypeNameWithZeroIsRefused(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		upload, err := adscodec.Symbol{Name: "Mirror.x", Type: "ST_A\x00B", Size: 2, DataType: 65}.Append(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := adscodec.ParseSymbols(upload, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.AddSymbols(list, false); !errors.Is(err, server.ErrSymbol) {
+			t.Error("a table of another device:", err)
+		}
+		if err := b.AddSymbol(server.Symbol{Name: "Mirror.y", Type: "ST_A\x00B", Size: 2}); !errors.Is(err, server.ErrSymbol) {
+			t.Error("a symbol:", err)
+		}
+		// The device goes on, and has neither.
+		_, err = dial(t, b).ReadWrite(t.Context(), adscodec.GroupHandleByName, 0, 64, []byte("Mirror.x\x00"))
+		code(t, "a handle with its type", err, adscodec.CodeSymbolNotFound)
 	})
 }

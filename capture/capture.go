@@ -10,8 +10,8 @@
 //		}
 //	}
 //
-// It reads pcap, pcapng and Network Monitor files, opens no connection and needs no rights.
-// Traffic in TLS stays closed. It is experimental; see docs/adr/0019-analysis-of-captures.md.
+// It reads pcap, pcapng and Network Monitor files, opens no connection and needs no
+// rights. Traffic in TLS stays closed. See docs/adr/0019-analysis-of-captures.md.
 //
 // # Security
 //
@@ -35,7 +35,10 @@ import (
 // MaxFile is the size of the largest file that is read.
 const MaxFile = capture.MaxFile
 
-// MaxItems is how many parts of sum commands a [Recording] keeps.
+// MaxItems is how many parts of sum commands and subscriptions a [Recording] keeps, both
+// together. A recording that is small keeps fewer: they take no more memory than 4 MiB and
+// 8 times the bytes of its ADS messages, where a subscription counts as 512 bytes and a
+// part of a sum command as 96. What has no room is counted in [Quality].LeftOut.
 const MaxItems = 1 << 20
 
 // ErrFormat reports a file that is no recording, or a damaged one.
@@ -75,9 +78,9 @@ type Quality struct {
 
 	Unanswered  int // requests without an answer here; it can have come after the recording
 	Unrequested int // answers without a request here
-	Malformed   int // messages that are not as their command says
+	Malformed   int // messages that are not as their command says, and frames too short for an AMS header
 	Unknown     int // samples for a subscription from before the recording
-	LeftOut     int // parts of sum commands over [MaxItems]
+	LeftOut     int // parts of sum commands, subscriptions and their samples over [MaxItems]
 	Dropped     int // frames that a [Recorder] had no more room for
 }
 

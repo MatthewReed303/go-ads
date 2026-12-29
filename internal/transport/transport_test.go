@@ -4,11 +4,13 @@ package transport
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -170,6 +172,82 @@ func TestBare(t *testing.T) {
 			}
 		}
 	})
+}
+
+// slow is a connection that takes a second to close.
+type slow struct{}
+
+func (slow) Close() error { time.Sleep(time.Second); return io.ErrClosedPipe }
+
+func TestCloseContext(t *testing.T) {
+	for name, tt := range map[string]struct {
+		c      io.Closer
+		within time.Duration // of the context
+		took   time.Duration
+		want   error
+	}{
+		"at once":              {io.NopCloser(nil), time.Minute, 0, nil},
+		"at once, and no time": {io.NopCloser(nil), 0, 0, nil},
+		"in time":              {slow{}, time.Minute, time.Second, io.ErrClosedPipe},
+		"just after":           {slow{}, 900 * time.Millisecond, time.Second, io.ErrClosedPipe},
+		"not in time":          {slow{}, 300 * time.Millisecond, 500 * time.Millisecond, ErrClosing},
+		"not in time, and why": {slow{}, 0, closePatience, context.DeadlineExceeded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), tt.within)
+				defer cancel()
+				start := time.Now()
+				if err := CloseContext(ctx, tt.c); !errors.Is(err, tt.want) || time.Since(start) != tt.took {
+					t.Errorf("%v after %v", err, time.Since(start))
+				}
+				time.Sleep(time.Second)
+			})
+		})
+	}
+}
+
+// broken is a connection whose Close does not return after a time.
+type broken struct {
+	after time.Duration
+	with  any // of the panic; nil ends the goroutine
+}
+
+func (b broken) Close() error {
+	time.Sleep(b.after)
+	if b.with != nil {
+		panic(b.with)
+	}
+	runtime.Goexit()
+	return nil
+}
+
+// The caller gets what the Close did, as without a context, while it waits. After that
+// the end of the Close is nobody's.
+func TestCloseContextThatDoesNotReturn(t *testing.T) {
+	for _, with := range []any{"a panic", nil} {
+		for _, after := range []time.Duration{0, time.Second} {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+				defer cancel()
+				var err error
+				var got any
+				returned := false
+				ended := make(chan struct{})
+				go func() {
+					defer close(ended)
+					defer func() { got = recover() }()
+					err = CloseContext(ctx, broken{after, with})
+					returned = true
+				}()
+				<-ended
+				if late := after > 0; returned != late || errors.Is(err, ErrClosing) != late || !late && got != with {
+					t.Errorf("%v after %v: returned %t, %v, %v", with, after, returned, err, got)
+				}
+				time.Sleep(time.Minute)
+			})
+		}
+	}
 }
 
 type script struct {

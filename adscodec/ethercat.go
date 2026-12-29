@@ -195,7 +195,7 @@ func CoEOffset(index uint16, subindex uint8, complete bool) uint32 {
 
 // ParseCoEOffset returns what [CoEOffset] was made of.
 func ParseCoEOffset(o uint32) (index uint16, subindex uint8, complete bool) {
-	return uint16(o >> 16), uint8(o), o&(1<<8) != 0
+	return uint16(o >> 16), uint8(o & 0xFF), o&(1<<8) != 0
 }
 
 // SoEElement is a set of parts of an IDN of a drive.
@@ -226,7 +226,7 @@ func SoEOffset(drive uint8, element SoEElement, idn uint16) (uint32, error) {
 
 // ParseSoEOffset returns what [SoEOffset] was made of.
 func ParseSoEOffset(o uint32) (drive uint8, element SoEElement, idn uint16) {
-	return uint8(o>>24) & MaxSoEDrive, SoEElement(o >> 16), uint16(o)
+	return uint8(o>>24) & MaxSoEDrive, SoEElement(o >> 16 & 0xFF), uint16(o & 0xFFFF)
 }
 
 // Index groups of an EtherCAT master for its distributed clocks and for commands of

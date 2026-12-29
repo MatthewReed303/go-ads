@@ -105,11 +105,14 @@ func TestSystemServicesRoundTrip(t *testing.T) {
 		t.Error("which licences are valid")
 	}
 	entry := adscodec.LogEntry{Time: when, Kind: adscodec.LogError | 1<<20, Port: 851, Sender: []byte("PlcTask"), Text: []byte("too hot")}
-	if got, err := adscodec.ParseLogEntry(append(entry.Append(nil), 1, 2, 3)); err != nil || !reflect.DeepEqual(got, entry) {
+	raw, err := entry.Append(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := adscodec.ParseLogEntry(append(bytes.Clone(raw), 1, 2, 3)); err != nil || !reflect.DeepEqual(got, entry) {
 		t.Errorf("log entry %+v, %v", got, err)
 	}
 	// The length does not count the zero byte. It is not used: some are wrong, and a sample can be cut.
-	raw := entry.Append(nil)
 	if n := binary.LittleEndian.Uint32(raw[32:]); n != 7 || len(raw) != 36+7+1 {
 		t.Errorf("length %d in % x", n, raw)
 	}

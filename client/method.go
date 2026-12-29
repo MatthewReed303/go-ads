@@ -17,7 +17,7 @@ import (
 // [Types] become stale as those of a [Variable] do. Any number of goroutines
 // may use it.
 //
-// Method calls are experimental: they were tested with the ADS server of
+// Method calls were tested with the ADS server of
 // Beckhoff's .NET packages, and not with a TwinCAT device.
 type MethodHandle struct {
 	t     *bound // on "instance#method"

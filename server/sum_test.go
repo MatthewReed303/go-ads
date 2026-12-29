@@ -57,10 +57,13 @@ func TestSum(t *testing.T) {
 		// The handle works in other commands. A short value is filled with zeros.
 		got, err = d.SumRead(ctx, []adscodec.ReadRequest{rd(adscodec.GroupValueByHandle, 1, 4), rd(adscodec.GroupValueByHandle, 2, 1)})
 		same(t, "by handle", got, err, res{Data: []byte{1, 2, 0, 0}}, fail(adscodec.CodeSymbolNotFound))
-		// These two tell how short it is.
-		for name, read := range map[string]func(context.Context, []adscodec.ReadRequest) ([]res, error){"with lengths": d.SumReadEx, "what is there": d.SumReadEx2} {
-			got, err = read(ctx, []adscodec.ReadRequest{rd(adscodec.GroupValueByHandle, 1, 4), rd(adscodec.GroupValueByHandle, 2, 3), rd(server.SymbolGroup, 4, 4)})
-			same(t, name, got, err, res{Data: []byte{1, 2}}, fail(adscodec.CodeSymbolNotFound), res{Data: []byte{3, 4, 5, 6}})
+		// 0xF084 tells how short it is. 0xF083 has the length that was asked for, as its bytes.
+		for name, c := range map[string]struct {
+			read  func(context.Context, []adscodec.ReadRequest) ([]res, error)
+			first []byte
+		}{"with lengths": {d.SumReadEx, []byte{1, 2, 0, 0}}, "what is there": {d.SumReadEx2, []byte{1, 2}}} {
+			got, err = c.read(ctx, []adscodec.ReadRequest{rd(adscodec.GroupValueByHandle, 1, 4), rd(adscodec.GroupValueByHandle, 2, 3), rd(server.SymbolGroup, 4, 4)})
+			same(t, name, got, err, res{Data: c.first}, fail(adscodec.CodeSymbolNotFound), res{Data: []byte{3, 4, 5, 6}})
 		}
 		got, err = d.SumWrite(ctx, []adscodec.WriteRequest{wr(adscodec.GroupValueByHandle, 1, []byte{7}), wr(adscodec.GroupReleaseHandle, 0, []byte{1, 0, 0, 0}), wr(adscodec.GroupValueByHandle, 1, []byte{8})})
 		same(t, "in order", got, err, res{}, res{}, fail(adscodec.CodeSymbolNotFound))
@@ -75,7 +78,10 @@ func TestSum(t *testing.T) {
 }
 
 // The answer to a sum read has the bytes of a failed item too, as zeros. That
-// to a sum read-write has none.
+// to a sum read-write has none. In the answer to 0xF083 the length of each item
+// is that of its bytes, so that the next item is where a client looks for it,
+// whether it goes by the lengths in the answer or by those it asked for (the
+// case sum.read-ex-error of ads-interop).
 func TestSumAnswerBytes(t *testing.T) {
 	run(t, nil, func(t *testing.T, b *bench) {
 		d, ctx := dial(t, b), t.Context()
@@ -86,7 +92,7 @@ func TestSumAnswerBytes(t *testing.T) {
 			want  string
 		}{
 			{adscodec.GroupSumRead, 15, adscodec.AppendSumReadRequest(nil, []adscodec.ReadRequest{rd(1, 0, 3), rd(server.SymbolGroup, 0, 2)}), "0207000000000000" + "000000" + "0100"},
-			{adscodec.GroupSumReadEx, 21, adscodec.AppendSumReadRequest(nil, []adscodec.ReadRequest{rd(1, 0, 3), rd(server.SymbolGroup, 0, 2)}), "0207000000000000" + "0000000002000000" + "000000" + "0100"},
+			{adscodec.GroupSumReadEx, 21, adscodec.AppendSumReadRequest(nil, []adscodec.ReadRequest{rd(1, 0, 3), rd(server.SymbolGroup, 0, 2)}), "0207000003000000" + "0000000002000000" + "000000" + "0100"},
 			{adscodec.GroupSumReadEx2, 21, adscodec.AppendSumReadRequest(nil, []adscodec.ReadRequest{rd(1, 0, 3), rd(server.SymbolGroup, 0, 2)}), "0207000000000000" + "0000000002000000" + "0100"},
 			{adscodec.GroupSumReadWrite, 100, func() []byte {
 				b, _ := adscodec.AppendSumReadWriteRequest(nil, []adscodec.ReadWriteRequest{rw(1, 0, 3, nil), rw(adscodec.GroupValueByName, 0, 5, []byte("Main.ro\x00"))})
@@ -224,7 +230,7 @@ func TestSumHandlers(t *testing.T) {
 			t.Error("a command without a handler needs no slot:", got, err)
 		}
 		close(gate)
-		if k := b.settled()[before:]; !slices.Equal(k, []string{"ChangeDone", "ChangeRefused(0x719)", "ChangeRefused(0x708)", "ChangeDone"}) {
+		if k := b.settled()[before:]; !slices.Equal(k, []string{"ChangeDone", "ChangeRefused(0x719)", "LimitReached", "ChangeRefused(0x708)", "ChangeDone"}) {
 			t.Error(k)
 		}
 		if v, _ := b.Value("Main.rw"); !bytes.Equal(v, []byte{3, 0}) {

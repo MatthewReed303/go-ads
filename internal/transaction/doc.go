@@ -3,12 +3,11 @@
 // Package transaction hands a set of values to the PLC program, which applies
 // all of them in one cycle or none, and finds out later what became of them.
 //
-// This is experimental. The program needs a function block for it, and the
-// contract with that block has version 0: names, types and layout can change,
-// and nothing is kept compatible. It was tested with a model of the rules in Go,
-// behind the server of this module. That shows that client and rules agree. It
-// does not show that a TwinCAT runtime can follow them: no device was tried.
-// ADR 0007 in docs/adr has the rules and the open questions.
+// The program needs a function block for it, and the contract with that block has version
+// 0: names, types and layout can change, and nothing is kept compatible. It was tested
+// with a model of the rules in Go, behind the server of this module. That shows that
+// client and rules agree. It does not show that a TwinCAT runtime can follow them: no
+// device was tried. ADR 0007 in docs/adr has the rules and the open questions.
 //
 //	block, err := transaction.Open(ctx, plc, types, "Main.recipe", schema)
 //	if err != nil {

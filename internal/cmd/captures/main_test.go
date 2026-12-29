@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,5 +85,37 @@ func TestCompare(t *testing.T) {
 		if err := compare(ours, c.theirs, c.e); (err == nil) != c.good {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// A list names its files below the directory of the captures. One that leads elsewhere is
+// refused before anything is read or written by its name.
+func TestRunListLocal(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	lists := filepath.FromSlash(captures)
+	if err := os.MkdirAll(lists, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "originals")
+	for _, name := range []string{"../outside.pcap", "/outside.pcap", "a/../../outside.pcap", ""} {
+		if err := write(capture.Manifest{Captures: []capture.Capture{{File: name, SHA256: "1"}}}, filepath.Join(lists, "manifest.json")); err != nil {
+			t.Fatal(err)
+		}
+		for _, command := range []string{"fetch", "count", "verify"} {
+			if err := runList(command, "manifest.json", dir); err == nil || !strings.Contains(err.Error(), "no file below") {
+				t.Errorf("%s with %q: %v", command, name, err)
+			}
+		}
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%q: something was made in %s: %v", name, dir, err)
+		}
+	}
+	// A name below the directory gets as far as its file, which is not there.
+	if err := write(capture.Manifest{Captures: []capture.Capture{{File: "a/x.pcap", SHA256: "1"}}}, filepath.Join(lists, "manifest.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runList("count", "manifest.json", dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a local name: %v", err)
 	}
 }

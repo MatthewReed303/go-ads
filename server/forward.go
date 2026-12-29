@@ -45,11 +45,11 @@ type Forwarding struct {
 	// TLS uses Secure ADS for the connection to the device. It is not end-to-end: the
 	// router sees every request in the clear.
 	TLS *secure.Client
-	// Wait is how long connecting may take, and how long a request may wait before it is
+	// Timeout is how long connecting may take, and how long a request may wait before it is
 	// sent; 2 s by default. After that it is not sent, and the client gets
 	// [adscodec.CodeHostUnreachable]. It should be shorter than the timeout of the clients:
 	// a command must not be sent after its caller has given up.
-	Wait time.Duration
+	Timeout time.Duration
 	// Dial opens the connection to the device; that of [net.Dialer] by default.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 }
@@ -80,8 +80,8 @@ const (
 // request, and one source port on it for each client. It is one hop: chains of routers are
 // not supported.
 //
-// A client without a rule gets [adscodec.CodeTargetMachineNotFound], as for a device that
-// does not exist, [adscodec.CodeTargetPortNotFound] for a port that its rule does not have,
+// A client without a rule gets [adscodec.CodeTargetMachineNotFound] for every command, as
+// for a device that does not exist, [adscodec.CodeTargetPortNotFound] for a port that its rule does not have,
 // and [adscodec.CodeAccessDenied] for a request that it may not send.
 //
 // The handles of symbols, subscriptions and files that a client gets are numbers of the
@@ -94,13 +94,13 @@ const (
 // before leads anywhere, whatever the device keeps, and each subscription gets a sample
 // without data.
 //
-// It is experimental: see docs/adr/0015. How a TwinCAT router forwards is not published,
-// and this does not claim to do the same.
+// See docs/adr/0015. How a TwinCAT router forwards is not published, and this does not
+// claim to do the same.
 func (r *Router) Forward(f Forwarding) error {
 	fail := func(format string, args ...any) error {
 		return fmt.Errorf("%w to %s: %s", ErrForwarding, f.Target, fmt.Sprintf(format, args...))
 	}
-	n := &forwarding{h: r.host, target: f.Target, source: f.Source, wait: f.Wait, dial: f.Dial, last: 0xFFFF}
+	n := &forwarding{h: r.host, target: f.Target, source: f.Source, wait: f.Timeout, dial: f.Dial, last: 0xFFFF}
 	if n.wait == 0 {
 		n.wait = defaultWait
 	}
@@ -173,30 +173,30 @@ func (h *host) ownLocked(id ams.NetID) bool {
 
 // StopForwarding ends what [Router.Forward] began, with the connection to the device.
 func (r *Router) StopForwarding(target ams.NetID) error {
-	r.mu.Lock()
-	f := r.forwards[target]
-	if f == nil {
-		r.mu.Unlock()
-		return fmt.Errorf("%w to %s: there is none", ErrForwarding, target)
-	}
-	delete(r.forwards, target)
-	t := f.trunk
-	r.mu.Unlock()
+	t, err := r.forgetForward(target)
 	if t != nil {
 		t.end(errors.New("StopForwarding"))
 	}
-	return nil
+	return err
+}
+
+// forgetForward takes the forwarding to a device out, and returns its connection, if it
+// has one.
+func (r *Router) forgetForward(target ams.NetID) (*trunk, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f := r.forwards[target]
+	if f == nil {
+		return nil, fmt.Errorf("%w to %s: there is none", ErrForwarding, target)
+	}
+	delete(r.forwards, target)
+	return f.trunk, nil
 }
 
 type permission struct {
 	access Access
 	secure bool
 	groups []uint32
-}
-
-type permitted struct {
-	client ams.NetID
-	port   uint16
 }
 
 // checkRules returns the permission of each client at each port.
@@ -279,7 +279,15 @@ func refusal(h ams.Header, code adscodec.ReturnCode) outFrame {
 const notYours = "a handle of another client"
 
 func (c *link) refused(h ams.Header, code adscodec.ReturnCode, reason string) {
-	c.h.event(Event{Kind: ForwardRefused, ConnID: c.id, Remote: c.remote, Reason: reason, Source: h.Source, Target: h.Target, InvokeID: h.InvokeID, Command: h.Command, Code: code})
+	c.refusal(c.requestEvent(ForwardRefused, h, 0, 0, code, reason))
+}
+
+// admit is admitLocked with the mutex of the host.
+func (f *forwarding) admit(who party, h ams.Header, q *apart, b []byte, held *lease) adscodec.ReturnCode {
+	f.h.mu.Lock()
+	defer f.h.mu.Unlock()
+	f.h.at("forward")
+	return f.admitLocked(who, h, q, b, held)
 }
 
 // forwardOut sends a request on to a device on another machine.
@@ -289,47 +297,47 @@ func (c *link) forwardOut(f *forwarding, h ams.Header, from *program) error {
 		if reason != "" {
 			c.refused(h, code, reason)
 		}
-		if h.Command == adscodec.CmdNotification { // it has no answer
-			return nil
+		// A notification has no answer. Where a NetID that nobody has gets one, this one
+		// does too, or a client without a rule could tell the two apart: see link.route.
+		if nobody := code == adscodec.CodeTargetMachineNotFound; nobody || h.Command != adscodec.CmdNotification {
+			o := refusal(h, code)
+			o.of = who.of()
+			c.send(o)
 		}
-		o := refusal(h, code)
-		o.of = who.of()
-		c.send(o)
 		return nil
 	}
 	p, code, reason := f.permit(c, h)
 	if code != adscodec.CodeOK {
 		return refuse(code, reason)
 	}
-	b, reserved, err := c.h.wholeFrame(c.t, h)
+	b, held, err := c.h.wholeFrame(c.t, h)
+	defer held.free()
 	if err != nil {
 		return err
 	}
 	if b == nil {
 		return refuse(adscodec.CodeNoMemory, "")
 	}
-	drop := func(code adscodec.ReturnCode, reason string) error {
-		c.h.memory.Add(-reserved)
-		return refuse(code, reason)
-	}
+	drop := refuse // the frame is not sent: its memory goes back when this returns
 	q, err := takeApart(h, b[ams.HeaderLen:], c.h.cfg.limits.SumItems)
+	qs := questionsApart(h, q, err, len(b)-ams.HeaderLen)
 	switch {
-	case errors.Is(err, adscodec.ErrMalformed):
-		c.h.stats.malformed.Add(1)
-		return drop(adscodec.CodeInvalidSize, "")
-	case errors.Is(err, errSumItems):
-		return drop(adscodec.CodeInvalidSize, "")
-	case errors.Is(err, errCommand):
-		return drop(adscodec.CodeServiceNotSupported, err.Error())
-	case err != nil:
-		return drop(adscodec.CodeAccessDenied, err.Error())
+	case qs.code != adscodec.CodeOK:
+		if qs.malformed {
+			c.h.stats.malformed.Add(1)
+		}
+		return drop(qs.code, qs.reason)
 	case p.access == Observe && !q.observes(p.groups):
 		return drop(adscodec.CodeAccessDenied, "more than the client may do")
 	}
-	c.h.mu.Lock()
-	code = f.admitLocked(who, h, q, b, reserved)
-	c.h.mu.Unlock()
-	if code != adscodec.CodeOK {
+	if c.h.cfg.authorizer != nil {
+		// An item that is refused is left out of what the device gets, with its code in
+		// the answer; a sum without return codes cannot say which, and is refused.
+		if r := c.rule(qs, q.refuse); r.code != adscodec.CodeOK {
+			return drop(r.code, "")
+		}
+	}
+	if code = f.admit(who, h, q, b, &held); code != adscodec.CodeOK {
 		reason = ""
 		if code == adscodec.CodeAccessDenied {
 			reason = notYours

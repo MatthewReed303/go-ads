@@ -18,6 +18,7 @@ type heirs struct {
 	state   []uint8 // 0: not seen
 	members [][]DataType
 	left    int // what it may still add; see weight
+	room    *budget
 }
 
 const (
@@ -25,8 +26,8 @@ const (
 	heirDone       = 2
 )
 
-func (t *Types) inherit() error {
-	h := heirs{t, make([]uint8, len(t.list)), make([][]DataType, len(t.list)), t.limits.Values}
+func (t *Types) inherit(room *budget) error {
+	h := heirs{t, make([]uint8, len(t.list)), make([][]DataType, len(t.list)), t.limits.Values, room}
 	for i := range t.list {
 		if _, err := h.all(i, 1); err != nil {
 			return err
@@ -84,6 +85,10 @@ func (h *heirs) extend(i int, e *DataType, level int) ([]DataType, error) {
 		}
 		if h.left < 0 {
 			return nil, fmt.Errorf("%w: %q inherits too many members", ErrTypeLimit, e.Name)
+		}
+		// The members are there once more, each as an entry; what they hold is shared.
+		if !h.room.take(entryMemory * (len(list) + len(e.Members))) {
+			return nil, h.room.over(fmt.Sprintf("%q with the members that it inherits", e.Name))
 		}
 		e.Members = slices.Concat(list, e.Members)
 	}

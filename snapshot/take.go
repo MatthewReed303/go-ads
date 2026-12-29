@@ -375,6 +375,10 @@ func (p *picker) add(s adscodec.Symbol) error {
 		}
 		v.Missing = "its type is not described"
 	}
+	if size, err := p.types.SizeOfSymbol(s); v.Missing == "" && err == nil && int64(size) != int64(s.Size) {
+		// Its bytes would not be a value of the type, and a file with them is refused.
+		v.Missing = fmt.Sprintf("it has %d bytes, and its type %s has %d", s.Size, s.Type, size)
+	}
 	if len(p.out) >= MaxVariables {
 		return fmt.Errorf("%w: more than %d variables", ErrLimit, MaxVariables)
 	}

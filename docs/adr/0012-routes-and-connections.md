@@ -80,7 +80,7 @@ A capture of a real device has 4 as the index and 0 as the flags. So neither cou
 11. Our router checks the complete address. A request must have the NetID of the router and a port of its connection as its source, and so must an answer. Anything else is dropped and counted: it is not passed on, and changes nothing. A client with a route cannot use the NetID of the router at a program: 0x723.
     A program sees only the address of its clients, so point 10 cannot hold there for two connections that use one address. While the first one is there, a request of the second to a program gets 0x708, busy, and the session of go-ads tries again. Devices of the router are not concerned.
 12. A registration has a number that is not used again. When it ends, because the port was given back or the connection ended, everything of its logical client ends: handles, subscriptions, files, and the requests that run. An answer that comes later is dropped. It never reaches the next owner of the same port, because the router remembers for each request which registration sent it, and not only the address.
-13. When a registered *program* ends, requests that wait for its answer are answered with 0x6. When a *client* ends that may have a notification at a program, the router tells the program with the frame of a returned notification, once for each client and before any request of the next client with this address. A notification that comes later is dropped.
+13. When a registered *program* ends, requests that wait for its answer are answered with 0x6. When a *client* ends that may have a notification at a program, the router tells the program with the frame of a returned notification, once for each client and before any request of the next client with this address. *Amended:* the router tells the program about every client that it got a request of, since a handle, a file or a notification made with a sum command is kept there as well, and the router does not read them. A notification that comes later is dropped.
 14. The limits for connections, memory, handles, subscriptions and files hold for the router as a whole or for a connection, as before, and are not multiplied by the number of logical clients. That number has a limit too, and one connection can have a quarter of it, and of the requests that wait for one program: it must not lock out all others. At a device, a client that holds nothing makes room. At a program, no address makes room while its connection is there, since the router does not know what the program has for it: a full table refuses new clients, and never gives the address of one to another.
 15. **An external router does not tell when a client ends.** What we know there:
 
@@ -141,7 +141,7 @@ A capture of a real device has 4 as the index and 0 as the flags. So neither cou
 - Any program on the machine that can open the local channel can send as any free port. That is how the channel of TwinCAT works; ADS has no users.
 - A server that several clients reach over one connection now separates them. Before, the .NET router could be such a connection, and its clients shared their handles.
 - An SSH tunnel or proxy that ends at a loopback listener makes everybody at its other end a local program. The documentation says it.
-- Everything here is experimental: the bytes come from a package, a measurement and other implementations, not from a protocol specification.
+- The bytes come from a package, a measurement and other implementations, not from a protocol specification.
 
 ## Tests
 

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -42,6 +43,7 @@ type relay struct {
 	hook  func(n int, r server.Request, pass func(server.Request) ([]byte, error)) ([]byte, error)
 	n     int
 	trace []uint32 // the index groups of the requests
+	paths []string // of the requests that began a list
 }
 
 type listener struct {
@@ -71,7 +73,7 @@ func (r *relay) cut() {
 func (r *relay) set(hook func(n int, q server.Request, pass func(server.Request) ([]byte, error)) ([]byte, error)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.hook, r.n, r.trace = hook, 0, nil
+	r.hook, r.n, r.trace, r.paths = hook, 0, nil, nil
 }
 
 func (r *relay) put(t testing.TB, name, content string) {
@@ -150,6 +152,9 @@ func newRelay(t *testing.T, dir string, opts ...client.Option) *relay {
 			n, hook := r.n, r.hook
 			r.n++
 			r.trace = append(r.trace, q.Group)
+			if q.Group == adscodec.GroupFileFind && len(q.Data) > 0 {
+				r.paths = append(r.paths, string(q.Data))
+			}
 			r.mu.Unlock()
 			if hook == nil {
 				return pass(q)
@@ -401,6 +406,7 @@ var faults = []struct {
 // Each fault, at each request of each operation: the report must agree with what
 // the directory has afterwards.
 func TestFileFaults(t *testing.T) {
+	t.Parallel()
 	for _, op := range changes {
 		requests := 1
 		for at := 0; at < requests; at++ {
@@ -874,5 +880,115 @@ func TestFileWords(t *testing.T) {
 	}
 	if _, err := client.Dial(t.Context(), "x", client.WithLimits(client.Limits{FileBytes: math.MinInt})); err == nil {
 		t.Error("a negative limit")
+	}
+}
+
+// A device ends a list with 0x70C, and answers a list of a directory that is not
+// there with the same code. The client asks for the directory itself then, as
+// AdsLib does, so that a missing directory is an error and an empty one is not
+// (the case store.list-nothing of ads-interop).
+func TestListMissingDirectory(t *testing.T) {
+	withRelay(t, func(t *testing.T, r *relay) {
+		ctx, f := t.Context(), r.files
+		for _, dir := range []string{"empty", "full"} {
+			if err := os.Mkdir(filepath.Join(r.dir, dir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.put(t, "full/b.bin", "x")
+		list := func(pattern string) (string, []string, error) {
+			r.set(nil)
+			entries, err := f.List(ctx, pattern)
+			var names, sent []string
+			for _, e := range entries {
+				names = append(names, string(e.Name))
+			}
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return strings.Join(names, " "), append(sent, r.paths...), err
+		}
+		for _, c := range []struct {
+			pattern, want string
+			missing       bool
+			sent          string // the paths of the requests that began a list
+		}{
+			{`full/*`, "b.bin", false, "full/*"},
+			{`empty/*`, "", false, "empty/* empty"},
+			{`empty\*.txt`, "", false, `empty\*.txt empty`},
+			{`empty//?`, "", false, "empty//? empty"},
+			{`nothing/*`, "", true, "nothing/* nothing"},
+			{`full/nothing/*`, "", true, "full/nothing/* full/nothing"},
+			// Nothing to look up: no directory, a plain path, the root, a drive, a wildcard in the directory.
+			{`*.nothing`, "", false, "*.nothing"},
+			{`nothing/x`, "", false, "nothing/x"},
+			{`/*.nothing`, "", false, "/*.nothing"},
+			{`*/x.*`, "", false, "*/x.*"},
+		} {
+			got, sent, err := list(c.pattern)
+			if got != c.want || errors.Is(err, adscodec.CodeNotFound) != c.missing || err != nil && !c.missing || strings.Join(sent, " ") != c.sent {
+				t.Errorf("%q: %q, %v, sent %q", c.pattern, got, err, sent)
+			}
+		}
+		// What the look-up fails with is the error.
+		r.set(func(n int, q server.Request, pass passing) ([]byte, error) {
+			if n == 1 {
+				return nil, adscodec.CodeDeviceError
+			}
+			return pass(q)
+		})
+		if got, err := f.List(ctx, "nothing/*"); !errors.Is(err, adscodec.CodeDeviceError) || errors.Is(err, adscodec.CodeNotFound) || got != nil {
+			t.Error(got, err)
+		}
+	})
+}
+
+// The test server of ads-rs has no search of files and answers 0x702. A read needs the
+// search only for its comparison, so it goes on without; what changes a file does not.
+func TestReadFileWithoutSearch(t *testing.T) {
+	for _, refusal := range []adscodec.ReturnCode{adscodec.CodeInvalidIndexGroup, adscodec.CodeServiceNotSupported} {
+		withRelay(t, func(t *testing.T, r *relay) {
+			ctx, f := t.Context(), r.files
+			r.put(t, "a.txt", "content")
+			noSearch := func(_ int, q server.Request, pass passing) ([]byte, error) {
+				if q.Group == adscodec.GroupFileFind {
+					return nil, refusal
+				}
+				return pass(q)
+			}
+			r.set(noSearch)
+			var b bytes.Buffer
+			n, err := f.ReadFile(ctx, "a.txt", &b, client.ReadOptions{})
+			want := []uint32{adscodec.GroupFileFind, adscodec.GroupFileOpen, adscodec.GroupFileRead, adscodec.GroupFileRead, adscodec.GroupFileClose}
+			if err != nil || n != 7 || b.String() != "content" || !slices.Equal(r.trace, want) {
+				t.Errorf("%d %q %v, requests %v", n, b.String(), err, r.trace)
+			}
+			r.set(noSearch)
+			if _, err = f.ReadFile(ctx, "nothing", &b, client.ReadOptions{}); !errors.Is(err, adscodec.CodeNotFound) {
+				t.Error(err)
+			}
+			for name, change := range map[string]func() error{
+				"write": func() error {
+					_, err := f.WriteFile(ctx, "a.txt", strings.NewReader("x"), client.WriteOptions{Overwrite: true})
+					return err
+				},
+				"append": func() error {
+					_, err := f.AppendFile(ctx, "a.txt", strings.NewReader("x"), client.AppendOptions{})
+					return err
+				},
+				"delete": func() error { return f.DeleteFile(ctx, "a.txt") },
+			} {
+				r.set(noSearch)
+				if err := change(); !errors.Is(err, refusal) || !slices.Equal(r.trace, want[:1]) || r.content("a.txt") != "content" {
+					t.Errorf("%s: %v, requests %v", name, err, r.trace)
+				}
+			}
+			// Any other error of the search ends the read.
+			r.set(func(_ int, q server.Request, pass passing) ([]byte, error) {
+				return nil, adscodec.CodeDeviceError
+			})
+			if _, err = f.ReadFile(ctx, "a.txt", &b, client.ReadOptions{}); err == nil || len(r.trace) != 1 {
+				t.Error(err, r.trace)
+			}
+		})
 	}
 }

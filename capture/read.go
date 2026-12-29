@@ -5,6 +5,7 @@ package capture
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
@@ -23,10 +24,28 @@ type reader struct {
 	names   map[handle]string
 	watched map[handle]int // places in r.Subscriptions
 	items   int            // that can still be kept
+	memory  int            // that they can still take, by the estimates below
 }
 
+// A part of a sum command and a subscription are small in a recording and larger here:
+// a sample of a subscription that the recording has no request for takes 8 bytes of a
+// frame, and makes a Subscription. So what is kept of them is bounded by the bytes of
+// the messages too: itemsBase and itemsFactor times those bytes, in the estimates
+// subscriptionMemory and itemMemory, which have the room that a growing list and the
+// index of the subscriptions take while they are made.
+const (
+	itemsBase          = 4 << 20
+	itemsFactor        = 8
+	subscriptionMemory = 512
+	itemMemory         = 96
+)
+
 func newReader(f *capture.File, items int) *reader {
-	return &reader{f: f, r: &Recording{}, names: map[handle]string{}, watched: map[handle]int{}, items: items}
+	memory := itemsBase
+	for i := range f.Messages {
+		memory += itemsFactor * len(f.Messages[i].Data)
+	}
+	return &reader{f: f, r: &Recording{}, names: map[handle]string{}, watched: map[handle]int{}, items: items, memory: memory}
 }
 
 // A datagram of the discovery protocol: four bytes that are always the same, an invoke ID, and
@@ -41,17 +60,19 @@ func (r *reader) read() *Recording {
 	*q = Quality{Packets: r.f.Packets, Other: r.f.Other, Repeated: r.f.Repeated, Gaps: r.f.Gaps, Conflicts: r.f.Conflicts, Incomplete: r.f.Incomplete}
 	r.r.Reconstructed = r.f.Reconstructed
 	exchanges, short := r.f.Exchanges()
-	q.Malformed = short
+	q.Malformed = short + r.f.Short // those without room for an AMS header are no messages
 	// What a message says holds from its place in the file on, so answers and samples are
 	// looked at in that order, and requests when they come.
-	requests, answers := map[*capture.Message]int{}, map[*capture.Message]int{}
+	// For each message the exchange that it is the request of, or the answer of when it
+	// is negative, counted from 1: two numbers for a message, and no table that grows.
+	of := make([]int32, len(r.f.Messages))
 	r.r.Exchanges = make([]Exchange, len(exchanges))
 	for i, e := range exchanges {
 		if e.Request != nil {
-			requests[e.Request] = i
+			of[e.RequestAt] = int32(i + 1)
 		}
 		if e.Response != nil {
-			answers[e.Response] = i
+			of[e.ResponseAt] = -int32(i + 1)
 		}
 	}
 	for i := range r.f.Messages {
@@ -67,13 +88,18 @@ func (r *reader) read() *Recording {
 			continue
 		}
 		q.Messages++
-		if n, ok := requests[m]; ok {
-			r.request(&r.r.Exchanges[n], m)
-		} else if n, ok := answers[m]; ok {
-			r.answer(&r.r.Exchanges[n], m)
+		if n := of[i]; n > 0 {
+			r.request(&r.r.Exchanges[n-1], m)
+		} else if n < 0 {
+			r.answer(&r.r.Exchanges[-n-1], m)
 		} else if len(m.Data) >= capture.HeaderLen {
 			r.samples(m)
 		}
+	}
+	// A list that was doubled can have room for as many again: it is kept as long as
+	// it is.
+	if list := r.r.Subscriptions; cap(list)-len(list) > len(list)/4 {
+		r.r.Subscriptions = slices.Clone(list)
 	}
 	for _, s := range r.r.Subscriptions {
 		if !s.Requested {
@@ -172,13 +198,23 @@ func (r *reader) release(e *Exchange, q adscodec.WriteRequest) {
 	}
 }
 
-// add keeps a part of a sum command, as far as there is room.
-func (r *reader) add(e *Exchange, group, offset uint32, data []byte) {
-	if r.items == 0 {
+// room takes the place of one part of a sum command or of one subscription, and the memory
+// that it is estimated to take. Without room it counts what is left out.
+func (r *reader) room(memory int) bool {
+	if r.items == 0 || r.memory < memory {
 		r.r.Quality.LeftOut++
-		return
+		return false
 	}
 	r.items--
+	r.memory -= memory
+	return true
+}
+
+// add keeps a part of a sum command, as far as there is room.
+func (r *reader) add(e *Exchange, group, offset uint32, data []byte) {
+	if !r.room(itemMemory) {
+		return
+	}
 	e.Items = append(e.Items, Item{Group: group, Offset: offset, Name: r.name(e, group, offset, data)})
 }
 
@@ -312,9 +348,12 @@ func (r *reader) subscribed(e *Exchange, n uint32, q adscodec.AddNotificationReq
 	k := handle{e.Client, e.Device, n}
 	i, ok := r.watched[k]
 	if !ok || r.r.Subscriptions[i].Requested || r.r.Subscriptions[i].Frame < e.Frame {
+		if !r.room(subscriptionMemory) {
+			return
+		}
 		i = len(r.r.Subscriptions)
 		r.watched[k] = i
-		r.r.Subscriptions = append(r.r.Subscriptions, Subscription{Client: e.Client, Device: e.Device, Handle: n})
+		r.r.Subscriptions = push(r.r.Subscriptions, Subscription{Client: e.Client, Device: e.Device, Handle: n})
 	} // else a device sent the first sample before this answer
 	s := &r.r.Subscriptions[i]
 	s.Requested, s.Group, s.Offset, s.Name, s.Cycle, s.Frame = true, q.Group, q.Offset, name, q.Cycle, e.Frame
@@ -338,9 +377,12 @@ func (r *reader) samples(m *capture.Message) {
 		k := handle{client, device, s.Handle}
 		i, ok := r.watched[k]
 		if !ok {
+			if !r.room(subscriptionMemory) {
+				continue
+			}
 			i = len(r.r.Subscriptions)
 			r.watched[k] = i
-			r.r.Subscriptions = append(r.r.Subscriptions, Subscription{Client: client, Device: device, Handle: s.Handle, Frame: m.Frame})
+			r.r.Subscriptions = push(r.r.Subscriptions, Subscription{Client: client, Device: device, Handle: s.Handle, Frame: m.Frame})
 		}
 		w := &r.r.Subscriptions[i]
 		if w.Samples == 0 {
@@ -350,4 +392,14 @@ func (r *reader) samples(m *capture.Message) {
 		w.Bytes += len(s.Data)
 		w.Last = s.Time
 	}
+}
+
+// push appends v to a list that can get long, and doubles one that is full: all that
+// it allocates as it grows is four times what it has at the end, at most, and read
+// keeps no more than a quarter of room in it.
+func push[T any](list []T, v T) []T {
+	if len(list) == cap(list) {
+		list = slices.Grow(list, max(len(list), 16))
+	}
+	return append(list, v)
 }

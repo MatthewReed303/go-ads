@@ -3,7 +3,6 @@
 package adscodec
 
 import (
-	"math/bits"
 	"time"
 )
 
@@ -72,8 +71,10 @@ func (p ProcessorSettings) Append(b []byte) []byte {
 // Processors returns the numbers of the cores in Affinity, in order.
 func (p ProcessorSettings) Processors() []uint32 {
 	var all []uint32
-	for m := p.Affinity; m != 0; m &= m - 1 {
-		all = append(all, uint32(bits.TrailingZeros64(m)))
+	for i := range uint32(64) {
+		if p.Affinity>>i&1 != 0 {
+			all = append(all, i)
+		}
 	}
 	return all
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/transport"
 )
 
 // OverflowPolicy says what happens when the queue of a subscription is full.
@@ -294,55 +295,65 @@ func (c *Client) confirmed(r *call, subs []*Subscription, handles []uint32) ([][
 // push adds a sample; the reader calls it.
 func (s *Subscription) push(in adscodec.Sample) {
 	if len(in.Data) > s.req.Length {
-		s.c.count(&s.c.stats.malformed, "malformed", fmt.Errorf("sample of %d bytes, %d were asked for", len(in.Data), s.req.Length))
+		s.c.count(nMalformed, "malformed", fmt.Errorf("sample of %d bytes, %d were asked for", len(in.Data), s.req.Length))
 		return
 	}
+	switch queued, full := s.put(in); {
+	case full:
+		s.stop(ErrOverflow)
+	case queued:
+		select {
+		case s.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// put adds a sample to the queue. full says that it has no room for it, and that the
+// subscription ends for that.
+func (s *Subscription) put(in adscodec.Sample) (queued, full bool) {
 	cost := len(in.Data) + sampleOverhead
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.ended {
-		s.mu.Unlock()
-		return
+		return false, false
 	}
 	for len(s.queue) >= s.req.QueueSamples || s.bytes+cost > s.req.QueueBytes || !s.c.reserve(int64(cost)) {
-		if s.req.Overflow == FailOnOverflow {
-			s.lose()
-			s.mu.Unlock()
-			s.stop(ErrOverflow)
-			return
-		}
 		s.lose()
+		if s.req.Overflow == FailOnOverflow {
+			return false, true
+		}
 		if len(s.queue) == 0 { // the memory of the client is used up by others
-			s.mu.Unlock()
-			return
+			return false, false
 		}
 		s.dropFirst()
 	}
 	s.bytes += cost
 	s.queue = append(s.queue, Sample{Time: in.Time, Data: bytes.Clone(in.Data), Lost: s.gap})
 	s.gap = 0
-	s.mu.Unlock()
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
+	return true, false
 }
 
 // lost1 counts a sample that the client had no memory to read.
 func (s *Subscription) lost1() {
-	s.mu.Lock()
-	if !s.ended {
-		s.lose()
-	}
-	s.mu.Unlock()
+	s.loseOne()
 	if s.req.Overflow == FailOnOverflow {
 		s.stop(ErrOverflow)
+	}
+}
+
+func (s *Subscription) loseOne() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.ended {
+		s.lose()
 	}
 }
 
 func (s *Subscription) lose() {
 	s.lost++
 	s.gap++
-	s.c.stats.lost.Add(1)
+	s.c.add(nLost, 1)
 }
 
 // dropFirst removes the first sample and keeps the gap it reported.
@@ -374,20 +385,26 @@ func (s *Subscription) run() {
 		close(s.done)
 	}()
 	for {
-		s.mu.Lock()
-		if s.ended {
-			s.mu.Unlock()
+		next, has, ended := s.next()
+		switch {
+		case ended:
 			return
-		}
-		if len(s.queue) == 0 {
-			s.mu.Unlock()
+		case has:
+			s.call(next)
+		default:
 			<-s.wake
-			continue
 		}
-		next := s.takeFirst()
-		s.mu.Unlock()
-		s.call(next)
 	}
+}
+
+// next takes the first sample of the queue, if it has one and the subscription lasts.
+func (s *Subscription) next() (next Sample, has, ended bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended || len(s.queue) == 0 {
+		return next, false, s.ended
+	}
+	return s.takeFirst(), true, false
 }
 
 func (s *Subscription) call(sample Sample) {
@@ -424,16 +441,7 @@ func (s *Subscription) end(err error) {
 // Then the caller has to tell the device, and to call changed; or background
 // does, on a goroutine of its own.
 func (s *Subscription) detach(err error, background func()) bool {
-	s.c.mu.Lock()
-	mine := s.c.subs[s.key] == s
-	if mine {
-		delete(s.c.subs, s.key)
-		s.c.changing++
-		if background != nil {
-			s.c.startLocked(true, background)
-		}
-	}
-	s.c.mu.Unlock()
+	mine := s.c.take(s, background)
 	if mine {
 		s.end(err)
 	}
@@ -488,7 +496,18 @@ func (s *Subscription) Unsubscribe(ctx context.Context) error {
 // go on until the connection ends. It does not release handles of symbols, and
 // does not wait for notification handlers, so that a handler may call it.
 //
-// The connection is closed in any case, at the latest when ctx ends. An error
+// The connection is closed in any case, at the latest when ctx ends, and Shutdown
+// returns then: also when the connection was ending before, by itself or by a Close
+// that still waits. With [WithRegistration] the port is given back to the router, and
+// when the router has not confirmed that before ctx ends, or within a second, the
+// connection is closed all the same and the error is [ErrPortKept], with that of ctx
+// in it when ctx ended: nothing of the client is left then, and the router frees the
+// port when it sees the end of the connection. The log of the client has ended with
+// the connection by then: the error is the only place that says it. A connection
+// that waits for application code when it closes, as that of package adsmqtt does for
+// its function of events, is closed with ctx and waits no longer than that. One of
+// [WithDialer] or of a serial line that takes longer to close goes on by itself, and the
+// error says so, up to half a second after ctx ended. Any other error
 // means that a device may have kept a subscription: it did not confirm a removal,
 // ctx ended first, or the connection was lost or closed before. That can also be a
 // subscription from before Shutdown, for which [Device.Subscribe] or
@@ -497,33 +516,56 @@ func (s *Subscription) Unsubscribe(ctx context.Context) error {
 // more than once and from multiple goroutines.
 func (c *Client) Shutdown(ctx context.Context) error {
 	err := c.unsubscribeAll(ctx)
-	_ = c.Close()
-	if err != nil {
-		return fmt.Errorf("shutdown: a device may have kept subscriptions: %w", err)
+	c.closeWithin(ctx)
+	c.fail(ErrClosed)
+	// The connection can be closing already, by its reader or by a Close elsewhere, and
+	// that waits for as long as a Close does: closing it again with ctx gives this call
+	// the time of ctx, and it waits no longer for what the other one waits for.
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		c.wg.Wait()
+	}()
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+		// Also when a port is being given back to the router: the time of ctx is all
+		// that Shutdown has, and what the router has not confirmed by then is said below.
+		_ = c.conn.CloseContext(ctx)
 	}
-	return nil
+	if err != nil {
+		err = fmt.Errorf("shutdown: a device may have kept subscriptions: %w", err)
+	}
+	if ended := contextError(ctx); ended != nil && c.conn.Closing() {
+		err = errors.Join(err, fmt.Errorf("shutdown: %w: %w", transport.ErrClosing, ended))
+	}
+	if kept := c.portKept(ctx); kept != nil {
+		return errors.Join(err, fmt.Errorf("shutdown: %w", kept))
+	}
+	return err
+}
+
+// portKept returns [ErrPortKept] when the end of the connection asked the router to take
+// a port back and the router did not confirm it: the time was that of ctx, or the second
+// that a router has.
+func (c *Client) portKept(ctx context.Context) error {
+	if !c.askedBack() || c.returned.Load() {
+		return nil
+	}
+	if err := contextError(ctx); err != nil {
+		return fmt.Errorf("%w: port %d: %w", ErrPortKept, c.local.Port, err)
+	}
+	return fmt.Errorf("%w: port %d: the router did not confirm within %v", ErrPortKept, c.local.Port, transport.GiveBack)
 }
 
 // unsubscribeAll removes subscriptions until there are none. It returns the first
 // reason why a device may have kept one.
 func (c *Client) unsubscribeAll(ctx context.Context) error {
 	for {
-		c.mu.Lock()
-		c.ending = true
-		if c.err != nil || len(c.subs) == 0 && c.changing == 0 {
-			err := c.kept
-			if err == nil && !errors.Is(c.err, ErrClosed) {
-				err = c.err
-			}
-			c.mu.Unlock()
+		subs, quiet, done, err := c.remaining()
+		if done {
 			return err
 		}
-		subs := slices.Collect(maps.Values(c.subs))
-		if c.quiet == nil && c.changing > 0 {
-			c.quiet = make(chan struct{})
-		}
-		quiet := c.quiet
-		c.mu.Unlock()
 
 		if len(subs) > 0 {
 			c.removeAll(ctx, subs)
@@ -602,4 +644,56 @@ func (s *Subscription) Lost() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.lost
+}
+
+// take removes s from the subscriptions of the client, and reports whether it was there.
+// background then runs on a goroutine of the client.
+func (c *Client) take(s *Subscription, background func()) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.subs[s.key] != s {
+		return false
+	}
+	delete(c.subs, s.key)
+	c.changing++
+	if background != nil {
+		c.startLocked(true, background)
+	}
+	return true
+}
+
+// askedBack reports whether the end of the connection asked the router to take a port back.
+func (c *Client) askedBack() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hangUp != nil
+}
+
+// closeWithin gives a connection that waits for application code when it closes until ctx
+// ends.
+func (c *Client) closeWithin(ctx context.Context) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.within = ctx
+}
+
+// remaining returns the subscriptions that are left to remove, and a channel that is
+// closed when none is being added or removed. done says that there is nothing left, with
+// the first reason why a device may have kept one.
+func (c *Client) remaining() (subs []*Subscription, quiet chan struct{}, done bool, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ending = true
+	if c.err != nil || len(c.subs) == 0 && c.changing == 0 {
+		err = c.kept
+		if err == nil && !errors.Is(c.err, ErrClosed) {
+			err = c.err
+		}
+		return nil, nil, true, err
+	}
+	subs = slices.Collect(maps.Values(c.subs))
+	if c.quiet == nil && c.changing > 0 {
+		c.quiet = make(chan struct{})
+	}
+	return subs, c.quiet, false, nil
 }

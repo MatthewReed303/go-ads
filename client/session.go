@@ -83,7 +83,8 @@ type Session struct {
 	changed chan struct{}         // closed when client changes
 	ending  bool                  // Close or Shutdown was called
 	running int                   // goroutines
-	stats   SessionStats          // Total has the counters of the clients that ended, and no gauges
+	stats   SessionStats          // Total has the records that the clients that ended did not log, and no more
+	total   *counters             // what all clients counted, each as it counted it for itself
 	starts  map[ams.NetID]*starts // of the devices that were looked at
 	watched []ams.NetID           // by [Session.WatchRestarts]
 	clients []*Client             // those that did not end yet: a handler can outlive its connection
@@ -94,11 +95,23 @@ type SessionStats struct {
 	Connections    uint64 `json:"connections"`    // made, the first included
 	FailedAttempts uint64 `json:"failedAttempts"` // to connect again
 	Subscriptions  int    `json:"subscriptions"`  // of [Session.Subscribe], now
+	// Unfinished is how many connections before this one have not ended: a handler of
+	// theirs still runs. With [MaxUnfinished] of them the session does not connect again.
+	Unfinished int `json:"unfinished"`
 
-	// Total adds up the [Stats] of every connection, also of those that were short.
-	// Pending, Subscriptions, Handles and Memory are what is in use now.
+	// Total has what every connection of the session counted in its [Stats], also those
+	// that were short, and also what one counts after it has ended: a request that
+	// was on its way then, and one that is asked of it later. Each is counted once, when
+	// its connection counts it. Pending, Subscriptions, Handles and Memory are what is
+	// in use now.
 	Total Stats `json:"total"`
 }
+
+// MaxUnfinished is how many connections that were lost can wait for their handlers at a
+// time. A handler that does not return keeps its [Client], with what that one holds. A
+// session with that many does not connect again until one of them has ended:
+// [Session.Client] fails with [ErrConnectionLost] and says so.
+const MaxUnfinished = 4
 
 // DialSession connects as [Dial] does. When that fails it returns the error and
 // tries nothing again. ctx limits this first connection only; each later attempt
@@ -113,11 +126,15 @@ func DialSession(ctx context.Context, address string, r Reconnect, opts ...Optio
 	if r.MinWait < 0 || r.MaxWait < r.MinWait {
 		return nil, fmt.Errorf("ads: reconnect: waits from %v to %v", r.MinWait, r.MaxWait)
 	}
+	// Every client of the session counts into total what it counts for itself, at the
+	// time and for as long as it does: also after its connection has ended.
+	total := new(counters)
+	opts = append(slices.Clone(opts), func(c *config) { c.total = total })
 	c, err := Dial(ctx, address, opts...)
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{address: address, opts: opts, wait: r, ended: make(chan struct{}), done: make(chan struct{}), changed: make(chan struct{})}
+	s := &Session{address: address, opts: opts, total: total, wait: r, ended: make(chan struct{}), done: make(chan struct{}), changed: make(chan struct{})}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.running = 1
 	s.set(c, nil)
@@ -142,10 +159,12 @@ func (s *Session) run(c *Client) {
 			if !s.set(nil, err) || sleep(s.ctx, b.wait()) != nil {
 				return
 			}
+			if s.unfinished() >= MaxUnfinished {
+				err = fmt.Errorf("%w: %d connections before have not ended, as handlers of theirs do not return", ErrConnectionLost, MaxUnfinished)
+				continue
+			}
 			if c, err = s.dial(); err != nil {
-				s.mu.Lock()
-				s.stats.FailedAttempts++
-				s.mu.Unlock()
+				s.count(func(st *SessionStats) { st.FailedAttempts++ })
 			}
 		}
 		s.lookAll(c)
@@ -210,7 +229,7 @@ func (s *Session) set(c *Client, err error) bool {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.clients = slices.DeleteFunc(s.clients, func(o *Client) bool { return o == c })
-			s.stats.Total.addCounters(c.Stats())
+			s.stats.Total.LogDropped += c.log.Dropped()
 		}()
 	}
 	if s.ending {
@@ -223,6 +242,13 @@ func (s *Session) set(c *Client, err error) bool {
 	close(s.changed)
 	s.changed = make(chan struct{})
 	return !s.ending
+}
+
+// unfinished returns how many clients have not ended.
+func (s *Session) unfinished() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.clients)
 }
 
 func (s *Session) goroutineEnded() {
@@ -238,6 +264,10 @@ func (s *Session) goroutineEnded() {
 func (s *Session) now() (*Client, <-chan struct{}, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.nowLocked()
+}
+
+func (s *Session) nowLocked() (*Client, <-chan struct{}, error) {
 	if s.ending {
 		return nil, s.changed, ErrClosed
 	}
@@ -248,6 +278,58 @@ func (s *Session) now() (*Client, <-chan struct{}, error) {
 		return nil, s.changed, err
 	}
 	return s.client, s.changed, nil
+}
+
+// SessionState says whether a [Session] has a connection.
+type SessionState int
+
+// The states of a session.
+const (
+	SessionConnected    SessionState = iota + 1 // there is a connection
+	SessionReconnecting                         // there is none, and the session tries to make one
+	SessionClosed                               // Close or Shutdown was called
+)
+
+func (s SessionState) String() string {
+	switch s {
+	case SessionConnected:
+		return "connected"
+	case SessionReconnecting:
+		return "reconnecting"
+	case SessionClosed:
+		return "closed"
+	}
+	return fmt.Sprintf("SessionState(%d)", int(s))
+}
+
+// SessionStatus is the state of a [Session] at one moment.
+type SessionStatus struct {
+	State SessionState
+	// Err is why there is no connection: [ErrConnectionLost] with the reason, or
+	// [ErrClosed]. It is nil with a connection.
+	Err error
+	// Connections is how many were made until now, the first included.
+	Connections uint64
+	// Changed is closed when the state is another one, or the connection: after a
+	// connection that was lost and made again in between, too.
+	Changed <-chan struct{}
+}
+
+// Status returns the state of now, and a channel to wait for the next one. It never
+// waits. Being connected says that the router took the connection, and nothing about a
+// device behind it.
+func (s *Session) Status() SessionStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, changed, err := s.nowLocked()
+	st := SessionStatus{State: SessionConnected, Err: err, Connections: s.stats.Connections, Changed: changed}
+	switch {
+	case s.ending:
+		st.State = SessionClosed
+	case err != nil:
+		st.State = SessionReconnecting
+	}
+	return st
 }
 
 // Client returns the client of the connection of now. Without a connection it fails
@@ -295,10 +377,14 @@ func (s *Session) Stats() SessionStats {
 	defer s.mu.Unlock()
 	stats := s.stats
 	for _, c := range s.clients {
+		if c != s.client {
+			stats.Unfinished++
+		}
 		now := c.Stats()
-		stats.Total.addCounters(now)
+		stats.Total.LogDropped += now.LogDropped
 		stats.Total.addGauges(now, c.Err() == nil)
 	}
+	s.total.load(&stats.Total)
 	return stats
 }
 
@@ -324,14 +410,19 @@ func (s *Session) Close() error {
 
 // Shutdown removes the subscriptions at the device, as [Client.Shutdown] does, and
 // then closes the session. Without a connection it fails with [ErrNotSent]: the
-// device can still have the subscriptions of the one before.
+// device can still have the subscriptions of the one before. It returns when ctx
+// ends at the latest, also while a connection is lost or made again.
 func (s *Session) Shutdown(ctx context.Context) error {
 	c, err := s.Client()
 	s.end()
 	if err == nil {
 		err = c.Shutdown(ctx)
 	}
-	_ = s.Close()
+	s.cancel()
+	select {
+	case <-s.ended:
+	case <-ctx.Done(): // a connection that still closes has the time of a Close
+	}
 	return err
 }
 
@@ -378,6 +469,7 @@ type SessionSubscription struct {
 	now     *incarnation // nil while there is none
 	closed  bool         // Unsubscribe was called
 	err     error
+	phase   SubscriptionState        // zero while the device has it
 	stats   SessionSubscriptionStats // Lost is of the subscriptions before counted
 	counted *Subscription            // the last one that was made
 }
@@ -388,10 +480,72 @@ type SessionSubscriptionStats struct {
 	Samples    uint64 `json:"samples"`    // given to the handler
 	Gaps       uint64 `json:"gaps"`       // given to the handler
 
+	// Unknown counts the times that it was made again and a router said that the device
+	// did not answer, on a connection that stayed. It then waits for the next connection.
+	Unknown uint64 `json:"unknown"`
+
+	// Unanswered counts the times that a request to make it again had no answer within
+	// the request timeout, on a connection that stayed. It goes on waiting for that
+	// answer: see [SubscriptionUnanswered].
+	Unanswered uint64 `json:"unanswered"`
+
 	// Lost counts the samples that were dropped by the full queue or the memory limit,
 	// also those that no [Sample] has reported. What is missing in a gap is not known,
 	// and not in it.
 	Lost uint64 `json:"lost"`
+}
+
+// SubscriptionState is where a [SessionSubscription] is.
+type SubscriptionState int
+
+// The states of a subscription of a session.
+const (
+	// SubscriptionActive: the device has it, and samples come.
+	SubscriptionActive SubscriptionState = iota + 1
+	// SubscriptionInterrupted: the connection is lost or the device ended it, and it
+	// is being made again, or waits for a connection or for the next attempt.
+	SubscriptionInterrupted
+	// SubscriptionUnanswered: a request to make it again has had no answer for longer
+	// than the request timeout, and the connection is still there. Nothing is sent
+	// again, as nobody knows what the device did with that request: it stays like this
+	// until the answer comes or the connection ends. An application that does not want
+	// to wait closes the [Client] of the session, which then connects again.
+	SubscriptionUnanswered
+	// SubscriptionUnknown: a router said that the device did not answer such a
+	// request. It waits for the next connection of the session, see
+	// [SubscriptionUnanswered].
+	SubscriptionUnknown
+	// SubscriptionEnded: it does not come back. See [SessionSubscription.Err].
+	SubscriptionEnded
+)
+
+// String returns the name of the state.
+func (s SubscriptionState) String() string {
+	names := [...]string{"?", "active", "interrupted", "unanswered", "unknown", "ended"}
+	if s < 1 || int(s) >= len(names) {
+		return fmt.Sprintf("SubscriptionState(%d)", int(s))
+	}
+	return names[s]
+}
+
+// State returns where the subscription is now. Without a call of it nothing is
+// reported about a subscription that waits: the handler got one [Gap], and gets the
+// next sample when there is one.
+func (u *SessionSubscription) State() SubscriptionState {
+	select {
+	case <-u.done:
+		return SubscriptionEnded
+	default:
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	switch {
+	case u.closed:
+		return SubscriptionEnded
+	case u.phase == 0:
+		return SubscriptionActive
+	}
+	return u.phase
 }
 
 // incarnation is a SessionSubscription on one connection.
@@ -422,10 +576,19 @@ type incarnation struct {
 //   - with [adscodec.CodeSymbolNotFound] when the name is gone.
 //   - with [ErrOverflow] or [ErrHandler], as any subscription.
 //
-// After any other error, such as a PLC that is not started yet, it tries again with
-// the waits of [Reconnect]. The device can also end a subscription while the
-// connection stays; Beckhoff specifies one sample without data for that, and it is
-// treated in the same way.
+// After an answer with another error, such as that of a PLC that is not started yet,
+// it tries again with the waits of [Reconnect]. The device can also end a subscription
+// while the connection stays; Beckhoff specifies one sample without data for that, and
+// it is treated in the same way.
+//
+// No request to make it again is repeated while nobody knows what the device did with
+// it. The subscription waits for each answer as long as the connection lasts, also
+// longer than [WithRequestTimeout]. When a router says that the device did not answer,
+// the device may have made a handle or a notification that nobody has: the
+// subscription then stays interrupted and comes back on the next connection of the
+// session, and [SessionSubscriptionStats] counts that in Unknown. An application that
+// wants it back sooner closes the [Client] of the session, which then connects again;
+// what the device keeps for the connection before is up to it.
 //
 // The first subscription is made before Subscribe returns, and its error is
 // returned: nothing is tried again then. Group, Offset and Length of r have to be
@@ -448,16 +611,11 @@ func (s *Session) Subscribe(ctx context.Context, addr ams.Addr, name string, r S
 		u.cancel()
 		return fail(err)
 	}
-	s.mu.Lock()
-	if s.ending {
-		s.mu.Unlock()
+	if !s.begin() {
 		u.cancel()
 		in.release()
 		return fail(fmt.Errorf("%w: %w", ErrNotSent, ErrClosed))
 	}
-	s.running++
-	s.stats.Subscriptions++
-	s.mu.Unlock()
 	u.now = in
 	go u.run(in)
 	return u, nil
@@ -535,20 +693,41 @@ func (in *incarnation) release() {
 
 // run makes the subscription again after each interruption.
 func (u *SessionSubscription) run(in *incarnation) {
-	err := u.keep(in)
+	u.ended(u.keep(in))
+	u.cancel()
+	close(u.done)
+	u.s.count(func(st *SessionStats) { st.Subscriptions-- })
+	u.s.goroutineEnded()
+}
+
+// ended notes why the subscription ended: for no reason when it was removed.
+func (u *SessionSubscription) ended(err error) {
 	u.mu.Lock()
+	defer u.mu.Unlock()
 	u.err = err
 	if u.closed {
 		u.err = nil
 	}
 	u.now = nil
-	u.mu.Unlock()
-	u.cancel()
-	close(u.done)
-	u.s.mu.Lock()
-	u.s.stats.Subscriptions--
-	u.s.mu.Unlock()
-	u.s.goroutineEnded()
+}
+
+// count changes the counters of the session.
+func (s *Session) count(change func(*SessionStats)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	change(&s.stats)
+}
+
+// begin counts a subscription that starts, unless the session is ending.
+func (s *Session) begin() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ending {
+		return false
+	}
+	s.running++
+	s.stats.Subscriptions++
+	return true
 }
 
 // keep returns why the subscription ended.
@@ -566,6 +745,7 @@ func (u *SessionSubscription) keep(in *incarnation) error {
 			<-in.sub.Done()
 			in.handle.forget()
 		}
+		u.count(func(*SessionSubscriptionStats) { u.phase = SubscriptionInterrupted })
 		switch {
 		case u.stopped():
 			return ErrClosed
@@ -625,15 +805,17 @@ func (u *SessionSubscription) again() (*incarnation, error) {
 		if err != nil {
 			return nil, ErrClosed
 		}
-		in, err := u.subscribe(u.ctx, c)
+		// It waits for each answer as long as the connection lasts: an answer that is late
+		// says what the device did, and a request that was given up does not. Who asks
+		// for the state learns that it waits.
+		u.count(func(*SessionSubscriptionStats) { u.phase = SubscriptionInterrupted })
+		late := time.AfterFunc(c.cfg.timeout, func() {
+			u.count(func(s *SessionSubscriptionStats) { s.Unanswered++; u.phase = SubscriptionUnanswered })
+		})
+		in, err := u.subscribe(context.WithValue(u.ctx, patient{}, true), c)
+		late.Stop()
 		if err == nil {
-			u.mu.Lock()
-			closed := u.closed
-			if !closed {
-				u.now = in
-			}
-			u.mu.Unlock()
-			if closed {
+			if closed := !u.back(in); closed {
 				in.release()
 				<-in.sub.Done()
 				return nil, ErrClosed
@@ -642,6 +824,19 @@ func (u *SessionSubscription) again() (*incarnation, error) {
 		}
 		if errors.Is(err, ErrStaleTypes) && !errors.Is(err, ErrRestarted) || errors.Is(err, adscodec.CodeSymbolNotFound) {
 			return nil, fmt.Errorf("subscribe %s %q again: %w", u.addr, u.name, err)
+		}
+		// A router said that no answer came. The device may have the handle or the
+		// notification of this attempt, and another attempt on this connection could add one
+		// more: nothing is repeated (ADR 0002). On the next connection nothing of this one
+		// counts, and after a restart the device has nothing.
+		if errors.Is(err, ErrOutcomeUnknown) && !errors.Is(err, ErrRestarted) && c.Err() == nil {
+			u.count(func(s *SessionSubscriptionStats) { s.Unknown++; u.phase = SubscriptionUnknown })
+			select {
+			case <-c.Disconnected():
+			case <-u.ctx.Done():
+				return nil, ErrClosed
+			}
+			continue
 		}
 		if c.Err() == nil && sleep(u.ctx, b.wait()) != nil {
 			return nil, ErrClosed
@@ -657,16 +852,33 @@ func (u *SessionSubscription) again() (*incarnation, error) {
 // It does not wait for the handler, so that the handler may call it. It is safe to
 // call more than once and from multiple goroutines.
 func (u *SessionSubscription) Unsubscribe(ctx context.Context) error {
-	u.mu.Lock()
-	in := u.now
-	first := !u.closed
-	u.closed, u.now = true, nil
-	u.mu.Unlock()
+	in, first := u.close()
 	u.cancel()
 	if connected := in != nil && in.client.Err() == nil; !first || !connected {
 		return nil // there is nothing to remove, or nobody to ask
 	}
 	return errors.Join(in.sub.Unsubscribe(ctx), in.handle.Close(ctx))
+}
+
+// close notes that the subscription is removed, and returns what it had on the connection
+// of now, and whether this is the first time.
+func (u *SessionSubscription) close() (in *incarnation, first bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	in, first = u.now, !u.closed
+	u.closed, u.now = true, nil
+	return in, first
+}
+
+// back notes that the subscription is there again, unless it was removed meanwhile.
+func (u *SessionSubscription) back(in *incarnation) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
+		return false
+	}
+	u.now, u.phase = in, 0
+	return true
 }
 
 // Done returns a channel that is closed when the subscription ended for good and

@@ -65,16 +65,24 @@ func ParseLogEntry(b []byte) (LogEntry, error) {
 }
 
 // Append appends the encoded entry, the text with a zero byte that its length does not count. A longer name of
-// the sender is cut.
-func (e LogEntry) Append(b []byte) []byte {
+// the sender is cut. A text of more bytes than its length of 32 bits can say is an error,
+// with [ErrMalformed], and nothing is appended.
+func (e LogEntry) Append(b []byte) ([]byte, error) { return e.append(b, uint64(len(e.Text))) }
+
+// append is Append for a text of n bytes.
+func (e LogEntry) append(b []byte, n uint64) ([]byte, error) {
+	size, err := fits32(n, "bytes of text")
+	if err != nil {
+		return nil, err
+	}
 	b = le.AppendUint64(b, fileTime(e.Time))
 	b = le.AppendUint32(b, uint32(e.Kind))
 	b = le.AppendUint32(b, uint32(e.Port))
 	var sender [logSenderLen]byte
 	copy(sender[:logSenderLen-1], e.Sender)
 	b = append(b, sender[:]...)
-	b = le.AppendUint32(b, uint32(len(e.Text)))
-	return append(append(b, e.Text...), 0)
+	b = le.AppendUint32(b, size)
+	return append(append(b, e.Text...), 0), nil
 }
 
 // LogLine is a message for the logger to take. It goes to the logger as a
@@ -94,15 +102,16 @@ const MaxLogText = 1024
 // of the format "%s", so that nothing in it is taken for a format. Text must be
 // ASCII, or UTF-8 with [LogUTF8].
 func (l LogLine) Append(b []byte) ([]byte, error) {
+	text := len(l.Text)
 	switch {
 	case len(l.Sender) >= logLineSender || !plainText(l.Sender):
 		return nil, fmt.Errorf("%w: a sender of a log line has fewer than %d ASCII characters", ErrValue, logLineSender)
-	case len(l.Text) > MaxLogText || bytes.IndexByte([]byte(l.Text), 0) >= 0:
+	case text > MaxLogText || bytes.IndexByte([]byte(l.Text), 0) >= 0:
 		return nil, fmt.Errorf("%w: a text of a log line has no zero byte, and at most %d bytes", ErrValue, MaxLogText)
 	case l.Kind&LogUTF8 == 0 && !plainText(l.Text):
 		return nil, fmt.Errorf("%w: a text with other characters than ASCII needs LogUTF8", ErrValue)
 	}
-	texts := len(logFormat) + len(l.Text) + 1
+	texts := len(logFormat) + text + 1
 	b = le.AppendUint32(b, uint32(logLineLen-4+texts))
 	b = le.AppendUint32(b, 0) // no stamps, which tells it from other notifications
 	b = le.AppendUint64(b, fileTime(l.Time))
@@ -127,10 +136,10 @@ func plainText(s string) bool {
 // ParseLogLine decodes the data of such a notification: the format as it was
 // sent, and the argument for it, both without their zero byte.
 func ParseLogLine(b []byte) (line LogLine, format, argument []byte, err error) {
-	if len(b) < logLineLen || uint64(le.Uint32(b)) != uint64(len(b)-4) || le.Uint32(b[4:]) != 0 {
+	if len(b) < logLineLen || uint64(le.Uint32(b))+4 != uint64(len(b)) || le.Uint32(b[4:]) != 0 {
 		return line, nil, nil, malformed("log line with a wrong length, or with stamps")
 	}
-	if n := le.Uint32(b[24:]); uint64(n) != uint64(len(b)-logLineLen) {
+	if n := le.Uint32(b[24:]); uint64(n)+logLineLen != uint64(len(b)) {
 		return line, nil, nil, malformed("log line with texts of %d bytes, and %d are there", n, len(b)-logLineLen)
 	}
 	parts := bytes.SplitN(b[logLineLen:], []byte{0}, 3)

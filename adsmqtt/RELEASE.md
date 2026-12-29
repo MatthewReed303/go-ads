@@ -2,6 +2,16 @@
 
 The tags of this module are `adsmqtt/vX.Y.Z`. It needs the version of go-ads in its `go.mod`.
 
+## Unreleased
+
+For the next release of this module, which needs go-ads v0.28.0. It gets its version and its date when it is tagged.
+
+- The module is not marked as experimental any longer. It was not tested with a TwinCAT device.
+- The time that `Close` and `CloseContext` of a connection or a listener have for the function of `Config.Events` is that of the call: a call whose context has ended takes nothing from a `Close` elsewhere, and `Shutdown` of a client or a server of go-ads v0.28.0 closes with its own context.
+- No call of the function of `Config.Events` or of the logger begins after a `Close` has returned, also when the `Close` gave up waiting for one that runs.
+
+---
+
 ## v0.1.0
 
 **Date:** 2026-12-28

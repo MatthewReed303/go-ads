@@ -19,12 +19,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -105,6 +108,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if *port > math.MaxUint16 {
+		return fmt.Errorf("port %d", *port)
+	}
 	if *probe != "" {
 		return ask(*probe, ams.Addr{NetID: addr.NetID, Port: uint16(*port)})
 	}
@@ -173,7 +179,16 @@ func run() error {
 		s.SetState(adscodec.DeviceState{ADS: r.ADSState, Device: r.DeviceState})
 		return nil, nil
 	})
-	if err := s.HandleRead(statsGroup, func(context.Context, server.Request) ([]byte, error) { return json.Marshal(router.Stats()) }); err != nil {
+	if err := s.HandleRead(statsGroup, func(_ context.Context, r server.Request) ([]byte, error) {
+		if r.Offset != subscribedOffset {
+			return json.Marshal(router.Stats())
+		}
+		n := 0
+		for _, c := range router.Clients() {
+			n += c.Subscriptions
+		}
+		return json.Marshal(n)
+	}); err != nil {
 		return err
 	}
 	if err := addMethods(s, f); err != nil {
@@ -282,10 +297,11 @@ func ask(router string, target ams.Addr) error {
 	if err != nil {
 		return err
 	}
-	for _, want := range []int16{7, 8} {
+	for _, want := range []int16{7, 8} { // Main.watched is an INT
 		select {
 		case got := <-samples:
-			if len(got) != 2 || got[0] != byte(want) {
+			var v int16
+			if err := binary.Read(bytes.NewReader(got), binary.LittleEndian, &v); err != nil || len(got) != 2 || v != want {
 				return fmt.Errorf("sample %x, want %d", got, want)
 			}
 		case <-ctx.Done():
@@ -306,8 +322,12 @@ func ask(router string, target ams.Addr) error {
 	return nil
 }
 
-// statsGroup answers with the counters of the router, as JSON.
-const statsGroup = 0x7E01
+// statsGroup answers with the counters of the router, as JSON. At subscribedOffset it
+// answers with the number of subscriptions that all connections have together.
+const (
+	statsGroup       = 0x7E01
+	subscribedOffset = 1
+)
 
 // settings returns those of Secure ADS. The Net ID of the router is not that of the
 // device.
@@ -496,7 +516,7 @@ func addProject(s *server.Server, name string) error {
 
 func addRoute(_ context.Context, r discovery.RouteRequest) error {
 	fmt.Println(r)
-	if r.UserName != "Administrator" || r.Password != "1" {
+	if subtle.ConstantTimeCompare([]byte(r.UserName), []byte("Administrator"))&subtle.ConstantTimeCompare([]byte(r.Password), []byte("1")) != 1 {
 		return adscodec.CodeInvalidAccess
 	}
 	return nil

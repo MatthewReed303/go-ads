@@ -29,6 +29,15 @@ func size32(b []byte) (uint32, error) {
 	return uint32(len(b)), nil
 }
 
+// fits32 returns a number of things for a 32-bit field that says how many follow, or an
+// error: an encoder writes the number that is true, or nothing.
+func fits32(n uint64, what string) (uint32, error) {
+	if n > math.MaxUint32 {
+		return 0, malformed("%d %s do not fit a 32-bit number", n, what)
+	}
+	return uint32(n), nil
+}
+
 // ReadRequest is the data of a Read request.
 type ReadRequest struct {
 	Group, Offset uint32
@@ -73,7 +82,7 @@ func ParseWriteRequest(b []byte) (WriteRequest, error) {
 	if len(b) < 12 {
 		return WriteRequest{}, malformed("write request of %d bytes, want 12 or more", len(b))
 	}
-	if n := le.Uint32(b[8:]); uint64(n) != uint64(len(b)-12) {
+	if n := le.Uint32(b[8:]); uint64(n)+12 != uint64(len(b)) {
 		return WriteRequest{}, malformed("write request announces %d bytes, has %d", n, len(b)-12)
 	}
 	return WriteRequest{le.Uint32(b), le.Uint32(b[4:]), b[12:]}, nil
@@ -104,7 +113,7 @@ func ParseReadWriteRequest(b []byte) (ReadWriteRequest, error) {
 	if len(b) < 16 {
 		return ReadWriteRequest{}, malformed("read-write request of %d bytes, want 16 or more", len(b))
 	}
-	if n := le.Uint32(b[12:]); uint64(n) != uint64(len(b)-16) {
+	if n := le.Uint32(b[12:]); uint64(n)+16 != uint64(len(b)) {
 		return ReadWriteRequest{}, malformed("read-write request announces %d bytes, has %d", n, len(b)-16)
 	}
 	return ReadWriteRequest{le.Uint32(b), le.Uint32(b[4:]), le.Uint32(b[8:]), b[16:]}, nil
@@ -134,7 +143,7 @@ func ParseWriteControlRequest(b []byte) (WriteControlRequest, error) {
 	if len(b) < 8 {
 		return WriteControlRequest{}, malformed("write control request of %d bytes, want 8 or more", len(b))
 	}
-	if n := le.Uint32(b[4:]); uint64(n) != uint64(len(b)-8) {
+	if n := le.Uint32(b[4:]); uint64(n)+8 != uint64(len(b)) {
 		return WriteControlRequest{}, malformed("write control request announces %d bytes, has %d", n, len(b)-8)
 	}
 	return WriteControlRequest{State(le.Uint16(b)), le.Uint16(b[2:]), b[8:]}, nil
@@ -235,11 +244,12 @@ func (p CodePage) AppendHandleInfo(b []byte, h HandleInfo) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(name)-1 > math.MaxUint16 {
-		return nil, malformed("type name of %d bytes", len(name)-1)
+	n := len(name) - 1 // without its zero byte
+	if n < 0 || n > math.MaxUint16 {
+		return nil, malformed("type name of %d bytes", n)
 	}
 	b = le.AppendUint32(le.AppendUint32(le.AppendUint32(b, h.Handle), h.Size), h.Decoration)
-	return append(le.AppendUint16(b, uint16(len(name)-1)), name...), nil
+	return append(le.AppendUint16(b, uint16(n)), name...), nil
 }
 
 // DeviceInfo is what a device says about itself.
@@ -321,7 +331,7 @@ func ParseCounted(b []byte) ([]byte, error) {
 	if len(b) < 4 {
 		return nil, malformed("answer of %d bytes has no length", len(b))
 	}
-	if n := le.Uint32(b); uint64(n) != uint64(len(b)-4) {
+	if n := le.Uint32(b); uint64(n)+4 != uint64(len(b)) {
 		return nil, malformed("answer announces %d bytes, has %d", n, len(b)-4)
 	}
 	return b[4:], nil

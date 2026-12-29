@@ -4,6 +4,7 @@ package capture_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -19,6 +20,8 @@ import (
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/capture"
 	"github.com/otfabric/go-ads/client"
+	files "github.com/otfabric/go-ads/internal/capture"
+	"github.com/otfabric/go-ads/internal/measure"
 	"github.com/otfabric/go-ads/server"
 )
 
@@ -208,3 +211,134 @@ func TestRecorderInput(t *testing.T) {
 type brokenWriter struct{}
 
 func (brokenWriter) Write([]byte) (int, error) { return 0, context.Canceled }
+
+// The report of a recorder that is full of samples of subscriptions that it has no
+// request for keeps as many of them as its size allows, and counts the others.
+func TestRecorderReportOfManySamples(t *testing.T) {
+	r := capture.NewRecorder(0)
+	tap := r.Connection("TCP")
+	handle, sent := uint32(0), 0
+	for sent < 2*capture.DefaultRecorder {
+		samples := make([]adscodec.Sample, 2000)
+		for i := range samples {
+			handle++
+			samples[i] = adscodec.Sample{Handle: handle, Time: time.Unix(1_800_000_000, 0)}
+		}
+		b, err := adscodec.AppendNotification(nil, samples)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame := amsFrame(adscodec.CmdNotification, false, 0, b)
+		tap.Record(false, frame)
+		sent += len(frame)
+	}
+	all := r.Recording()
+	// 4 MiB, and 8 times what the recorder holds, with 512 bytes for a subscription.
+	most := (4<<20 + 8*capture.DefaultRecorder) / 512
+	if n := len(all.Subscriptions); n == 0 || n > most || all.Quality.LeftOut == 0 || all.Quality.Complete() {
+		t.Errorf("%d subscriptions, at most %d: %+v", n, most, all.Quality)
+	}
+}
+
+// What a whole Recording keeps goes by the bytes of its ADS messages: 4 MiB and 16 times
+// those bytes at most, as LIMITATIONS.md says. Half of that is for the parts of sum
+// commands and the subscriptions, which have their own count, and half for the
+// exchanges: a request without data has 32 bytes, and its Exchange several times that.
+// The recordings here have what keeps the most of both: requests without data, and
+// samples of subscriptions that nothing asked for. One is the report of a recorder of the
+// default size, the other a file of the largest recorder. All that reading one allocates
+// is 4 MiB and 48 times the bytes of its file at most: the lists have their size from a
+// count, or grow without a copy. TestReadTakesMemoryOfTheFile of the package that reads
+// the files has those of the other formats, with the most packets for their bytes.
+func TestRecordingTakesMemoryOfItsSize(t *testing.T) {
+	const base, factor, all, peak, stepBytes = recordingBase, recordingKept, recordingFactor, recordingPeak, recordingStep
+	for name, mix := range map[string]struct{ size, requests, samples int }{
+		"the default":                                 {0, 600, 2000},
+		"the default, requests":                       {0, 600, 0},
+		"the default, mostly requests":                {0, 3000, 1000},
+		"the default, samples":                        {0, 0, 2000},
+		"the default, a sample a request":             {0, 2000, 2000},
+		"the default, a request and a sample in turn": {0, 1, 1},
+		"the default, three samples for a request":    {0, 1, 3},
+		"the largest":                                 {capture.MaxRecorder, 600, 2000},
+	} {
+		size := mix.size
+		r := capture.NewRecorder(size)
+		tap := r.Connection("TCP")
+		handle, id, sent, frames := uint32(0), uint32(0), 0, 0
+		for sent+96*frames < cmp.Or(size, capture.DefaultRecorder)*3/4 { // nothing is dropped: a recorder counts 88 bytes for a frame, and its bytes
+			frames += mix.requests + 1
+			for range mix.requests {
+				id++
+				frame := amsFrame(adscodec.CmdReadDeviceInfo, false, id, nil)
+				tap.Record(true, frame)
+				sent += len(frame)
+			}
+			samples := make([]adscodec.Sample, mix.samples)
+			for i := range samples {
+				handle++
+				samples[i] = adscodec.Sample{Handle: handle, Time: time.Unix(1_800_000_000, 0)}
+			}
+			b, err := adscodec.AppendNotification(nil, samples)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame := amsFrame(adscodec.CmdNotification, false, 0, b)
+			tap.Record(false, frame)
+			sent += len(frame)
+		}
+		var file bytes.Buffer
+		if _, err := r.WriteTo(&file); err != nil {
+			t.Fatal(err)
+		}
+		for from, read := range map[string]func() (*capture.Recording, error){
+			"the recorder": func() (*capture.Recording, error) { return r.Recording(), nil },
+			"its file":     func() (*capture.Recording, error) { return capture.Read(bytes.NewReader(file.Bytes())) },
+		} {
+			var got *capture.Recording
+			var err error
+			steps := files.Steps()
+			took := measure.Of(func() any { got, err = read(); return got })
+			steps = files.Steps() - steps
+			if err != nil {
+				t.Fatal(err)
+			}
+			kept, made, most := took.Kept, took.Allocated, base+factor*sent
+			atOnce, work := base+peak*file.Len(), int64(file.Len())/stepBytes+16
+			t.Logf("%s, from %s: %d bytes of messages in a file of %d: %d exchanges, %d subscriptions, %d left out: %d bytes kept (%.1f times), %d allocated (%.1f times the file), bound %d, %d in use at one time (%.1f times the file, %d looks), %d steps of %d, in %v",
+				name, from, sent, file.Len(), len(got.Exchanges), len(got.Subscriptions), got.Quality.LeftOut, kept, float64(kept)/float64(sent), made, float64(made)/float64(file.Len()), most,
+				took.Peak, float64(took.Peak)/float64(file.Len()), took.Samples, steps, work, took.Time)
+			if len(got.Exchanges) != int(id) || got.Quality.Dropped != 0 || (len(got.Subscriptions) == 0) != (mix.samples == 0) || kept > most || made > base+all*file.Len() {
+				t.Errorf("%s, from %s: %d exchanges and %d subscriptions keep %d bytes, of %d allocated, for %d bytes of messages: the bounds are %d and %d",
+					name, from, len(got.Exchanges), len(got.Subscriptions), kept, made, sent, most, base+all*file.Len())
+			}
+			if took.Peak > atOnce || steps > work {
+				t.Errorf("%s, from %s: %d bytes in use at one time and %d steps for a file of %d: the bounds are %d and %d", name, from, took.Peak, steps, file.Len(), atOnce, work)
+			}
+		}
+	}
+}
+
+// What a Recording takes, as LIMITATIONS.md has it: recordingBase and recordingKept
+// times the bytes of its messages kept, recordingBase and recordingFactor times the
+// bytes of its file allocated in all, recordingBase and recordingPeak times those in use
+// at one time, and a step of reading for recordingStep bytes of the file, and 16: a
+// packet, a segment, a message or a part of one.
+const (
+	recordingBase   = 4 << 20
+	recordingKept   = 16
+	recordingFactor = 48
+	recordingPeak   = 16
+	recordingStep   = 8
+)
+
+// The figures of LIMITATIONS.md for a recording of MaxFile bytes are those of the
+// bounds here.
+func TestWorstCaseIsWhatTheDocumentSays(t *testing.T) {
+	const file int64 = capture.MaxFile
+	measure.Figures(t, "../LIMITATIONS.md", map[string]string{
+		"allocated in all":           measure.GiB(recordingBase + recordingFactor*file),
+		"kept, and in use at a time": measure.GiB(recordingBase + recordingKept*file),
+		"in use at one time":         measure.GiB(recordingBase + recordingPeak*file),
+	})
+}

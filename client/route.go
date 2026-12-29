@@ -37,7 +37,7 @@ func (d *Device) Routes(ctx context.Context) ([]adscodec.RouteEntry, error) {
 		}
 		routes = append(routes, r)
 	}
-	return nil, fmt.Errorf("list routes %s: %w: more than %d routes", d.addr, ErrLimit, maxRoutes)
+	return nil, d.over(fmt.Errorf("list routes %s: %w: more than %d routes", d.addr, ErrLimit, maxRoutes))
 }
 
 // AddRoute adds a route to a TwinCAT device that already has one for this

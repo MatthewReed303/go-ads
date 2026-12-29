@@ -12,9 +12,8 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 )
 
-// Registry is the registry of Windows on a TwinCAT device. This is experimental:
-// the requests come from the source of AdsLib, and only [Registry.Data] was seen in
-// recordings of devices.
+// Registry is the registry of Windows on a TwinCAT device. The requests come from the
+// source of AdsLib, and only [Registry.Data] was seen in recordings of devices.
 //
 // A key is a path below a root, with backslashes and without the root, such as
 // `Software\Beckhoff\TwinCAT3`. Names are ASCII when they are sent.
@@ -55,10 +54,10 @@ func (r *Registry) list(ctx context.Context, op string, root adscodec.RegistryRo
 			return fmt.Errorf("%s: %w", op, err)
 		}
 		if limit := r.d.c.cfg.limits.FileEntries; int64(i) >= int64(limit) {
-			return fmt.Errorf("%s: %w: more than %d entries", op, ErrLimit, limit)
+			return r.d.over(fmt.Errorf("%s: %w: more than %d entries", op, ErrLimit, limit))
 		}
 		if size += len(b); size > r.d.c.cfg.limits.Memory {
-			return fmt.Errorf("%s: %w: more than %d bytes", op, ErrLimit, r.d.c.cfg.limits.Memory)
+			return r.d.over(fmt.Errorf("%s: %w: more than %d bytes", op, ErrLimit, r.d.c.cfg.limits.Memory))
 		}
 		if err := add(b); err != nil {
 			return r.d.invalid(op, err)

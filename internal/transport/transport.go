@@ -6,11 +6,14 @@ package transport
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"runtime"
+	"sync/atomic"
 	"time"
 
 	"github.com/otfabric/go-ads/ams"
@@ -36,6 +39,11 @@ type Conn interface {
 	// error, n says how many bytes may have left.
 	Write(frame []byte) (n int, err error)
 	Close() error
+	// CloseContext is Close for an orderly end that has until ctx ends; see [CloseContext].
+	CloseContext(ctx context.Context) error
+	// Closing reports whether a Close has not returned. It says nothing of a connection
+	// that has a CloseContext of its own.
+	Closing() bool
 	// MaxData is how many bytes a frame can have after its header.
 	MaxData() int
 }
@@ -55,6 +63,7 @@ type TCP struct {
 	timeout time.Duration
 	left    uint32 // unread bytes of the body
 	control func(kind uint16, data []byte) error
+	closing atomic.Int32 // calls of Close that have not returned
 }
 
 // NewTCP returns a [Conn] on c. A frame with more than maxData bytes after its
@@ -182,4 +191,90 @@ func (t *TCP) Write(frame []byte) (int, error) {
 func (t *TCP) MaxData() int { return int(t.max) }
 
 // Close implements [Conn].
-func (t *TCP) Close() error { return t.conn.Close() }
+func (t *TCP) Close() error { return ending{t}.Close() }
+
+// Closing implements [Conn].
+func (t *TCP) Closing() bool { return t.closing.Load() > 0 }
+
+// ending is the end of a TCP, which counts the calls that go on.
+type ending struct{ t *TCP }
+
+func (e ending) Close() error {
+	if _, ok := e.t.conn.(contextCloser); !ok {
+		e.t.closing.Add(1)
+		defer e.t.closing.Add(-1)
+	}
+	return e.t.conn.Close()
+}
+
+type contextCloser interface{ CloseContext(context.Context) error }
+
+// CloseContext is Close for an orderly end that has until ctx ends: a connection that
+// waits for application code when it closes, as that of package adsmqtt does, waits no
+// longer than that.
+func (t *TCP) CloseContext(ctx context.Context) error {
+	if c, ok := t.conn.(contextCloser); ok && ctx != nil {
+		return c.CloseContext(ctx)
+	}
+	return CloseContext(ctx, ending{t})
+}
+
+// ErrClosing says that the Close of a connection has not returned in the time that it had.
+var ErrClosing = errors.New("the connection is still closing")
+
+// closePatience is what a Close has after its context ended: most return at once, and
+// are no error then.
+const closePatience = 200 * time.Millisecond
+
+// CloseContext closes c, with its CloseContext if it has one. Without one its Close can
+// take any time, as that of a serial line or of crypto/tls with a peer that reads
+// nothing: it goes on by itself then, and the error is [ErrClosing] with that of ctx. A
+// Close that panics or ends its goroutine does so to the caller while that waits, and to
+// nobody later.
+func CloseContext(ctx context.Context, c io.Closer) error {
+	if ctx == nil {
+		return c.Close()
+	}
+	if within, ok := c.(contextCloser); ok {
+		return within.CloseContext(ctx)
+	}
+	closed := make(chan closeEnd, 1)
+	go func() {
+		var end closeEnd
+		defer func() {
+			end.panicked = recover()
+			closed <- end
+		}()
+		end.err = c.Close()
+		end.returned = true
+	}()
+	select {
+	case end := <-closed:
+		return end.of()
+	case <-ctx.Done():
+	}
+	select {
+	case end := <-closed:
+		return end.of()
+	case <-time.After(closePatience):
+		return fmt.Errorf("%w: %w", ErrClosing, ctx.Err())
+	}
+}
+
+// closeEnd is how a Close ended.
+type closeEnd struct {
+	err      error
+	returned bool
+	panicked any // with !returned; nil then is runtime.Goexit
+}
+
+// of ends the caller as the Close ended.
+func (e closeEnd) of() error {
+	if !e.returned {
+		if e.panicked != nil {
+			panic(e.panicked)
+		}
+		runtime.Goexit()
+	}
+	return e.err
+}

@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // ErrTypeLimit reports types that nest too deeply, or a value with too many
@@ -26,6 +28,16 @@ type TypeLimits struct {
 	// decoded from. Bytes that several members of a union share count for each
 	// of them; 16 MiB.
 	Bytes int
+	// Memory bounds what a table takes in [NewTypes], as an estimate in bytes: the
+	// entries as they are given, and what NewTypes adds to them, which is the members
+	// that an entry has from the types that it extends, and the indexes of the names.
+	// The default grows with the table: 4 MiB and four times what the given entries
+	// take. The tables of TwinCAT projects that this module has recorded need less
+	// than twice; one in which many types extend a type with many members reaches it,
+	// and is then [ErrTypeLimit]. [ParseDataTypes] has a bound of its own, which no
+	// limit changes: the entries that it returns take at most 1 MiB and eight times
+	// the bytes of the table, where a recorded table takes 3.4 times.
+	Memory int
 }
 
 // Types is a type table, ready to convert values. It does not change, and any
@@ -48,6 +60,85 @@ type Types struct {
 	inherited       []uint32       // flags, by entry; see flags
 	encodings       []encoding     // by entry
 	memberEncodings [][]encoding   // by entry and member
+
+	// orders has, for an entry with members, their places in the order of their
+	// names: made once for each entry that a walk comes to, so it is no more than the
+	// members of the table.
+	// A table that is made of this one has the same entries, and shares them.
+	orders *orders
+}
+
+type orders struct {
+	mu sync.Mutex
+	of map[int][]int32
+}
+
+// order returns the places of the members of an entry in the order of their names, as
+// bytes: the order in which encoding/json writes the keys of a map.
+func (t *Types) order(index int) []int32 {
+	t.orders.mu.Lock()
+	defer t.orders.mu.Unlock()
+	if o, ok := t.orders.of[index]; ok {
+		return o
+	}
+	members := t.list[index].Members
+	o := make([]int32, len(members))
+	for i := range o {
+		o[i] = int32(i)
+	}
+	slices.SortStableFunc(o, func(x, y int32) int { return strings.Compare(members[x].Name, members[y].Name) })
+	t.orders.of[index] = o
+	return o
+}
+
+// ValueWalker gets the parts of a value from [Types.WalkSymbol], one after the other, in
+// place of the Go value that [Types.Decode] makes of them: nothing is kept of the value
+// but what the walker keeps. A structure, a union and a function block are between
+// BeginStruct and EndStruct, with Member before the value of each member that has bytes,
+// in the order of the names as bytes, which is that of the keys of a map in
+// encoding/json. An array is between BeginArray and EndArray, one for each dimension.
+// Value has everything else, as Decode returns it, but bytes are those of the value
+// itself and no copy: they are for the time of the call.
+type ValueWalker interface {
+	BeginStruct()
+	Member(name string)
+	EndStruct()
+	BeginArray()
+	EndArray()
+	Value(v any)
+	// Stopped is asked before each part. The walk ends when it reports true.
+	Stopped() bool
+}
+
+var errStopped = errors.New("the walker stopped")
+
+// WalkSymbol is [Types.DecodeSymbolWithin] that gives the parts of the value to w and
+// makes no value of them: it allocates for the texts and the larger numbers among the
+// parts, and for nothing that grows with the structures and arrays. It fails as
+// DecodeSymbolWithin does, and can have given a part of the value to w then. A walk that
+// w stopped is no error: w knows what it has.
+func (t *Types) WalkSymbol(s Symbol, b []byte, parts *int, w ValueWalker) error {
+	c := t.conversion()
+	c.walk = w
+	c.left = min(c.left, max(*parts, 0))
+	before := c.left
+	_, err := t.decodeWith(c, s.Type, s.encoding(), b)
+	*parts -= before - max(c.left, 0)
+	if errors.Is(err, errStopped) {
+		return nil
+	}
+	return err
+}
+
+// leaf gives a value that is no structure and no array to the walker, if there is one.
+func (c *conversion) leaf(v any, err error) (any, error) {
+	if c.walk == nil || err != nil {
+		return v, err
+	}
+	if _, ok := v.(walked); !ok {
+		c.walk.Value(v)
+	}
+	return nil, nil
 }
 
 // NewTypes makes a type table. Names are not case-sensitive, but one that is
@@ -60,7 +151,7 @@ type Types struct {
 // fine. A type that no entry describes is no error: it matters only for the
 // values that have it.
 func NewTypes(types []DataType, limits TypeLimits) (*Types, error) {
-	if limits.Depth < 0 || limits.Values < 0 || limits.Bytes < 0 {
+	if limits.Depth < 0 || limits.Values < 0 || limits.Bytes < 0 || limits.Memory < 0 {
 		return nil, fmt.Errorf("%w: %+v", ErrTypeLimit, limits)
 	}
 	if limits.Depth == 0 {
@@ -72,15 +163,28 @@ func NewTypes(types []DataType, limits TypeLimits) (*Types, error) {
 	if limits.Bytes == 0 {
 		limits.Bytes = defaultBytes
 	}
-	t := &Types{limits: limits, list: append([]DataType(nil), types...), exact: map[string]int{}, folded: map[string]int{}, align: make([]int, len(types)), missing: map[int]string{}, bases: map[int]int{}, inherited: make([]uint32, len(types))}
+	given := 0
+	for i := range types {
+		given += types[i].memory()
+	}
+	if limits.Memory == 0 {
+		limits.Memory = typesMemoryBase + typesMemoryFactor*given
+	}
+	room := &budget{limits.Memory, limits.Memory}
+	if !room.take(given + len(types)*(entryMemory+nameMemory)) { // and the copy of the list, with its index
+		return nil, room.over("the type table")
+	}
+	t := &Types{limits: limits, list: append([]DataType(nil), types...), exact: map[string]int{}, folded: map[string]int{}, align: make([]int, len(types)), missing: map[int]string{}, bases: map[int]int{}, inherited: make([]uint32, len(types)), orders: &orders{of: map[int][]int32{}}}
 	for i := len(types) - 1; i >= 0; i-- {
 		t.exact[types[i].Name] = i
 		t.folded[strings.ToUpper(types[i].Name)] = i
 	}
-	if err := t.inherit(); err != nil {
+	if err := t.inherit(room); err != nil {
 		return nil, err
 	}
-	t.index()
+	if !t.index(room) {
+		return nil, room.over("the index of the type table")
+	}
 	w := walk{t, make([]int, len(types))}
 	for i := range t.list {
 		if _, err := w.entry(i, 1); err != nil {
@@ -171,7 +275,7 @@ func (t *Types) TypeOf(s Symbol) string {
 	if t == nil || !ok {
 		return s.Type
 	}
-	if v := elementary[name]; s.DataType != v.id || uint64(s.Size) != uint64(v.size) {
+	if v := elementary[name]; s.DataType != v.id || int64(s.Size) != int64(v.size) {
 		return s.Type
 	}
 	if _, ok := t.find(s.Type); ok {
@@ -331,6 +435,9 @@ type conversion struct {
 	// variant, when there is one, gives the bytes of a VARIANT, which has the name path.
 	variant func(name string) ([]byte, error)
 	path    string
+	// walk, when there is one, gets the parts of the value: no structure and no array is
+	// made then.
+	walk ValueWalker
 }
 
 func (t *Types) conversion() *conversion {
@@ -341,6 +448,9 @@ func (t *Types) conversion() *conversion {
 }
 
 func (c *conversion) count() error {
+	if c.walk != nil && c.walk.Stopped() {
+		return errStopped
+	}
 	if c.left--; c.left < 0 {
 		return fmt.Errorf("%w: a value of more than %d parts", ErrTypeLimit, c.limits.Values)
 	}
@@ -399,6 +509,19 @@ func (t *Types) DecodeSymbol(s Symbol, b []byte) (any, error) {
 	return t.decode(s.Type, s.encoding(), b)
 }
 
+// DecodeSymbolWithin is [Types.DecodeSymbol] for one of several values that share a number of
+// parts, such as the variables of a file from a stranger: the [TypeLimits] are for each
+// value, and parts is for all of them. It takes what the call counted from parts, also when
+// it fails, and fails with [ErrTypeLimit] when parts does not have that many.
+func (t *Types) DecodeSymbolWithin(s Symbol, b []byte, parts *int) (any, error) {
+	c := t.conversion()
+	c.left = min(c.left, max(*parts, 0))
+	before := c.left
+	v, err := t.decodeWith(c, s.Type, s.encoding(), b)
+	*parts -= before - max(c.left, 0)
+	return v, err
+}
+
 // DecodeParts is [Types.DecodeSymbol] for a value with a VARIANT in it, which has no value in
 // the bytes b. It calls variant for the bytes of each one, with the name that the device knows
 // it by, such as "Main.data.list[2]", and puts the [Variant] of [Types.DecodeVariant] in its
@@ -437,19 +560,19 @@ func (c *conversion) decode(typ string, id uint32, enc encoding, b []byte) (any,
 	}
 	switch {
 	case r.pointer:
-		return c.decodeUnknown(platformNone, 0, enc, b, true)
+		return c.leaf(c.decodeUnknown(platformNone, 0, enc, b, true))
 	case r.elementary:
 		if err := c.countBytes(len(b)); err != nil {
 			return nil, err
 		}
-		return r.value.decodeAs(c.textOf(enc), typ, b)
+		return c.leaf(r.value.decodeAs(c.textOf(enc), typ, b))
 	case r.entry < 0:
-		return c.decodeUnknown(r.platform, id, enc, b, false)
+		return c.leaf(c.decodeUnknown(r.platform, id, enc, b, false))
 	}
 	e := &c.list[r.entry]
 	if err := variantEntry(e); err != nil {
 		if c.variant != nil {
-			return c.decodeMember()
+			return c.leaf(c.decodeMember())
 		}
 		return nil, err
 	}
@@ -465,7 +588,7 @@ func (c *conversion) decode(typ string, id uint32, enc encoding, b []byte) (any,
 	case ok:
 		return c.decode(under, e.DataType, enc, b)
 	}
-	return c.decodeUnknown(c.resolve(e.Name).platform, e.DataType, enc, b, c.flags(r.entry)&typeFlagsAddress != 0)
+	return c.leaf(c.decodeUnknown(c.resolve(e.Name).platform, e.DataType, enc, b, c.flags(r.entry)&typeFlagsAddress != 0))
 }
 
 // native returns the elementary type of a type that the table does not break
@@ -507,14 +630,29 @@ func (c *conversion) decodeUnknown(p platform, id uint32, enc encoding, b []byte
 			return v.decodeAs(c.textOf(enc), name, b)
 		}
 	}
+	if c.walk != nil { // it gets the bytes themselves, and a structure as one
+		if len(b) == 0 {
+			c.walk.BeginStruct()
+			c.walk.EndStruct()
+			return walked{}, nil
+		}
+		return b, nil
+	}
 	if len(b) == 0 {
 		return map[string]any{}, nil // a structure without members
 	}
 	return bytes.Clone(b), nil
 }
 
-// elements returns the number of elements of an array, and the size of one.
+// walked is in place of a value that the walker has had already.
+type walked struct{}
+
+// elements returns the number of elements of an array, and the size of one. A size
+// that the int of the platform cannot hold arrives here below zero, and is refused.
 func elements(dimensions []Dimension, size int) (n, each int, err error) {
+	if size < 0 {
+		return 0, 0, malformed("array of more bytes than fit this platform")
+	}
 	total := uint64(1)
 	for _, d := range dimensions {
 		if total *= uint64(d.Length); total > uint64(size) {
@@ -536,6 +674,10 @@ func elements(dimensions []Dimension, size int) (n, each int, err error) {
 func (c *conversion) decodeArray(typ string, id uint32, enc encoding, dimensions []Dimension, b []byte) (any, error) {
 	n, each, err := elements(dimensions, len(b))
 	if err != nil {
+		return nil, err
+	}
+	if c.walk != nil {
+		_, err := c.walkArray(typ, id, enc, dimensions, b, each)
 		return nil, err
 	}
 	if n == 0 {
@@ -592,7 +734,7 @@ func member(e, m *DataType, b []byte) ([]byte, error) {
 
 // inside checks that a member is in the bytes of its structure.
 func inside(e, m *DataType, size int) error {
-	if uint64(m.Offset)+uint64(m.Size) > uint64(size) {
+	if int64(m.Offset)+int64(m.Size) > int64(size) {
 		return malformed("%s.%s ends after the %d bytes of its type", e.Name, m.Name, size)
 	}
 	return nil
@@ -603,7 +745,7 @@ func bit(e, m *DataType, size int) (at uint32, mask byte, err error) {
 	if m.Size != 1 {
 		return 0, 0, unsupported("%s.%s has %d bits", e.Name, m.Name, m.Size)
 	}
-	if at = m.Offset / 8; uint64(at) >= uint64(size) {
+	if at = m.Offset / 8; int64(at) >= int64(size) {
 		return 0, 0, malformed("%s.%s is after the %d bytes of its type", e.Name, m.Name, size)
 	}
 	return at, 1 << (m.Offset % 8), nil
@@ -616,6 +758,9 @@ func (c *conversion) decodeStruct(index int, b []byte) (any, error) {
 	}
 	if err := c.countMembers(e); err != nil {
 		return nil, err
+	}
+	if c.walk != nil {
+		return nil, c.walkStruct(index, b)
 	}
 	out := make(map[string]any, len(e.Members))
 	whole := c.path
@@ -663,6 +808,77 @@ func (c *conversion) decodeStruct(index int, b []byte) (any, error) {
 	return out, nil
 }
 
+// walkArray is decodeArray for a walker: it gives the elements of the first dimension, of
+// each bytes, and returns the bytes behind them. An array without elements has no bytes.
+func (c *conversion) walkArray(typ string, id uint32, enc encoding, dimensions []Dimension, b []byte, each int) ([]byte, error) {
+	c.walk.BeginArray()
+	defer c.walk.EndArray()
+	if len(b) == 0 {
+		return b, nil
+	}
+	for i := range dimensions[0].Length {
+		var err error
+		if len(dimensions) > 1 {
+			if err = c.count(); err == nil {
+				b, err = c.walkArray(typ, id, enc, dimensions[1:], b, each)
+			}
+		} else {
+			_, err = c.decode(typ, id, enc, b[:each])
+			b = b[each:]
+		}
+		if err != nil {
+			return nil, fmt.Errorf("[%d]: %w", int64(dimensions[0].Lower)+int64(i), err)
+		}
+	}
+	return b, nil
+}
+
+// walkStruct is decodeStruct for a walker: the members in the order of their names, and
+// nothing made of them. The caller has checked the structure and counted its members.
+func (c *conversion) walkStruct(index int, b []byte) error {
+	e := &c.list[index]
+	c.walk.BeginStruct()
+	defer c.walk.EndStruct()
+	last := -1 // the member before, among those with bytes
+	for _, i := range c.order(index) {
+		m := &e.Members[i]
+		if !m.inline() || m.Flags&TypeFlagBitValues != 0 || c.arrayMember(m) {
+			if err := c.count(); err != nil {
+				return err
+			}
+		}
+		if !m.inline() {
+			continue
+		}
+		if last >= 0 && e.Members[last].Name == m.Name {
+			return malformed("%s has two members %q", e.Name, m.Name)
+		}
+		last = int(i)
+		c.walk.Member(m.Name)
+		if m.Flags&TypeFlagBitValues != 0 {
+			at, mask, err := bit(e, m, len(b))
+			if err != nil {
+				return err
+			}
+			c.walk.Value(b[at]&mask != 0)
+			continue
+		}
+		data, err := member(e, m, b)
+		if err != nil {
+			return err
+		}
+		if c.arrayMember(m) {
+			_, err = c.decodeArray(m.Type, m.DataType, c.memberEncodings[index][i], m.Dimensions, data)
+		} else {
+			_, err = c.decode(m.Type, m.DataType, c.memberEncodings[index][i], data)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", m.Name, err)
+		}
+	}
+	return nil
+}
+
 // Encode converts a Go value to the bytes of a type. It takes what Decode
 // returns, and also a slice or an array of any type for an array, and a name
 // for an enumeration: the first that is written the same way, or else the first
@@ -696,7 +912,7 @@ func (t *Types) encode(typ string, enc encoding, v any) ([]byte, error) {
 	if size > c.bytes {
 		return nil, fmt.Errorf("%w: %s has %d bytes, the limit is %d", ErrTypeLimit, typ, size, c.bytes)
 	}
-	if _, err := t.signature(false).value(typ, 0, uint64(size), 0); err != nil {
+	if _, err := t.signature(false).value(typ, 0, int64(size), 0); err != nil {
 		return nil, err
 	}
 	out := make([]byte, size)
@@ -800,7 +1016,7 @@ func (c *conversion) encodeArray(typ string, id uint32, enc encoding, dimensions
 		if k := v.Kind(); k != reflect.Slice && k != reflect.Array {
 			return fmt.Errorf("%w: want a slice for an array", ErrValue)
 		}
-		if uint64(v.Len()) != uint64(dimensions[0].Length) {
+		if int64(v.Len()) != int64(dimensions[0].Length) {
 			return fmt.Errorf("%w: %d elements, want %d", ErrValue, v.Len(), dimensions[0].Length)
 		}
 		if n == 0 {
@@ -879,6 +1095,9 @@ func (c *conversion) encodeStruct(index int, v any, out []byte) error {
 // that is no member.
 func (c *conversion) covered(index, size int) error {
 	e := &c.list[index]
+	if size < 0 {
+		return malformed("%s has more bytes than fit this platform", e.Name)
+	}
 	end := uint64(0) // of what the members cover so far, in bits
 	union := c.union(index)
 	names := map[string]bool{}
@@ -932,10 +1151,14 @@ func (c *conversion) covered(index, size int) error {
 }
 
 // EnumName returns the name of a value of an enumeration, or of an alias of
-// one. v is any integer. Of several names for a value, it returns the first in
-// the table.
+// one. v is any integer, also of a Go type that is defined as one, such as the
+// field of a structure that was read with a Go type. Of several names for a
+// value, it returns the first in the table.
 func (t *Types) EnumName(typ string, v any) (string, bool) {
 	neg, abs, ok := toInteger(v)
+	if !ok {
+		neg, abs, ok = toInteger(plainInteger(v))
+	}
 	for range 1 + t.depthLimit() {
 		i, found := t.composed(typ)
 		if !ok || !found {
@@ -950,6 +1173,19 @@ func (t *Types) EnumName(typ string, v any) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// plainInteger returns the value of a Go type that is defined as an integer, as that
+// integer, and nil for anything else.
+func plainInteger(v any) any {
+	r := reflect.ValueOf(v)
+	switch {
+	case r.CanInt():
+		return r.Int()
+	case r.CanUint():
+		return r.Uint()
+	}
+	return nil
 }
 
 func (t *Types) depthLimit() int {

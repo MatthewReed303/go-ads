@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -98,6 +100,92 @@ func TestRegistration(t *testing.T) {
 		}
 		<-c.Done()
 	})
+}
+
+// Shutdown has the time of its context for giving the port of a registration back, and a
+// second of the router at most. When the router has not confirmed by then, the
+// connection is closed all the same, at that moment and not later, nothing of the client
+// is left, and the error says that the router may keep the port, with the error of the
+// context in it when the context ended first.
+func TestShutdownSaysThatThePortIsKept(t *testing.T) {
+	for name, tt := range map[string]struct {
+		silent  bool
+		time    time.Duration // of the context; 0: it has ended before
+		took    time.Duration
+		kept    bool
+		because error
+	}{
+		"a context that has ended":                    {false, 0, 0, true, context.Canceled},
+		"a context that has ended, a silent router":   {true, 0, 0, true, context.Canceled},
+		"a silent router, a context that ends first":  {true, 100 * time.Millisecond, 100 * time.Millisecond, true, context.DeadlineExceeded},
+		"a silent router, a context with enough time": {true, time.Minute, transport.GiveBack, true, nil},
+		"a router that confirms":                      {false, time.Minute, 0, false, nil},
+	} {
+		withRegistration(t, func(t *testing.T, l *localTest) {
+			l.silent = tt.silent
+			l.ports <- registered
+			c, err := Dial(t.Context(), "127.0.0.1", WithRegistration(0), WithDialer(l.dial))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			if tt.time > 0 {
+				ctx, cancel = context.WithTimeout(t.Context(), tt.time)
+			} else {
+				cancel()
+			}
+			defer cancel()
+			start := time.Now()
+			err = c.Shutdown(ctx)
+			// A router that answers at once can have confirmed before the connection closes,
+			// also when the context had ended: then there is nothing to say.
+			if tt.time == 0 && !tt.silent && err == nil {
+				if !c.returned.Load() {
+					t.Errorf("%s: no error, and the router did not confirm", name)
+				}
+				tt.kept, tt.because = false, nil
+			}
+			if took := time.Since(start); took != tt.took || c.Err() == nil {
+				t.Errorf("%s: Shutdown took %v, want %v, and the connection: %v", name, took, tt.took, c.Err())
+			}
+			if errors.Is(err, ErrPortKept) != tt.kept || (err == nil) == tt.kept || tt.because != nil && !errors.Is(err, tt.because) ||
+				tt.because == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+				t.Errorf("%s: %v", name, err)
+			}
+			if tt.kept && !strings.Contains(err.Error(), fmt.Sprint("port ", registered.Port)) {
+				t.Errorf("%s: %v does not name the port", name, err)
+			}
+			if errors.Is(tt.because, context.DeadlineExceeded) && !errors.Is(err, ErrTimeout) {
+				t.Errorf("%s: %v", name, err)
+			}
+			// Nothing of the client is left, without more time: its goroutines have
+			// ended, and the test would not end with one of them waiting.
+			synctest.Wait()
+			select {
+			case <-c.Done():
+			default:
+				t.Errorf("%s: the client has not ended", name)
+			}
+			if took := time.Since(start); took != tt.took {
+				t.Errorf("%s: the client ended after %v", name, took)
+			}
+			if tt.time > 0 { // the router was asked: with a context that has ended it may not be
+				select {
+				case port := <-l.back:
+					if port != registered.Port {
+						t.Errorf("%s: port %d", name, port)
+					}
+				default:
+					t.Errorf("%s: the router was not asked to take the port back", name)
+				}
+			}
+			// Again, it says the same and waits for nothing. The confirmation of a router that
+			// answers can have come since the first time.
+			if again := c.Shutdown(ctx); errors.Is(again, ErrPortKept) != (tt.kept && !c.returned.Load()) || time.Since(start) != tt.took {
+				t.Errorf("%s, again: %v", name, again)
+			}
+		})
+	}
 }
 
 // The end of a client whose router does not answer any more takes a second.

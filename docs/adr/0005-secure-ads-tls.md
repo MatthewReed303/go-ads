@@ -33,7 +33,7 @@ So a correct TLS transport in Go may fail to connect to the devices it is meant 
 
 **Before support is claimed**
 
-7. Until all of this is recorded, the documentation calls it an experimental TLS transport, not Secure ADS support:
+7. Until all of this is recorded, the documentation calls it a TLS transport, not Secure ADS support:
    - a run against a real TwinCAT runtime, with its exact version
    - the TLS version and cipher suite that were negotiated
    - authentication by certificate in the supported mode

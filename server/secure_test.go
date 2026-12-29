@@ -112,30 +112,50 @@ func TestSecure(t *testing.T) {
 				if got, err := h.Read(ctx); err != nil || !bytes.Equal(got, big) {
 					t.Error(len(got), err)
 				}
-				if got, err := d.SumRead(ctx, []adscodec.ReadRequest{rd(server.SymbolGroup, 0, 2), rd(1, 2, 3)}); err != nil || len(got) != 2 || got[0].Code != 0 || got[1].Code == 0 {
+				if got, err := d.SumRead(ctx, []adscodec.ReadRequest{rd(server.SymbolGroup, 0, 2), rd(1, 2, 3)}); err != nil || len(got) != 2 || got[0].Code != adscodec.CodeOK || !bytes.Equal(got[0].Data, []byte{1, 0}) || got[1].Code != adscodec.CodeInvalidIndexGroup || len(got[1].Data) != 0 {
 					t.Error(got, err)
 				}
 
 				samples := make(chan []byte, 10)
 				follow(t, d, 2, adscodec.TransOnChange, 10*time.Millisecond, 0, func(s client.Sample) { samples <- s.Data })
 				<-samples
+				// Each of 20 goroutines has a byte of its own in the large symbol.
+				at, err := d.Symbol(ctx, "Main.big")
+				if err != nil {
+					t.Fatal(err)
+				}
 				var wg sync.WaitGroup
 				for i := range 20 {
 					wg.Go(func() {
-						if err := client.Write[any](ctx, d, "Main.rw2", i); err != nil {
+						if err := d.Write(ctx, at.Group, at.Offset+uint32(i), []byte{0xA0 + byte(i)}); err != nil {
 							t.Error(err)
 						}
-						if _, err := client.Read[any](ctx, d, "Main.ro"); err != nil {
-							t.Error(err)
+						if v, err := client.Read[any](ctx, d, "Main.ro"); err != nil || v != int64(1) {
+							t.Error(v, err)
+						}
+						if got, err := d.Read(ctx, at.Group, at.Offset+uint32(i), 1); err != nil || got[0] != 0xA0+byte(i) {
+							t.Error(got, err)
 						}
 					})
 				}
 				wg.Wait()
+				want := bytes.Clone(big)
+				for i := range 20 {
+					want[i] = 0xA0 + byte(i)
+				}
+				if has, err := b.Value("Main.big"); err != nil || !bytes.Equal(has, want) {
+					t.Errorf("the device does not have what was written: %x..., %v", has[:min(len(has), 24)], err)
+				}
 				if err := client.Write[any](ctx, d, "Main.rw", 5); err != nil {
 					t.Error(err)
 				}
 				if v := <-samples; !bytes.Equal(v, []byte{5, 0}) {
 					t.Errorf("a sample with %x", v)
+				}
+				synctest.Wait()
+				list, st := b.Clients(), b.Stats()
+				if len(list) != 1 || list[0].Handles != 1 || list[0].Subscriptions != 1 || list[0].Client != source || st.Malformed != 0 || st.Accepted != 1 || st.Handlers != 0 || len(samples) != 0 {
+					t.Errorf("%+v, %+v, %d samples more", list, st, len(samples))
 				}
 			})
 		})

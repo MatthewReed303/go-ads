@@ -1,6 +1,6 @@
 # adsserial
 
-ADS over a serial line for [go-ads](../README.md), as [Beckhoff specifies it](https://infosys.beckhoff.com/content/1033/tcadscommon/12441287435.html). **Experimental**: no other implementation has it, and no device was asked. It was tested with itself, over a pseudo-terminal, and with the example in the specification. It is a Go module of its own, because it opens ports with [go-serial](https://github.com/otfabric/go-serial) and go-ads has no dependencies.
+ADS over a serial line for [go-ads](../README.md), as [Beckhoff specifies it](https://infosys.beckhoff.com/content/1033/tcadscommon/12441287435.html). No other implementation has it, and no device was asked. It was tested with itself, over a pseudo-terminal, and with the example in the specification. It is a Go module of its own, because it opens ports with [go-serial](https://github.com/otfabric/go-serial) and go-ads has no dependencies.
 
 ```bash
 go get github.com/otfabric/go-ads/adsserial
@@ -41,7 +41,8 @@ err = s.Serve(ln)
 
 - **The speed and the format have to be those of the other end.** The specification names none.
 - **Everybody on the line can do what the client can.** There is no login and no encryption, and the line does not prove who is there.
-- **A frame that is not confirmed ends the connection**, with `ErrNoAcknowledge`. Whether the other end carried out the request is not known then. Beckhoff describes that a frame is sent several times, but not that a receiver throws away one that it already has. A device that does not would carry out a write or a method call twice, so a frame is sent again only when `Config.Repeats` says so. This package throws a repeated frame away.
+- **A frame that is not confirmed ends the connection**, with `ErrNoAcknowledge`. Whether the other end carried out the request is not known then. Beckhoff describes that a frame is sent several times, but not that a receiver throws away one that it already has. A device that does not would carry out a write or a method call twice, so a frame is sent again only when `Config.Repeats` says so. This package throws a repeated frame away as long as it knows its number: a listener and a client keep the number for the next connection on the line, and a program that starts again does not. A frame is not sent again after a reset of the other end, which says that it knows no number any more: the connection ends with `ErrNoAcknowledge` then.
+- `Config.Logger` and `Config.Counters` give log records and counters of the line, such as frames that were sent again or came twice; [OBSERVABILITY.md](../OBSERVABILITY.md#the-transports-in-modules-of-their-own) lists them.
 - **Long answers do not fit.** Beckhoff has not published how a longer packet is divided. Symbols and types are read one by one, and whole tables only when they are small. Values of more than about 200 bytes cannot be read in one request. The client gets an error, and the connection stays.
 - `client.WithLimits` replaces the limit that `Dial` sets: set `FrameData` to `MaxData` there.
 - The times for a confirmation (1 s) and for a line without frames (10 s) are choices of this module. The specification says that there are such times, and not how long they are.

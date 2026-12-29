@@ -4,9 +4,15 @@ package client
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"math"
+	"slices"
 	"sync/atomic"
 	"time"
+
+	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/internal/events"
 )
 
 // Stats counts what a client did and dropped since [Dial].
@@ -21,24 +27,90 @@ type Stats struct {
 	LogDropped    uint64 `json:"logDropped"`    // log records lost because the logger was slow
 	Pruned        uint64 `json:"pruned"`        // notifications deleted because of [WithPruning]
 	PruneFailed   uint64 `json:"pruneFailed"`   // the device or the connection did not do it
-	Pending       int    `json:"pending"`       // requests waiting now
-	Subscriptions int    `json:"subscriptions"` // now
-	Handles       int    `json:"handles"`       // open symbol handles now
-	Memory        int64  `json:"memory"`        // bytes counted against [Limits].Memory now
+	// How the requests ended. Each request that was asked for counts in one of them, or in
+	// none when it was answered without an error.
+	DeviceErrors   uint64 `json:"deviceErrors"`   // answered with an ADS error code
+	Timeouts       uint64 `json:"timeouts"`       // ended by the request timeout or the deadline of the context, sent or not
+	Cancelled      uint64 `json:"cancelled"`      // ended because the context was cancelled, sent or not
+	ConnectionLost uint64 `json:"connectionLost"` // ended with the connection, by its loss or by Close
+	NotSent        uint64 `json:"notSent"`        // refused here for another reason: a limit, or what the request asks for
+	Invalid        uint64 `json:"invalid"`        // an answer that could not be used ([ErrInvalidAnswer]), or that has more than a limit of the client takes ([ErrLimit])
+	// AnswerTime is how long the answers took, those with an error code included.
+	AnswerTime Latency `json:"answerTime"`
+
+	Pending       int   `json:"pending"`       // requests waiting now
+	Subscriptions int   `json:"subscriptions"` // now
+	Handles       int   `json:"handles"`       // open symbol handles now
+	Memory        int64 `json:"memory"`        // bytes counted against [Limits].Memory now
 }
 
-// addCounters adds what only grows. It stays when a connection has ended.
-func (s *Stats) addCounters(o Stats) {
-	s.Requests += o.Requests
-	s.Answers += o.Answers
-	s.Notifications += o.Notifications
-	s.SamplesLost += o.SamplesLost
-	s.Malformed += o.Malformed
-	s.Unmatched += o.Unmatched
-	s.Compatibility += o.Compatibility
-	s.LogDropped += o.LogDropped
-	s.Pruned += o.Pruned
-	s.PruneFailed += o.PruneFailed
+var latencyBounds = [...]time.Duration{
+	time.Millisecond, 2 * time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond, 50 * time.Millisecond,
+	100 * time.Millisecond, 200 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 5 * time.Second,
+}
+
+// LatencyBounds returns the upper bounds of the buckets of a [Latency] but the last,
+// each included: 1, 2 and 5 of each power of ten from 1 ms to 5 s. They are the same in
+// every version of a major release.
+func LatencyBounds() []time.Duration { return slices.Clone(latencyBounds[:]) }
+
+// Latency is how long something took, as a histogram with fixed buckets and no labels.
+// It is measured from the call until the answer is given to it, so it has the time in the
+// queue of the client and on the network, and not only that of the device.
+type Latency struct {
+	Count uint64        `json:"count"`
+	Sum   time.Duration `json:"sum"` // of all of them, in nanoseconds
+	// Buckets has how many took up to each of [LatencyBounds] and more than the one
+	// before, and at last how many took longer than all. They add up to Count.
+	Buckets [len(latencyBounds) + 1]uint64 `json:"buckets"`
+}
+
+// latency counts a [Latency] without a lock.
+type latency struct {
+	count, sum atomic.Uint64
+	buckets    [len(latencyBounds) + 1]atomic.Uint64
+}
+
+func (l *latency) observe(d time.Duration) {
+	d = max(d, 0)
+	i, _ := slices.BinarySearch(latencyBounds[:], d)
+	l.buckets[i].Add(1)
+	l.sum.Add(uint64(d))
+	l.count.Add(1)
+}
+
+// load reads the buckets first, so that Count is never less than their sum says.
+func (l *latency) load() Latency {
+	var s Latency
+	for i := range l.buckets {
+		s.Buckets[i] = l.buckets[i].Load()
+		s.Count += s.Buckets[i]
+	}
+	s.Sum = time.Duration(min(l.sum.Load(), math.MaxInt64))
+	return s
+}
+
+// ended counts how a request ended that began at start.
+func (c *Client) ended(start time.Time, oneWay bool, err error) {
+	_, code := errors.AsType[adscodec.ReturnCode](err)
+	switch {
+	case err == nil && oneWay: // it has no answer
+	case err == nil:
+		c.took(time.Since(start))
+	case code && !errors.Is(err, ErrNotSent):
+		c.add(nDeviceErrors, 1)
+		c.took(time.Since(start))
+	case errors.Is(err, ErrTimeout):
+		c.add(nTimeouts, 1)
+	case errors.Is(err, context.Canceled):
+		c.add(nCancelled, 1)
+	case errors.Is(err, ErrConnectionLost), errors.Is(err, ErrClosed):
+		c.add(nConnectionLost, 1)
+	case errors.Is(err, ErrNotSent):
+		c.add(nNotSent, 1)
+	default:
+		c.add(nInvalid, 1)
+	}
 }
 
 // addGauges adds what is in use now. The handles of a connection that ended are not.
@@ -51,36 +123,95 @@ func (s *Stats) addGauges(o Stats, connected bool) {
 	s.Memory += o.Memory
 }
 
+// What a client counts. A client of a session counts it for the session too, in the same
+// step: the total of a session is counted, and not added up from what connections had
+// when they ended.
+type counter int
+
+const (
+	nRequests counter = iota
+	nAnswers
+	nNotifications
+	nLost
+	nMalformed
+	nUnmatched
+	nCompatibility
+	nPruned
+	nPruneFailed
+	nDeviceErrors
+	nTimeouts
+	nCancelled
+	nConnectionLost
+	nNotSent
+	nInvalid
+	nCounters
+)
+
 type counters struct {
-	requests, answers, notifications, lost, malformed, unmatched, compatibility, pruned, pruneFailed atomic.Uint64
+	n          [nCounters]atomic.Uint64
+	answerTime latency
+}
+
+// load reads them into s.
+func (c *counters) load(s *Stats) {
+	s.Requests, s.Answers, s.Notifications = c.n[nRequests].Load(), c.n[nAnswers].Load(), c.n[nNotifications].Load()
+	s.SamplesLost, s.Malformed, s.Unmatched = c.n[nLost].Load(), c.n[nMalformed].Load(), c.n[nUnmatched].Load()
+	s.Compatibility, s.Pruned, s.PruneFailed = c.n[nCompatibility].Load(), c.n[nPruned].Load(), c.n[nPruneFailed].Load()
+	s.DeviceErrors, s.Timeouts, s.Cancelled = c.n[nDeviceErrors].Load(), c.n[nTimeouts].Load(), c.n[nCancelled].Load()
+	s.ConnectionLost, s.NotSent, s.Invalid = c.n[nConnectionLost].Load(), c.n[nNotSent].Load(), c.n[nInvalid].Load()
+	s.AnswerTime = c.answerTime.load()
+}
+
+// add counts d of k, for the client and for its session.
+func (c *Client) add(k counter, d uint64) {
+	c.stats.n[k].Add(d)
+	if c.cfg.total != nil {
+		c.cfg.total.n[k].Add(d)
+	}
+}
+
+// took counts a request that was answered after d.
+func (c *Client) took(d time.Duration) {
+	c.stats.answerTime.observe(d)
+	if c.cfg.total != nil {
+		c.cfg.total.answerTime.observe(d)
+	}
 }
 
 // Stats returns the counters. They stay readable after Close.
 func (c *Client) Stats() Stats {
-	s := Stats{
-		Requests: c.stats.requests.Load(), Answers: c.stats.answers.Load(), Notifications: c.stats.notifications.Load(),
-		SamplesLost: c.stats.lost.Load(), Malformed: c.stats.malformed.Load(), Unmatched: c.stats.unmatched.Load(),
-		Compatibility: c.stats.compatibility.Load(), LogDropped: c.log.Dropped(), Memory: c.memory.Load(),
-		Pruned: c.stats.pruned.Load(), PruneFailed: c.stats.pruneFailed.Load(),
-	}
+	s := Stats{LogDropped: c.log.Dropped(), Memory: c.memory.Load()}
+	c.stats.load(&s)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s.Pending, s.Subscriptions, s.Handles = len(c.pending), len(c.subs), c.handles
 	return s
 }
 
+// maxLogText is how many bytes of the text of an error a log record has.
+const maxLogText = events.MaxText
+
+// logText makes the text of an error fit for a log record. An error can quote what a
+// device sent, such as a name: whatever handler writes the record, it gets no control
+// character, nothing that changes the direction of text and no bytes that are no
+// UTF-8, but their escapes, and maxLogText bytes at most.
+func logText(s string) string { return events.Text(s) }
+
 // record is a log record made of values the client owns.
 type record struct {
-	level         slog.Level
-	msg, reason   string
-	router, local string
-	suppressed    uint64
+	level             slog.Level
+	msg, kind, reason string
+	router, local     string
+	suppressed        uint64
 }
 
 func (r record) write(l *slog.Logger) {
 	attrs := []slog.Attr{slog.String("router", r.router), slog.String("local", r.local)}
+	if r.kind != "" {
+		attrs = append(attrs, slog.String("kind", r.kind))
+	}
 	if r.reason != "" {
-		attrs = append(attrs, slog.String("reason", r.reason))
+		attrs = append(attrs, slog.String("reason", logText(r.reason)))
 	}
 	if r.suppressed > 0 {
 		attrs = append(attrs, slog.Uint64("suppressed", r.suppressed))
@@ -95,17 +226,21 @@ func (c *Client) logEvent(level slog.Level, msg, reason string) {
 }
 
 // count counts a dropped frame or sample, and logs it at a limited rate.
-func (c *Client) count(n *atomic.Uint64, kind string, err error) {
-	n.Add(1)
+func (c *Client) count(k counter, kind string, err error) {
+	c.add(k, 1)
 	if c.log == nil {
 		return
 	}
-	c.logMu.Lock()
-	ok, suppressed := c.limit.Allow(kind, time.Now())
-	c.logMu.Unlock()
-	if ok {
-		c.log.Put(record{slog.LevelWarn, "dropped: " + kind, err.Error(), c.remote, c.local.String(), suppressed})
+	if ok, suppressed := c.allow(kind); ok {
+		c.log.Put(record{slog.LevelWarn, "dropped", kind, err.Error(), c.remote, c.local.String(), suppressed})
 	}
+}
+
+// allow reports whether a record of this kind is logged now, and how many were not.
+func (c *Client) allow(kind string) (ok bool, suppressed uint64) {
+	c.logMu.Lock()
+	defer c.logMu.Unlock()
+	return c.limit.Allow(kind, time.Now())
 }
 
 func (c *Client) logRelease(err error) {

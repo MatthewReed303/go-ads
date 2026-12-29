@@ -61,7 +61,7 @@ The test script that Beckhoff has for AdsLib runs against a target with TwinCAT.
 2. Seek, tell, directories and the time are not in it, and the documentation says so. We send no request whose bytes we would have to guess.
 3. **Left out on purpose:** starting a process, the registry, e-mail, changing the NetID, the number of CPU cores, and shutting down the operating system. They do not belong in a file API and get no convenience function.
 4. The functions belong to a type of their own, `client.SystemService`, made with `Client.SystemService(netID)`. It always uses port 10000, so a file request never goes to a PLC by mistake.
-5. Files are **experimental** in v0.13.0: the bytes come from code, and no TwinCAT device was tested. A test with a device is what ends that, and no condition for v0.13.0. Amended by the maintainer on 2026-12-27: v1.0.0 ends it, with a stable API and the evidence said beside it.
+5. Files have a mark in the documentation of v0.13.0: the bytes come from code, and no TwinCAT device was tested. A test with a device is what ends that, and no condition for v0.13.0. Amended by the maintainer on 2026-12-27: v1.0.0 ends it, with a stable API and the evidence said beside it. Amended by the maintainer on 2026-12-29: no part of go-ads has a mark of its own for its maturity from v0.28.0 on.
 
 ### Opening and handles
 
@@ -123,11 +123,11 @@ The test script that Beckhoff has for AdsLib runs against a target with TwinCAT.
 ### Reading and listing
 
 28. `ReadFile` writes to an `io.Writer`, and holds one block in memory. It ends at 0 bytes, and not at a short answer.
-29. It compares size and time of the last change before and after, and the number of bytes received. If they differ it returns `ErrFileChanged`: the caller has a mixture of two states. The option `AllowGrowing` leaves that out, for logs.
+29. It compares size and time of the last change before and after, and the number of bytes received. If they differ it returns `ErrFileChanged`: the caller has a mixture of two states. The option `AllowGrowing` leaves that out, for logs. Added in the hardening round of 2026-12-28: a server that answers 0x701 or 0x702 to the search is read without the comparison. Point 30 stays as it is for everything that changes a file.
 30. Uploads, appending and deleting need a listing for their checks. When the device refuses it, they fail before anything is changed. **No option turns a check off** except `VerifySizeOnly` and `AllowGrowing`.
 31. Limits (ADR 0004): block size, bytes of one file, entries of a listing. A device that never sends an end cannot keep the client busy for ever.
 32. A listing is read to its end, because we cannot abort a search. When a limit or the context ends it earlier, the error says that the device may keep the search open.
-33. `.` and `..` are left out. A name with a separator is an error, because a caller may use it for a local path. The library does not walk through directories.
+33. `.` and `..` are left out. A name with a separator is an error, because a caller may use it for a local path. The library does not walk through directories. Added in the hardening round of 2026-12-28, with the evidence in [STANDARDS.md](../STANDARDS.md): a list of a directory that is not there is an error and not an empty list. The device answers 0x70C to both, so `List` asks for the directory itself when nothing was listed, as AdsLib does. The server lists no `.` and `..`, as the TwinCAT target of AdsLib's test.
 
 ### Server
 

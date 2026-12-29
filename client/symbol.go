@@ -27,8 +27,8 @@ func (d *Device) Symbols(ctx context.Context) ([]adscodec.Symbol, error) {
 	if err != nil {
 		return nil, err
 	}
-	if uint64(info.Symbols) > uint64(d.c.cfg.limits.Symbols) || uint64(info.SymbolBytes) > uint64(d.c.cfg.limits.FrameData) {
-		return nil, fmt.Errorf("read symbols %s: %w: the device has %d symbols in %d bytes", d.addr, ErrLimit, info.Symbols, info.SymbolBytes)
+	if int64(info.Symbols) > int64(d.c.cfg.limits.Symbols) || int64(info.SymbolBytes) > int64(d.c.cfg.limits.FrameData) {
+		return nil, d.over(fmt.Errorf("read symbols %s: %w: the device has %d symbols in %d bytes", d.addr, ErrLimit, info.Symbols, info.SymbolBytes))
 	}
 	if info.Symbols == 0 {
 		return nil, nil
@@ -165,22 +165,33 @@ func (d *Device) ReadByName(ctx context.Context, name string, length int) ([]byt
 //
 // Not every device has the command: this index group is not published.
 func (d *Device) Type(ctx context.Context, name string) (adscodec.DataType, error) {
+	t, _, err := d.typeEntry(ctx, name, false)
+	return t, err
+}
+
+// typeEntry is Type that also says how many bytes the entry has. With layout it makes
+// nothing of what says nothing about the bytes of a value: the comments and the methods.
+func (d *Device) typeEntry(ctx context.Context, name string, layout bool) (adscodec.DataType, int, error) {
 	request, err := d.nameData(ctx, name)
 	if err != nil {
-		return adscodec.DataType{}, err
+		return adscodec.DataType{}, 0, err
 	}
 	b, err := d.ReadWrite(ctx, adscodec.GroupTypeByName, 0, d.room(maxTypeEntry), request)
 	if err != nil {
-		return adscodec.DataType{}, fmt.Errorf("type %q: %w", name, err)
+		return adscodec.DataType{}, 0, fmt.Errorf("type %q: %w", name, err)
 	}
 	t, err := parseText(ctx, d, b, func(page adscodec.CodePage) (adscodec.DataType, error) {
+		if layout {
+			t, _, err := page.ParseDataTypeLayout(b)
+			return t, err
+		}
 		t, _, err := page.ParseDataType(b)
 		return t, err
 	})
 	if err != nil {
-		return t, fmt.Errorf("type %q: %w", name, err)
+		return t, 0, fmt.Errorf("type %q: %w", name, err)
 	}
-	return t, nil
+	return t, len(b), nil
 }
 
 // nameData encodes the name of a symbol or a type with its terminator.

@@ -310,6 +310,7 @@ type peer struct {
 
 func newPeer(t *testing.T, net lan, adapter string, ip int, local, host string, f Fixture) peer {
 	t.Helper()
+	clientOf(t, adapter)
 	p := peer{tls: net.clientFlags(), target: []string{"--host", host, "--target-netid", f.NetID, "--target-port", fmt.Sprint(f.Port), "--local-netid", local}}
 	if err := json.Unmarshal([]byte(docker(t, "inspect", "-f", "{{json .Config.Entrypoint}}", image(adapter))), &p.command); err != nil {
 		t.Fatal(err)
@@ -356,9 +357,6 @@ func (a answer) String() string {
 	return a.Error.Code
 }
 
-// allTypes are the names in limits.
-const allTypes = "bool byte word dword lword sint usint int uint dint udint lint ulint real lreal string wstring time date tod dt ltime ldate ltod ldt enum negative grid outer inners"
-
 // differences are the cases for which a reference client does not give the
 // expected answer with package server, with the whole outcome (a regular
 // expression) and why. Each case has to run and to differ in just this way.
@@ -367,20 +365,23 @@ var differences = []struct {
 	cases        []string
 	outcome, why string
 }{
-	{"beckhoff-dotnet", []string{"lword first"}, `\{"value":"AAAAAAAAAAA="\}`, "gives an LWORD as bytes when the type table has no entry for it, as here"},
-	{"beckhoff-dotnet", []string{"lword last"}, `\{"value":"//////////8="\}`, "gives an LWORD as bytes when the type table has no entry for it, as here"},
-	{"beckhoff-dotnet", []string{"lword write"}, `protocol-error, nothing changed`, "the same, with a NullReferenceException"},
 	{"beckhoff-dotnet", []string{"sum notify"}, `unsupported`, "the package subscribes to handles only"},
 	{"adslib", []string{"sint write"}, `\{\}, stored 31`, "SymbolAccess::Write has no case for a SINT: it writes the text 127, cut to one byte, and reports success"},
 	{"adslib", []string{"lint write"}, `\{\}, stored 3932323333373230`, "the same for a LINT: the text 92233720"},
-	{"adslib", each("sint lint wstring negative grid outer inners", "first last"), `unsupported`, "the library does not convert the type"},
+	{"adslib", each("sint lint wstring outer inners", "first last"), `unsupported`, "the library does not convert the type"},
+	{"adslib", []string{"negative first"}, `\{"value":-1\}`, "SymbolAccess::Read decides by the data type of the symbol alone, which is that of the elements as on a TwinCAT 3 device, and gives the first element"},
+	{"adslib", []string{"negative last"}, `\{"value":-300\}`, "the same"},
+	{"adslib", []string{"grid first"}, `\{"value":1\}`, "the same"},
+	{"adslib", []string{"grid last"}, `\{"value":6\}`, "the same"},
 	{"adslib", each("wstring negative grid outer inners", "write"), `unsupported, nothing changed`, "the library does not convert the type"},
 	{"ads-client", each("ldate ltod ldt", "first last"), `protocol-error`, "the library does not know the type"},
 	{"ads-client", each("ldate ltod ldt", "write"), `protocol-error, nothing changed`, "the library does not know the type"},
 	{"ads-client", []string{"grid write"}, `\{\}, stored 06000500040003000200ffff, changed \+12 to 00, changed \+20 to 00`, "counts the size of an element once for each dimension, and sends 24 bytes for 12: zeros go over the next variable, which had two other bytes there, and the caller gets a success"},
 	{"ads-async", each("lword lint ulint ltime ldate ltod ldt", "first last"), `protocol-error`, "takes these types for 4 bytes on Linux"},
 	{"ads-async", each("lword lint ulint ltime ldate ltod ldt", "write"), `protocol-error, nothing changed`, "takes these types for 4 bytes on Linux"},
-	{"ads-async", each("wstring negative grid outer inners", "first last"), `protocol-error`, "the library does not convert the type"},
+	{"ads-async", each("wstring outer inners", "first last"), `protocol-error`, "the library does not convert the type"},
+	{"ads-async", []string{"grid first"}, `\{"value":\[1,2,3,4,5,6\]\}`, "gives an array with two dimensions as one list"},
+	{"ads-async", []string{"grid last"}, `\{"value":\[6,5,4,3,2,-1\]\}`, "the same"},
 	{"ads-async", each("wstring negative grid outer inners", "write"), `protocol-error, nothing changed`, "the library does not convert the type"},
 	{"ads-async", []string{"string write"}, `protocol-error, nothing changed`, "the library writes ASCII only"},
 	{"ads-async", []string{"no device on the port"}, `\{"name":"","version":\{"major":0,"minor":0,"build":0\}\}`, "ignores the error code in the AMS header, and takes the empty answer for a success"},
@@ -389,9 +390,7 @@ var differences = []struct {
 	{"ads-async", []string{"cyclic"}, `every 1\d ms`, "sends milliseconds where the field has units of 100 ns"},
 	{"ads-rs", []string{"batches"}, `every 1\d ms, (3\d|40) frames`, "the same: a delay of 200 ms is one of 20 µs"},
 	{"ads-rs", []string{"cyclic"}, `every 1\d ms`, "sends milliseconds where the field has units of 100 ns"},
-	{"plc4x", each("bool byte word dword lword sint usint int uint dint udint lint ulint real lreal string wstring", "first last"), `protocol-error`, "looks up elementary types in the type table too, and the fixture has no entries for them"},
-	{"plc4x", each("bool byte word dword lword sint usint int uint dint udint lint ulint real lreal string wstring", "write"), `protocol-error, nothing changed`, "the same"},
-	{"plc4x", []string{"on-change", "unknown"}, `protocol-error`, "the same for a UINT, and it gives no ADS error for an unknown symbol"},
+	{"plc4x", []string{"unknown"}, `protocol-error`, "gives no ADS error for an unknown symbol"},
 	{"plc4x", each("enum", "first last"), `\{"value":\{\}\}`, "gives an enumeration as a structure without members"},
 	{"plc4x", each("enum ltime", "write"), `protocol-error, nothing changed`, "does not write an enumeration, nor the largest LTIME"},
 	{"plc4x", []string{"ltime last"}, `\{"value":-1\}`, "keeps an LTIME as a signed number"},
@@ -403,8 +402,10 @@ var differences = []struct {
 	{"plc4x", []string{"sum read", "sum write"}, `protocol-error`, "gives no ADS error when an item fails"},
 	{"pyads", []string{"string write"}, `ads-error 1797, nothing changed`, "sends a STRING as UTF-8, which is too long"},
 	{"pyads", []string{"string last"}, `protocol-error`, "reads a STRING as UTF-8, and this one is not"},
-	{"pyads", each("negative grid outer inners", "first last"), `protocol-error`, "the library does not convert the type"},
-	{"pyads", each("negative grid outer inners", "write"), `protocol-error, nothing changed`, "the library does not convert the type"},
+	{"pyads", each("outer inners", "first last"), `protocol-error`, "the library does not convert the type"},
+	{"pyads", []string{"grid first"}, `\{"value":\[1,2,3,4,5,6\]\}`, "pyads gives an array with two dimensions as one list"},
+	{"pyads", []string{"grid last"}, `\{"value":\[6,5,4,3,2,-1\]\}`, "the same"},
+	{"pyads", each("grid outer inners", "write"), `protocol-error, nothing changed`, "the library does not convert the type"},
 	{"pyads", []string{"add-route-refused"}, `protocol-error`, "knows another layout of a refusal"},
 	{"aioads", []string{"info", "second device"}, `protocol-error`, "reads 20 bytes for the name of a device, which has 16"},
 	{"aioads", []string{"state"}, `protocol-error`, "knows the device state 0 only"},
@@ -503,7 +504,7 @@ func TestDifferences(t *testing.T) {
 func testTypesServer(t *testing.T, net lan, f Fixture, raw []byte, target ams.Addr) {
 	args := serverArgs(t, net, raw)
 	host := ams.NetID{192, 0, 2, 35, 1, 1}
-	for i, adapter := range net.only(references, secureClients) {
+	for i, adapter := range net.only(t, references, secureClients) {
 		t.Run(adapter, func(t *testing.T) {
 			t.Parallel()
 			r := &report{adapter: adapter, seen: map[string]bool{}}
@@ -745,8 +746,32 @@ func statsOf(t *testing.T, d *client.Device) (s server.Stats) {
 	return s
 }
 
+// subscribed returns how many subscriptions the connections of the test server have
+// together.
+func subscribed(t *testing.T, d *client.Device) (n int) {
+	t.Helper()
+	b, err := d.Read(t.Context(), statsGroup, 1, 100)
+	if err := errors.Join(err, json.Unmarshal(b, &n)); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 // testBatches has a client take several samples from each frame.
+//
+// The frames are those of the connection of this client: each part has a test server of
+// its own, the connection of the test has no subscription, and the count starts when no
+// connection has one, so that nothing of an earlier client that ended without giving its
+// subscription back is in it.
+//
+// The server goes on sending until the request to end the subscription arrives, which
+// is after the client counted its samples: 42 frames were counted when that took
+// more than two cycles for a client whose cycle is the shortest of the server, 10 ms.
+// These frames have later samples. A frame has one sample at least, so the samples
+// of the client came in no more frames than there are samples, and no more than were
+// counted.
 func testBatches(t *testing.T, r *report, p peer, d *client.Device) {
+	eventually(t, "no connection has a subscription", func() bool { return subscribed(t, d) == 0 })
 	before := statsOf(t, d).Notifications
 	a := p.run(t, "subscribe", "--symbol", "Types.uint", "--mode", "cyclic", "--cycle-ms", "20", "--max-delay-ms", "200", "--count", "40")
 	_, times := samplesOf(a)
@@ -754,7 +779,7 @@ func testBatches(t *testing.T, r *report, p peer, d *client.Device) {
 		r.check(t, "batches", a.String(), false)
 		return
 	}
-	apart, frames := median(times[1:]), statsOf(t, d).Notifications-before
+	apart, frames := median(times[1:]), min(statsOf(t, d).Notifications-before, uint64(len(times)))
 	r.check(t, "batches", fmt.Sprintf("every %d ms, %d frames", apart.Milliseconds(), frames), apart > 15*time.Millisecond && apart < 30*time.Millisecond && frames >= 4 && frames <= 10)
 }
 

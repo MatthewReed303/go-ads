@@ -154,7 +154,7 @@ func (t *Types) variant(b []byte) (v Variant, count int, data []byte, err error)
 	if id == (GUID{}) && size == 0 && count == 0 && number == 0 {
 		return fail(nil)
 	}
-	if uint64(size) > uint64(len(b)-variantHeader) {
+	if uint64(size)+variantHeader > uint64(len(b)) {
 		return fail(malformed("a VARIANT with %d bytes in it has only %d", size, len(b)-variantHeader))
 	}
 	data = b[variantHeader:][:size]
@@ -172,7 +172,7 @@ func (t *Types) variant(b []byte) (v Variant, count int, data []byte, err error)
 	if err != nil {
 		return fail(err)
 	}
-	if uint64(size) != uint64(each)*uint64(max(count, 1)) {
+	if int64(size) != int64(each)*int64(max(count, 1)) {
 		return fail(malformed("a VARIANT with %d bytes for %d of %s, which has %d", size, max(count, 1), v.Type, each))
 	}
 	return v, count, data, nil
@@ -210,13 +210,13 @@ func (t *Types) EncodeVariant(v Variant) ([]byte, error) {
 	if t == nil {
 		c.left = n
 	}
-	if most := min(c.bytes, maxSize-variantHeader); uint64(each)*uint64(n) > uint64(most) {
+	if most := min(c.bytes, maxSize-variantHeader); int64(each)*int64(n) > int64(most) {
 		return nil, fmt.Errorf("%w: %d of %s in a VARIANT, which can have %d bytes", ErrTypeLimit, n, v.Type, most)
 	}
 	if n > c.left {
 		return nil, fmt.Errorf("%w: a VARIANT with %d values, the limit is %d", ErrTypeLimit, n, c.left)
 	}
-	if _, err := t.signature(false).value(v.Type, 0, uint64(each), 0); err != nil {
+	if _, err := t.signature(false).value(v.Type, 0, int64(each), 0); err != nil {
 		return nil, err
 	}
 	b := make([]byte, variantHeader+max(each*n, variantData))

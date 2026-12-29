@@ -36,8 +36,8 @@ func ParseNetID(s string) (NetID, error) {
 		if more != (i < len(id)-1) {
 			return NetID{}, fmt.Errorf("%w: NetID %q does not have six parts", ErrInvalidAddress, s)
 		}
-		n, err := parseDecimal(part, 8)
-		if err != nil {
+		n, err := strconv.ParseUint(part, 10, 8)
+		if err != nil || leadingZero(part) {
 			return NetID{}, fmt.Errorf("%w: NetID %q: part %d is not 0 to 255", ErrInvalidAddress, s, i+1)
 		}
 		id[i] = byte(n)
@@ -68,8 +68,8 @@ func ParseAddr(s string) (Addr, error) {
 	if err != nil {
 		return Addr{}, err
 	}
-	n, err := parseDecimal(port, 16)
-	if err != nil {
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || leadingZero(port) {
 		return Addr{}, fmt.Errorf("%w: %q: the port is not 0 to 65535", ErrInvalidAddress, s)
 	}
 	return Addr{NetID: id, Port: uint16(n)}, nil
@@ -81,12 +81,7 @@ func (a Addr) String() string {
 }
 
 // parseDecimal accepts the canonical form only: no sign and no leading zero.
-func parseDecimal(s string, bits int) (uint64, error) {
-	if len(s) > 1 && s[0] == '0' {
-		return 0, strconv.ErrSyntax
-	}
-	return strconv.ParseUint(s, 10, bits)
-}
+func leadingZero(s string) bool { return len(s) > 1 && s[0] == '0' }
 
 // Header is the AMS header in front of the data of every frame.
 type Header struct {

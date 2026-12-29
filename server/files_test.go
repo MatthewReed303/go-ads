@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -486,10 +487,26 @@ func TestFileList(t *testing.T) {
 		f.put("Report.csv", "123")
 		f.put("report2.csv", "1")
 		for pattern, want := range map[string]int{"*": 3, "*.*": 3, "*.csv": 2, "R*": 1, "?eport*.csv": 2, "*2*": 1, "*.txt": 0, "sub/*": 150, `sub\n?0*.txt`: 20,
-			"sub/n0*5*": 19, "sub": 1, "Report.csv": 1, "missing": 0, "missing/*": 0, "Report.csv/*": 0, "s*/n*": 0, "**": 3, "report?.csv": 1, "Report.csv?": 0} {
+			"sub/n0*5*": 19, "sub": 1, "Report.csv": 1, "missing": 0, "Report.csv/*": 0, "s*/n*": 0, "**": 3, "report?.csv": 1, "Report.csv?": 0} {
 			if got := f.names(pattern); len(got) != want {
 				t.Errorf("%s: %d entries, want %d", pattern, len(got), want)
 			}
+		}
+		// A list has the files and directories that are in a directory, and no "." or "..": the
+		// test of AdsLib expects none from a TwinCAT device (docs/adr/0009). Without a match, and
+		// without the directory, the first answer is 0x70C; the client tells the two apart.
+		if err := os.Mkdir(filepath.Join(f.dir, "empty"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.names("sub/*"); slices.Contains(got, ".") || slices.Contains(got, "..") || len(f.names("empty/*")) != 0 {
+			t.Error(got)
+		}
+		for _, pattern := range []string{"empty/*", "missing/*"} {
+			_, err := f.do(adscodec.GroupFileFind, 1, pattern, 324)
+			code(t, pattern, err, adscodec.CodeNotFound)
+		}
+		if got, err := f.client().List(t.Context(), "missing/*"); !errors.Is(err, adscodec.CodeNotFound) || got != nil {
+			t.Error(got, err)
 		}
 		e, err := f.client().Stat(t.Context(), "Report.csv")
 		info, _ := os.Stat(filepath.Join(f.dir, "Report.csv"))
@@ -549,8 +566,8 @@ func TestFileLinks(t *testing.T) {
 		if got := f.names("*"); len(got) != 2 { // a and sub
 			t.Error(got)
 		}
-		if got := f.names("up/*"); len(got) != 0 {
-			t.Error(got)
+		if got, err := f.client().List(t.Context(), "up/*"); !errors.Is(err, adscodec.CodeNotFound) || got != nil {
+			t.Error(got, err)
 		}
 		if b, _ := os.ReadFile(outside); string(b) != "secret" {
 			t.Error("changed")
@@ -731,6 +748,95 @@ func TestFilesOfForgottenClients(t *testing.T) {
 			t.Errorf("%d clients are remembered", n)
 		}
 		_ = p.Close()
+	})
+}
+
+// The limits for open files and listings are those of a connection, whatever the
+// source ports of its requests are.
+func TestFileLimitCountsForConnection(t *testing.T) {
+	o := all
+	o.Open, o.Searches = 2, 2
+	withFiles(t, o, func(t *testing.T, b *bench, f files) {
+		f.put("a", "1")
+		connect := func() rawProgram {
+			conn, err := b.ln.Dialer("192.0.2.20:5001")(t.Context(), "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return play(t, conn)
+		}
+		from := func(port uint16) ams.Addr { return ams.Addr{NetID: clientID, Port: port} }
+		open := func(p rawProgram, port uint16) (adscodec.ReturnCode, uint32) {
+			d, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupFileOpen, Offset: modeRead, ReadLength: 4, Data: []byte("a")}.Append(nil)
+			got, b := p.ask(from(port), service, adscodec.CmdReadWrite, 1, d)
+			if got != adscodec.CodeOK {
+				return got, 0
+			}
+			return got, binary.LittleEndian.Uint32(b[4:])
+		}
+		list := func(p rawProgram, port uint16) adscodec.ReturnCode {
+			d, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupFileFind, Offset: 1, ReadLength: 324, Data: []byte("*")}.Append(nil)
+			got, _ := p.ask(from(port), service, adscodec.CmdReadWrite, 2, d)
+			return got
+		}
+		p := connect()
+		_, first := open(p, 1)
+		if got, _ := open(p, 2); got != adscodec.CodeOK {
+			t.Error("a second file:", got)
+		}
+		for _, port := range []uint16{3, 1} {
+			if got, _ := open(p, port); got != adscodec.CodeNoMoreHandles {
+				t.Errorf("a third file, from port %d: %v", port, got)
+			}
+		}
+		if got := b.FilesOfLinks(); got != [2]int{2, 0} {
+			t.Error("open files and listings of the connection:", got)
+		}
+		for _, port := range []uint16{4, 5} {
+			if got := list(p, port); got != adscodec.CodeOK {
+				t.Error("listing", port, got)
+			}
+		}
+		if got := list(p, 6); got != adscodec.CodeNoMoreHandles {
+			t.Error("a third listing:", got)
+		}
+		// Another connection has its own, and a file that is closed makes room.
+		other := connect()
+		if got, _ := open(other, 3); got != adscodec.CodeOK {
+			t.Error("another connection:", got)
+		}
+		end, _ := adscodec.ReadWriteRequest{Group: adscodec.GroupFileClose, Offset: first}.Append(nil)
+		if got, _ := p.ask(from(1), service, adscodec.CmdReadWrite, 3, end); got != adscodec.CodeOK {
+			t.Error("close:", got)
+		}
+		if got, _ := p.ask(from(1), service, adscodec.CmdReadWrite, 3, end); got == adscodec.CodeOK {
+			t.Error("closed twice")
+		}
+		if got, _ := open(p, 3); got != adscodec.CodeOK {
+			t.Error("after a close:", got)
+		}
+		if got := b.FilesOfLinks(); got != [2]int{3, 2} {
+			t.Error("open files and listings:", got)
+		}
+		// What a client had is free when it is released, and all with the connection.
+		released := false
+		for _, c := range b.Clients() {
+			if c.Client == from(4) {
+				released = b.ReleaseClient(c.ConnID, c.Client)
+			}
+		}
+		if !released {
+			t.Error("no client to release")
+		}
+		synctest.Wait()
+		if got := list(p, 6); got != adscodec.CodeOK {
+			t.Error("after a release:", got)
+		}
+		_, _ = p.Close(), other.Close()
+		synctest.Wait()
+		if got := b.FilesOfLinks(); got != [2]int{} || b.FileOwners() != 0 {
+			t.Error("after the connections:", got, b.FileOwners())
+		}
 	})
 }
 

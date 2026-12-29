@@ -91,7 +91,7 @@ func ParseNotification(b []byte, acceptShort bool) (Notification, error) {
 		return Notification{}, malformed("notification of %d bytes, want 8 or more", len(b))
 	}
 	n := Notification{stamps: le.Uint32(b[4:]), b: b[8:]}
-	switch got, want := uint64(le.Uint32(b)), uint64(len(b)-4); {
+	switch got, want := uint64(le.Uint32(b)), uint64(len(b))-4; {
 	case got == want:
 	case got+4 == want && acceptShort:
 		n.Length = LengthShort

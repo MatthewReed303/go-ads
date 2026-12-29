@@ -27,18 +27,18 @@ func (t valueType) decodeTime(n uint64) any {
 }
 
 func (t valueType) duration(n uint64) (time.Duration, bool) {
-	if n > math.MaxInt64/uint64(t.unit) || t.day && n >= uint64(24*time.Hour/t.unit) {
+	if n > math.MaxInt64 || time.Duration(n) > math.MaxInt64/t.unit || t.day && time.Duration(n) >= 24*time.Hour/t.unit {
 		return 0, false
 	}
 	return time.Duration(n) * t.unit, true
 }
 
 func (t valueType) time(n uint64) (time.Time, bool) {
-	if n > math.MaxInt64 || t.day && n%uint64(24*time.Hour/t.unit) != 0 {
+	if n > math.MaxInt64 || t.day && time.Duration(n)%(24*time.Hour/t.unit) != 0 {
 		return time.Time{}, false
 	}
-	second := uint64(time.Second / t.unit)
-	return time.Unix(int64(n/second), int64(n%second)*int64(t.unit)).UTC(), true
+	units, second := time.Duration(n), time.Second/t.unit
+	return time.Unix(int64(units/second), int64(units%second*t.unit)).UTC(), true
 }
 
 // timeNumber returns the number for a time.Duration or a time.Time. It returns

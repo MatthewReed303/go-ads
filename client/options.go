@@ -10,6 +10,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/capture"
 	"github.com/otfabric/go-ads/secure"
@@ -18,7 +19,7 @@ import (
 // Limits bounds what a client accepts and keeps. A zero field means the
 // default.
 type Limits struct {
-	FrameData     int // bytes of data in a frame, sent or received; 16 MiB
+	FrameData     int // bytes of data in a frame, sent or received; 16 MiB, and 40 at least
 	Requests      int // requests waiting for an answer; 256
 	Subscriptions int // subscriptions of the client; 1024
 	Handles       int // open symbol handles; 4096
@@ -26,6 +27,7 @@ type Limits struct {
 	Types         int // entries of a type table; 1,000,000
 	TypeDepth     int // of types in types; 64, see [adscodec.TypeLimits]
 	TypeValues    int // parts of one structured value; 1,000,000
+	TypeMemory    int // estimated bytes of a type table when it is prepared, and of the types of one symbol that are read one by one (4 MiB); see [adscodec.TypeLimits].Memory
 	SumItems      int // items of a sum command; 500, the most Beckhoff specifies
 	FileBlock     int // bytes of a file in one request; 64 KiB
 	FileBytes     int // bytes of a file that is read, written or added to another one; 1 GiB
@@ -51,8 +53,22 @@ func (l Limits) withDefaults() (Limits, error) {
 			return l, fmt.Errorf("ads: limit %s is %d", f.name, *f.v)
 		}
 	}
+	if l.FrameData < minFrameData {
+		return l, fmt.Errorf("ads: limit FrameData is %d, and a frame needs %d", l.FrameData, minFrameData)
+	}
 	return l, nil
 }
+
+// frame returns FrameData as a transport takes it, in the range that withDefaults keeps
+// it in.
+func (l Limits) frame() uint32 {
+	return uint32(min(max(l.FrameData, minFrameData), math.MaxUint32/2))
+}
+
+// minFrameData is the least that Limits.FrameData can be: the longest fixed part of a
+// command, which is the request of a subscription. What is computed from the limit
+// takes the 8 to 32 bytes around a value from it, and has to have something left.
+const minFrameData = adscodec.AddNotificationLen
 
 // Compatibility names a known deviation from the published protocol that a
 // client accepts. All are off by default.
@@ -68,6 +84,7 @@ const (
 const defaultTimeout = 5 * time.Second
 
 type config struct {
+	total      *counters // of the session that the client is of, or nil
 	local      *ams.Addr
 	register   *uint16
 	timeout    time.Duration
@@ -101,8 +118,8 @@ func WithLocalAddr(a ams.Addr) Option { return func(c *config) { c.local = &a } 
 // program that ends without it can leave the port taken for a while, so prefer 0 to a
 // fixed port. A [Session] gets another port with each connection when it is 0.
 //
-// It is experimental. Beckhoff names these frames and does not describe them; what is in
-// them was measured at the router of its .NET packages, and at no TwinCAT router.
+// Beckhoff names these frames and does not describe them; what is in them was measured at
+// the router of its .NET packages, and at no TwinCAT router.
 func WithRegistration(port uint16) Option { return func(c *config) { c.register = &port } }
 
 // WithRequestTimeout sets the limit of a request whose context has no earlier
@@ -139,20 +156,20 @@ func WithPruning() Option { return func(c *config) { c.pruning = true } }
 // nothing.
 func WithLogger(l *slog.Logger) Option { return func(c *config) { c.logger = l } }
 
-// WithRecorder keeps the frames of each connection in r, which can be that of more than one
-// client. A request is recorded when it is given to the connection, and an answer or a
-// notification when all of it is there. It is experimental; see docs/adr/0020-live-tracing.md.
+// WithRecorder keeps the frames of each connection in r, which can be that of more than
+// one client. A request is recorded when it is given to the connection, and an answer or
+// a notification when all of it is there. See docs/adr/0020-live-tracing.md.
 //
 // The connection waits for r only while a frame is copied, never for a report or a file. r has
 // the values that are read and written, also with TLS. With it, a frame that comes is in memory
 // before Limits.Memory is looked at: one at a time, and at most Limits.FrameData.
 func WithRecorder(r *capture.Recorder) Option { return func(c *config) { c.recorder = r } }
 
-// WithTLS connects with Secure ADS, to port [DefaultSecurePort] when the address has
-// no other. It is experimental, and does not reach a TwinCAT router with its default
-// settings: see package secure. When it fails, [Dial] fails: nothing is sent without
-// TLS. The time of [WithFrameTimeout] limits the TLS handshake, and what follows it
-// before the first request.
+// WithTLS connects with Secure ADS, to port [DefaultSecurePort] when the address has no
+// other. It does not reach a TwinCAT router with its default settings: see package secure.
+// When it fails, [Dial] fails: nothing is sent without TLS. The time of
+// [WithFrameTimeout] limits the TLS handshake, and what follows it before the first
+// request.
 func WithTLS(s secure.Client) Option { return func(c *config) { c.tls = &s } }
 
 // WithUTF8Strings takes every STRING for UTF-8, whatever the device says: for PLC

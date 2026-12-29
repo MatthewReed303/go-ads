@@ -3,8 +3,8 @@
 // Package secure says who is trusted with Secure ADS, which is ADS in TLS on TCP
 // port 8016. Give a [Client] to client.WithTLS, and a [Server] to server.WithTLS.
 //
-// It is experimental: it was tested with software of Beckhoff, and not with a
-// TwinCAT router. The API can change in any version. See docs/adr/0010.
+// It was tested with software of Beckhoff, and not with a TwinCAT router. See
+// docs/adr/0010.
 //
 // # TwinCAT
 //
@@ -33,6 +33,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/otfabric/go-ads/ams"
 )
@@ -158,12 +159,23 @@ type Server struct {
 	// after that, keep the NetID and the fingerprint, and put them into Peers, and
 	// the address into server.WithRoute.
 	//
+	// A server keeps 1024 such routes, one for each pair of a NetID and an address, and
+	// 8 certificates for a NetID. When it has that many routes, a new login takes the
+	// place of the one that was used longest ago and whose peer is not connected: a
+	// route stays while its peer is connected, and a peer that was replaced logs in
+	// again. Only when every one of them is in use, a login is refused after Login
+	// returned true. The routes of server.WithRoute and Peers are not counted.
+	//
 	// The peer chooses its NetID. Decide whether this user may have it, also when
 	// another peer has it already: both can then use it.
 	//
-	// It is called on the goroutine of the connection, for several at the same time,
-	// and has to return when ctx ends. After 5 failures within a minute, an address is
-	// refused without asking.
+	// It is called on a goroutine of its own, for at most 8 logins at the same time,
+	// and has 5 seconds, or half of what is left of the handshake when that is less:
+	// ctx ends then. A call that panics, ends its goroutine or returns later than that
+	// refuses the login, and keeps its place until it returns; while all 8 are taken,
+	// further logins are refused without a call. After 5 failures within a minute, an
+	// IPv4 address or an IPv6 network of 64 bits is refused without asking; the server
+	// remembers 1024 of them.
 	Login func(ctx context.Context, r LoginRequest) bool
 
 	// TLS13Only refuses TLS 1.2.
@@ -199,11 +211,15 @@ func (l Login) User() string { user, _ := l.texts(); return user }
 // Password returns the password.
 func (l Login) Password() string { _, password := l.texts(); return password }
 
-// Is reports whether l has this user and password. The time it takes does not tell how
-// much of them is right.
+// Is reports whether l has this user and password. The time it takes tells neither how
+// much of them is right nor how long the right ones are: it compares their SHA-256.
 func (l Login) Is(user, password string) bool {
 	u, p := l.texts()
-	return subtle.ConstantTimeCompare([]byte(u), []byte(user))&subtle.ConstantTimeCompare([]byte(p), []byte(password)) == 1
+	same := func(a, b string) int {
+		x, y := sha256.Sum256([]byte(a)), sha256.Sum256([]byte(b))
+		return subtle.ConstantTimeCompare(x[:], y[:])
+	}
+	return same(u, user)&same(p, password) == 1
 }
 
 func (l Login) texts() (user, password string) {
@@ -243,6 +259,16 @@ type Connection struct {
 	Hostname string
 	// Fingerprint of its certificate, which was verified.
 	Fingerprint Fingerprint
+	// Name is the name that the certificate was verified to have, with roots. It is
+	// empty with fingerprints: then the fingerprint is the whole proof.
+	Name string
+	// CommonName, SerialNumber and NotAfter are from that certificate, to tell it from
+	// others: the common name of its subject, its serial number in hexadecimal digits,
+	// and the end of its validity. Whoever made the certificate chose them, and with
+	// fingerprints nobody else signed them. The certificate itself is not kept.
+	CommonName   string
+	SerialNumber string
+	NotAfter     time.Time
 	// Version and CipherSuite are the numbers of [crypto/tls].
 	Version, CipherSuite uint16
 }

@@ -35,6 +35,11 @@ var (
 	// ErrRouterStopped reports that the router of this machine said that it stops. It
 	// comes with [ErrConnectionLost].
 	ErrRouterStopped = transport.ErrRouterStopped
+	// ErrPortKept reports a [Client.Shutdown] that could not give the port of
+	// [WithRegistration] back to the router in its time: the connection is closed, and
+	// the router has the port until it sees that. The error of the context is in it
+	// when the context ended first.
+	ErrPortKept = errors.New("ads: the router may keep the port")
 	// ErrNotConfirmed reports an operation that can stop a machine or take away more than
 	// one value, without the confirmation of the caller. It comes with [ErrNotSent].
 	ErrNotConfirmed = errors.New("ads: not confirmed")

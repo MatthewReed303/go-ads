@@ -3,10 +3,17 @@
 package client
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
+	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/measure"
 )
 
 func typeEntry(name, typ string, id, size uint32, members ...adscodec.DataType) adscodec.DataType {
@@ -223,6 +230,18 @@ func TestDefinitionFails(t *testing.T) {
 			return 1
 		}}
 	}
+	// Entries that are small in their answers and large in memory: 14,400 names of an
+	// enumeration without a letter take 3 bytes each there. Each of the ten types has
+	// a member of the next one, so the client asks for all of them.
+	dense := typed{types: outer(typeEntry("a", "T_0", bigType, 4))}
+	for i := range 10 {
+		e := typeEntry(fmt.Sprintf("T_%d", i), "SINT", 16, 1, typeEntry("m", fmt.Sprintf("T_%d", i+1), bigType, 4))
+		e.Enum = make([]adscodec.EnumValue, 14400)
+		for j := range e.Enum {
+			e.Enum[j].Value = int64(j % 100)
+		}
+		dense.types = append(dense.types, e)
+	}
 	for name, c := range map[string]struct {
 		p    typed
 		opts []Option
@@ -232,6 +251,11 @@ func TestDefinitionFails(t *testing.T) {
 		"no revision at the end":    {at(2, 0), nil, adscodec.CodeBusy},
 		"another program meanwhile": {at(2, 2), nil, ErrProgramChanged},
 		"too many types":            {deep, []Option{WithLimits(Limits{Types: 1})}, ErrLimit},
+		"too many bytes":            {deep, []Option{WithLimits(Limits{FrameData: 170})}, ErrLimit},
+		"bytes that fit":            {deep, []Option{WithLimits(Limits{FrameData: 400})}, nil},
+		"too much memory":           {dense, nil, ErrLimit},
+		"memory that fits":          {dense, []Option{WithLimits(Limits{TypeMemory: 64 << 20})}, nil},
+		"too little memory":         {deep, []Option{WithLimits(Limits{TypeMemory: 300})}, ErrLimit},
 		"no table either":           {typed{types: deep.types, noSingle: adscodec.CodeServiceNotSupported, noTable: true}, nil, adscodec.CodeServiceNotSupported},
 		"busy":                      {typed{types: deep.types, noSingle: adscodec.CodeBusy}, nil, adscodec.CodeBusy},
 		"malformed":                 {typed{raw: []byte{1, 2, 3}}, nil, ErrInvalidAnswer},
@@ -239,6 +263,10 @@ func TestDefinitionFails(t *testing.T) {
 		if _, err := defined(t, c.p, structured, c.opts...); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	// Each entry fits a frame, and both together do not.
+	if _, err := defined(t, deep, structured, WithLimits(Limits{FrameData: 170})); err == nil || !strings.Contains(err.Error(), "its types have more than 170 bytes") {
+		t.Error(err)
 	}
 	// To ask again would give the same, so a subscription that had one ends.
 	run(t, nil, func(t *testing.T, c *Client, d *device) {
@@ -251,4 +279,276 @@ func TestDefinitionFails(t *testing.T) {
 		_ = c.Close()
 		<-done
 	})
+}
+
+// What the types of one symbol take when they are read one by one, measured with the
+// entries that keep the most for their bytes. LIMITATIONS.md has the bounds: a
+// definition keeps no more than Limits.TypeMemory, 4 MiB by default, whether the symbol
+// is taken or refused, and all that the client allocates until then is at most 8 times
+// that limit, 8 MiB and twice the bytes of the answers: see
+// TestDefinitionOfEntriesThatAreNotKept for entries of which little is kept. Each kind of entry is served twice: as more types than the limit
+// has room for, and as two fewer than were asked for then, which is taken.
+func TestDefinitionMemory(t *testing.T) {
+	limits := []int{0, 16 << 20}
+	if measure.Race { // the bounds are the same formulas, and it is much slower
+		limits[1] = 2 << 20
+	}
+	numbers := make([]adscodec.EnumValue, 14400)
+	for j := range numbers {
+		numbers[j].Value = int64(j % 100)
+	}
+	for name, entry := range map[string]func(name, next string) adscodec.DataType{
+		"names for a type": func(name, next string) adscodec.DataType {
+			return adscodec.DataType{Name: name, Type: next, Size: 2}
+		},
+		"arrays": func(name, next string) adscodec.DataType {
+			return adscodec.DataType{Name: name, Type: next, Size: 2, Dimensions: []adscodec.Dimension{{Length: 1}}}
+		},
+		"a member": func(name, next string) adscodec.DataType {
+			return typeEntry(name, "", bigType, 4, typeEntry("m", next, bigType, 4))
+		},
+		"attributes": func(name, next string) adscodec.DataType {
+			e := typeEntry(name, "", bigType, 4, typeEntry("m", next, bigType, 4))
+			e.Attributes = make([]adscodec.Attribute, 16000)
+			return e
+		},
+		"names of numbers": func(name, next string) adscodec.DataType {
+			e := typeEntry(name, "SINT", 16, 1, typeEntry("m", next, bigType, 4))
+			e.Enum = numbers
+			return e
+		},
+	} {
+		for _, limit := range limits {
+			asked := 1 << 30 // as many as it asks for
+			for _, want := range []error{ErrLimit, nil} {
+				got, made, kept, bytes, peak, err := definitionOf(t, entry, asked, limit)
+				most := cmp.Or(limit, definitionMemory)
+				// Its work is its requests: one for a type, and a type counts for what
+				// an entry with nothing in it takes at least.
+				steps := most/adscodec.DataType{}.Memory() + 2
+				t.Logf("%s, with a limit of %d: %d answers of %d with %d bytes: %d bytes allocated, %d in use at one time (%d looks), %d kept: %v", name, most, got, steps, bytes, made, peak.most, peak.n, kept, err)
+				if atOnce := most + definitionAnswers*peak.largest + definitionPeak; peak.most > atOnce || got > steps {
+					t.Errorf("%s: %d bytes in use at one time and %d requests, with a limit of %d: the bounds are %d and %d", name, peak.most, got, most, atOnce, steps)
+				}
+				if !errors.Is(err, want) || (err == nil) != (want == nil) {
+					t.Errorf("%s, %d types: %v", name, asked, err)
+				}
+				if kept > most || made > 8*most+8<<20+definitionAnswers*bytes {
+					t.Errorf("%s: %d bytes kept and %d allocated, with a limit of %d", name, kept, made, most)
+				}
+				if want == nil && 8*kept < most && got > 100 {
+					t.Errorf("%s: only %d bytes kept in %d types, with a limit of %d", name, kept, got, most)
+				}
+				asked = got - 2
+			}
+		}
+	}
+}
+
+// definitionOf reads the definition of a symbol whose type names another one, and so
+// on for count types, each made by entry. It returns how many types the client asked
+// for, with how many bytes of answers, what it allocated and what the definition keeps.
+func definitionOf(t *testing.T, entry func(name, next string) adscodec.DataType, count, memory int) (asked, made, kept, bytes int, peak looks, err error) {
+	t.Helper()
+	var before, after, later runtime.MemStats
+	var def definition
+	run(t, []Option{WithLimits(Limits{TypeMemory: memory, Types: 1 << 20, FrameData: 1 << 30})}, func(t *testing.T, c *Client, d *device) {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				h, err := d.Next()
+				if err != nil {
+					return
+				}
+				b, _ := d.Body()
+				reply := codeOnly(adscodec.CodeSymbolNotFound)
+				if r, err := adscodec.ParseReadRequest(b); h.Command == adscodec.CmdRead && err == nil && r.Group == adscodec.GroupSymbolVersion {
+					reply = counted(1)
+				}
+				if r, err := adscodec.ParseReadWriteRequest(b); h.Command == adscodec.CmdReadWrite && err == nil && r.Group == adscodec.GroupTypeByName {
+					var i int
+					if _, err := fmt.Sscanf(string(r.Data), "T_%d\x00", &i); err == nil && i < count {
+						next := "INT"
+						if i+1 < count {
+							next = fmt.Sprintf("T_%d", i+1)
+						}
+						e, err := entry(fmt.Sprintf("T_%d", i), next).Append(nil)
+						if err != nil {
+							t.Error(err)
+						}
+						reply = counted(e...)
+						if asked++; asked < 64 || asked%16 == 0 {
+							peak.look(&before)
+						}
+						bytes, peak.largest = bytes+len(reply), max(peak.largest, len(reply))
+					}
+				}
+				d.send(answerTo(h), reply)
+			}
+		}()
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		def, err = c.Device(plcAddr).define(t.Context(), adscodec.Symbol{Name: "Main.x", Type: "T_0", DataType: bigType, Size: 4})
+		runtime.ReadMemStats(&after)
+		_ = c.Close()
+		<-done
+	})
+	runtime.GC()
+	runtime.ReadMemStats(&later)
+	runtime.KeepAlive(def)
+	kept = max(int(later.HeapAlloc)-int(before.HeapAlloc), 0)
+	peak.most = max(peak.most, kept)
+	return asked, int(after.TotalAlloc - before.TotalAlloc), kept, bytes, peak, err
+}
+
+// looks is the most memory that was in use when the device of a test looked: before an
+// answer, after a collection, so it is what was reachable then, beyond what was before
+// the call. The client has all the answers before that one then.
+type looks struct {
+	most, n int
+	largest int // the bytes of the largest answer
+}
+
+func (l *looks) look(before *runtime.MemStats) {
+	var now runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&now)
+	l.most, l.n = max(l.most, int(now.HeapAlloc)-int(before.HeapAlloc)), l.n+1
+}
+
+// definitionPeak is what a definition has in use at one time at most while it is read,
+// in bytes, beyond Limits.TypeMemory and definitionAnswers times its largest answer.
+const definitionPeak = 1 << 20
+
+// The entries that have the most bytes for what is kept of them: comments and methods,
+// which say nothing about the bytes of a value and of which nothing is made. The
+// symbol is refused for the bytes of its entries, or taken with two entries fewer, and
+// what the client allocates until then is bounded by the bytes of the answers.
+func TestDefinitionOfEntriesThatAreNotKept(t *testing.T) {
+	method := adscodec.Method{Name: "M", Comment: strings.Repeat("c", 900), Parameters: []adscodec.Parameter{{Name: "p", Type: "INT", Size: 2, Comment: strings.Repeat("d", 900)}}}
+	methods := make([]adscodec.Method, 12)
+	for i := range methods {
+		methods[i] = method
+	}
+	for name, entry := range map[string]func(name, next string) adscodec.DataType{
+		"a comment": func(name, next string) adscodec.DataType {
+			return adscodec.DataType{Name: name, Type: next, Size: 2, Comment: strings.Repeat("c", 30_000)}
+		},
+		"methods with comments": func(name, next string) adscodec.DataType {
+			e := adscodec.DataType{Name: name, Type: next, Size: 2, Comment: strings.Repeat("c", 6_000), Methods: methods}
+			e.Flags |= adscodec.TypeFlagMethods
+			return e
+		},
+		"comments of the names of numbers": func(name, next string) adscodec.DataType {
+			e := typeEntry(name, "SINT", 16, 1, typeEntry("m", next, bigType, 4))
+			e.Enum = make([]adscodec.EnumValue, 120)
+			for i := range e.Enum {
+				e.Enum[i] = adscodec.EnumValue{Name: "n", Value: int64(i), Comment: strings.Repeat("c", 250)}
+			}
+			e.Flags |= adscodec.TypeFlagEnum | adscodec.TypeFlagEnumInfo
+			return e
+		},
+	} {
+		const frame = 16 << 20 // Limits.FrameData by default
+		var replies [][]byte
+		for i, size := 0, 0; size <= frame; i++ {
+			e, err := entry(fmt.Sprintf("T_%d", i), fmt.Sprintf("T_%d", i+1)).Append(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replies = append(replies, append(make([]byte, ams.HeaderLen), counted(e...)...))
+			size += len(e)
+		}
+		for _, count := range []int{len(replies), len(replies) - 2} {
+			var before, after runtime.MemStats
+			var peak looks
+			bytes, largest := 0, 0
+			var err error
+			run(t, []Option{WithLimits(Limits{Types: 1 << 20})}, func(t *testing.T, c *Client, d *device) {
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					for {
+						h, err := d.Next()
+						if err != nil {
+							return
+						}
+						b, _ := d.Body()
+						reply, which := codeOnly(adscodec.CodeSymbolNotFound), -1
+						if r, err := adscodec.ParseReadRequest(b); h.Command == adscodec.CmdRead && err == nil && r.Group == adscodec.GroupSymbolVersion {
+							reply = counted(1)
+						}
+						if r, err := adscodec.ParseReadWriteRequest(b); h.Command == adscodec.CmdReadWrite && err == nil && r.Group == adscodec.GroupTypeByName {
+							var i int
+							if _, err := fmt.Sscanf(string(r.Data), "T_%d\x00", &i); err == nil && i < count {
+								which = i
+							}
+						}
+						h = answerTo(h)
+						if which < 0 {
+							d.send(h, reply)
+							continue
+						}
+						// The answer has room for its header: the device of the test
+						// makes nothing for it.
+						frame := replies[which]
+						h.Length = uint32(len(frame) - ams.HeaderLen)
+						h.Append(frame[:0])
+						bytes, largest = bytes+int(h.Length), max(largest, int(h.Length))
+						if which%4 == 0 {
+							peak.look(&before)
+						}
+						if _, err := d.Write(frame); err != nil {
+							return
+						}
+					}
+				}()
+				runtime.GC()
+				runtime.ReadMemStats(&before)
+				_, err = c.Device(plcAddr).define(t.Context(), adscodec.Symbol{Name: "Main.x", Type: "T_0", DataType: bigType, Size: 4})
+				runtime.ReadMemStats(&after)
+				_ = c.Close()
+				<-done
+			})
+			made, bound := int(after.TotalAlloc-before.TotalAlloc), definitionAnswers*bytes+8*definitionMemory+8<<20
+			t.Logf("%s: %d answers with %d bytes: %d bytes allocated of %d (%d %%), %d in use at one time (%d looks): %v", name, min(count, len(replies)), bytes, made, bound, 100*made/bound, peak.most, peak.n, err)
+			// Its work is the bytes of the answers that it asks for: no more than the
+			// limit of them, and the answer that goes over it.
+			if atOnce := definitionMemory + definitionAnswers*largest + definitionPeak; peak.most > atOnce || bytes > frame+largest {
+				t.Errorf("%s: %d bytes in use at one time and %d bytes of answers: the bounds are %d and %d", name, peak.most, bytes, atOnce, frame+largest)
+			}
+			// The names of numbers are kept, and their memory is over before their bytes.
+			if refused := count == len(replies) || strings.Contains(name, "numbers"); refused != errors.Is(err, ErrLimit) || !refused && err != nil {
+				t.Errorf("%s, %d entries: %v", name, count, err)
+			}
+			if made > bound {
+				t.Errorf("%s: %d bytes allocated for %d bytes of answers, and the bound is %d", name, made, bytes, bound)
+			}
+		}
+	}
+}
+
+// definitionAnswers is how many times the bytes of the answers a definition allocates
+// at most beyond 8 times Limits.TypeMemory and 8 MiB: an answer is read into memory of
+// its own.
+const definitionAnswers = 2
+
+// The figures of LIMITATIONS.md for the types of one symbol with the limits of a client
+// by default are those of the bounds here.
+func TestWorstCaseOfADefinitionIsWhatTheDocumentSays(t *testing.T) {
+	limits, err := Limits{}.withDefaults()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers := int64(limits.FrameData) + maxTypeEntry
+	figures := map[string]string{
+		"bytes of answers":   measure.Count(answers>>10) + " KiB of answers",
+		"allocated in all":   measure.MiB(8*definitionMemory + 8<<20 + definitionAnswers*answers),
+		"in use at one time": strconv.FormatFloat(float64(definitionMemory+definitionAnswers*maxTypeEntry+definitionPeak)/(1<<20), 'f', 1, 64) + " MiB",
+	}
+	if strconv.IntSize == 64 { // an entry is smaller where an address has 32 bits
+		figures["requests"] = measure.Count(int64(definitionMemory/adscodec.DataType{}.Memory()+2)) + " requests"
+	}
+	measure.Figures(t, "../LIMITATIONS.md", figures)
 }

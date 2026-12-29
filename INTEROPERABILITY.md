@@ -40,7 +40,7 @@ Apart from these runs, the client and the server are tested with [traffic that o
 
 ## Our client's transactions
 
-The package `internal/transaction`, which is [not supported for use](docs/TRANSACTIONS.md), against a program in C# of [ads-interop](https://github.com/otfabric/ads-interop/blob/main/docs/TRANSACTIONS.md), behind the .NET server. It is a second implementation of the rules in [ADR 0007](docs/adr/0007-plc-side-transactions.md), written from that record without code of this module. It has the same maintainer. The contract is experimental and not from Beckhoff, and **this is no evidence that it works with TwinCAT**.
+The package `internal/transaction`, which is [not supported for use](docs/TRANSACTIONS.md), against a program in C# of [ads-interop](https://github.com/otfabric/ads-interop/blob/main/docs/TRANSACTIONS.md), behind the .NET server. It is a second implementation of the rules in [ADR 0007](docs/adr/0007-plc-side-transactions.md), written from that record without code of this module. It has the same maintainer. The contract is our own and not from Beckhoff, and **this is no evidence that it works with TwinCAT**.
 
 | What | Result |
 |---|---|
@@ -68,7 +68,7 @@ The server of ads-rs is the device that the tests of that crate run against.
 
 ## Files
 
-Experimental. The files are on AMS port 10000. The test looks at the directory of our server itself, and not only at the answers.
+The files are on AMS port 10000. The test looks at the directory of our server itself, and not only at the answers.
 
 | Client | Server | Result |
 |---|---|---|
@@ -84,7 +84,7 @@ Experimental. The files are on AMS port 10000. The test looks at the directory o
 
 ## Services of the system
 
-Experimental. The registry, licences, the real-time system, the logger, EtherCAT and the rest that TwinCAT has besides the PLC. The client is `adstool`, the command-line program of AdsLib, which ads-interop builds from Beckhoff's source without a change, and ads-async for the logger. The tests compare all that `adstool` prints, and look at what the server's application was asked for: an answer without an error is not enough.
+The registry, licences, the real-time system, the logger, EtherCAT and the rest that TwinCAT has besides the PLC. The client is `adstool`, the command-line program of AdsLib, which ads-interop builds from Beckhoff's source without a change, and ads-async for the logger. The tests compare all that `adstool` prints, and look at what the server's application was asked for: an answer without an error is not enough.
 
 | Client | What it did at the server here | How the effect was checked |
 |---|---|---|
@@ -111,7 +111,7 @@ What this does not show:
 
 ## Secure ADS
 
-Experimental. `TestInteropSecure` runs the tests above over TLS, as far as the other side has it.
+`TestInteropSecure` runs the tests above over TLS, as far as the other side has it.
 
 | Client | Server | Trust | What runs |
 |---|---|---|---|
@@ -162,7 +162,7 @@ A router of `server` is between a client and a server that others wrote, or betw
 
 ## ADS over MQTT
 
-Experimental, in the module [adsmqtt](adsmqtt/README.md). `make mqtt-interop` runs the broker Mosquitto 2.1.4, Beckhoff's .NET packages 7.0.172, which are the last ones with AdsOverMqtt, and aioads 0.1.0. CI runs it on linux/amd64 and linux/arm64 for every pull request that changes code, with the images of ads-interop v0.13.0, pinned by digest.
+In the module [adsmqtt](adsmqtt/README.md). `make mqtt-interop` runs the broker Mosquitto 2.1.4, Beckhoff's .NET packages 7.0.172, which are the last ones with AdsOverMqtt, and aioads 0.1.0. CI runs it on linux/amd64 and linux/arm64 for every pull request that changes code, with the images of ads-interop v0.13.0, pinned by digest.
 
 | | Result |
 |---|---|
@@ -223,7 +223,7 @@ This shows that others understand what the server makes of the file, not that a 
 | ads (Rust) | What the adapter offers | |
 | ads-client | What the adapter offers | |
 | ads-async | Information, symbol table, reads, writes, notifications | Types of 64 bits, see below |
-| PLC4X | Information, WriteControl, the symbol table, cyclic notifications, reads and writes of bytes, by name too, and of dates, times of day, arrays and structures by type | Elementary types by type: PLC4X looks them up in the type table, and the fixture has no entries for them |
+| PLC4X | Information, WriteControl, the symbol table, cyclic notifications and those on change, reads and writes of bytes, by name too, and of elementary types, strings, dates, times of day, arrays and structures by type: PLC4X looks elementary types up in the type table, where the server lists them | Enumerations, see below |
 | pyads (AdsLib) | What the adapter offers | |
 | aioads | What the adapter offers: symbols, types, reads of all values by type, bytes, notifications, sum read and read-write, routes over MQTT | Information about the device: it reads 20 bytes for a name of 16. A device state other than 0 |
 
@@ -237,12 +237,11 @@ Each client but aioads, which only reads them, writes 30 values by type: both li
 
 | Client | Deviates |
 |---|---|
-| Beckhoff .NET | LWORD: bytes instead of a number, and no write, when the type table has no entry for it, as here |
-| AdsLib | **Writes wrong bytes for SINT and LINT and reports a success**: the text of the number. The adapter does not offer the other types that the library does not know |
+| AdsLib | **Writes wrong bytes for SINT and LINT and reports a success**: the text of the number. The adapter does not offer the other types that the library does not know. An array by type: its tool decides by the data type of the symbol alone, which is that of the elements, as on a TwinCAT 3 device, and gives the first element |
 | ads-client | **An array with two dimensions: writes 24 bytes for 12, over the next variable**. No LDATE, LTIME_OF_DAY and LDATE_AND_TIME |
-| ads-async | Types of 64 bits, WSTRING, arrays with two dimensions or a negative index, nested structures, and STRING outside ASCII |
-| pyads | Sends a STRING as UTF-8. No arrays with two dimensions or a negative index, no nested structures |
-| PLC4X | Elementary types, strings and enumerations, see above; the largest LTIME, LDATE and LDT |
+| ads-async | Types of 64 bits, WSTRING, nested structures, and STRING outside ASCII. It reads an array with two dimensions as one list, and writes no array with two dimensions or a negative index |
+| pyads | Sends a STRING as UTF-8. It reads an array with two dimensions as one list and does not write one. No nested structures |
+| PLC4X | Enumerations; the largest LTIME, LDATE and LDT |
 
 As bytes, by name, every client reads and writes all of them.
 

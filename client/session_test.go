@@ -1072,3 +1072,393 @@ func TestSessionWaitClientClose(t *testing.T) {
 		}
 	})
 }
+
+// A subscription that is made again repeats no request while nobody knows what the device did
+// with the one before: it waits for a late answer, and for the next connection when a router
+// says that there is none.
+func TestSessionSubscribesOnceOnAConnection(t *testing.T) {
+	held := func(p *plant) (n int) {
+		for _, c := range p.Clients() {
+			n += c.Handles + c.Subscriptions
+		}
+		return n
+	}
+	t.Run("answers that are late", func(t *testing.T) {
+		session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+			var got record
+			u := subscribe(t, s, got.add)
+			// A download: the device ends the subscription, and the connection stays. From
+			// now on each answer is later than the time of a request.
+			p.delay.Store(int64(7 * time.Second))
+			if err := errors.Join(p.Remove(plcAddr), p.Add(p.plc)); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(40 * time.Second)
+			if st := u.Stats(); u.State() != client.SubscriptionUnanswered || st.Unanswered == 0 {
+				t.Errorf("while the answers are late: %v, %+v", u.State(), st)
+			}
+			p.delay.Store(0)
+			time.Sleep(time.Minute)
+			if u.State() != client.SubscriptionActive {
+				t.Error(u.State())
+			}
+			if st := u.Stats(); u.Err() != nil || st.Unknown != 0 || st.Subscribed != 2 || s.Stats().Connections != 1 || got.text() != "1 gap 1" {
+				t.Errorf("%v, %+v, %d connections, %q", u.Err(), st, s.Stats().Connections, got.text())
+			}
+			if n := held(p); n != 2 {
+				t.Errorf("the device has %d handles and notifications, and the subscription has one of each", n)
+			}
+		})
+	})
+	t.Run("a router without an answer of the device", func(t *testing.T) {
+		session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+			var got record
+			u := subscribe(t, s, got.add)
+			var asked atomic.Int64
+			p.mu.Lock()
+			p.forge = func(h ams.Header, _ []byte) (ams.Header, []byte) {
+				asked.Add(1)
+				h.ErrorCode = uint32(adscodec.CodeDeviceTimeout)
+				return h, binary.LittleEndian.AppendUint32(nil, h.ErrorCode)
+			}
+			p.mu.Unlock()
+			p.cut(nil)
+			time.Sleep(5 * time.Minute)
+			if u.State() != client.SubscriptionUnknown {
+				t.Error(u.State())
+			}
+			if st := u.Stats(); u.Err() != nil || st.Unknown != 1 || st.Subscribed != 1 || asked.Load() != 1 || s.Stats().Connections != 2 {
+				t.Errorf("%v, %+v, %d requests on %d connections", u.Err(), st, asked.Load(), s.Stats().Connections)
+			}
+			// The application decides: with another connection it comes back.
+			p.mu.Lock()
+			p.forge = nil
+			p.mu.Unlock()
+			p.cut(nil)
+			time.Sleep(time.Minute)
+			if st := u.Stats(); u.Err() != nil || st.Unknown != 1 || st.Subscribed != 2 || got.text() != "1 gap 1" || held(p) != 2 {
+				t.Errorf("%v, %+v, %q, %d", u.Err(), st, got.text(), held(p))
+			}
+		})
+	})
+	t.Run("an answer that does not come", func(t *testing.T) {
+		session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+			var got record
+			u := subscribe(t, s, got.add)
+			if u.State() != client.SubscriptionActive {
+				t.Error(u.State())
+			}
+			// A download, and then a device that takes a day for an answer.
+			p.delay.Store(int64(2 * time.Second))
+			if err := errors.Join(p.Remove(plcAddr), p.Add(p.plc)); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(5 * time.Second)
+			if u.State() != client.SubscriptionInterrupted {
+				t.Error("before the time of a request is over:", u.State())
+			}
+			p.delay.Store(int64(24 * time.Hour))
+			time.Sleep(time.Hour)
+			sent := s.Stats().Total.Requests
+			time.Sleep(12 * time.Hour)
+			// One request waits for its answer, and none was sent after it.
+			if st := u.Stats(); u.State() != client.SubscriptionUnanswered || st.Unanswered != 1 || st.Unknown != 0 || st.Subscribed != 1 ||
+				s.Stats().Connections != 1 || s.Stats().Total.Requests != sent || u.Err() != nil || got.text() != "1 gap" {
+				t.Errorf("%v, %+v, %+v, %q", u.State(), st, s.Stats(), got.text())
+			}
+			// The answer comes after all, and says what the device did.
+			p.delay.Store(0)
+			time.Sleep(12 * time.Hour)
+			if st := u.Stats(); u.State() != client.SubscriptionActive || st.Subscribed != 2 || st.Unanswered != 1 || s.Stats().Connections != 1 {
+				t.Errorf("%v, %+v, %+v", u.State(), st, s.Stats())
+			}
+			_ = u.Unsubscribe(t.Context())
+			if u.State() != client.SubscriptionEnded {
+				t.Error(u.State())
+			}
+			<-u.Done()
+			if u.State() != client.SubscriptionEnded || client.SubscriptionState(9).String() != "SubscriptionState(9)" || client.SubscriptionUnknown.String() != "unknown" {
+				t.Error(u.State())
+			}
+		})
+	})
+	t.Run("it ends while it waits", func(t *testing.T) {
+		session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+			u := subscribe(t, s, func(client.Update) {})
+			p.mu.Lock()
+			p.forge = func(h ams.Header, _ []byte) (ams.Header, []byte) {
+				return h, binary.LittleEndian.AppendUint32(nil, uint32(adscodec.CodeDeviceTimeout))
+			}
+			p.mu.Unlock()
+			p.cut(nil)
+			time.Sleep(time.Minute)
+			_ = u.Unsubscribe(t.Context())
+			select {
+			case <-u.Done():
+			case <-time.After(time.Minute):
+				t.Error("it does not end")
+			}
+			if st := u.Stats(); st.Unknown != 1 {
+				t.Errorf("%+v", st)
+			}
+		})
+	})
+}
+
+// A handler that does not return keeps its connection. The session does not make one
+// after the other beside them without end.
+func TestSessionUnfinishedConnections(t *testing.T) {
+	session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+		release := make(chan struct{})
+		var running atomic.Int32
+		for range client.MaxUnfinished {
+			c, err := s.WaitClient(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := running.Load()
+			if _, err := c.Device(plcAddr).Subscribe(t.Context(), client.SubscribeRequest{Group: server.SymbolGroup, Length: 2}, func(client.Sample) {
+				running.Add(1)
+				<-release
+			}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Second)
+			if running.Load() != before+1 {
+				t.Fatal("the handler does not run")
+			}
+			p.cut(nil)
+			time.Sleep(time.Second)
+		}
+		time.Sleep(10 * time.Minute)
+		made := len(p.attempts())
+		if made != client.MaxUnfinished {
+			t.Errorf("%d connections, while %d of them wait for a handler", made, client.MaxUnfinished)
+		}
+		if st := s.Stats(); st.Unfinished != client.MaxUnfinished || st.Connections != client.MaxUnfinished {
+			t.Errorf("%+v", st)
+		}
+		if _, err := s.Client(); !errors.Is(err, client.ErrConnectionLost) || !errors.Is(err, client.ErrNotSent) || !strings.Contains(err.Error(), "have not ended") {
+			t.Error(err)
+		}
+		close(release)
+		c, err := s.WaitClient(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Device(plcAddr).State(t.Context()); err != nil {
+			t.Error(err)
+		}
+		if st := s.Stats(); st.Unfinished != 0 || st.Connections != client.MaxUnfinished+1 {
+			t.Errorf("%+v", st)
+		}
+	})
+}
+
+// The state of a session can be read and waited for.
+func TestSessionStatus(t *testing.T) {
+	session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+		first := s.Status()
+		if first.State != client.SessionConnected || first.Err != nil || first.Connections != 1 || first.State.String() != "connected" {
+			t.Errorf("%+v", first)
+		}
+		p.cut(errRefused)
+		select {
+		case <-first.Changed:
+		case <-time.After(time.Minute):
+			t.Fatal("nothing changed when the connection was lost")
+		}
+		time.Sleep(5 * time.Second)
+		lost := s.Status()
+		if lost.State != client.SessionReconnecting || !errors.Is(lost.Err, client.ErrConnectionLost) || !errors.Is(lost.Err, errRefused) || lost.Connections != 1 || lost.State.String() != "reconnecting" {
+			t.Errorf("%+v", lost)
+		}
+		p.set(nil, false)
+		for st := lost; st.State != client.SessionConnected; st = s.Status() {
+			select {
+			case <-st.Changed:
+			case <-time.After(10 * time.Minute):
+				t.Fatal("nothing changed when the connection was made again")
+			}
+		}
+		if again := s.Status(); again.Err != nil || again.Connections != 2 {
+			t.Errorf("%+v", again)
+		}
+		again := s.Status()
+		_ = s.Close()
+		<-again.Changed
+		if closed := s.Status(); closed.State != client.SessionClosed || !errors.Is(closed.Err, client.ErrClosed) || closed.State.String() != "closed" {
+			t.Errorf("%+v", closed)
+		}
+		if client.SessionState(9).String() != "SessionState(9)" {
+			t.Error(client.SessionState(9))
+		}
+	})
+}
+
+// A subscription that was ended says so at once, also in its handler, which still runs.
+func TestSessionSubscriptionStateInHandler(t *testing.T) {
+	session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+		ready := make(chan *client.SessionSubscription, 1)
+		var inHandler atomic.Int32
+		u := subscribe(t, s, func(got client.Update) {
+			if got.Gap == nil && got.Sample.Data[0] == 2 {
+				u := <-ready
+				_ = u.Unsubscribe(context.Background())
+				inHandler.Store(int32(u.State()))
+			}
+		})
+		ready <- u
+		set(t, p.plc, 2)
+		<-u.Done()
+		if got := client.SubscriptionState(inHandler.Load()); got != client.SubscriptionEnded || u.State() != client.SubscriptionEnded {
+			t.Error(got, u.State())
+		}
+	})
+}
+
+// The total of a session is the sum of what its connections count, also of what they
+// count after they have ended: the requests that were on their way when a connection was
+// cut, and one that is asked of a connection that is gone. Nothing is counted twice.
+func TestSessionTotalIsThatOfItsConnections(t *testing.T) {
+	session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+		const waiting = 16
+		var all []*client.Client
+		for range 4 {
+			c, err := s.WaitClient(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, c)
+			d := c.Device(plcAddr)
+			if _, err := d.State(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			p.delay.Store(int64(time.Second)) // the answers come late
+			var wg sync.WaitGroup
+			for range waiting {
+				wg.Go(func() { _, _ = d.State(t.Context()) })
+			}
+			synctest.Wait() // they are on their way
+			p.cut(nil)
+			total := s.Stats().Total
+			wg.Wait()
+			if _, err := d.State(t.Context()); !errors.Is(err, client.ErrConnectionLost) && !errors.Is(err, client.ErrClosed) { // of a connection that is gone
+				t.Error(err)
+			}
+			p.delay.Store(0)
+			if after := s.Stats().Total; after.ConnectionLost < total.ConnectionLost {
+				t.Errorf("%d requests lost, and %d before", after.ConnectionLost, total.ConnectionLost)
+			}
+			time.Sleep(5 * time.Second)
+		}
+		if c, err := s.WaitClient(t.Context()); err != nil {
+			t.Fatal(err)
+		} else if !slices.Contains(all, c) {
+			all = append(all, c)
+		}
+		var sum client.Stats
+		for _, c := range all {
+			st := c.Stats()
+			sum.Requests, sum.Answers = sum.Requests+st.Requests, sum.Answers+st.Answers
+			sum.DeviceErrors, sum.Timeouts, sum.Cancelled = sum.DeviceErrors+st.DeviceErrors, sum.Timeouts+st.Timeouts, sum.Cancelled+st.Cancelled
+			sum.ConnectionLost, sum.NotSent, sum.Invalid = sum.ConnectionLost+st.ConnectionLost, sum.NotSent+st.NotSent, sum.Invalid+st.Invalid
+			sum.AnswerTime.Count += st.AnswerTime.Count
+		}
+		total := s.Stats().Total
+		got := client.Stats{Requests: total.Requests, Answers: total.Answers, DeviceErrors: total.DeviceErrors, Timeouts: total.Timeouts, Cancelled: total.Cancelled,
+			ConnectionLost: total.ConnectionLost, NotSent: total.NotSent, Invalid: total.Invalid}
+		got.AnswerTime.Count = total.AnswerTime.Count
+		if got != sum || sum.ConnectionLost < 4*(waiting+1) {
+			t.Errorf("the session counts %+v, and its connections %+v", got, sum)
+		}
+	})
+}
+
+// Shutdown of a session returns when its context ends at the latest, in every state of
+// the session: with a handler that does not return, with a device that does not answer,
+// and without a connection while the next one is made.
+func TestSessionShutdownTakesNoLongerThanItsContext(t *testing.T) {
+	for name, state := range map[string]func(t *testing.T, p *plant, s *client.Session, hold chan struct{}){
+		"idle": func(*testing.T, *plant, *client.Session, chan struct{}) {},
+		"a handler that does not return": func(t *testing.T, p *plant, s *client.Session, hold chan struct{}) {
+			if _, err := s.Subscribe(t.Context(), plcAddr, "Main.x", client.SubscribeRequest{}, func(client.Update) { <-hold }); err != nil {
+				t.Fatal(err)
+			}
+			set(t, p.plc, 7)
+		},
+		"a device that does not answer": func(_ *testing.T, p *plant, _ *client.Session, _ chan struct{}) {
+			p.delay.Store(int64(time.Hour))
+		},
+		"a request on its way": func(t *testing.T, p *plant, s *client.Session, _ chan struct{}) {
+			c, err := s.Client()
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.delay.Store(int64(time.Hour))
+			go func() { _, _ = c.Device(plcAddr).State(t.Context()) }()
+		},
+		"no connection": func(_ *testing.T, p *plant, _ *client.Session, _ chan struct{}) {
+			p.cut(errors.New("no route"))
+		},
+		"the connection has just ended": func(_ *testing.T, p *plant, _ *client.Session, _ chan struct{}) {
+			p.cut(nil)
+		},
+		"a new connection that is not made yet": func(_ *testing.T, p *plant, _ *client.Session, hold chan struct{}) {
+			p.mu.Lock()
+			p.dialed = func() { <-hold }
+			p.mu.Unlock()
+			p.cut(nil)
+		},
+	} {
+		for _, within := range []time.Duration{0, 300 * time.Millisecond} {
+			session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+				hold := make(chan struct{})
+				defer close(hold)
+				state(t, p, s, hold)
+				if name != "the connection has just ended" {
+					time.Sleep(1500 * time.Millisecond)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), within)
+				defer cancel()
+				start := time.Now()
+				_ = s.Shutdown(ctx)
+				if took := time.Since(start); took > within {
+					t.Errorf("%s: Shutdown with %v took %v", name, within, took)
+				}
+				if _, err := s.Client(); !errors.Is(err, client.ErrClosed) {
+					t.Errorf("%s: after Shutdown: %v", name, err)
+				}
+				p.delay.Store(0)
+			})
+		}
+	}
+}
+
+// Shutdown of the connection of a session, too, takes no longer than its context while a
+// handler of a subscription does not return.
+func TestClientShutdownWithAHandlerThatDoesNotReturn(t *testing.T) {
+	for _, within := range []time.Duration{0, 300 * time.Millisecond} {
+		session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+			hold := make(chan struct{})
+			defer close(hold)
+			if _, err := s.Subscribe(t.Context(), plcAddr, "Main.x", client.SubscribeRequest{}, func(client.Update) { <-hold }); err != nil {
+				t.Fatal(err)
+			}
+			set(t, p.plc, 7)
+			time.Sleep(1500 * time.Millisecond) // the handler has it
+			c, err := s.Client()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), within)
+			defer cancel()
+			start := time.Now()
+			_ = c.Shutdown(ctx)
+			if took := time.Since(start); took > within || c.Err() == nil {
+				t.Errorf("Shutdown with %v took %v, and the connection: %v", within, took, c.Err())
+			}
+			p.cut(errors.New("no route")) // the session makes no other one
+		})
+	}
+}

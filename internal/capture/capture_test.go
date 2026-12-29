@@ -131,15 +131,22 @@ func texts(f *capture.File) string {
 	for _, m := range f.Messages {
 		s := string(m.Data)
 		if !m.UDP {
-			s = s[6:]
+			s = s[capture.HeaderLen:]
 		}
 		all = append(all, s)
 	}
 	return strings.Join(all, ",")
 }
 
-// message is an AMS/TCP frame around a text.
+// message is an AMS/TCP frame around what follows its six bytes.
 func message(s string) string { return "\x00\x00" + string(le.AppendUint32(nil, uint32(len(s)))) + s }
+
+// amsHeader is an AMS header of 32 bytes, with nothing in it.
+var amsHeader = strings.Repeat("\x00", 32)
+
+// with is an AMS/TCP frame with an AMS header and a text as its data: 38 bytes and
+// the text.
+func with(text string) string { return message(amsHeader + text) }
 
 func TestFormats(t *testing.T) {
 	p := ip(17, 1, 2, udp(1, capture.PortUDP, "hello"))
@@ -192,6 +199,7 @@ func TestFormats(t *testing.T) {
 		"monitor header": monitored(1)[:31], "monitor version": change(5, 1), "monitor link": change(6, 0), "monitor table": change(28, 5), "monitor end": change(28, 8),
 		"monitor frame": change(len(monitored(1, p))-4, 31), "monitor frame behind the end": change(len(monitored(1, p))-3, 1), "monitor frame length": change(32+13, 1), "monitor frame twice": again,
 		"packet length": bytes.Join([][]byte{section(le), iface(le, 1), toolong}, nil),
+		"packet time":   bytes.Join([][]byte{section(le), iface(le, 1, 9, 0, 1, 0, 0, 0, 0, 0), enhanced(le, 0, 1<<63, p)}, nil),
 	} {
 		if _, err := capture.Read(bytes.NewReader(b)); !errors.Is(err, capture.ErrFormat) {
 			t.Errorf("%s: %v", name, err)
@@ -313,7 +321,9 @@ func frameData(t *testing.T, frame []byte) (*capture.File, string) {
 }
 
 func TestStreams(t *testing.T) {
-	one, two := message("one"), message("twotwo")
+	// 41 and 44 bytes: the first byte of one has the sequence number 6, that of two 47,
+	// and the stream ends before 91.
+	one, two := with("one"), with("twotwo")
 	both := one + two
 	huge := "\x00\x00\xFF\xFF\xFF\xFF"
 	for name, c := range map[string]struct {
@@ -321,25 +331,32 @@ func TestStreams(t *testing.T) {
 		want    string
 		file    capture.File
 	}{
-		"one segment each": {[][]byte{up(5, syn, ""), up(6, 0, one), up(15, 0, two)}, "one,twotwo", capture.File{}},
+		"one segment each": {[][]byte{up(5, syn, ""), up(6, 0, one), up(47, 0, two)}, "one,twotwo", capture.File{}},
 		"two in one":       {[][]byte{up(6, 0, both)}, "one,twotwo", capture.File{}},
-		"cut":              {[][]byte{up(6, 0, both[:3]), up(9, 0, both[3:11]), up(17, 0, both[11:])}, "one,twotwo", capture.File{}},
+		"cut":              {[][]byte{up(6, 0, both[:3]), up(9, 0, both[3:43]), up(49, 0, both[43:])}, "one,twotwo", capture.File{}},
 		"out of order":     {[][]byte{up(5, syn, ""), up(9, 0, both[3:]), up(6, 0, both[:3])}, "one,twotwo", capture.File{}},
 		"first is late":    {[][]byte{up(9, 0, both[3:]), up(6, 0, both[:3])}, "one,twotwo", capture.File{}},
 		"wrap around":      {[][]byte{up(0xFFFFFFFD, 0, both[:5]), up(2, 0, both[5:])}, "one,twotwo", capture.File{}},
-		"sent again":       {[][]byte{up(6, 0, one), up(6, 0, one), up(10, 0, both[4:]), up(8, 0, both[2:9])}, "one,twotwo", capture.File{Repeated: 9 + 5 + 7}},
-		"other content":    {[][]byte{up(6, 0, one), up(6, 0, message("eno")), up(15, 0, two)}, "one", capture.File{Conflicts: 1}},
-		"gap":              {[][]byte{up(6, 0, one), up(16, 0, two[1:])}, "one", capture.File{Gaps: 1}},
-		"ends in header":   {[][]byte{up(6, 0, both[:11])}, "one", capture.File{Incomplete: 1, Rest: 2}},
-		"ends in message":  {[][]byte{up(6, 0, both[:17])}, "one", capture.File{Incomplete: 1, Rest: 8}},
+		"sent again":       {[][]byte{up(6, 0, one), up(6, 0, one), up(10, 0, both[4:]), up(8, 0, both[2:9])}, "one,twotwo", capture.File{Repeated: 41 + 37 + 7}},
+		"other content":    {[][]byte{up(6, 0, one), up(6, 0, with("eno")), up(47, 0, two)}, "one", capture.File{Conflicts: 1}},
+		"gap":              {[][]byte{up(6, 0, one), up(48, 0, two[1:])}, "one", capture.File{Gaps: 1}},
+		"ends in header":   {[][]byte{up(6, 0, both[:43])}, "one", capture.File{Incomplete: 1, Rest: 2}},
+		"ends in message":  {[][]byte{up(6, 0, both[:49])}, "one", capture.File{Incomplete: 1, Rest: 8}},
 		"one byte":         {[][]byte{up(6, 0, one+"\x00")}, "one", capture.File{Incomplete: 1, Rest: 1}},
 		"no header":        {[][]byte{up(6, 0, one+"xx")}, "one", capture.File{Conflicts: 1}},
 		"too long":         {[][]byte{up(6, 0, one+huge)}, "one", capture.File{Conflicts: 1}},
+		// A frame without room for an AMS header is no message. What follows it is read.
+		"no AMS header":   {[][]byte{up(6, 0, message("abc")+one+message("")+message(amsHeader[:31])+two)}, "one,twotwo", capture.File{Short: 3}},
+		"only such ones":  {[][]byte{up(6, 0, message("")+message("x"))}, "", capture.File{Short: 2}},
+		"the least there": {[][]byte{up(6, 0, with(""))}, "", capture.File{}},
 	} {
 		f := read(t, file(c.packets...))
-		if texts(f) != c.want || f.Repeated != c.file.Repeated || f.Conflicts != c.file.Conflicts || f.Gaps != c.file.Gaps || f.Incomplete != c.file.Incomplete || f.Rest != c.file.Rest {
+		if texts(f) != c.want || f.Repeated != c.file.Repeated || f.Conflicts != c.file.Conflicts || f.Gaps != c.file.Gaps || f.Incomplete != c.file.Incomplete || f.Rest != c.file.Rest || f.Short != c.file.Short {
 			t.Errorf("%s: %q, %+v", name, texts(f), f)
 		}
+	}
+	if f := read(t, file(up(6, 0, with("")))); len(f.Messages) != 1 || len(f.Messages[0].Data) != capture.HeaderLen {
+		t.Errorf("%+v", f)
 	}
 	for name, c := range map[string]struct {
 		packets [][]byte
@@ -350,9 +367,9 @@ func TestStreams(t *testing.T) {
 		"sent again later":                {[][]byte{up(6, 0, one), up(6, 0, one), up(8, 0, one[2:])}, []int{1}},
 		"all of it sent again":            {[][]byte{up(6, 0, both[:5]), up(11, 0, both[5:]), up(6, 0, both)}, []int{2, 2}},
 		"one part sent again before":      {[][]byte{up(6, 0, one[:3]), up(6, 0, one[:3]), up(9, 0, one[3:])}, []int{3}},
-		"several with one segment":        {[][]byte{up(15, 0, two), up(27, 0, one), up(6, 0, one)}, []int{3, 3, 3}},
-		"the first waits for no other":    {[][]byte{up(6, 0, one), up(18, 0, two[3:]), up(15, 0, two[:3])}, []int{1, 3}},
-		"gap":                             {[][]byte{up(20, 0, two), up(6, 0, one)}, []int{2}},
+		"several with one segment":        {[][]byte{up(47, 0, two), up(91, 0, one), up(6, 0, one)}, []int{3, 3, 3}},
+		"the first waits for no other":    {[][]byte{up(6, 0, one), up(50, 0, two[3:]), up(47, 0, two[:3])}, []int{1, 3}},
+		"gap":                             {[][]byte{up(52, 0, two), up(6, 0, one)}, []int{2}},
 	} {
 		f := read(t, file(c.packets...))
 		var got []int
@@ -375,7 +392,7 @@ func TestStreams(t *testing.T) {
 		}
 	}
 	// Every copy of a byte has a place.
-	if p := read(t, file(up(6, 0, both), up(8, 0, both[2:11]))).Messages; len(p) != 2 || !slices.Equal(p[0].Parts, []capture.Part{{1, 54, 0, 9}, {2, 54, 2, 7}}) || !slices.Equal(p[1].Parts, []capture.Part{{1, 63, 0, 12}, {2, 61, 0, 2}}) {
+	if p := read(t, file(up(6, 0, both), up(8, 0, both[2:43]))).Messages; len(p) != 2 || !slices.Equal(p[0].Parts, []capture.Part{{1, 54, 0, 41}, {2, 54, 2, 39}}) || !slices.Equal(p[1].Parts, []capture.Part{{1, 95, 0, 44}, {2, 93, 0, 2}}) {
 		t.Errorf("%+v", p)
 	}
 	// Both directions have one number, and a new connection between the same ports
@@ -397,6 +414,12 @@ func TestExchangePairs(t *testing.T) {
 	device, client := "device\x10\x27", "client\x01\x80"
 	ask, reply := frame(device, client, 4, 7), frame(client, device, 5, 7)
 	f := read(t, file(ip(17, 1, 2, udp(1, capture.PortUDP, "x")), up(1, 0, ask), up(39, 0, ask), down(1, 0, reply), down(39, 0, reply), down(77, 0, reply), up(77, 0, message("short")+frame(device, client, 4, 8))))
+	// The frame without an AMS header is no message. One that somebody puts among them
+	// by hand is counted, and paired with nothing.
+	if f.Short != 1 || len(f.Messages) != 7 {
+		t.Fatalf("%+v", f)
+	}
+	f.Messages = append(f.Messages, capture.Message{Frame: 8, Data: []byte(message("short"))})
 	all, short := f.Exchanges()
 	if short != 1 || len(all) != 4 {
 		t.Fatalf("%d short, %+v", short, all)
@@ -446,6 +469,9 @@ func TestLoad(t *testing.T) {
 		"no manifest":           {nil, "manifest.json"},
 		"no JSON":               {map[string][]byte{"manifest.json": []byte("{")}, "JSON"},
 		"none":                  {map[string][]byte{"manifest.json": manifest()}, "has no captures"},
+		"outside":               {map[string][]byte{"manifest.json": manifest("a/x.pcap", "a/../../x.pcap")}, "is no file below"},
+		"a full path":           {map[string][]byte{"manifest.json": manifest(filepath.Join(os.TempDir(), "x.pcap"))}, "is no file below"},
+		"no name":               {map[string][]byte{"manifest.json": manifest("")}, "is no file below"},
 		"missing":               {map[string][]byte{"manifest.json": manifest("a/x.pcap", "a/y.pcap")}, "y.pcap"},
 		"twice":                 {map[string][]byte{"manifest.json": manifest("a/x.pcap", "a/x.pcap")}, "twice"},
 		"unknown":               {map[string][]byte{"manifest.json": manifest("a/x.pcap"), "a/z.pcap": data}, "a/z.pcap is not in"},
@@ -537,6 +563,7 @@ func TestDistinct(t *testing.T) {
 		"c is the same as b": {one("a", "1", "2"), one("b", "3", "3"), one("c", "3", "3")},
 		"extended.json":      {one("a", "1", "2")},
 		"has no captures":    {one("a", "1", "2"), {}},
+		"is no file below":   {one("a", "1", "2"), one("../b", "3", "3")},
 		"aoe.json":           {one("a", "1", "2"), one("b", "3", "3")},
 	} {
 		dir := t.TempDir()
@@ -618,4 +645,52 @@ func FuzzRead(f *testing.F) {
 			t.Errorf("%d and %d of %d", len(all), short, len(r.Messages))
 		}
 	})
+}
+
+// A file of a list is read below the directory of the captures, also when a link there
+// leads elsewhere.
+func TestLoadStaysInside(t *testing.T) {
+	outside, dir, lists := t.TempDir(), t.TempDir(), t.TempDir()
+	data := file(up(1, 0, message("x")))
+	list, _ := json.Marshal(capture.Manifest{Captures: []capture.Capture{{File: "a/x.pcap", SHA256: capture.Sum(data)}}})
+	if err := errors.Join(os.WriteFile(filepath.Join(outside, "x.pcap"), data, 0o600), os.WriteFile(filepath.Join(lists, "extended.json"), list, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "a")); err != nil {
+		t.Log("this system makes no link:", err) // Windows without the right to
+		return
+	}
+	if _, err := capture.LoadExtended(lists, dir); err == nil {
+		t.Error("read a capture outside of the directory")
+	}
+	if err := os.Remove(filepath.Join(dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(outside, filepath.Join(dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := capture.LoadExtended(lists, dir); err != nil {
+		t.Error(err)
+	}
+}
+
+// A stream of frames without content is kept as far as a file can have messages, and the
+// rest is counted.
+func TestMessagesHaveALimit(t *testing.T) {
+	defer capture.SetMaxMessages(100)()
+	empty := strings.Repeat(with(""), 500)
+	f := read(t, file(up(6, 0, empty), down(6, 0, with("answer"))))
+	if len(f.Messages) != 100 || f.Incomplete != 2 || f.Rest != 400*capture.HeaderLen+len(with("answer")) {
+		t.Errorf("%d messages, %d incomplete, %d bytes left", len(f.Messages), f.Incomplete, f.Rest)
+	}
+}
+
+// Frames that have no room for an AMS header take no room among the messages, however
+// many a stream has: six bytes of a file must not stand for a message each.
+func TestShortFramesAreNoMessages(t *testing.T) {
+	defer capture.SetMaxMessages(100)()
+	f := read(t, file(up(6, 0, strings.Repeat(message(""), 5000)+with("request")), down(6, 0, with("answer"))))
+	if texts(f) != "request,answer" || f.Short != 5000 || f.Incomplete != 0 || f.Rest != 0 || f.Conflicts != 0 {
+		t.Errorf("%q, %+v", texts(f), f)
+	}
 }

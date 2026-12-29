@@ -147,7 +147,7 @@ flowchart TD
 
 ### API
 
-23. `client.WithTLS` and `server.WithTLS`, both experimental. With it, `Dial` takes port 8016 when the address has none, and `DialSession` connects again the same way.
+23. `client.WithTLS` and `server.WithTLS`. With it, `Dial` takes port 8016 when the address has none, and `DialSession` connects again the same way.
 24. **Secure ADS is one more transport** under the interface of [ADR 0001](0001-packages-and-transport.md), and no second implementation of ADS.
 
 ## Evidence that v0.15.0 needs

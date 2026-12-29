@@ -5,13 +5,17 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/transport"
 )
 
 // subscribeAll makes n subscriptions, with the handles 1 to n.
@@ -314,5 +318,107 @@ func TestShutdownWithoutMemory(t *testing.T) {
 			t.Error(err)
 		}
 		close(release)
+	})
+}
+
+// A sample for which the client has no memory left is counted as lost when the queue has
+// nothing to drop for it, and one for a subscription that has ended is not taken at all.
+func TestSampleWithoutRoom(t *testing.T) {
+	c := &Client{}
+	c.cfg.limits.Memory = 64
+	s := c.newSubscription(SubscribeRequest{Length: 2, QueueBytes: 1 << 20, QueueSamples: 8}, func(Sample) {})
+	c.memory.Store(64) // others have all of it
+	s.push(adscodec.Sample{Data: []byte{1, 2}})
+	if s.lost != 1 || len(s.queue) != 0 || c.Stats().SamplesLost != 1 {
+		t.Errorf("%d lost, %d in the queue", s.lost, len(s.queue))
+	}
+	c.memory.Store(0)
+	s.end(ErrClosed)
+	s.push(adscodec.Sample{Data: []byte{1, 2}})
+	if s.lost != 1 || len(s.queue) != 0 || c.memory.Load() != 0 {
+		t.Errorf("after its end: %d lost, %d in the queue, %d bytes", s.lost, len(s.queue), c.memory.Load())
+	}
+}
+
+// slowEnd is a connection that takes long to close the first time, as crypto/tls does
+// with a peer that reads nothing, and as a serial line can.
+type slowEnd struct {
+	net.Conn
+	closed *atomic.Bool
+}
+
+func (c slowEnd) Close() error {
+	if c.closed.Swap(true) {
+		return net.ErrClosed
+	}
+	time.Sleep(5 * time.Second)
+	return c.Conn.Close()
+}
+
+// A connection that takes longer to close than the context has goes on by itself, and
+// the error says so.
+func TestShutdownWithASlowConnection(t *testing.T) {
+	for _, within := range []time.Duration{0, 300 * time.Millisecond, 10 * time.Second} {
+		for _, session := range []bool{false, true} {
+			t.Run(fmt.Sprint(within, " session ", session), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					near, far := net.Pipe()
+					go answerAll(far, silence)
+					dial := WithDialer(func(context.Context, string, string) (net.Conn, error) { return slowEnd{near, new(atomic.Bool)}, nil })
+					var c interface {
+						Shutdown(context.Context) error
+						Done() <-chan struct{}
+					}
+					var err error
+					if session {
+						c, err = DialSession(t.Context(), "192.0.2.10", Reconnect{MinWait: time.Hour, MaxWait: time.Hour}, dial, WithLocalAddr(localAddr))
+					} else {
+						c, err = Dial(t.Context(), "192.0.2.10", dial, WithLocalAddr(localAddr))
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					ctx, cancel := context.WithTimeout(t.Context(), within)
+					defer cancel()
+					start := time.Now()
+					err = c.Shutdown(ctx)
+					took := time.Since(start)
+					if within > 5*time.Second {
+						if err != nil || took != 5*time.Second {
+							t.Errorf("%v after %v", err, took)
+						}
+					} else if !errors.Is(err, transport.ErrClosing) || !errors.Is(err, context.DeadlineExceeded) || took > within+500*time.Millisecond {
+						t.Errorf("%v after %v", err, took)
+					}
+					<-c.Done()
+					// Again, when that is over: nothing is closing.
+					time.Sleep(5 * time.Second)
+					if err := c.Shutdown(t.Context()); errors.Is(err, transport.ErrClosing) || errors.Is(err, context.DeadlineExceeded) {
+						t.Error("again:", err)
+					}
+				})
+			})
+		}
+	}
+}
+
+// A Shutdown says it too when a Close was there before it.
+func TestShutdownAfterASlowClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		near, far := net.Pipe()
+		go answerAll(far, silence)
+		c, err := Dial(t.Context(), "192.0.2.10", WithLocalAddr(localAddr),
+			WithDialer(func(context.Context, string, string) (net.Conn, error) { return slowEnd{near, new(atomic.Bool)}, nil }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = c.Close() }()
+		synctest.Wait()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := c.Shutdown(ctx); !errors.Is(err, transport.ErrClosing) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Error(err)
+		}
+		<-c.Done()
 	})
 }

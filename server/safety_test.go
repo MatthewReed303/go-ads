@@ -453,8 +453,12 @@ func TestMethodMemory(t *testing.T) {
 			t.Errorf("%v, %d calls", err, running)
 		}
 		synctest.Wait()
-		if s := b.Stats(); s.Memory != 0 || s.Handlers != 0 {
+		open := int64(len("Main.fb") + 256) // of the handle, until it is released
+		if s := b.Stats(); s.Memory != open || s.Handlers != 0 {
 			t.Errorf("%d bytes and %d handlers left", s.Memory, s.Handlers)
+		}
+		if err := d.Write(t.Context(), adscodec.GroupReleaseHandle, 0, h); err != nil || b.Stats().Memory != 0 {
+			t.Errorf("%v, %d bytes left", err, b.Stats().Memory)
 		}
 	})
 }
@@ -492,8 +496,15 @@ func TestLaterTypesKeepSymbols(t *testing.T) {
 				if err != nil || !reflect.DeepEqual(after, before) {
 					t.Errorf("%s: %+v, was %+v, %v", name, after, before, err)
 				}
-				if all, err := d.Types(t.Context()); err != nil || len(all.List()) != 0 {
-					t.Errorf("%s: a refused type was added: %v", name, err)
+				// Only what the server lists itself: the elementary type of the symbol, if it has one.
+				all, err := d.Types(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, e := range all.List() {
+					if _, err := adscodec.DataTypeID(e.Name); err != nil || e.Flags != adscodec.TypeFlagDataType || e.Type != "" {
+						t.Errorf("%s: a refused type was added: %+v", name, e)
+					}
 				}
 			})
 		})
@@ -540,4 +551,27 @@ func TestElementaryTypesHold(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A symbol that would take the name of what a method with a handler is called by is
+// refused, and nothing of it stays: the name leads where it led.
+func TestMethodBehindPointerKeepsItsMeaning(t *testing.T) {
+	run(t, nil, func(t *testing.T, b *bench) {
+		add(t, b, "Top", "FB", block("FB", takes("Start", "INT", 2, 2)), block("Other", takes("Start", "DINT", 3, 4)))
+		must(t, b.AddSymbol(server.Symbol{Name: "P", Type: "POINTER TO FB", Size: 8}), b.SetPointer("P", "Top"), b.SetValue("Top", []byte{7, 0}))
+		count := 0
+		must(t, b.HandleMethod("P^", "Start", func(context.Context, server.Call) (server.Result, error) { count++; return server.Result{}, nil }))
+		if err := b.AddSymbol(server.Symbol{Name: "P^", Type: "Other"}); !errors.Is(err, server.ErrSymbol) || !strings.Contains(err.Error(), "has a handler") {
+			t.Errorf("symbol: %v", err)
+		}
+		d := dial(t, b)
+		if v, err := d.ReadByName(t.Context(), "p^.I", 2); err != nil || v[0] != 7 {
+			t.Error(v, err)
+		}
+		h, err := d.ReadWrite(t.Context(), adscodec.GroupHandleByName, 0, 4, []byte("P^#Start\x00"))
+		must(t, err)
+		if _, err := d.ReadWrite(t.Context(), adscodec.GroupValueByHandle, binary.LittleEndian.Uint32(h), 0, []byte{1, 0}); err != nil || count != 1 {
+			t.Errorf("%v, %d calls", err, count)
+		}
+	})
 }

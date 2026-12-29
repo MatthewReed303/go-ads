@@ -37,7 +37,7 @@ var (
 	ErrTimeout = errors.New("ads: timeout")
 	// ErrInvalidAnswer reports an answer that cannot be decoded.
 	ErrInvalidAnswer = errors.New("ads: invalid answer")
-	// ErrLimit reports more devices than [WithMaxDevices] allows.
+	// ErrLimit reports more devices than [WithMaxDevices] allows, or more bytes of answers.
 	ErrLimit = errors.New("ads: limit reached")
 	// ErrClosed reports use of a [Responder] after Close.
 	ErrClosed = errors.New("ads: responder closed")
@@ -57,12 +57,14 @@ type Option func(*config)
 // earlier deadline; 3 s by default. A [Search] always waits that long.
 func WithTimeout(d time.Duration) Option { return func(c *config) { c.timeout = d } }
 
-// WithLocalAddress sets the IPv4 address to send from, on a machine that has
+// WithLocalAddr sets the IPv4 address to send from, on a machine that has
 // several.
-func WithLocalAddress(a netip.Addr) Option { return func(c *config) { c.local = a } }
+func WithLocalAddr(a netip.Addr) Option { return func(c *config) { c.local = a } }
 
 // WithMaxDevices sets how many devices a [Search] collects before it ends with
-// [ErrLimit]; 1024 by default.
+// [ErrLimit]; 1024 by default. The answers that it keeps have 4 KiB for each of these
+// devices at most, all together: a search that gets more ends in the same way. An answer
+// proves nothing, so one host on the network can end a search like this.
 func WithMaxDevices(n int) Option { return func(c *config) { c.devices = n } }
 
 // InsecureSendPasswordInClear lets [AddRoute] send the user name and password.
@@ -203,6 +205,7 @@ func Search(ctx context.Context, addresses []string, opts ...Option) ([]Device, 
 	}
 	seen, buf := map[key]bool{}, make([]byte, maxDatagram)
 	var found []Device
+	kept, most := int64(0), int64(c.devices)*answerBytes
 	for {
 		n, from, err := conn.ReadFromUDPAddrPort(buf)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
@@ -234,6 +237,9 @@ func Search(ctx context.Context, addresses []string, opts ...Option) ([]Device, 
 		}
 		seen[key{d.Addr.NetID, from.Addr()}] = true
 		found = append(found, d)
+		if kept += int64(n); kept > most {
+			return found, fail(fmt.Errorf("%w: more than %d bytes of answers", ErrLimit, most))
+		}
 	}
 }
 
@@ -341,9 +347,24 @@ func answer(b []byte, id, service uint32) (adscodec.ServiceMessage, bool, error)
 	if service == adscodec.ServiceAddRoute && len(b) > 20 && bytes.Equal(b[20:], refusal) {
 		return adscodec.ServiceMessage{}, true, fmt.Errorf("%w: devices were seen to answer a wrong password like this", adscodec.ErrMalformed)
 	}
+	// Before it is decoded: each tag is kept as a slice, eight times what an empty one has
+	// in the datagram.
+	if len(b) >= adscodec.ServiceMessageLen {
+		if n := binary.LittleEndian.Uint32(b[20:]); n > maxTags {
+			return adscodec.ServiceMessage{}, true, fmt.Errorf("%w: %d tags, and %d is the most that an answer has here", adscodec.ErrMalformed, n, maxTags)
+		}
+	}
 	m, err := adscodec.ParseServiceMessage(b)
 	return m, true, err
 }
+
+const (
+	// maxTags is how many tags an answer can have. Those of devices have fewer than ten.
+	maxTags = 64
+	// answerBytes is what a search keeps of the answers for each device that it may find:
+	// see [WithMaxDevices]. An answer of a device has some 200 bytes.
+	answerBytes = 4096
+)
 
 // refusal is what follows the source address in the answer of a device to a
 // wrong password, as pyads and a recording of PLC4X have it. The status tag in

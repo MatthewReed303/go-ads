@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -301,6 +302,107 @@ func TestLostConfirmation(t *testing.T) {
 	})
 }
 
+// loses loses the first confirmation that each side sends.
+func loses() func(int, []byte) []byte {
+	left := [2]int{1, 1}
+	return func(from int, d []byte) []byte {
+		if f, _, ok := next(d); ok && f.cookie == cookieAck && left[from] > 0 {
+			left[from]--
+			return nil
+		}
+		return d
+	}
+}
+
+// A frame that is sent again is thrown away also when the connection of the device began
+// again in between: the request is carried out once.
+func TestRepeatAfterNewConnection(t *testing.T) {
+	for name, cfg := range map[string][2]Config{
+		"the device gives up first": {{AckTimeout: 200 * time.Millisecond}, {Repeats: 1, Idle: 10 * time.Second}},
+		"the same times":            {{}, {Repeats: 1, Idle: 10 * time.Second}},
+		"the client waits longer":   {{}, {Repeats: 1, AckTimeout: 2 * time.Second, Idle: 10 * time.Second}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run(t, cfg[0], func(t *testing.T, b *bench) {
+				_, d := b.dial(t, cfg[1])
+				synctest.Wait()
+				b.set(loses())
+				_ = d.Write(t.Context(), 0x100, 0, []byte{1}) // the outcome is open
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				if b.writes != 1 {
+					t.Error(b.writes, "writes")
+				}
+				b.mu.Lock()
+				opened := b.opened[0]
+				b.mu.Unlock()
+				if opened < 2 {
+					t.Error("the device kept its connection")
+				}
+			})
+		})
+	}
+}
+
+// What a connection knows of the frames that came is that of the line: the next connection
+// of a listener or of a session has it, until a reset or a time without frames.
+func TestNumbersOfTheLine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLine()
+		ln, err := Listen(t.Context(), l.side(0), Config{}, clientID)
+		works(t, "listen", err)
+		defer func() { _ = ln.Close() }()
+		there, _ := l.side(1)(t.Context())
+		reset := frame{cookie: cookieReset}
+		for _, step := range []struct {
+			sends   []byte
+			arrives string
+		}{
+			{data(7, "a request"), "a request"},
+			{data(7, "a request"), ""}, // again: thrown away
+			{append(reset.append(nil), data(7, "after a reset")...), "after a reset"},
+		} {
+			c, err := ln.Accept()
+			works(t, "accept", err)
+			p := raw{there, t, c.(*conn)}
+			p.wants(reset)
+			p.sends(step.sends...)
+			p.wants(ack(7))
+			if step.arrives != "" {
+				p.arrives(step.arrives)
+			} else if err := c.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Error(err)
+			} else if _, err := c.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Error("a frame that came twice was given on:", err)
+			}
+			_ = c.Close()
+			if _, err := c.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) {
+				t.Error("after the end:", err)
+			}
+		}
+	})
+}
+
+// A reset of the other end says that it does not know any more what it has: a frame is not
+// sent again then, and the outcome is open.
+func TestNoRepeatAfterReset(t *testing.T) {
+	short := append([]byte{0, 0, 1, 0, 0, 0}, 'x')
+	play(t, Config{Repeats: 3, Idle: time.Minute}, func(p raw) {
+		_, err := p.c.Write(short)
+		works(t, "write", err)
+		sent := frame{cookie: cookieData, data: []byte("x")}
+		p.wants(sent)
+		time.Sleep(time.Second)
+		p.wants(sent) // nothing was heard
+		p.sends(frame{cookie: cookieReset}.append(nil)...)
+		time.Sleep(time.Second)
+		p.wants(frame{cookie: cookieReset})
+		if _, err := p.c.Read(make([]byte, 1)); !errors.Is(err, ErrNoAcknowledge) || !strings.Contains(err.Error(), "sent 2 times") {
+			t.Error(err)
+		}
+	})
+}
+
 // raw is a port that the test plays, against a connection of the package.
 type raw struct {
 	io.ReadWriteCloser
@@ -315,7 +417,7 @@ func play(t *testing.T, cfg Config, test func(p raw)) {
 		l := newLine()
 		here, _ := l.side(0)(t.Context())
 		there, _ := l.side(1)(t.Context())
-		c := open(here, cfg, clientID)
+		c := open(here, cfg, clientID, &numbers{})
 		p := raw{there, t, c}
 		p.wants(frame{cookie: cookieReset, to: cfg.Peer, from: cfg.Address})
 		test(p)
@@ -496,7 +598,7 @@ func TestBrokenPort(t *testing.T) {
 			l := newLine()
 			here, _ := l.side(0)(t.Context())
 			cfg, _ := Config{}.prepare()
-			c := open(&broken{here, good}, cfg, clientID)
+			c := open(&broken{here, good}, cfg, clientID, &numbers{})
 			synctest.Wait()
 			switch good {
 			case 3: // the confirmation fails

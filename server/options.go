@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"net"
 	"net/netip"
@@ -18,15 +19,15 @@ import (
 // Limits bounds what a server accepts and keeps. A zero field means the
 // default.
 type Limits struct {
-	FrameData     int // bytes of data in a frame, sent or received; 16 MiB
+	FrameData     int // bytes of data in a frame, sent or received; 16 MiB, and 40 at least
 	Connections   int // 64, with those whose TLS handshake is not done
 	Handshakes    int // of TLS at the same time; 16
 	Clients       int // AMS addresses that use a device, on all connections together, and programs that are registered; 1024. A connection can have a quarter. Who holds nothing at a device makes room for others; at a program, an address stays with its connection
-	Subscriptions int // for each connection; 1024
-	Handles       int // symbol handles for each connection; 4096
+	Subscriptions int // for each connection, all its clients together, also at devices on other machines; 1024
+	Handles       int // symbol handles for each connection, in the same way; 4096
 	SumItems      int // items of a sum command; 500, the most Beckhoff specifies
 	Handlers      int // handlers running at once, abandoned ones and those whose answer waits for a slow client included; 32
-	Memory        int // bytes in requests, answers, subscriptions and the converted values of method calls, of every connection together; 64 MiB
+	Memory        int // bytes in requests, answers, subscriptions, handles of methods and the converted values of method calls, of every connection together; 64 MiB
 }
 
 func (l Limits) withDefaults() (Limits, error) {
@@ -45,8 +46,27 @@ func (l Limits) withDefaults() (Limits, error) {
 			return l, fmt.Errorf("ads: limit %s is %d", f.name, *f.v)
 		}
 	}
+	if l.FrameData < minFrameData {
+		return l, fmt.Errorf("ads: limit FrameData is %d, and a frame needs %d", l.FrameData, minFrameData)
+	}
 	return l, nil
 }
+
+// frame returns FrameData as a transport takes it, in the range that withDefaults keeps
+// it in.
+func (l Limits) frame() uint32 {
+	return uint32(min(max(l.FrameData, minFrameData), math.MaxUint32/2))
+}
+
+// count32 returns a length or a count for a field of 32 bits. What a server keeps and
+// sends is within its limits, of which none is above half of what the field holds; a
+// number that is not becomes the nearest end of that range, and never another number.
+func count32(n int) uint32 { return uint32(min(max(n, 0), math.MaxUint32/2)) }
+
+// minFrameData is the least that Limits.FrameData can be: the longest fixed part of a
+// command, which is the request of a subscription. What is computed from the limit
+// takes the 8 to 32 bytes around a value from it, and has to have something left.
+const minFrameData = adscodec.AddNotificationLen
 
 type route struct {
 	netID ams.NetID
@@ -54,19 +74,23 @@ type route struct {
 }
 
 type config struct {
-	info           adscodec.DeviceInfo
-	limits         Limits
-	routes         map[route]bool
-	peers          map[ams.NetID]bool
-	anyClient      bool
-	tls            *secure.Server
-	handlerTimeout time.Duration
-	ioTimeout      time.Duration
-	minCycle       time.Duration
-	events         func(Event)
-	compatible     Compatibility
-	utf8           bool
-	page           adscodec.CodePage
+	info              adscodec.DeviceInfo
+	limits            Limits
+	routes            map[route]bool
+	peers             map[ams.NetID]bool
+	anyClient         bool
+	tls               *secure.Server
+	handlerTimeout    time.Duration
+	ioTimeout         time.Duration
+	minCycle          time.Duration
+	events            func(Event)
+	logger            *slog.Logger
+	authorizer        Authorizer
+	authorizerTimeout time.Duration
+	firstFrame        time.Duration
+	compatible        Compatibility
+	utf8              bool
+	page              adscodec.CodePage
 
 	ofHost, ofDevice []string // options that were given, for [Router]
 }
@@ -131,11 +155,10 @@ func InsecureAllowAnyClient() Option {
 	return func(c *config) { c.anyClient, c.ofHost = true, append(c.ofHost, "InsecureAllowAnyClient") }
 }
 
-// WithTLS serves Secure ADS, and nothing without TLS. It is experimental: see package
-// secure. A client has to be one of the peers and needs a route: the peer says who
-// it is, and [WithRoute] from where it may come. With [secure.Server].Login, a new peer
-// can get both with a password. A request with another NetID than
-// that of the connection ends it.
+// WithTLS serves Secure ADS, and nothing without TLS. See package secure. A client has to
+// be one of the peers and needs a route: the peer says who it is, and [WithRoute] from
+// where it may come. With [secure.Server].Login, a new peer can get both with a password.
+// A request with another NetID than that of the connection ends it.
 //
 // The time of [WithFrameTimeout] limits the TLS handshake together with what follows
 // it before the first request, and [Limits].Handshakes how many run at the same time.
@@ -158,6 +181,19 @@ func WithHandlerTimeout(d time.Duration) Option {
 // and to leave; 10 s by default. The connection is closed after that.
 func WithFrameTimeout(d time.Duration) Option {
 	return func(c *config) { c.ioTimeout, c.ofHost = d, append(c.ofHost, "WithFrameTimeout") }
+}
+
+// WithFirstFrameTimeout sets how long a connection may stay without its first frame,
+// after it was accepted and, with [WithTLS], after its handshake. One that sends nothing in
+// that time is closed, with a ConnectionClosed event that has [CauseFirstFrame], and counts in
+// [Stats].FirstFrameLate. The default is no limit: such a connection takes one of
+// [Limits].Connections until its peer ends it.
+//
+// It is a limit for the first frame only. A connection that has sent one can be silent
+// for any time, as one that only gets notifications is. It is not for a [PeerConn] or a
+// program of [Router.ServeLocal], whose transports say when a peer is there.
+func WithFirstFrameTimeout(d time.Duration) Option {
+	return func(c *config) { c.firstFrame, c.ofHost = d, append(c.ofHost, "WithFirstFrameTimeout") }
 }
 
 // WithCompatibility accepts known deviations; see [Compatibility].
@@ -187,8 +223,23 @@ func WithMinCycle(d time.Duration) Option {
 
 // WithEvents sets a function that gets the security-relevant events. It is
 // called on a goroutine of its own, one event at a time and in order, through a
-// queue of 1024. When it is slow, events are dropped and counted in
-// [Stats].EventsDropped; it cannot delay or change an answer.
+// queue of 1152. When it is slow, events are dropped and counted; it cannot delay
+// or change an answer, and neither can a panic in it, which is counted in
+// [Stats].Panics.
+//
+// The queue has room for four classes of events, so that many of one class
+// cannot push out the others: 512 for the changes of clients that were let in
+// (ChangeDone, ChangeRefused, ChangeUnknown), 128 for connections that were
+// refused, which anybody who reaches the port can cause, 128 for requests that
+// were refused, which a client that was let in can send as often as it likes
+// (RequestRefused, ForwardRefused, ProgramRefused, LimitReached), and 384 for
+// everything else: the connections, the routes, the programs and the devices.
+// [Stats] counts what each class lost: EventsDropped, RefusedEventsDropped,
+// RequestEventsDropped and SecurityEventsDropped. Of the refused connections, 32
+// are reported in a second, and of the refused requests 32 for each connection;
+// the next event of that kind, for requests on that connection, says in
+// Suppressed how many were left out, and [Stats] counts them in RefusedUnlisted
+// and RequestsUnlisted.
 func WithEvents(fn func(Event)) Option {
 	return func(c *config) { c.events, c.ofHost = fn, append(c.ofHost, "WithEvents") }
 }
@@ -236,32 +287,59 @@ const (
 	// is a DeviceLost, too, with a Reason.
 	DeviceConnected
 	DeviceLost
+	// RequestRefused: the [Authorizer] refused a request, or failed, and the request was
+	// answered with Code and not carried out or passed on. Operation is its class, Cause
+	// tells a refusal from a failure, and Reason is the error. At most 32 for a connection
+	// in a second, together with its ForwardRefused and ProgramRefused; Suppressed has how
+	// many were left out.
+	RequestRefused
+	// LimitReached: something was refused because of the limit that Cause names. At most
+	// one for each limit in a second; Suppressed has how many were left out.
+	LimitReached
+	// RouteForgotten: the route of a login, with the NetID of Source and the address of
+	// Remote, made room for a newer one: it had no connection, and was used longest ago.
+	RouteForgotten
 )
 
 // String returns the name of the kind.
 func (k EventKind) String() string {
-	names := [...]string{"?", "ConnectionAccepted", "ConnectionRefused", "ConnectionClosed", "ChangeDone", "ChangeRefused", "ProgramRegistered", "ProgramRefused", "ClientEnded", "RouteAdded", "ForwardRefused", "ChangeUnknown", "DeviceConnected", "DeviceLost"}
+	names := [...]string{"?", "ConnectionAccepted", "ConnectionRefused", "ConnectionClosed", "ChangeDone", "ChangeRefused", "ProgramRegistered", "ProgramRefused", "ClientEnded", "RouteAdded", "ForwardRefused", "ChangeUnknown", "DeviceConnected", "DeviceLost", "RequestRefused", "LimitReached", "RouteForgotten"}
 	if k < 1 || int(k) >= len(names) {
 		return fmt.Sprintf("EventKind(%d)", int(k))
 	}
 	return names[k]
 }
 
-// Event is a security-relevant fact. It never has the data of a request.
+// Event is a security-relevant fact. It never has the data of a request, a
+// certificate, a key, a user name or a password.
 type Event struct {
 	Kind   EventKind
 	Time   time.Time
 	ConnID uint64 // of one connection, not used again by this server
 	Remote netip.AddrPort
-	Reason string
+	Reason string // for people; it can have text that the peer sent
+	Cause  Cause  // of a refusal, an end or a limit; [CauseNone] where a kind has none
+	// Identity says how the server knows who is at the other end, and so what Source is
+	// worth. Every event of a connection has it, those of its requests, changes and programs
+	// too. It is 0 for a connection that was refused before that was known.
+	Identity Identity
+	// Secure is who the peer proved to be, with Secure ADS, in ConnectionAccepted and
+	// RouteAdded: the NetID of its router, and what identifies its certificate. In a
+	// ConnectionRefused it is what the peer presented and the server did not accept, as
+	// far as the handshake came. It is zero in every other event: join them by ConnID.
+	Secure secure.Connection
+	// Suppressed is how many events were left out before this one: of this kind, and for
+	// a request that was refused, of the refused requests of its connection.
+	Suppressed uint64
 
 	// Of a request.
 	Source        ams.Addr // claimed by the client; with TLS, its NetID was verified
 	Target        ams.Addr // the device
 	InvokeID      uint32
-	Command       uint16
+	Command       uint16 // see [adscodec.CommandName]
 	Group, Offset uint32
 	Code          adscodec.ReturnCode
+	Operation     Operation // of a RequestRefused
 }
 
 // Request is what a [Handler] gets.
@@ -269,6 +347,7 @@ type Request struct {
 	ConnID        uint64
 	Remote        netip.AddrPort
 	Source        ams.Addr // claimed by the client; with TLS, its NetID was verified
+	Identity      Identity // how the server knows who the client is
 	Command       uint16   // CmdRead, CmdWrite, CmdReadWrite or CmdWriteControl
 	Group, Offset uint32
 	ReadLength    int    // bytes the client wants at most

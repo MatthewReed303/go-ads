@@ -9,11 +9,14 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -696,7 +699,7 @@ func TestLoggerRate(t *testing.T) {
 		d.notify(4)
 		synctest.Wait() // run closes the client next
 	})
-	if n := strings.Count(log.String(), "dropped: unmatched"); n != 2 || !strings.Contains(log.String(), "suppressed=2") {
+	if n := strings.Count(log.String(), `msg="ads client: dropped" router=192.0.2.10:48898 local=192.0.2.20.1.1:33000 kind=unmatched`); n != 2 || !strings.Contains(log.String(), "suppressed=2") {
 		t.Errorf("%d records:\n%s", n, &log)
 	}
 }
@@ -808,4 +811,314 @@ func TestByName(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A frame that cannot hold the fixed part of every command is no limit: the lengths that
+// the client takes from Limits.FrameData would be below zero.
+func TestFrameDataFloor(t *testing.T) {
+	boom := errors.New("boom")
+	for _, n := range []int{1, 7, 8, 15, 16, 31, 32, minFrameData - 1} {
+		if _, err := (Limits{FrameData: n}).withDefaults(); err == nil || !strings.Contains(err.Error(), "FrameData") {
+			t.Errorf("%d bytes: %v", n, err)
+		}
+		dialer := WithDialer(func(context.Context, string, string) (net.Conn, error) { return nil, boom })
+		if _, err := Dial(t.Context(), "x", WithLimits(Limits{FrameData: n}), dialer); err == nil || errors.Is(err, boom) {
+			t.Errorf("%d bytes: connected, %v", n, err)
+		}
+	}
+	for _, n := range []int{minFrameData, minFrameData + 1, 223, 1 << 20} {
+		l, err := Limits{FrameData: n}.withDefaults()
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &Device{c: &Client{cfg: config{limits: l}}}
+		if d.room(maxSymbolEntry+8)-8 < 0 || d.room(1<<30) != n-8 || (&Files{d: d}).block() != min(n-32, 64<<10) || d.entries([]string{"a", "b"}) < 1 {
+			t.Errorf("%d bytes: room for %d and %d, blocks of %d", n, d.room(maxSymbolEntry+8)-8, d.room(1<<30), (&Files{d: d}).block())
+		}
+	}
+	if l, err := (Limits{}).withDefaults(); err != nil || l.FrameData != 16<<20 || l.frame() != 16<<20 {
+		t.Error(l, err)
+	}
+	// What a transport gets is in the range of the limit, whatever the number is.
+	for _, c := range []struct {
+		n    int
+		want uint32
+	}{{minFrameData, minFrameData}, {223, 223}, {math.MaxInt32, math.MaxInt32}, {math.MaxInt, math.MaxInt32}, {0, minFrameData}, {-1, minFrameData}} {
+		if got := (Limits{FrameData: c.n}).frame(); got != c.want {
+			t.Errorf("a frame of %d: %d", c.n, got)
+		}
+	}
+}
+
+// slowWriter is a connection whose Write returns late, after the bytes have left.
+type slowWriter struct {
+	net.Conn
+	slow atomic.Bool
+	gate chan struct{}
+}
+
+func (s *slowWriter) Write(p []byte) (int, error) {
+	n, err := s.Conn.Write(p)
+	if s.slow.Load() && len(p) > 6 { // the last part of a frame, after its length
+		<-s.gate
+	}
+	return n, err
+}
+
+// A request that has its answer is counted, also when the connection has not yet said that
+// it took the request.
+func TestRequestIsCountedBeforeItsAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b := pipe.Conns("192.0.2.20:1", "192.0.2.10:48898")
+		w := &slowWriter{Conn: a, gate: make(chan struct{})}
+		c, err := Dial(t.Context(), "192.0.2.10", WithDialer(func(context.Context, string, string) (net.Conn, error) { return w, nil }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &device{t, transport.NewTCP(b, 1<<20, time.Hour), b, nil}
+		w.slow.Store(true)
+		go func() {
+			h, _ := d.next()
+			d.send(answerTo(h), ok(5, 0, 1, 0))
+		}()
+		if _, err := c.Device(plcAddr).State(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if s := c.Stats(); s.Requests != 1 || s.Answers != 1 {
+			t.Errorf("%d requests and %d answers after one request with its answer", s.Requests, s.Answers)
+		}
+		close(w.gate)
+		_ = c.Close()
+		_ = d.Close()
+		<-c.Done()
+	})
+}
+
+// The counters say how each request ended, and how long the answers took.
+func TestRequestOutcomes(t *testing.T) {
+	run(t, []Option{WithLimits(Limits{FrameData: 1000}), WithRequestTimeout(10 * time.Second)}, func(t *testing.T, c *Client, d *device) {
+		plc := c.Device(plcAddr)
+		// One goroutine reads the requests, one after the other, and does what the next
+		// step says.
+		steps := make(chan func(ams.Header), 1)
+		go func() {
+			for step := range steps {
+				h, _ := d.next()
+				step(h)
+			}
+		}()
+		defer close(steps)
+		answer := func(after time.Duration, data []byte) {
+			steps <- func(h ams.Header) {
+				time.Sleep(after)
+				d.send(answerTo(h), data)
+			}
+		}
+		silent := func() { steps <- func(ams.Header) {} }
+		// Two answers, and one with an error code of the device.
+		answer(0, ok(5, 0, 1, 0))
+		if _, err := plc.State(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		answer(3*time.Millisecond, ok(5, 0, 1, 0))
+		if _, err := plc.State(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		answer(7*time.Second, number(uint32(adscodec.CodeInvalidIndexGroup)))
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		_, err := plc.Read(ctx, 1, 2, 4)
+		cancel()
+		want(t, err, adscodec.CodeInvalidIndexGroup)
+		// An answer that cannot be used.
+		answer(0, []byte{1})
+		_, err = plc.Read(t.Context(), 1, 2, 4)
+		want(t, err, ErrInvalidAnswer)
+		// An answer that fits the request, and not what the call asked for.
+		answer(0, ok(5))
+		_, err = plc.State(t.Context())
+		want(t, err, ErrInvalidAnswer, ErrOutcomeUnknown)
+		// A message without an answer.
+		silent()
+		if err := c.tell(t.Context(), plcAddr, adscodec.CmdWrite, nil); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		// No answer in time, with the timeout of the client and with a deadline.
+		silent()
+		_, err = plc.State(t.Context())
+		want(t, err, ErrTimeout, ErrOutcomeUnknown)
+		silent()
+		ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+		_, err = plc.State(ctx)
+		cancel()
+		want(t, err, ErrTimeout, ErrOutcomeUnknown)
+		// Given up: after it was sent, and before.
+		silent()
+		ctx, cancel = context.WithCancel(t.Context())
+		go func() {
+			time.Sleep(time.Second)
+			cancel()
+		}()
+		_, err = plc.State(ctx)
+		want(t, err, context.Canceled, ErrOutcomeUnknown)
+		_, err = plc.State(ctx)
+		want(t, err, context.Canceled, ErrNotSent)
+		// Refused here.
+		_, err = plc.Read(t.Context(), 1, 2, 2000)
+		want(t, err, ErrLimit, ErrNotSent)
+		// The connection ends under a request, and there is none for the next.
+		steps <- func(ams.Header) { _ = d.Close() }
+		_, err = plc.State(t.Context())
+		want(t, err, ErrConnectionLost, ErrOutcomeUnknown)
+		_, err = plc.State(t.Context())
+		want(t, err, ErrConnectionLost, ErrNotSent)
+
+		got := c.Stats()
+		// The answer that the call could not decode was one: its time counts.
+		wantTime := Latency{Count: 4, Sum: 7*time.Second + 3*time.Millisecond}
+		wantTime.Buckets[0], wantTime.Buckets[2], wantTime.Buckets[len(wantTime.Buckets)-1] = 2, 1, 1
+		if got.Requests != 10 || got.Answers != 5 || got.DeviceErrors != 1 || got.Timeouts != 2 || got.Cancelled != 2 || got.ConnectionLost != 2 ||
+			got.NotSent != 1 || got.Invalid != 2 || got.Malformed != 2 || got.AnswerTime != wantTime {
+			t.Errorf("%+v", got)
+		}
+	})
+	bounds := LatencyBounds()
+	if len(bounds) != len(Latency{}.Buckets)-1 || bounds[0] != time.Millisecond || bounds[len(bounds)-1] != 5*time.Second || !slices.IsSorted(bounds) {
+		t.Error(bounds)
+	}
+	bounds[0] = 0
+	if LatencyBounds()[0] != time.Millisecond {
+		t.Error("the bounds can be changed")
+	}
+	var l latency
+	l.observe(-time.Second) // a clock that went back
+	l.observe(time.Millisecond)
+	l.observe(time.Millisecond + 1)
+	if got := l.load(); got.Count != 3 || got.Buckets[0] != 2 || got.Buckets[1] != 1 || got.Sum != 2*time.Millisecond+1 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// timed is a connection that waits for something when it closes, as that of package
+// adsmqtt does for application code, and takes a context for how long.
+type timed struct {
+	net.Conn
+	with chan context.Context
+}
+
+func (c timed) CloseContext(ctx context.Context) error {
+	c.with <- ctx
+	return c.Close()
+}
+
+// Shutdown closes such a connection with its context, so that the end in order takes
+// no longer than that. Close has no context, and closes it as any other.
+func TestShutdownClosesWithItsContext(t *testing.T) {
+	type key struct{}
+	for name, end := range map[string]func(*testing.T, *Client) error{
+		"Shutdown": func(t *testing.T, c *Client) error {
+			return c.Shutdown(context.WithValue(t.Context(), key{}, "of Shutdown"))
+		},
+		"Close": func(_ *testing.T, c *Client) error { return c.Close() },
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			a, b := pipe.Conns("192.0.2.20:1", "192.0.2.10:48898")
+			conn := timed{a, make(chan context.Context, 4)}
+			c, err := Dial(t.Context(), "192.0.2.10", WithDialer(func(context.Context, string, string) (net.Conn, error) { return conn, nil }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := end(t, c); err != nil {
+				t.Error(name, err)
+			}
+			<-c.Done()
+			_ = b.Close()
+			select {
+			case ctx := <-conn.with:
+				if name != "Shutdown" || ctx.Value(key{}) == nil {
+					t.Errorf("%s closed the connection with %v", name, ctx)
+				}
+			default:
+				if name == "Shutdown" {
+					t.Error("Shutdown closed the connection without its context")
+				}
+			}
+			if _, err := a.Write([]byte{0}); err == nil {
+				t.Error(name, "left the connection open")
+			}
+		})
+	}
+}
+
+// slow is a connection whose Close takes long after the connection has ended, as one
+// does that waits for application code, and whose CloseContext takes until its context
+// ends at most.
+type slow struct {
+	net.Conn
+	long  time.Duration
+	once  *sync.Once
+	ended chan struct{} // closed when what it waits for has ended
+}
+
+func (c slow) end() {
+	_ = c.Conn.Close()
+	c.once.Do(func() { time.AfterFunc(c.long, func() { close(c.ended) }) })
+}
+
+func (c slow) Close() error {
+	c.end()
+	<-c.ended
+	return nil
+}
+
+func (c slow) CloseContext(ctx context.Context) error {
+	c.end()
+	select {
+	case <-c.ended:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
+// Shutdown returns when its context ends, whatever the connection does then: nothing,
+// a request without an answer, an end by the other side that is still closing the
+// connection, or a Close elsewhere that does.
+func TestShutdownTakesNoLongerThanItsContext(t *testing.T) {
+	const long = 5 * time.Second
+	for name, state := range map[string]func(t *testing.T, c *Client, peer net.Conn){
+		"idle": func(*testing.T, *Client, net.Conn) {},
+		"a request on its way": func(t *testing.T, c *Client, _ net.Conn) {
+			go func() { _, _ = c.Device(plcAddr).State(t.Context()) }()
+		},
+		"ended by the other side": func(_ *testing.T, _ *Client, peer net.Conn) { _ = peer.Close() },
+		"closed elsewhere":        func(_ *testing.T, c *Client, _ net.Conn) { go func() { _ = c.Close() }() },
+	} {
+		for _, within := range []time.Duration{0, 300 * time.Millisecond, 2 * long} {
+			synctest.Test(t, func(t *testing.T) {
+				a, b := pipe.Conns("192.0.2.20:1", "192.0.2.10:48898")
+				go answerAll(b, silence)
+				c, err := Dial(t.Context(), "192.0.2.10", WithDialer(func(context.Context, string, string) (net.Conn, error) {
+					return slow{a, long, new(sync.Once), make(chan struct{})}, nil
+				}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				state(t, c, b)
+				time.Sleep(100 * time.Millisecond) // it is in that state, and since then
+				ctx, cancel := context.WithTimeout(t.Context(), within)
+				defer cancel()
+				start := time.Now()
+				_ = c.Shutdown(ctx)
+				// With more time than the connection takes, it takes what is left of that.
+				if took, most := time.Since(start), min(within, long); took > most {
+					t.Errorf("%s: Shutdown with %v took %v", name, within, took)
+				}
+				if c.Err() == nil {
+					t.Errorf("%s: the connection is open", name)
+				}
+				_ = b.Close()
+				<-c.Done()
+			})
+		}
+	}
 }

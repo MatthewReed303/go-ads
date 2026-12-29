@@ -179,12 +179,12 @@ func TestRefusedArguments(t *testing.T) {
 		"no host":    second(Identify(ctx, ":48899")),
 		"host":       second(Identify(ctx, "nothing.invalid")),
 		"timeout":    second(Identify(ctx, "127.0.0.1", WithTimeout(-1))),
-		"local IPv6": second(Identify(ctx, "127.0.0.1", WithLocalAddress(netip.IPv6Loopback()))),
-		"not local":  second(Identify(ctx, "127.0.0.1", WithLocalAddress(netip.MustParseAddr("192.0.2.77")))),
+		"local IPv6": second(Identify(ctx, "127.0.0.1", WithLocalAddr(netip.IPv6Loopback()))),
+		"not local":  second(Identify(ctx, "127.0.0.1", WithLocalAddr(netip.MustParseAddr("192.0.2.77")))),
 		"search":     second(Search(ctx, []string{"127.0.0.1"}, WithMaxDevices(0))),
 		"search for": second(Search(ctx, []string{"127.0.0.1:0"})),
 		"search from": second(Search(ctx, []string{"127.0.0.1"},
-			WithLocalAddress(netip.MustParseAddr("192.0.2.77")))),
+			WithLocalAddr(netip.MustParseAddr("192.0.2.77")))),
 		"nowhere": second(Search(ctx, nil)),
 	} {
 		if !errors.Is(err, ErrNotSent) {
@@ -216,6 +216,49 @@ func TestSearch(t *testing.T) {
 	time.AfterFunc(200*time.Millisecond, cancel)
 	if found, err := Search(ctx, []string{a}, WithTimeout(time.Minute)); !errors.Is(err, context.Canceled) || len(found) != 1 {
 		t.Errorf("%+v, %v", found, err)
+	}
+}
+
+// An answer has a few tags, and a search keeps a few kilobytes for each device that it may
+// find: more is no answer, or ends the search.
+func TestSearchKeepsLittle(t *testing.T) {
+	leakcheck.Check(t)
+	as := func(m adscodec.ServiceMessage, device byte, tags ...adscodec.ServiceTag) []byte {
+		b, _ := adscodec.ServiceMessage{InvokeID: m.InvokeID, Service: m.Service | adscodec.ServiceAnswer, Source: ams.Addr{NetID: ams.NetID{10, 0, 0, device, 1, 1}, Port: 10000}, Tags: tags}.Append(nil)
+		return b
+	}
+	// Datagrams full of tags without data: each of 4 bytes would be kept as a slice.
+	empty, _ := fake(t, func(m adscodec.ServiceMessage) (all [][]byte) {
+		for device := range byte(20) {
+			all = append(all, as(m, device+1, make([]adscodec.ServiceTag, 2000)...))
+		}
+		return append(all, as(m, 100, make([]adscodec.ServiceTag, maxTags)...))
+	})
+	found, err := Search(t.Context(), []string{empty}, WithTimeout(300*time.Millisecond))
+	if err != nil || len(found) != 1 || len(found[0].Tags) != maxTags {
+		t.Errorf("answers with too many tags: %d devices, %v", len(found), err)
+	}
+	if _, err := Identify(t.Context(), empty, WithTimeout(300*time.Millisecond)); !errors.Is(err, ErrInvalidAnswer) {
+		t.Error("an answer with too many tags:", err)
+	}
+	// Long answers of many devices.
+	answers := func(size int) string {
+		at, _ := fake(t, func(m adscodec.ServiceMessage) (all [][]byte) {
+			for device := range byte(8) {
+				all = append(all, as(m, device+1, adscodec.ServiceTag{ID: adscodec.TagHost, Data: make([]byte, size)}))
+			}
+			return all
+		})
+		return at
+	}
+	long, longer := answers(4000), answers(5000)
+	found, err = Search(t.Context(), []string{long}, WithTimeout(300*time.Millisecond), WithMaxDevices(8))
+	if err != nil || len(found) != 8 {
+		t.Errorf("within the limits: %d devices, %v", len(found), err)
+	}
+	found, err = Search(t.Context(), []string{longer}, WithTimeout(300*time.Millisecond), WithMaxDevices(5))
+	if !errors.Is(err, ErrLimit) || !strings.Contains(err.Error(), "bytes") || len(found) != 5 {
+		t.Errorf("more bytes than the limit: %d devices, %v", len(found), err)
 	}
 }
 

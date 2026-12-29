@@ -153,7 +153,7 @@ func TestRouterHandles(t *testing.T) {
 		if _, err := c.Device(second).Read(ctx, adscodec.GroupValueByHandle, number, 2); !errors.Is(err, adscodec.CodeSymbolNotFound) {
 			t.Error(err)
 		}
-		// Both devices count from 1, so the client gets the same number twice.
+		// The numbers count up for the connection: those of two devices are never the same.
 		got := make(chan [2]byte, 10)
 		for i, addr := range []ams.Addr{plc, second} {
 			h, err := c.Device(addr).Open(ctx, "Main.x")

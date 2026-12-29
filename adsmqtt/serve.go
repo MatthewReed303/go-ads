@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/otfabric/go-ads/ams"
@@ -58,7 +59,7 @@ func Serve(ctx context.Context, cfg Config, s Server) error {
 			if ln, err = cfg.listen(ctx); err == nil {
 				break
 			}
-			cfg.Events(Event{Kind: Lost, Reason: err.Error()})
+			cfg.tell(note{Event: Event{Kind: Lost, Reason: err.Error()}})
 		}
 	}
 }
@@ -82,6 +83,7 @@ type listener struct {
 	accept   chan *conn
 	online   message
 	farewell message
+	waits    atomic.Bool // a document waits for its turn to be said again
 
 	mu    sync.Mutex
 	conns map[ams.NetID]*conn
@@ -114,7 +116,7 @@ func (c Config) listen(ctx context.Context) (net.Listener, error) {
 		_ = l.Close()
 		return nil, fmt.Errorf("ads over mqtt: publish the document: %w", err)
 	}
-	c.Events(Event{Kind: Connected})
+	s.notes.put(note{Event: Event{Kind: Connected}})
 	go func() {
 		<-s.done
 		l.endAll()
@@ -122,31 +124,37 @@ func (c Config) listen(ctx context.Context) (net.Listener, error) {
 	return l, nil
 }
 
+// peer returns the connection of a sender, which it makes for a new one, or why there is
+// none for it.
+func (l *listener) peer(id ams.NetID) (c *conn, refused string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if c = l.conns[id]; c != nil {
+		return c, ""
+	}
+	if len(l.conns) >= l.s.cfg.Limits.Peers {
+		return nil, "too many clients"
+	}
+	c = newConn(l.s, id, nil)
+	c.accepted, c.close = true, func(<-chan struct{}) error { l.forget(id, c); return nil }
+	select {
+	case l.accept <- c:
+		l.conns[id] = c
+		return c, ""
+	default: // connections that have ended wait to be accepted
+		return nil, "too many new clients"
+	}
+}
+
 // frame gives a frame to the connection of its sender.
 func (l *listener) frame(h ams.Header, frame []byte) {
-	id := h.Source.NetID
-	l.mu.Lock()
-	c := l.conns[id]
+	c, refused := l.peer(h.Source.NetID)
 	if c == nil {
-		if len(l.conns) >= l.s.cfg.Limits.Peers {
-			l.mu.Unlock()
-			l.s.drop(h.Source, "too many clients")
-			return
-		}
-		c = newConn(l.s, id, nil)
-		c.close = func() { l.forget(id, c) }
-		select {
-		case l.accept <- c:
-			l.conns[id] = c
-		default: // connections that have ended wait to be accepted
-			l.mu.Unlock()
-			l.s.drop(h.Source, "too many new clients")
-			return
-		}
+		l.s.drop(h.Source, becausePeers, refused)
+		return
 	}
-	l.mu.Unlock()
 	if !c.put(frame) {
-		l.s.drop(h.Source, "the queue is full")
+		l.s.drop(h.Source, becauseQueue, "the queue is full")
 	}
 }
 
@@ -166,21 +174,12 @@ func (l *listener) document(about Station, retained, restarted bool) {
 		}
 		return
 	}
-	l.mu.Lock()
-	c, known := l.conns[about.NetID], l.known[about.NetID]
-	if !about.Online {
-		delete(l.known, about.NetID)
-	}
-	answer := about.Online && !retained && !known && l.s.cfg.NoRetain && len(l.known) < maxKnown
-	if answer { // once, so that two devices do not answer each other for ever
-		l.known[about.NetID] = true
-	}
-	l.mu.Unlock()
+	c, answer := l.heard(about, retained)
 	if answer {
 		l.say()
 	}
 	if c != nil && !retained && (!about.Online || restarted) {
-		l.s.cfg.Events(peerGone(about))
+		l.s.notes.put(note{Event: peerGone(about)})
 		c.gone()
 	}
 }
@@ -193,25 +192,54 @@ func peerGone(about Station) Event {
 	return e
 }
 
-// say publishes the document without waiting: the library waits for its caller.
+// say publishes the document without waiting: the library waits for its caller. While one
+// waits for its turn, it is the answer to every other reason to say the same: there are two
+// goroutines at most, one that publishes and one that waits.
 func (l *listener) say() {
+	if !l.waits.CompareAndSwap(false, true) {
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), l.s.cfg.Timeout)
 		defer cancel()
-		_ = l.s.say(ctx, l.online) // when it fails, the connection has ended or will
+		var once sync.Once
+		turn := func() { once.Do(func() { l.waits.Store(false) }) }
+		defer turn()                         // without a turn, too
+		_ = l.s.sayThen(ctx, l.online, turn) // when it fails, the connection has ended or will
 	}()
 }
 
 func (l *listener) endAll() {
+	for _, c := range l.all() {
+		c.gone()
+	}
+}
+
+// all returns the connections of now.
+func (l *listener) all() []*conn {
 	l.mu.Lock()
-	var all []*conn
+	defer l.mu.Unlock()
+	all := make([]*conn, 0, len(l.conns))
 	for _, c := range l.conns {
 		all = append(all, c)
 	}
-	l.mu.Unlock()
-	for _, c := range all {
-		c.gone()
+	return all
+}
+
+// heard notes what a station says of itself, and returns its connection, if it has one,
+// and whether to answer it with what this one is.
+func (l *listener) heard(about Station, retained bool) (c *conn, answer bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	c, known := l.conns[about.NetID], l.known[about.NetID]
+	if !about.Online {
+		delete(l.known, about.NetID)
 	}
+	answer = about.Online && !retained && !known && l.s.cfg.NoRetain && len(l.known) < maxKnown
+	if answer { // once, so that two devices do not answer each other for ever
+		l.known[about.NetID] = true
+	}
+	return c, answer
 }
 
 // Accept implements [net.Listener].
@@ -229,15 +257,24 @@ func (l *listener) Accept() (net.Conn, error) {
 	}
 }
 
-// Close implements [net.Listener].
-func (l *listener) Close() error {
+// Close implements [net.Listener]. It returns after the function of Events has returned
+// for the last event of the listener, or with [ErrEventsRunning] when that takes longer
+// than [EventsPatience].
+func (l *listener) Close() error { return l.shut(nil) }
+
+// shut is Close with the time that this call has for the function of Events.
+func (l *listener) shut(hurry <-chan struct{}) error {
 	select {
 	case <-l.s.done:
+		return l.s.notes.wait(l.s.cfg.patience(), hurry)
 	default:
-		l.s.leave(&l.farewell)
+		return l.s.leave(&l.farewell, hurry)
 	}
-	return nil
 }
+
+// CloseContext is Close that waits for the function of Events no longer than until
+// ctx ends: [ErrEventsRunning] comes then at once. Shutdown of a server closes with it.
+func (l *listener) CloseContext(ctx context.Context) error { return l.shut(ctx.Done()) }
 
 // Addr implements [net.Listener].
 func (l *listener) Addr() net.Addr {

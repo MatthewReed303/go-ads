@@ -26,6 +26,7 @@ const (
 type part struct {
 	command uint16
 	group   uint32
+	offset  uint32 // the index offset, where the request has one
 	// The handle that it uses: where it is in the frame, and of what. nil without.
 	uses   []byte
 	kind   holds
@@ -143,9 +144,9 @@ func (q *apart) takeSum(r adscodec.ReadWriteRequest, most int, add func(command 
 	n := r.Offset
 	if r.Group == adscodec.GroupSumRead && n == 0 { // the form without return codes, see sumRequest
 		q.bare = true
-		n = uint32(len(r.Data) / 12)
+		n = count32(len(r.Data) / 12)
 	}
-	if uint64(n) > uint64(most) {
+	if int64(n) > int64(most) {
 		return errSumItems
 	}
 	q.sum, q.most = r.Group, int64(r.ReadLength)
@@ -206,6 +207,9 @@ func (q *apart) takeSum(r adscodec.ReadWriteRequest, most int, add func(command 
 // service, where the index groups of files are.
 func onePart(files bool, command uint16, group uint32, offset, data []byte) (part, error) {
 	p := part{command: command, group: group}
+	if len(offset) == 4 {
+		p.offset = binary.LittleEndian.Uint32(offset)
+	}
 	switch {
 	case command == adscodec.CmdDeleteNotification:
 		p.uses, p.kind, p.ends = data, aSubscription, true
@@ -256,6 +260,13 @@ var (
 	}
 )
 
+// observedRead reports whether a Read of an index group is one that [Observe] permits
+// without a rule for the group.
+func observedRead(group uint32) bool {
+	bit := group >= adscodec.GroupDataBit0 && group < adscodec.GroupDataBit0+8
+	return bit || slices.Contains(observedReads, group)
+}
+
 // observes reports whether [Observe] permits every part. more has the index groups of the
 // rule.
 func (q *apart) observes(more []uint32) bool {
@@ -265,8 +276,7 @@ func (q *apart) observes(more []uint32) bool {
 		case adscodec.CmdReadDeviceInfo, adscodec.CmdReadState, adscodec.CmdDeleteNotification:
 			ok = true
 		case adscodec.CmdRead, adscodec.CmdAddNotification:
-			bit := p.group >= adscodec.GroupDataBit0 && p.group < adscodec.GroupDataBit0+8
-			ok = bit || slices.Contains(observedReads, p.group) || slices.Contains(more, p.group)
+			ok = observedRead(p.group) || slices.Contains(more, p.group)
 		case adscodec.CmdWrite:
 			ok = p.group == adscodec.GroupReleaseHandle
 		case adscodec.CmdReadWrite:
@@ -342,8 +352,8 @@ func (q *apart) leaveOut(h ams.Header, b []byte) (ams.Header, []byte) {
 	f := b[ams.HeaderLen:]
 	binary.LittleEndian.PutUint32(f[4:], n)
 	binary.LittleEndian.PutUint32(f[8:], uint32(q.most-q.longest(q.left)))
-	binary.LittleEndian.PutUint32(f[12:], uint32(len(f)-16))
-	h.Length = uint32(len(f))
+	binary.LittleEndian.PutUint32(f[12:], count32(len(f)-16))
+	h.Length = count32(len(f))
 	return h, b
 }
 
@@ -360,11 +370,22 @@ func (q *apart) putBack(b []byte) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %d bytes in the answer to a sum, want %d or more", adscodec.ErrMalformed, len(b), n)
 	}
 	heads, data := b[:n], b[n:]
+	// The answer to 0xF083 has one of two forms (docs/STANDARDS.md). A device that sends only
+	// the bytes it announces gets no others put between them.
+	lengths := q.sum == adscodec.GroupSumReadEx
+	if lengths && int64(len(data)) != q.longest(func(i int) bool { return !q.left(i) })-int64(n) {
+		filled = false
+	}
 	var out, tail []byte
 	for i, s := range q.slots {
 		if q.left(i) {
 			out = binary.LittleEndian.AppendUint32(out, uint32(q.refused[i]))
-			out = append(out, make([]byte, head-4)...)
+			if filled && lengths {
+				// The length of its bytes, as for an item that failed in this server.
+				out = binary.LittleEndian.AppendUint32(out, s.read)
+			} else {
+				out = append(out, make([]byte, head-4)...)
+			}
 			if filled {
 				tail = append(tail, make([]byte, s.read)...)
 			}
@@ -389,7 +410,7 @@ func (q *apart) putBack(b []byte) ([]byte, error) {
 // counted is the body of an answer to a ReadWrite that did not fail.
 func counted(b []byte) []byte {
 	body := adscodec.AppendResult(make([]byte, 0, 8+len(b)), adscodec.CodeOK)
-	return append(binary.LittleEndian.AppendUint32(body, uint32(len(b))), b...)
+	return append(binary.LittleEndian.AppendUint32(body, count32(len(b))), b...)
 }
 
 // refusedAll is the answer when the device gets no part, without the return code.

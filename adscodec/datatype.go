@@ -123,7 +123,7 @@ func (t DataType) enumType() (string, bool) {
 		return "", false
 	}
 	v := elementary[name]
-	return name, (v.kind == kindInt || v.kind == kindUint) && uint64(v.size) == uint64(t.Size)
+	return name, (v.kind == kindInt || v.kind == kindUint) && int64(v.size) == int64(t.Size)
 }
 
 // Append appends the encoded entry to b. Of the data that flags can announce
@@ -135,11 +135,13 @@ func (t DataType) enumType() (string, bool) {
 // and TypeFlagDataItem in the members.
 func (t DataType) Append(b []byte) ([]byte, error) { return t.append(b, 0, 0, 0) }
 
-func (t DataType) append(b []byte, index, nesting int, page CodePage) ([]byte, error) {
+// append appends the entry. index is its place among the members of its type.
+func (t DataType) append(b []byte, index uint32, nesting int, page CodePage) ([]byte, error) {
 	if nesting > maxTypeNesting {
 		return nil, malformed("members of %q nest more than %d levels", t.Name, maxTypeNesting)
 	}
-	if len(t.Dimensions) > math.MaxUint16 || len(t.Members) > math.MaxUint16 || len(t.Methods) > math.MaxUint16 || len(t.Enum) > math.MaxUint16 || len(t.Targets) > math.MaxUint16 {
+	dimensions, members, methodCount, names, targets := len(t.Dimensions), len(t.Members), len(t.Methods), len(t.Enum), len(t.Targets)
+	if dimensions > math.MaxUint16 || members > math.MaxUint16 || methodCount > math.MaxUint16 || names > math.MaxUint16 || targets > math.MaxUint16 {
 		return nil, malformed("type %q has more than 65535 dimensions, members, methods, names or targets", t.Name)
 	}
 	if t.Flags&TypeFlagCopyMask != 0 {
@@ -183,7 +185,7 @@ func (t DataType) append(b []byte, index, nesting int, page CodePage) ([]byte, e
 		flags |= TypeFlagDataItem
 	}
 	start := len(b)
-	for _, v := range []uint32{0, 1, uint32(index), 0, t.Size, t.Offset, t.DataType, flags} {
+	for _, v := range []uint32{0, 1, index, 0, t.Size, t.Offset, t.DataType, flags} {
 		b = le.AppendUint32(b, v)
 	}
 	var texts []byte
@@ -192,29 +194,31 @@ func (t DataType) append(b []byte, index, nesting int, page CodePage) ([]byte, e
 		if err != nil {
 			return nil, err
 		}
-		if len(enc) > math.MaxUint16 {
-			return nil, malformed("type text of %d bytes, want 65535 or less", len(enc))
+		n := len(enc)
+		if n > math.MaxUint16 {
+			return nil, malformed("type text of %d bytes, want 65535 or less", n)
 		}
-		b = le.AppendUint16(b, uint16(len(enc)))
+		b = le.AppendUint16(b, uint16(n))
 		texts = append(append(texts, enc...), 0)
 	}
-	b = le.AppendUint16(b, uint16(len(t.Dimensions)))
-	b = le.AppendUint16(b, uint16(len(t.Members)))
+	b = le.AppendUint16(b, uint16(dimensions))
+	b = le.AppendUint16(b, uint16(members))
 	b = append(b, texts...)
 	for _, d := range t.Dimensions {
 		b = le.AppendUint32(le.AppendUint32(b, uint32(d.Lower)), d.Length)
 	}
 	var err error
-	for i, m := range t.Members {
-		if b, err = m.append(b, i, nesting+1, page); err != nil {
+	for _, m := range t.Members {
+		if b, err = m.append(b, index, nesting+1, page); err != nil {
 			return nil, err
 		}
+		index++
 	}
 	if flags&TypeFlagGUID != 0 {
 		b = append(b, t.GUID[:]...)
 	}
 	if methods {
-		if b, err = appendMethods(b, t.Methods, page); err != nil {
+		if b, err = appendMethods(le.AppendUint16(b, uint16(methodCount)), t.Methods, page); err != nil {
 			return nil, err
 		}
 	}
@@ -224,7 +228,7 @@ func (t DataType) append(b []byte, index, nesting int, page CodePage) ([]byte, e
 		}
 	}
 	if len(t.Enum) > 0 {
-		if b, err = t.appendEnum(b, page); err != nil {
+		if b, err = t.appendEnum(b, uint16(names), page); err != nil {
 			return nil, err
 		}
 	}
@@ -232,7 +236,7 @@ func (t DataType) append(b []byte, index, nesting int, page CodePage) ([]byte, e
 		b = le.AppendUint32(b, t.ExtendedFlags)
 	}
 	if t.Targets != nil {
-		b = le.AppendUint16(b, uint16(len(t.Targets)))
+		b = le.AppendUint16(b, uint16(targets))
 		for _, g := range t.Targets {
 			b = append(b, g[:]...)
 		}
@@ -244,28 +248,30 @@ func (t DataType) append(b []byte, index, nesting int, page CodePage) ([]byte, e
 			}
 		}
 	}
-	return withSize(b, start, uint64(len(b)-start))
+	return withSize(b, start, uint64(len(b[start:])))
 }
 
-func (t DataType) appendEnum(b []byte, page CodePage) ([]byte, error) {
+// appendEnum appends the names of an enumeration, of which there are count.
+func (t DataType) appendEnum(b []byte, count uint16, page CodePage) ([]byte, error) {
 	typ, ok := t.enumType()
 	if !ok {
 		return nil, malformed("enumeration %q with data type %d and %d bytes", t.Name, t.DataType, t.Size)
 	}
-	b = le.AppendUint16(b, uint16(len(t.Enum)))
+	b = le.AppendUint16(b, count)
 	for _, e := range t.Enum {
 		name, err := page.encode(e.Name)
 		if err != nil {
 			return nil, err
 		}
-		if len(name) > math.MaxUint8 {
-			return nil, malformed("enumeration name of %d bytes, want 255 or less", len(name))
+		n := len(name)
+		if n > math.MaxUint8 {
+			return nil, malformed("enumeration name of %d bytes, want 255 or less", n)
 		}
 		v, err := EncodeValue(typ, e.Value)
 		if err != nil {
 			return nil, err
 		}
-		b = append(append(append(append(b, byte(len(name))), name...), 0), v...)
+		b = append(append(append(append(b, byte(n)), name...), 0), v...)
 	}
 	return b, nil
 }
@@ -277,30 +283,47 @@ func (e EnumValue) appendInfo(b []byte, page CodePage) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(comment) > math.MaxUint8 || len(e.Attributes) > math.MaxUint8 {
-		return nil, malformed("enumeration name %q with a comment of %d bytes and %d attributes, want 255 or less each", e.Name, len(comment), len(e.Attributes))
+	text, count := len(comment), len(e.Attributes)
+	if text > math.MaxUint8 || count > math.MaxUint8 {
+		return nil, malformed("enumeration name %q with a comment of %d bytes and %d attributes, want 255 or less each", e.Name, text, count)
 	}
 	attributes, err := appendAttributes(nil, e.Attributes, page)
 	if err != nil {
 		return nil, err
 	}
 	attributes = attributes[2:] // their number has one byte here
-	n := 4 + len(comment) + 1 + len(attributes)
+	n := 4 + text + 1 + len(attributes)
 	if n > math.MaxUint16 {
 		return nil, malformed("enumeration name %q with a comment and attributes of %d bytes, want 65535 or less", e.Name, n)
 	}
-	b = append(le.AppendUint16(b, uint16(n)), byte(len(comment)), byte(len(e.Attributes)))
+	b = append(le.AppendUint16(b, uint16(n)), byte(text), byte(count))
 	return append(append(append(b, comment...), 0), attributes...), nil
 }
 
 // ParseDataType decodes the entry at the start of b and returns the bytes
 // after it. Fields a device adds at the end of an entry are skipped.
-func ParseDataType(b []byte) (DataType, []byte, error) { return parseDataType(b, 0, 0) }
+func ParseDataType(b []byte) (DataType, []byte, error) { return CodePage(0).ParseDataType(b) }
 
 // ParseDataType is the function [ParseDataType] with this code page.
-func (p CodePage) ParseDataType(b []byte) (DataType, []byte, error) { return parseDataType(b, 0, p) }
+func (p CodePage) ParseDataType(b []byte) (DataType, []byte, error) {
+	return parseDataType(b, 0, p, parseBudget(len(b)), false)
+}
 
-func parseDataType(b []byte, nesting int, page CodePage) (DataType, []byte, error) {
+// ParseDataTypeLayout is [CodePage.ParseDataType] for a reader that only converts
+// values: the entry comes without its comment and its methods, and without those of
+// its members and of the names of its enumeration. They are passed over by their
+// length and nothing is made of them, so that an entry costs what is kept of it.
+func (p CodePage) ParseDataTypeLayout(b []byte) (DataType, []byte, error) {
+	return parseDataType(b, 0, p, parseBudget(len(b)), true)
+}
+
+// parseBudget is the memory that the entries of a table of n bytes may take.
+func parseBudget(n int) *budget {
+	limit := parseMemoryBase + parseMemoryFactor*n
+	return &budget{limit, limit}
+}
+
+func parseDataType(b []byte, nesting int, page CodePage, room *budget, layout bool) (DataType, []byte, error) {
 	fail := func(format string, args ...any) (DataType, []byte, error) {
 		return DataType{}, nil, malformed(format, args...)
 	}
@@ -327,6 +350,10 @@ func parseDataType(b []byte, nesting int, page CodePage) (DataType, []byte, erro
 			return fail("type text %d of %d bytes does not end in the entry", i+1, l)
 		}
 		var err error
+		if layout && dst == &t.Comment {
+			b = b[l+1:]
+			continue
+		}
 		if *dst, err = page.decode(b[:l]); err != nil {
 			return DataType{}, nil, err
 		}
@@ -340,20 +367,26 @@ func parseDataType(b []byte, nesting int, page CodePage) (DataType, []byte, erro
 		b = b[8:]
 	}
 	for ; members > 0; members-- {
-		m, after, err := parseDataType(b, nesting+1, page)
+		m, after, err := parseDataType(b, nesting+1, page, room, layout)
 		if err != nil {
 			return DataType{}, nil, err
 		}
 		t.Members, b = append(t.Members, m), after
 	}
-	c := &cursor{b: b, page: page}
+	c := &cursor{b: b, page: page, layout: layout}
 	if t.Flags&TypeFlagGUID != 0 {
 		copy(t.GUID[:], c.take(16))
 	}
 	if t.Flags&TypeFlagCopyMask != 0 {
 		c.take(uint64(t.Size))
 	}
-	if t.Flags&TypeFlagMethods != 0 {
+	switch {
+	case t.Flags&TypeFlagMethods == 0:
+	case layout:
+		for n := c.uint(2); n > 0 && !c.bad; n-- {
+			c.entry()
+		}
+	default:
 		t.Methods = parseMethods(c)
 	}
 	if t.Flags&TypeFlagAttributes != 0 {
@@ -374,14 +407,29 @@ func parseDataType(b []byte, nesting int, page CodePage) (DataType, []byte, erro
 	if t.Flags&TypeFlagEnumInfo != 0 {
 		parseEnumInfo(c, t.Enum)
 	}
+	if !room.take(t.own()) { // its members have counted themselves
+		return DataType{}, nil, room.over("the type table")
+	}
 	return t, rest, nil
 }
 
 // cursor reads fields one after the other. Once one does not fit, bad stays set.
 type cursor struct {
-	b    []byte
-	bad  bool
-	page CodePage
+	b      []byte
+	bad    bool
+	page   CodePage
+	layout bool // comments are passed over
+}
+
+// comment takes a comment of n bytes and a zero byte, or passes over it.
+func (c *cursor) comment(n uint32) string {
+	if !c.layout {
+		return c.text(n)
+	}
+	if b := c.take(uint64(n) + 1); len(b) == 0 || b[n] != 0 {
+		c.bad = true
+	}
+	return ""
 }
 
 func (c *cursor) take(n uint64) []byte {
@@ -394,10 +442,11 @@ func (c *cursor) take(n uint64) []byte {
 	return out
 }
 
-func (c *cursor) uint(size int) int {
+// uint reads a number of size bytes, of which it keeps 31 bits.
+func (c *cursor) uint(size uint64) uint32 {
 	var raw [4]byte
-	copy(raw[:], c.take(uint64(size)))
-	return int(le.Uint32(raw[:]) & math.MaxInt32)
+	copy(raw[:], c.take(size))
+	return le.Uint32(raw[:]) & math.MaxInt32
 }
 
 // extended takes the word with more flags.
@@ -423,7 +472,7 @@ func (c *cursor) guids() []GUID {
 }
 
 // text takes n bytes and a zero byte.
-func (c *cursor) text(n int) string {
+func (c *cursor) text(n uint32) string {
 	b := c.take(uint64(n) + 1)
 	if len(b) == 0 || b[n] != 0 {
 		c.bad = true
@@ -466,9 +515,9 @@ func parseEnumInfo(c *cursor, names []EnumValue) {
 	infos := make([]EnumValue, len(names))
 	for i := range infos {
 		n := c.uint(2)
-		one := &cursor{b: c.take(uint64(max(n, 2) - 2)), bad: c.bad, page: c.page}
+		one := &cursor{b: c.take(uint64(max(n, 2) - 2)), bad: c.bad, page: c.page, layout: c.layout}
 		comment, attributes := one.uint(1), one.uint(1)
-		infos[i].Comment = one.text(comment)
+		infos[i].Comment = one.comment(comment)
 		for ; attributes > 0 && !one.bad; attributes-- {
 			name, value := one.uint(1), one.uint(1)
 			infos[i].Attributes = append(infos[i].Attributes, Attribute{one.text(name), one.text(value)})
@@ -493,9 +542,12 @@ func (p CodePage) ParseDataTypes(b []byte, count uint32) ([]DataType, error) {
 	if uint64(count)*typeFixed > uint64(len(b)) {
 		return nil, malformed("%d types do not fit %d bytes", count, len(b))
 	}
-	var out []DataType
+	// The list has its size from the count, which the bytes bound: one that grows is
+	// copied again and again, and has twice its size in use at the last time.
+	out := make([]DataType, 0, count)
+	room := parseBudget(len(b))
 	for ; count > 0; count-- {
-		t, rest, err := p.ParseDataType(b)
+		t, rest, err := parseDataType(b, 0, p, room, false)
 		if err != nil {
 			return nil, err
 		}

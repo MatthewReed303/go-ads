@@ -159,25 +159,35 @@ func (t *table) addLocked(list []Symbol) error {
 		upload, _ = t.page.AppendSymbol(upload, e.Symbol)
 	}
 
+	implied, served, err := t.impliedTypes(t.types, t.typeUpload, entries)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSymbol, err)
+	}
 	before := t.symbols
 	t.symbols = symbols{entries, owners, upload}
 	if t.byName == nil {
 		t.byName, t.parts = map[string]int{}, map[int][]int{}
 	}
 	maps.Copy(t.byName, byName)
+	for key, i := range byName {
+		t.names.add(key, i)
+	}
 	if err := t.methodsHoldLocked(); err != nil {
 		for key := range byName {
 			delete(t.byName, key)
+			t.names.remove(key)
 		}
 		t.symbols = before
 		return fmt.Errorf("%w: %w", ErrSymbol, err)
 	}
+	t.implied, t.typeServed = implied, served
 	for i, whole := range moved {
 		e := &entries[i]
 		t.parts[e.whole] = slices.DeleteFunc(t.parts[e.whole], func(k int) bool { return k == i })
 		t.parts[whole], e.whole = append(t.parts[whole], i), whole
 	}
 	for key, i := range byName {
+		longer(&t.longest.symbol, key)
 		t.beginsLocked(key)
 		if w := entries[i].whole; w >= 0 {
 			t.parts[w] = append(t.parts[w], i)
@@ -191,7 +201,8 @@ func (t *table) addLocked(list []Symbol) error {
 				t.streams = map[string]*stream{}
 			}
 			empty, _ := t.types.EncodeVariant(adscodec.Variant{})
-			t.streams[strings.ToLower(e.Name)] = &stream{value: empty, writable: sym.Writable}
+			longer(&t.longest.symbol, adscodec.VariantName(e.Name))
+			t.streams[strings.ToLower(e.Name)] = &stream{value: empty, refusal: refusalOf(sym.Writable, e.refusal)}
 			e.writable = false // the address, not the value
 		}
 		if sym.Data != nil {
@@ -244,10 +255,11 @@ func (t *table) beginsLocked(key string) {
 	})
 }
 
-// writable reports whether clients may write to the bits from one to another. The innermost
-// symbol decides about each: a member that is read-only stops a write to its structure, and
-// one that is writable can be written in a structure that is not.
-func (t *table) writable(i int, from, to uint64) bool {
+// writable returns CodeOK when clients may write to the bits from one to another, and
+// otherwise the code that the symbol has for it. The innermost symbol decides about each:
+// a member that is read-only stops a write to its structure, with its code and before that
+// of the structure, and one that is writable can be written in a structure that is not.
+func (t *table) writable(i int, from, to uint64) adscodec.ReturnCode {
 	type span struct{ from, to uint64 }
 	var inner []span
 	for _, k := range t.parts[i] {
@@ -255,13 +267,13 @@ func (t *table) writable(i int, from, to uint64) bool {
 		if a, b = max(a, from), min(b, to); a >= b {
 			continue
 		}
-		if !t.writable(k, a, b) {
-			return false
+		if code := t.writable(k, a, b); code != adscodec.CodeOK {
+			return code
 		}
 		inner = append(inner, span{a, b})
 	}
 	if t.entries[i].writable {
-		return true
+		return adscodec.CodeOK
 	}
 	slices.SortFunc(inner, func(x, y span) int { return cmp.Compare(x.from, y.from) })
 	for _, s := range inner {
@@ -270,7 +282,10 @@ func (t *table) writable(i int, from, to uint64) bool {
 		}
 		from = max(from, s.to)
 	}
-	return from >= to
+	if from >= to {
+		return adscodec.CodeOK
+	}
+	return t.entries[i].refusal
 }
 
 // bits returns where a symbol begins and ends.

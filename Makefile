@@ -3,7 +3,7 @@
 # A go build that writes a binary uses -o bin/<name>, also from a nested module (GO-013).
 
 .DEFAULT_GOAL := help
-.PHONY: help check fmt fmt-check vet lint lint-ci vuln test coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt serial mqtt-interop
+.PHONY: help check fmt fmt-check vet lint lint-ci vuln test test-386 test-large coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt serial mqtt-interop examples
 
 help: ## This help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -18,7 +18,7 @@ GOFMT_CI = $(shell GOTOOLCHAIN=go$(GO_MOD_VERSION).0 go env GOROOT)/bin/gofmt
 TEST_PKGS := $(shell go list ./... | grep -v '/examples')
 # Coverage counts production packages only. Exclusions are justified in
 # TESTING.md ("Coverage policy"); never exclude production code.
-COVER_PKGS := $(shell go list ./... | grep -v -e '/examples' -e '/internal/cmd' -e '/e2e' -e '/interop' -e '/internal/leakcheck' -e '/internal/pipe' -e '/internal/testcert' | paste -sd, -)
+COVER_PKGS := $(shell go list ./... | grep -v -e '/examples' -e '/internal/cmd' -e '/e2e' -e '/interop' -e '/internal/leakcheck' -e '/internal/measure' -e '/internal/pipe' -e '/internal/testcert' -e '/internal/simplc' | paste -sd, -)
 COVER_MIN := 90
 # Per-package floor (TEST-012); needs -coverpkg coverage.out from `make coverage`.
 COVER_PKG_MIN := 80
@@ -26,7 +26,7 @@ FUZZTIME ?= 10s
 # docsync release of docs-check (DOC-008).
 DOCSYNC_VERSION := v0.4.0
 
-check: fmt-check vet lint-ci vuln test coverage-check coverage-pkg-check coverpkg-check core-deps-check docs-check mqtt ## Everything CI's PR gate runs
+check: fmt-check vet lint lint-ci vuln test coverage-check coverage-pkg-check coverpkg-check core-deps-check docs-check examples mqtt ## Everything CI's PR gate runs
 
 fmt: ## Format with the go.mod Go version's gofmt
 	@$(GOFMT_CI) -w .
@@ -40,7 +40,10 @@ vet: ## go vet (host, linux, windows)
 	@GOOS=windows go vet ./...
 	@go vet -tags captures ./...
 
-lint: lint-ci ## Alias of lint-ci
+lint: ## staticcheck, with the files behind build tags and the nested modules
+	@staticcheck -tags interop,captures ./...
+	@cd adsmqtt && staticcheck -tags interop ./...
+	@cd adsserial && staticcheck ./...
 
 lint-ci: ## golangci-lint (version pinned by the shared workflow)
 	@golangci-lint run ./...
@@ -50,6 +53,21 @@ vuln: ## govulncheck
 
 test: ## Tests with the race detector
 	@go test -count=1 -race $(TEST_PKGS)
+
+# The shared CI workflow leaves examples/ out of its test jobs, as TEST_PKGS does.
+# Those of the nested modules run with `make mqtt` and `make serial`.
+examples: ## Build the example programs and run their tests
+	@go build -o /dev/null ./examples/...
+	@go test -count=1 -race ./examples/...
+
+# With GOOS and GOARCH as the caller sets them: CI runs it on amd64, on arm64 and as 386.
+test-large: ## Tests with the largest files that the limits allow (ADS_LARGE_FILES_REQUIRED; needs 2 GiB of memory)
+	@ADS_LARGE_FILES_REQUIRED=1 go test -count=1 ./snapshot ./bootproject
+
+test-386: ## Tests of the three modules as linux/386 (no race detector there; needs a linux/amd64 host)
+	@GOOS=linux GOARCH=386 CGO_ENABLED=0 go test -count=1 ./...
+	@cd adsmqtt && GOOS=linux GOARCH=386 CGO_ENABLED=0 go test -count=1 ./...
+	@cd adsserial && GOOS=linux GOARCH=386 CGO_ENABLED=0 go test -count=1 ./...
 
 e2e: ## Client against server on loopback TCP (part of make test)
 	@go test -count=1 -race ./e2e
@@ -61,7 +79,7 @@ interop: ## Interoperability tests (Docker)
 	@INTEROP_REQUIRED=1 go test -v -tags interop -count=1 -timeout 15m ./interop
 
 coverage: ## Coverage profile over COVER_PKGS
-	@go test -count=1 -race -covermode=atomic -coverpkg=$(COVER_PKGS) -coverprofile=coverage.out $(TEST_PKGS)
+	@go test -count=1 -race -timeout 20m -covermode=atomic -coverpkg=$(COVER_PKGS) -coverprofile=coverage.out $(TEST_PKGS)
 	@go tool cover -func=coverage.out | tail -1
 
 coverage-check: coverage ## Fail below COVER_MIN
@@ -119,6 +137,7 @@ serial: ## The same for adsserial
 mqtt serial:
 	@cd $(MODULE) && go vet ./... && golangci-lint run ./... && govulncheck ./...
 	@cd $(MODULE) && go test -count=1 -race -covermode=atomic -coverprofile=coverage.out .
+	@cd $(MODULE) && go test -count=1 -race $$(go list ./... | grep -e /examples/ -e /internal/)
 	@cd $(MODULE) && go tool cover -func=coverage.out | awk -v m="$(COVER_MIN)" -v n="$(MODULE)" '/^total:/ {sub("%","",$$3); printf "%s: coverage %.1f%%\n", n, $$3; exit ($$3+0 < m+0)}'
 
 mqtt-interop: ## Interoperability tests of adsmqtt, with a broker (Docker)

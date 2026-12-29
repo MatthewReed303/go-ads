@@ -37,21 +37,23 @@ func (c *Client) expect(source ams.Addr) (done func()) {
 		c.early = early{map[ams.Addr]int{}, map[subKey]bool{}, map[subKey][]adscodec.Sample{}, 0}
 	}
 	c.early.adding[source]++
-	return func() {
-		c.mu.Lock()
-		dropped := 0
-		if c.early.adding[source]--; c.early.adding[source] == 0 {
-			delete(c.early.adding, source)
-			dropped = c.dropEarlyLocked(func(a ams.Addr) bool { return a == source })
-		}
-		c.mu.Unlock()
-		c.unmatchedSamples(dropped)
+	return func() { c.unmatchedSamples(c.added(source)) }
+}
+
+// added ends what expect began, and returns how many samples it dropped.
+func (c *Client) added(source ams.Addr) (dropped int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.early.adding[source]--; c.early.adding[source] == 0 {
+		delete(c.early.adding, source)
+		dropped = c.dropEarlyLocked(func(a ams.Addr) bool { return a == source })
 	}
+	return dropped
 }
 
 func (c *Client) unmatchedSamples(n int) {
 	for range n {
-		c.count(&c.stats.unmatched, "unmatched", errors.New("sample for an unknown notification handle"))
+		c.count(nUnmatched, "unmatched", errors.New("sample for an unknown notification handle"))
 	}
 }
 

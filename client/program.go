@@ -148,10 +148,7 @@ func ascii(b []byte) bool {
 // otherwise each time.
 func (d *Device) encodings(ctx context.Context) (encodings, error) {
 	p := d.program()
-	p.mu.Lock()
-	text, state := p.text, p.state
-	seen, cached := p.known, p.textState == state+1
-	p.mu.Unlock()
+	text, state, seen, cached := p.encodings()
 	if cached {
 		return text, nil
 	}
@@ -165,6 +162,13 @@ func (d *Device) encodings(ctx context.Context) (encodings, error) {
 		p.text, p.textState = text, state+1
 	}
 	return text, nil
+}
+
+// encodings returns what is known of the texts of a program, and for which state.
+func (p *programState) encodings() (text encodings, state uint64, seen, cached bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.text, p.state, p.known, p.textState == p.state+1
 }
 
 func (d *Device) askEncodings(ctx context.Context) (encodings, error) {

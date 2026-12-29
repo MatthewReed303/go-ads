@@ -17,6 +17,17 @@ const (
 	CmdReadWrite          uint16 = 9
 )
 
+// CommandName returns the name of an ADS command as Beckhoff writes it, such as
+// "ReadWrite", or "Command(n)" for a number that is none.
+func CommandName(command uint16) string {
+	names := [...]string{CmdReadDeviceInfo: "ReadDeviceInfo", CmdRead: "Read", CmdWrite: "Write", CmdReadState: "ReadState", CmdWriteControl: "WriteControl",
+		CmdAddNotification: "AddNotification", CmdDeleteNotification: "DeleteNotification", CmdNotification: "Notification", CmdReadWrite: "ReadWrite"}
+	if command == 0 || int(command) >= len(names) {
+		return fmt.Sprintf("Command(%d)", command)
+	}
+	return names[command]
+}
+
 // State flags of the AMS header.
 const (
 	FlagResponse uint16 = 0x0001
@@ -293,6 +304,13 @@ func (c ReturnCode) Error() string {
 		return fmt.Sprintf("ads: %s (0x%X)", t, uint32(c))
 	}
 	return fmt.Sprintf("ads: error 0x%X", uint32(c))
+}
+
+// Documented reports whether the code is one of the return codes that Beckhoff
+// has published, as this package knows them. A device can send others.
+func (c ReturnCode) Documented() bool {
+	_, ok := codeTexts[c]
+	return ok
 }
 
 // Err returns nil for [CodeOK], and the code as an error otherwise.

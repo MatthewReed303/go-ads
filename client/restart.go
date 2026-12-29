@@ -74,14 +74,19 @@ func (s *Session) look(ctx context.Context, c *Client, id ams.NetID) (adscodec.S
 // lookAll looks at the devices that are watched before c is given to anybody: what is
 // opened on a connection is not from before a restart that broke the one before.
 func (s *Session) lookAll(c *Client) {
-	s.mu.Lock()
-	watched := slices.Clone(s.watched)
-	s.mu.Unlock()
+	watched := s.watching()
 	var all sync.WaitGroup
 	for _, id := range watched {
 		all.Go(func() { _, _ = s.look(s.ctx, c, id) }) // the watch finds out why it fails
 	}
 	all.Wait()
+}
+
+// watching returns the devices that are watched now.
+func (s *Session) watching() []ams.NetID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.watched)
 }
 
 // RestartWatch is a running [Session.WatchRestarts].

@@ -101,7 +101,7 @@ A client need not ask for a value over and over. With a **notification**, the de
 
 ### Methods
 
-A PLC program can offer a method of a function block for calls from outside, with the attribute [`TcRpcEnable`](https://infosys.beckhoff.com/content/1033/tc3_plc_intro/7145472907.html). A call passes inputs and gives back results in one request. It is experimental here: Beckhoff does not publish the layout of the data. Never just repeat a call without an answer, because the method may have run. [ERRORS.md](ERRORS.md#method-calls) has the details.
+A PLC program can offer a method of a function block for calls from outside, with the attribute [`TcRpcEnable`](https://infosys.beckhoff.com/content/1033/tc3_plc_intro/7145472907.html). A call passes inputs and gives back results in one request. Beckhoff does not publish the layout of the data. Never just repeat a call without an answer, because the method may have run. [ERRORS.md](ERRORS.md#method-calls) has the details.
 
 ### When the program changes
 
