@@ -231,11 +231,31 @@ func TestNameLookupIsOnePass(t *testing.T) {
 	var n names
 	n.add("a.b[1]", 1)
 	n.add("a.b", 2)
-	if n.remove("a.x"); n.remove("a.b[1]") || !n.next["a"].next[".b"].ends || len(n.next["a"].next[".b"].next) != 0 {
+	if b := n.behind("a").behind(".b"); n.remove("a.x") || n.remove("a.b[1]") || !b.ends || b.only != nil || b.next != nil {
 		t.Error("the longer name")
 	}
-	if !n.remove("a.b") || len(n.next) != 0 {
+	if !n.remove("a.b") || n.only != nil || n.next != nil {
 		t.Error("the shorter name")
+	}
+	// A piece has one piece behind it in itself, and a map from the second on, which goes
+	// with its last one.
+	n.add("a.b", 1)
+	n.add("a.c", 2)
+	n.add("a.d", 3)
+	a := n.behind("a")
+	if len(a.next) != 3 || a.only != nil || n.next != nil || a.behind(".x") != nil || n.behind("b") != nil {
+		t.Errorf("%+v", a)
+	}
+	for i, name := range []string{"a.b", "a.c", "a.d"} {
+		if _, _, found, _ := n.longest(name, "", true); !found {
+			t.Errorf("%s is not found", name)
+		}
+		if last := i == 2; n.remove(name) != last {
+			t.Errorf("after %s: nothing left is %t", name, !last)
+		}
+	}
+	if n.only != nil || n.next != nil || a.next != nil {
+		t.Error("something is left")
 	}
 }
 
@@ -397,4 +417,44 @@ func TestEventQueueMemory(t *testing.T) {
 		t.Errorf("%d places hold %d bytes, want at most %d", places, held, limit)
 	}
 	runtime.KeepAlive(s)
+}
+
+// The index of the names of symbols keeps a measured number of bytes for each piece of a
+// name, whatever the shape of the names: one behind the other in a long name, or many
+// side by side. That is the number in the table of limits.
+func TestNameIndexMemory(t *testing.T) {
+	const pieces = 30_000
+	deep := "a" + strings.Repeat(".a", pieces-1) // one name of the most pieces that fit 65535 bytes
+	wide := make([]string, pieces/2)             // names of two pieces each, with the first in common
+	for i := range wide {
+		wide[i] = fmt.Sprintf("main.v%05d", i)
+	}
+	held := func(build func(n *names)) (bytes float64) {
+		var before, after runtime.MemStats
+		n := new(names)
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		build(n)
+		runtime.GC()
+		runtime.ReadMemStats(&after)
+		runtime.KeepAlive(n)
+		return float64(int64(after.HeapAlloc) - int64(before.HeapAlloc))
+	}
+	// Measured on 64 bits: 47 bytes for a piece with one piece behind it, where it was 279
+	// with a map in each; 103 for one of many behind the same piece; 63 for both together.
+	for shape, x := range map[string]struct{ per, most float64 }{
+		"one name of 30,000 pieces":     {held(func(n *names) { n.add(deep, 1) }) / pieces, 64},
+		"15,000 names behind one piece": {held(func(n *names) { add(n, wide) }) / (pieces/2 + 1), 128},
+		"both, and the long one twice":  {held(func(n *names) { n.add(deep, 1); n.add(deep+"[0]", 2); add(n, wide) }) / (pieces + 1 + pieces/2 + 1), 128},
+	} {
+		if x.per > x.most || x.per < 16 {
+			t.Errorf("%s: %.0f bytes for each piece, want at most %.0f", shape, x.per, x.most)
+		}
+	}
+}
+
+func add(n *names, all []string) {
+	for i, name := range all {
+		n.add(name, i)
+	}
 }

@@ -51,10 +51,57 @@ const MaxNameLength = math.MaxUint16
 // "[" and "^": the places where a symbol can end in the name of one of its parts. So the
 // symbol that a name begins with is found in one pass over the name, with one step for
 // each piece of it, whatever the names of the symbols are and however long.
+//
+// A piece with one piece behind it has that one in itself, and a map only from the second
+// on: most pieces of long names have one. That makes 48 bytes for such a piece where a map
+// of one made 280; see TestNameIndexMemory for what was measured.
 type names struct {
-	next   map[string]*names
+	key    string            // of only
+	only   *names            // the piece behind this one, while there is one
+	next   map[string]*names // those behind it, from the second on
 	symbol int
 	ends   bool // a symbol has the name up to here
+}
+
+// behind returns the piece with a key behind this one, or nil.
+func (n *names) behind(key string) *names {
+	if n.only != nil {
+		if n.key == key {
+			return n.only
+		}
+		return nil
+	}
+	return n.next[key]
+}
+
+// put returns the piece with a key behind this one, which it adds when there is none.
+func (n *names) put(key string) *names {
+	next := n.behind(key)
+	switch {
+	case next != nil:
+	case n.only == nil && n.next == nil:
+		next = new(names)
+		n.key, n.only = key, next
+	default:
+		next = new(names)
+		if n.next == nil {
+			n.next = map[string]*names{n.key: n.only}
+			n.key, n.only = "", nil
+		}
+		n.next[key] = next
+	}
+	return next
+}
+
+// drop takes the piece with a key out.
+func (n *names) drop(key string) {
+	if n.only != nil {
+		n.key, n.only = "", nil
+		return
+	}
+	if delete(n.next, key); len(n.next) == 0 {
+		n.next = nil
+	}
 }
 
 // piece returns where the piece of a name ends that begins at from.
@@ -71,14 +118,7 @@ func piece(name string, from int) int {
 func (n *names) add(key string, i int) {
 	for from := 0; from < len(key); {
 		end := piece(key, from)
-		next := n.next[key[from:end]]
-		if next == nil {
-			if next = new(names); n.next == nil {
-				n.next = map[string]*names{}
-			}
-			n.next[key[from:end]] = next
-		}
-		n, from = next, end
+		n, from = n.put(key[from:end]), end
 	}
 	n.symbol, n.ends = i, true
 }
@@ -87,10 +127,10 @@ func (n *names) add(key string, i int) {
 func (n *names) remove(key string) bool {
 	if key == "" {
 		n.ends = false
-	} else if end := piece(key, 0); n.next[key[:end]] != nil && n.next[key[:end]].remove(key[end:]) {
-		delete(n.next, key[:end])
+	} else if end := piece(key, 0); n.behind(key[:end]) != nil && n.behind(key[:end]).remove(key[end:]) {
+		n.drop(key[:end])
 	}
-	return !n.ends && len(n.next) == 0
+	return !n.ends && n.only == nil && n.next == nil
 }
 
 // longest is symbolIn. It also returns how many pieces of the name it looked up: at most
@@ -99,7 +139,7 @@ func (n *names) longest(name, seps string, itself bool) (i, end int, found bool,
 	for from := 0; from < len(name); {
 		to := piece(name, from)
 		probes++
-		if n = n.next[strings.ToLower(name[from:to])]; n == nil {
+		if n = n.behind(strings.ToLower(name[from:to])); n == nil {
 			break
 		}
 		from = to
