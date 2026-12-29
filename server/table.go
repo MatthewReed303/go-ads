@@ -490,7 +490,9 @@ func (t *table) find(name string) (entry, bool) {
 func (t *table) findLocked(name string) (entry, bool) {
 	i, ok := t.byName[strings.ToLower(name)]
 	if t.points && (!ok || t.shapeOf(t.entries[i].Type).reference) {
-		if e, followed, found := t.follow(name); followed {
+		// Without a pointer on the way, it is the part that member finds, by the same
+		// steps: the name is not gone over twice.
+		if e, followed, found := t.follow(name); followed || !ok {
 			return e, found
 		}
 	}

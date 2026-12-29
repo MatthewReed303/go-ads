@@ -155,7 +155,6 @@ func (t *table) stepsShape(name string) (e entry, sh *shape, followed, found boo
 	var full strings.Builder
 	full.Grow(len(e.Name) + len(rest))
 	full.WriteString(e.Name)
-	e.Name = ""
 	steps, pointers := maxSteps, maxPointers
 	point := func() {
 		if pointers--; pointers < 0 {
@@ -187,10 +186,8 @@ func (t *table) stepsShape(name string) (e entry, sh *shape, followed, found boo
 			}
 		}
 		var r relation
-		e, sh, r = t.walkShape(e, sh, rest[:n], &steps)
+		e, sh, r = t.walkShape(e, sh, rest[:n], &steps, &full)
 		found, rest = r == inside, rest[n:]
-		full.WriteString(e.Name)
-		e.Name = ""
 	}
 	if found = found && full.Len() <= math.MaxUint16; found {
 		e.Name = full.String()
