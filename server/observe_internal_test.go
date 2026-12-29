@@ -472,3 +472,48 @@ func TestSourceIsAddressOrNetwork(t *testing.T) {
 		t.Error("places are left")
 	}
 }
+
+// A limit that refused something when the queue had no room is told of by the next event
+// of the same limit.
+func TestLimitsWithoutRoomAreToldLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate, got := make(chan struct{}), make(chan Event, 200)
+		s, err := New(ams.Addr{Port: 851}, WithEvents(func(e Event) {
+			<-gate
+			got <- e
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reach := func(cause Cause) {
+			s.limitReached(cause, nil)
+			synctest.Wait()
+			time.Sleep(time.Second) // each limit has one event in a second
+		}
+		room := 1 + eventRoom[classRequest] // one is with the function
+		for range room + 3 {
+			reach(CauseMemoryLimit)
+		}
+		close(gate)
+		synctest.Wait()
+		if len(got) != room {
+			t.Fatalf("%d events, want %d", len(got), room)
+		}
+		for range room {
+			if e := <-got; e.Suppressed != 0 {
+				t.Errorf("%+v", e)
+			}
+		}
+		for _, tt := range []struct {
+			cause Cause
+			told  uint64
+		}{{CauseRouteLimit, 0}, {CauseMemoryLimit, 3}, {CauseMemoryLimit, 0}} {
+			reach(tt.cause)
+			if e := <-got; e.Kind != LimitReached || e.Cause != tt.cause || e.Suppressed != tt.told {
+				t.Errorf("%+v, want %d told", e, tt.told)
+			}
+		}
+		_ = s.Close()
+		<-s.Done()
+	})
+}

@@ -339,12 +339,12 @@ func directory(r io.ReaderAt, size int64) error {
 	}
 	records := uint64(binary.LittleEndian.Uint16(tail[10:]))
 	length, begin := uint64(binary.LittleEndian.Uint32(tail[12:])), uint64(binary.LittleEndian.Uint32(tail[16:]))
-	last := at // where the directory can reach to at most, wherever a record of ZIP64 is
+	last := uint64(at) // where the directory can reach to at most, wherever a record of ZIP64 is
 	within := func(records, length, begin uint64) error {
 		// The entries are read from where the directory begins: the place that the end
 		// names, or the one that its length gives when something stands before the ZIP.
-		if begin <= uint64(last) {
-			length = max(length, uint64(last)-begin)
+		if begin <= last {
+			length = max(length, last-begin)
 		}
 		if records > MaxFiles+1 || length > maxDirectory {
 			return fmt.Errorf("%w: %d files in a directory of %d bytes, %d files in %d bytes at most", ErrLimit, records, length, MaxFiles+1, maxDirectory)
