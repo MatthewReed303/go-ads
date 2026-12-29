@@ -3,7 +3,7 @@
 # A go build that writes a binary uses -o bin/<name>, also from a nested module (GO-013).
 
 .DEFAULT_GOAL := help
-.PHONY: help check fmt fmt-check vet lint lint-ci vuln test test-386 test-large test-slow coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt serial mqtt-interop examples
+.PHONY: help check fmt fmt-check vet lint lint-ci vuln test test-386 test-large test-slow soak coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt serial mqtt-interop examples
 
 help: ## This help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -78,6 +78,21 @@ test-slow: ## Tests on a quarter of a processor, to find those that need a fast 
 	@$(SLOW_TEST) -skip 'Memory$$' $(SLOW_PKGS)
 	@cd adsmqtt && $(SLOW_TEST) . ./internal/...
 	@cd adsserial && $(SLOW_TEST) .
+
+# How long each of the three modules repeats its rounds. A workspace gives the nested modules
+# the core of this commit. ADS_SOAK_REPORT is a directory for the samples (TESTING.md).
+SOAKTIME ?= 2m
+SOAK_TEST := GOWORK=$(CURDIR)/.soak.work go test -tags soak -count=1 -race -timeout 0 -v -run '^TestSoak'
+
+soak: ## Client and server under load for SOAKTIME in each module, watching memory, goroutines and files
+	@rm -f .soak.work .soak.work.sum
+	@printf 'go 1.26.0\n\nuse (\n\t.\n\t./adsmqtt\n\t./adsserial\n)\n' > .soak.work
+	@status=0; export ADS_SOAK_DURATION=$(SOAKTIME); \
+	$(SOAK_TEST) ./e2e & core=$$!; \
+	(cd adsmqtt && $(SOAK_TEST) .) & mqtt=$$!; \
+	(cd adsserial && $(SOAK_TEST) .) & serial=$$!; \
+	for p in $$core $$mqtt $$serial; do wait $$p || status=1; done; \
+	rm -f .soak.work .soak.work.sum; exit $$status
 
 e2e: ## Client against server on loopback TCP (part of make test)
 	@go test -count=1 -race ./e2e

@@ -20,3 +20,4 @@ ignore:
   - "internal/cmd/**"
   - "internal/pipe/**"
   - "internal/leakcheck/**"
+  - "internal/soak/**"
