@@ -5,6 +5,7 @@ package capture
 import (
 	"bytes"
 	"io"
+	"math"
 	"net/netip"
 	"slices"
 	"sync"
@@ -111,7 +112,7 @@ func (r *Recorder) Connection(transport string) *Tap {
 func (t *Tap) Record(sent bool, data []byte) {
 	r := t.r
 	h, err := ams.ParseHeader(data)
-	whole := err == nil && int64(len(data)) == ams.HeaderLen+int64(h.Length)
+	whole := err == nil && int64(len(data)) == ams.HeaderLen+int64(h.Length) && uint64(len(data)) <= math.MaxUint32 // the length in front of a frame has 32 bits
 	data = slices.Clone(data)
 	r.mu.Lock()
 	defer r.mu.Unlock()

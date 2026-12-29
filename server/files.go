@@ -863,7 +863,7 @@ func (s *search) next(f *Files, handle uint32) ([]byte, error) {
 		}
 		entry := adscodec.FileEntry{Handle: handle, Attributes: adscodec.FileAttributes(info.IsDir(), !f.opts.Write), Modified: info.ModTime(), Name: []byte(info.Name())}
 		if !info.IsDir() {
-			entry.Size = uint64(info.Size())
+			entry.Size = uint64(max(info.Size(), 0))
 		}
 		if b, err := entry.Append(nil); err == nil {
 			return b, nil

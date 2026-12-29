@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -257,10 +258,12 @@ func (f *Fixture) describe() error {
 			d.Size, align, d.DataType, err = layout(d.Type)
 			for _, bounds := range strings.Split(m[1], ",") {
 				low, high, _ := strings.Cut(bounds, "..")
-				l, err1 := strconv.Atoi(low)
-				h, err2 := strconv.Atoi(high)
-				err = errors.Join(err, err1, err2)
-				length := uint32(h - l + 1)
+				l, err1 := strconv.ParseInt(low, 10, 32)
+				h, err2 := strconv.ParseInt(high, 10, 32)
+				if err = errors.Join(err, err1, err2); err == nil && h < l {
+					err = fmt.Errorf("%s has the bounds %s", name, bounds)
+				}
+				length := uint32(min(max(h-l+1, 0), math.MaxUint32))
 				d.Dimensions = append(d.Dimensions, adscodec.Dimension{Lower: int32(l), Length: length})
 				d.Size *= length
 			}

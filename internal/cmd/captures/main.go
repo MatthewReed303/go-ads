@@ -88,6 +88,12 @@ func runList(command, list, dir string) error {
 	if err := json.Unmarshal(b, &m); err != nil {
 		return err
 	}
+	// File is joined to a directory, to read and to write there.
+	for _, c := range m.Captures {
+		if !filepath.IsLocal(filepath.FromSlash(c.File)) {
+			return fmt.Errorf("%s: %q is no file below the directory of the captures", list, c.File)
+		}
+	}
 	switch command {
 	case "fetch":
 		return fetch(m, dir)

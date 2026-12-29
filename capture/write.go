@@ -72,7 +72,7 @@ func (w *writer) block(kind uint32, body []byte) {
 func (w *writer) on(transport string) uint32 {
 	n, ok := w.interfaces[transport]
 	if !ok {
-		n = uint32(len(w.interfaces))
+		n = uint32(min(uint64(len(w.interfaces)), math.MaxUint32))
 		w.interfaces[transport] = n
 		body := le.AppendUint32([]byte{ethernet, 0, 0, 0}, 0) // no limit for the length of a packet
 		body = option(body, optionName, "go-ads "+transport)

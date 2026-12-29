@@ -19,12 +19,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -104,6 +106,9 @@ func run() error {
 	addr, err := f.Addr()
 	if err != nil {
 		return err
+	}
+	if *port > math.MaxUint16 {
+		return fmt.Errorf("port %d", *port)
 	}
 	if *probe != "" {
 		return ask(*probe, ams.Addr{NetID: addr.NetID, Port: uint16(*port)})
@@ -282,10 +287,10 @@ func ask(router string, target ams.Addr) error {
 	if err != nil {
 		return err
 	}
-	for _, want := range []int16{7, 8} {
+	for _, want := range []byte{7, 8} {
 		select {
 		case got := <-samples:
-			if len(got) != 2 || got[0] != byte(want) {
+			if len(got) != 2 || got[0] != want {
 				return fmt.Errorf("sample %x, want %d", got, want)
 			}
 		case <-ctx.Done():
@@ -496,7 +501,7 @@ func addProject(s *server.Server, name string) error {
 
 func addRoute(_ context.Context, r discovery.RouteRequest) error {
 	fmt.Println(r)
-	if r.UserName != "Administrator" || r.Password != "1" {
+	if subtle.ConstantTimeCompare([]byte(r.UserName), []byte("Administrator"))&subtle.ConstantTimeCompare([]byte(r.Password), []byte("1")) != 1 {
 		return adscodec.CodeInvalidAccess
 	}
 	return nil

@@ -199,6 +199,7 @@ func TestFormats(t *testing.T) {
 		"monitor header": monitored(1)[:31], "monitor version": change(5, 1), "monitor link": change(6, 0), "monitor table": change(28, 5), "monitor end": change(28, 8),
 		"monitor frame": change(len(monitored(1, p))-4, 31), "monitor frame behind the end": change(len(monitored(1, p))-3, 1), "monitor frame length": change(32+13, 1), "monitor frame twice": again,
 		"packet length": bytes.Join([][]byte{section(le), iface(le, 1), toolong}, nil),
+		"packet time":   bytes.Join([][]byte{section(le), iface(le, 1, 9, 0, 1, 0, 0, 0, 0, 0), enhanced(le, 0, 1<<63, p)}, nil),
 	} {
 		if _, err := capture.Read(bytes.NewReader(b)); !errors.Is(err, capture.ErrFormat) {
 			t.Errorf("%s: %v", name, err)

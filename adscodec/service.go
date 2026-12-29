@@ -105,7 +105,7 @@ func (m ServiceMessage) Append(b []byte) ([]byte, error) {
 	b = le.AppendUint32(b, m.Service)
 	b = append(b, m.Source.NetID[:]...)
 	b = le.AppendUint16(b, m.Source.Port)
-	b = le.AppendUint32(b, uint32(len(m.Tags)))
+	b = le.AppendUint32(b, uint32(min(uint64(len(m.Tags)), math.MaxUint32)))
 	for _, t := range m.Tags {
 		n := len(t.Data)
 		if n > math.MaxUint16 {

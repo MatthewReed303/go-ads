@@ -919,6 +919,9 @@ func (c *conversion) encodeStruct(index int, v any, out []byte) error {
 // that is no member.
 func (c *conversion) covered(index, size int) error {
 	e := &c.list[index]
+	if size < 0 {
+		return malformed("%s has more bytes than fit this platform", e.Name)
+	}
 	end := uint64(0) // of what the members cover so far, in bits
 	union := c.union(index)
 	names := map[string]bool{}

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/netip"
 	"os"
 	"slices"
@@ -321,6 +322,9 @@ func pcapng(b []byte) (all []Packet, application string, err error) {
 				return nil, "", ErrFormat
 			}
 			ticks := uint64(order.Uint32(body[4:]))<<32 | uint64(order.Uint32(body[8:]))
+			if ticks/units[i] > math.MaxInt64 {
+				return nil, "", fmt.Errorf("%w: a time of %d s", ErrFormat, ticks/units[i])
+			}
 			at := time.Unix(int64(ticks/units[i]), int64(ticks%units[i]*(uint64(time.Second)/units[i]))).UTC()
 			all = append(all, Packet{at, ethernet(links[i], body[20:20+size:20+size])})
 		}

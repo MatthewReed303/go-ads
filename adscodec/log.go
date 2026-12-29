@@ -5,6 +5,7 @@ package adscodec
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -73,7 +74,7 @@ func (e LogEntry) Append(b []byte) []byte {
 	var sender [logSenderLen]byte
 	copy(sender[:logSenderLen-1], e.Sender)
 	b = append(b, sender[:]...)
-	b = le.AppendUint32(b, uint32(len(e.Text)))
+	b = le.AppendUint32(b, uint32(min(uint64(len(e.Text)), math.MaxUint32)))
 	return append(append(b, e.Text...), 0)
 }
 

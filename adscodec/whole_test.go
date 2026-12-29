@@ -4,6 +4,7 @@ package adscodec
 
 import (
 	"errors"
+	"math"
 	"testing"
 )
 
@@ -60,5 +61,28 @@ func TestCheckBytes(t *testing.T) {
 	}
 	if err := (*Types)(nil).CheckBytes(symbol("INT", 0)); err != nil {
 		t.Error(err)
+	}
+}
+
+// A structure of 2 GiB and more arrives below zero where an int has 32 bits. It is refused
+// for that, and its members are not compared with a size below zero. CheckBytes gives the
+// same answer on every platform for a size that fits.
+func TestCoveredSize(t *testing.T) {
+	member := DataType{Name: "a", Type: "DINT", DataType: 3, Size: 4}
+	for _, size := range []uint32{4, 1 << 31, math.MaxUint32} {
+		types, err := NewTypes([]DataType{{Name: "Wide", DataType: 65, Size: size, Members: []DataType{member}}}, TypeLimits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, index := types.conversion(), types.resolve("Wide").entry
+		for _, n := range []int{-1, math.MinInt32, math.MinInt} {
+			if err := c.covered(index, n); !errors.Is(err, ErrMalformed) {
+				t.Errorf("%d bytes: %v", n, err)
+			}
+		}
+		err = types.CheckBytes(Symbol{Name: "wide", Type: "Wide", Size: size})
+		if size == 4 && err != nil || size != 4 && err == nil {
+			t.Errorf("a structure of %d bytes with a member of 4: %v", size, err)
+		}
 	}
 }

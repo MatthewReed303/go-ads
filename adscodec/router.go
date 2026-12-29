@@ -2,7 +2,10 @@
 
 package adscodec
 
-import "bytes"
+import (
+	"bytes"
+	"math"
+)
 
 // PortRouter is the AMS port of the router of a device.
 const PortRouter uint16 = 1
@@ -190,7 +193,7 @@ func ParsePCIDevices(b []byte) (all []PCIDevice, found uint32, err error) {
 
 // AppendPCIDevices appends the result of a search.
 func AppendPCIDevices(b []byte, all []PCIDevice) []byte {
-	b = le.AppendUint32(b, uint32(len(all)))
+	b = le.AppendUint32(b, uint32(min(uint64(len(all)), math.MaxUint32)))
 	for _, d := range all[:min(len(all), MaxPCIDevices)] {
 		for _, v := range d.Addresses {
 			b = le.AppendUint32(b, v)
