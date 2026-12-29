@@ -442,7 +442,15 @@ func (c *Client) tell(ctx context.Context, target ams.Addr, cmd uint16, data []b
 	return err
 }
 
+// exchange sends r and waits for its answer, and counts how that ended.
 func (c *Client) exchange(ctx context.Context, r *call, data payload, maxAnswer uint32) ([]byte, error) {
+	start := time.Now()
+	b, err := c.carry(ctx, r, data, maxAnswer)
+	c.ended(start, r.oneWay, err)
+	return b, err
+}
+
+func (c *Client) carry(ctx context.Context, r *call, data payload, maxAnswer uint32) ([]byte, error) {
 	if ctx.Value(patient{}) == nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.cfg.timeout)

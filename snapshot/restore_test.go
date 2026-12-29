@@ -119,7 +119,7 @@ func TestRestoreRefused(t *testing.T) {
 	yes := RestoreOptions{Backup: NoBackup}
 	try("no backup", saved, RestoreOptions{}, ErrBackup)
 	try("a backup that fails", saved, RestoreOptions{Backup: func(context.Context, *Snapshot) error { return io.ErrShortWrite }}, io.ErrShortWrite)
-	for name, edit := range map[string]func(d *Device){"NetID": func(d *Device) { d.Address.NetID[3]++ }, "port": func(d *Device) { d.Address.Port++ }} {
+	for name, edit := range map[string]func(d *Device){"NetID": func(d *Device) { d.Addr.NetID[3]++ }, "port": func(d *Device) { d.Addr.Port++ }} {
 		other := *saved
 		edit(&other.Device)
 		try(name, &other, yes, ErrOtherDevice)
@@ -139,7 +139,7 @@ func TestRestoreRefused(t *testing.T) {
 
 	// With the consent, it is written.
 	s.SetState(adscodec.DeviceState{ADS: adscodec.StateRun})
-	missing.Device.Address.Port++
+	missing.Device.Addr.Port++
 	r, err := missing.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup, WhileRunning: true, OtherDevice: true, Except: []string{"m.V1"}})
 	if err != nil || !r.Complete() || r.Plan.Variables[1].Status != LeftOut {
 		t.Errorf("%+v, %v", r, err)

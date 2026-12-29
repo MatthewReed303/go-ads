@@ -65,7 +65,7 @@ func (c *conn) put(frame []byte) bool {
 		c.s.queued.Add(-n)
 		return true // nobody waits for it
 	}
-	c.s.cfg.Metrics.add(&c.s.cfg.Metrics.received)
+	c.s.cfg.Counters.add(&c.s.cfg.Counters.received)
 	c.signal()
 	return true
 }
@@ -171,7 +171,7 @@ func (c *conn) send(frame []byte, n int) (int, error) {
 		defer cancel()
 	}
 	if err = c.why(c.s.publish(ctx, m)); err == nil {
-		c.s.cfg.Metrics.add(&c.s.cfg.Metrics.sent)
+		c.s.cfg.Counters.add(&c.s.cfg.Counters.sent)
 	}
 	return n, err
 }

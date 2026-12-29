@@ -2,6 +2,30 @@
 
 The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.com/otfabric/go-ads). Until v1.0.0 a minor version may change it; [RELEASE.md](RELEASE.md) says how to migrate.
 
+## Names
+
+The packages use one word for one thing:
+
+| Thing | Name | Examples |
+|---|---|---|
+| An address with a type: `ams.Addr`, `netip.Addr` | `Addr` | `Client.LocalAddr`, `Device.Addr`, `Server.Addr`, `client.WithLocalAddr`, `discovery.WithLocalAddr`, `snapshot.Device.Addr` |
+| An address as text, a host with or without a port, and a place in the memory of a PLC | `Address` | `DefaultAddress`, `LocalRouterAddress`, `Route.Address`, `adsmqtt.Config.Address`, `Device.ReadAddress` |
+| A limit of time for one thing | `Timeout`, with what it is for | `WithRequestTimeout`, `WithFrameTimeout`, `WithHandlerTimeout`, `Forwarding.Timeout`, `adsserial.Config.AckTimeout`. `discovery.WithTimeout` has no word in front: the functions of that package send one request |
+| A time between attempts | `Wait` | `Reconnect.MinWait`, `MaxWait` |
+| Waiting for the end of something | the method `Wait(ctx)`, with `Done` | `Client.Wait`, `Server.Wait` |
+| Bounds on memory and counts | a type `Limits`, set with `WithLimits` or a field `Limits` | `client.Limits`, `server.Limits`, `adsmqtt.Limits`, `adscodec.TypeLimits` |
+| A snapshot of counters | a type that ends in `Stats`, from a method `Stats` | `client.Stats`, `SessionStats`, `server.Stats`, `discovery.ResponderStats`, `adsmqtt.Stats` |
+| What counts for a transport that has no value of its own to ask | `Counters` in its configuration | `adsmqtt.Counters`, `adsserial.Counters`. `Metrics` is not used: in other libraries of OT Fabric it names an interface that the application implements, and this one has none |
+| A logger | `WithLogger`, or a field `Logger` | `client`, `server`, `discovery`, `adsmqtt`, `adsserial` |
+| What an operator may want to know | `WithEvents` or a field `Events`, with a type `Event` | `server`, `adsmqtt` |
+| What one value is in now | a type that ends in `State`; `Status` is a struct with a state and more | `SubscriptionState`, `SessionState`, `Session.Status` |
+| An end in order, and an end at once | `Shutdown(ctx)` and `Close` | `Server.Shutdown`, `Responder.Shutdown`, `Session.Shutdown`. `ShutDown` in two words is the computer of a device being shut down |
+| Something that is unsafe | `Insecure` in front | `InsecureAllowAnyClient`, `InsecureSendPasswordInClear`, `adsmqtt.Config.InsecurePlain` |
+
+`client`, `server` and `discovery` take options as functions; `adsmqtt`, `adsserial`, `connect`, `secure` and `server.Forwarding` take a struct, whose zero value is the default. Options that both sides of a connection have carry the same name in `client` and `server`: `WithTLS`, `WithLimits`, `WithLogger`, `WithFrameTimeout`, `WithCompatibility`, `WithUTF8Strings`.
+
+`Server` and `Router` have the same methods for the network: `Serve`, `ListenAndServe`, `Close`, `Shutdown`, `Done`, `Wait`, `Stats`, `Clients` and `ReleaseClient`. Each has them as methods of its own, such as `Server.Shutdown` and `Router.Shutdown`, with their documentation.
+
 ## Package `client`
 
 | Identifier | Purpose |
@@ -63,7 +87,7 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `ReadOptions`, `WriteOptions`, `AppendOptions`, `RenameOptions` | What a caller permits: a file that grows, replacing a file, checking the size only |
 | `FileReport`, `FileState`, `FileUnchanged`, `FileChanged`, `FileUnknown`, `Verification`, `VerificationNone`, `VerificationSize`, `VerificationSHA256` | What was sent, acknowledged and verified, and what is known about the file |
 | `FileError`, `ErrFileContent`, `ErrFileChanged`, `ErrFileExists`, `ErrDirectory`, `ErrSearchOpen`, `ErrFileOpen` | See [ERRORS.md](ERRORS.md#files) |
-| `Client.Stats` | Counters, see [OBSERVABILITY.md](OBSERVABILITY.md) |
+| `Client.Stats`, `Stats`, `Latency`, `LatencyBounds` | Counters, how requests ended, and a histogram of the time of the answers with fixed buckets; see [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `WithTLS`, `DefaultSecurePort`, `Client.Secure` | **Experimental.** Secure ADS, and what is known about the router at the other end. See [Package `secure`](#package-secure) |
 | `WithRegistration`, `LocalRouterAddress` | **Experimental.** For a program on the machine of an AMS router: it gets a port of that router and needs no route |
 | `RegisterSecure` | **Experimental.** The first route with Secure ADS: sends a user and a password once, after the certificate matched a fingerprint. `Dial` never sends a password |
@@ -278,7 +302,7 @@ The system service of a device on UDP port 48899.
 | `Identify`, `Device`, `Version` | Who a device says it is |
 | `Search`, `Broadcasts` | Every device that answers; the broadcast addresses of this machine's networks |
 | `AddRoute`, `Route`, `InsecureSendPasswordInClear` | Ask a device to add a route, with a user name and password in clear |
-| `WithTimeout`, `WithLocalAddress`, `WithMaxDevices` | Options (`Option`). A search keeps at most 4 KiB of answers for each device of `WithMaxDevices`, and an answer with more than 64 tags is an invalid one |
+| `WithTimeout`, `WithLocalAddr`, `WithMaxDevices` | Options (`Option`). A search keeps at most 4 KiB of answers for each device of `WithMaxDevices`, and an answer with more than 64 tags is an invalid one |
 | `NewResponder`, `Responder`, `Info`, `RouteHandler`, `RouteRequest` | The other side: answers for one device, also with its full host name, description and fingerprint |
 | `Responder.ListenAndServe`, `Serve`, `Close`, `Shutdown`, `DefaultAddress`, `DefaultPort` | Its lifecycle; `DefaultAddress` is on loopback. `Shutdown` reads nothing new and lets the request that is being answered have its answer |
 | `ResponderOption`, `WithLogger`, `WithHandlerTimeout`, `Responder.Stats`, `ResponderStats` | A logger, the time that a `RouteHandler` has (5 seconds), and counters. The handler runs on a goroutine of its own: one that panics or is late refuses, and while one that was given up still runs, route requests are refused with `adscodec.CodeBusy` |
@@ -486,8 +510,8 @@ if err != nil && r != nil {
 
 Two transports are Go modules of their own, each with its version, release notes and dependencies. Their identifiers are in their READMEs, and not here.
 
-- [adsmqtt](adsmqtt/README.md): ADS over an MQTT broker. Its events are in that README, and its `Logger`, `Metrics` and `Stats` in [OBSERVABILITY.md](OBSERVABILITY.md#the-transports-in-modules-of-their-own).
-- [adsserial](adsserial/README.md): ADS over a serial line. Its errors are in [ERRORS.md](ERRORS.md#serial-lines), and its `Logger`, `Metrics` and `Stats` in [OBSERVABILITY.md](OBSERVABILITY.md#the-transports-in-modules-of-their-own).
+- [adsmqtt](adsmqtt/README.md): ADS over an MQTT broker. Its events are in that README, and its `Logger`, `Counters` and `Stats` in [OBSERVABILITY.md](OBSERVABILITY.md#the-transports-in-modules-of-their-own).
+- [adsserial](adsserial/README.md): ADS over a serial line. Its errors are in [ERRORS.md](ERRORS.md#serial-lines), and its `Logger`, `Counters` and `Stats` in [OBSERVABILITY.md](OBSERVABILITY.md#the-transports-in-modules-of-their-own).
 
 ## Package `capture`
 

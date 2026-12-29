@@ -75,8 +75,8 @@ type Config struct {
 	// OBSERVABILITY.md of the core module lists. None has a value, a login or a text that
 	// a peer chose. It is called on the goroutine of Events.
 	Logger *slog.Logger
-	// Metrics, when set, counts: see [Metrics].
-	Metrics *Metrics
+	// Counters, when set, counts: see [Counters].
+	Counters *Counters
 }
 
 // TLS says whom to trust as the broker. The name in its certificate is always checked.
@@ -184,8 +184,8 @@ func (c Config) prepare() (Config, error) {
 	if c.Events == nil {
 		c.Events = func(Event) {}
 	}
-	if c.Metrics == nil {
-		c.Metrics = new(Metrics) // which nobody reads
+	if c.Counters == nil {
+		c.Counters = new(Counters) // which nobody reads
 	}
 	return c.withClientID(), nil
 }

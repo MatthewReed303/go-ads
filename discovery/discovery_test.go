@@ -179,12 +179,12 @@ func TestRefusedArguments(t *testing.T) {
 		"no host":    second(Identify(ctx, ":48899")),
 		"host":       second(Identify(ctx, "nothing.invalid")),
 		"timeout":    second(Identify(ctx, "127.0.0.1", WithTimeout(-1))),
-		"local IPv6": second(Identify(ctx, "127.0.0.1", WithLocalAddress(netip.IPv6Loopback()))),
-		"not local":  second(Identify(ctx, "127.0.0.1", WithLocalAddress(netip.MustParseAddr("192.0.2.77")))),
+		"local IPv6": second(Identify(ctx, "127.0.0.1", WithLocalAddr(netip.IPv6Loopback()))),
+		"not local":  second(Identify(ctx, "127.0.0.1", WithLocalAddr(netip.MustParseAddr("192.0.2.77")))),
 		"search":     second(Search(ctx, []string{"127.0.0.1"}, WithMaxDevices(0))),
 		"search for": second(Search(ctx, []string{"127.0.0.1:0"})),
 		"search from": second(Search(ctx, []string{"127.0.0.1"},
-			WithLocalAddress(netip.MustParseAddr("192.0.2.77")))),
+			WithLocalAddr(netip.MustParseAddr("192.0.2.77")))),
 		"nowhere": second(Search(ctx, nil)),
 	} {
 		if !errors.Is(err, ErrNotSent) {

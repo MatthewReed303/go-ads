@@ -4,9 +4,14 @@ package client
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"math"
+	"slices"
 	"sync/atomic"
 	"time"
+
+	"github.com/otfabric/go-ads/adscodec"
 )
 
 // Stats counts what a client did and dropped since [Dial].
@@ -21,10 +26,21 @@ type Stats struct {
 	LogDropped    uint64 `json:"logDropped"`    // log records lost because the logger was slow
 	Pruned        uint64 `json:"pruned"`        // notifications deleted because of [WithPruning]
 	PruneFailed   uint64 `json:"pruneFailed"`   // the device or the connection did not do it
-	Pending       int    `json:"pending"`       // requests waiting now
-	Subscriptions int    `json:"subscriptions"` // now
-	Handles       int    `json:"handles"`       // open symbol handles now
-	Memory        int64  `json:"memory"`        // bytes counted against [Limits].Memory now
+	// How the requests ended. Each request that was asked for counts in one of them, or in
+	// none when it was answered without an error.
+	DeviceErrors   uint64 `json:"deviceErrors"`   // answered with an ADS error code
+	Timeouts       uint64 `json:"timeouts"`       // ended by the request timeout or the deadline of the context, sent or not
+	Cancelled      uint64 `json:"cancelled"`      // ended because the context was cancelled, sent or not
+	ConnectionLost uint64 `json:"connectionLost"` // ended with the connection, by its loss or by Close
+	NotSent        uint64 `json:"notSent"`        // refused here for another reason: a limit, or what the request asks for
+	Invalid        uint64 `json:"invalid"`        // an answer that could not be used, see [ErrInvalidAnswer]
+	// AnswerTime is how long the answers took, those with an error code included.
+	AnswerTime Latency `json:"answerTime"`
+
+	Pending       int   `json:"pending"`       // requests waiting now
+	Subscriptions int   `json:"subscriptions"` // now
+	Handles       int   `json:"handles"`       // open symbol handles now
+	Memory        int64 `json:"memory"`        // bytes counted against [Limits].Memory now
 }
 
 // addCounters adds what only grows. It stays when a connection has ended.
@@ -39,6 +55,90 @@ func (s *Stats) addCounters(o Stats) {
 	s.LogDropped += o.LogDropped
 	s.Pruned += o.Pruned
 	s.PruneFailed += o.PruneFailed
+	s.DeviceErrors += o.DeviceErrors
+	s.Timeouts += o.Timeouts
+	s.Cancelled += o.Cancelled
+	s.ConnectionLost += o.ConnectionLost
+	s.NotSent += o.NotSent
+	s.Invalid += o.Invalid
+	s.AnswerTime.add(o.AnswerTime)
+}
+
+var latencyBounds = [...]time.Duration{
+	time.Millisecond, 2 * time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond, 50 * time.Millisecond,
+	100 * time.Millisecond, 200 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 5 * time.Second,
+}
+
+// LatencyBounds returns the upper bounds of the buckets of a [Latency] but the last,
+// each included: 1, 2 and 5 of each power of ten from 1 ms to 5 s. They are the same in
+// every version of a major release.
+func LatencyBounds() []time.Duration { return slices.Clone(latencyBounds[:]) }
+
+// Latency is how long something took, as a histogram with fixed buckets and no labels.
+// It is measured from the call until the answer is given to it, so it has the time in the
+// queue of the client and on the network, and not only that of the device.
+type Latency struct {
+	Count uint64        `json:"count"`
+	Sum   time.Duration `json:"sum"` // of all of them, in nanoseconds
+	// Buckets has how many took up to each of [LatencyBounds] and more than the one
+	// before, and at last how many took longer than all. They add up to Count.
+	Buckets [len(latencyBounds) + 1]uint64 `json:"buckets"`
+}
+
+func (l *Latency) add(o Latency) {
+	l.Count += o.Count
+	l.Sum += o.Sum
+	for i, n := range o.Buckets {
+		l.Buckets[i] += n
+	}
+}
+
+// latency counts a [Latency] without a lock.
+type latency struct {
+	count, sum atomic.Uint64
+	buckets    [len(latencyBounds) + 1]atomic.Uint64
+}
+
+func (l *latency) observe(d time.Duration) {
+	d = max(d, 0)
+	i, _ := slices.BinarySearch(latencyBounds[:], d)
+	l.buckets[i].Add(1)
+	l.sum.Add(uint64(d))
+	l.count.Add(1)
+}
+
+// load reads the buckets first, so that Count is never less than their sum says.
+func (l *latency) load() Latency {
+	var s Latency
+	for i := range l.buckets {
+		s.Buckets[i] = l.buckets[i].Load()
+		s.Count += s.Buckets[i]
+	}
+	s.Sum = time.Duration(min(l.sum.Load(), math.MaxInt64))
+	return s
+}
+
+// ended counts how a request ended that began at start.
+func (c *Client) ended(start time.Time, oneWay bool, err error) {
+	_, code := errors.AsType[adscodec.ReturnCode](err)
+	switch {
+	case err == nil && oneWay: // it has no answer
+	case err == nil:
+		c.stats.answerTime.observe(time.Since(start))
+	case code && !errors.Is(err, ErrNotSent):
+		c.stats.deviceErrors.Add(1)
+		c.stats.answerTime.observe(time.Since(start))
+	case errors.Is(err, ErrTimeout):
+		c.stats.timeouts.Add(1)
+	case errors.Is(err, context.Canceled):
+		c.stats.cancelled.Add(1)
+	case errors.Is(err, ErrConnectionLost), errors.Is(err, ErrClosed):
+		c.stats.connectionLost.Add(1)
+	case errors.Is(err, ErrNotSent):
+		c.stats.notSent.Add(1)
+	default:
+		c.stats.invalid.Add(1)
+	}
 }
 
 // addGauges adds what is in use now. The handles of a connection that ended are not.
@@ -53,6 +153,8 @@ func (s *Stats) addGauges(o Stats, connected bool) {
 
 type counters struct {
 	requests, answers, notifications, lost, malformed, unmatched, compatibility, pruned, pruneFailed atomic.Uint64
+	deviceErrors, timeouts, cancelled, connectionLost, notSent, invalid                              atomic.Uint64
+	answerTime                                                                                       latency
 }
 
 // Stats returns the counters. They stay readable after Close.
@@ -62,6 +164,9 @@ func (c *Client) Stats() Stats {
 		SamplesLost: c.stats.lost.Load(), Malformed: c.stats.malformed.Load(), Unmatched: c.stats.unmatched.Load(),
 		Compatibility: c.stats.compatibility.Load(), LogDropped: c.log.Dropped(), Memory: c.memory.Load(),
 		Pruned: c.stats.pruned.Load(), PruneFailed: c.stats.pruneFailed.Load(),
+		DeviceErrors: c.stats.deviceErrors.Load(), Timeouts: c.stats.timeouts.Load(), Cancelled: c.stats.cancelled.Load(),
+		ConnectionLost: c.stats.connectionLost.Load(), NotSent: c.stats.notSent.Load(), Invalid: c.stats.invalid.Load(),
+		AnswerTime: c.stats.answerTime.load(),
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -142,7 +142,7 @@ func (x *Difference) compare(now Variable) {
 }
 
 func device(d *client.Device, info adscodec.DeviceInfo) Device {
-	return Device{Address: d.Addr(), Name: info.Name, Version: fmt.Sprintf("%d.%d.%d", info.Major, info.Minor, info.Build)}
+	return Device{Addr: d.Addr(), Name: info.Name, Version: fmt.Sprintf("%d.%d.%d", info.Major, info.Minor, info.Build)}
 }
 
 // leftOut returns which variables of the snapshot match a pattern.
@@ -313,8 +313,8 @@ func (s *Snapshot) Restore(ctx context.Context, d *client.Device, o RestoreOptio
 	if o.Backup == nil {
 		return nil, fmt.Errorf("%w: there is no function for them", ErrBackup)
 	}
-	if s.Device.Address != d.Addr() && !o.OtherDevice {
-		return nil, fmt.Errorf("%w: %s, and this is %s", ErrOtherDevice, s.Device.Address, d.Addr())
+	if s.Device.Addr != d.Addr() && !o.OtherDevice {
+		return nil, fmt.Errorf("%w: %s, and this is %s", ErrOtherDevice, s.Device.Addr, d.Addr())
 	}
 	p, err := s.Validate(ctx, d, o.Except)
 	if err != nil {

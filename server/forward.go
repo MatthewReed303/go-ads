@@ -45,11 +45,11 @@ type Forwarding struct {
 	// TLS uses Secure ADS for the connection to the device. It is not end-to-end: the
 	// router sees every request in the clear.
 	TLS *secure.Client
-	// Wait is how long connecting may take, and how long a request may wait before it is
+	// Timeout is how long connecting may take, and how long a request may wait before it is
 	// sent; 2 s by default. After that it is not sent, and the client gets
 	// [adscodec.CodeHostUnreachable]. It should be shorter than the timeout of the clients:
 	// a command must not be sent after its caller has given up.
-	Wait time.Duration
+	Timeout time.Duration
 	// Dial opens the connection to the device; that of [net.Dialer] by default.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 }
@@ -100,7 +100,7 @@ func (r *Router) Forward(f Forwarding) error {
 	fail := func(format string, args ...any) error {
 		return fmt.Errorf("%w to %s: %s", ErrForwarding, f.Target, fmt.Sprintf(format, args...))
 	}
-	n := &forwarding{h: r.host, target: f.Target, source: f.Source, wait: f.Wait, dial: f.Dial, last: 0xFFFF}
+	n := &forwarding{h: r.host, target: f.Target, source: f.Source, wait: f.Timeout, dial: f.Dial, last: 0xFFFF}
 	if n.wait == 0 {
 		n.wait = defaultWait
 	}

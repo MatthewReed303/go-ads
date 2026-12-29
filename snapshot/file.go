@@ -76,7 +76,7 @@ type Taken struct {
 
 // Device is where the values are from.
 type Device struct {
-	Address ams.Addr // NetID and port
+	Addr    ams.Addr // NetID and port
 	Name    string
 	Version string
 }
@@ -191,7 +191,7 @@ func (s *Snapshot) content() contentJSON {
 	c := contentJSON{
 		Complete: s.Complete(), Program: s.Program, Strings: s.Types.StringEncoding(),
 		Taken:  takenJSON{s.Taken.By, s.Taken.Begin, s.Taken.End, s.Taken.Commands, s.Taken.Changing},
-		Device: deviceJSON{s.Device.Address.String(), s.Device.Name, s.Device.Version},
+		Device: deviceJSON{s.Device.Addr.String(), s.Device.Name, s.Device.Version},
 	}
 	for _, t := range s.Types.List() {
 		c.Types = append(c.Types, toType(t))

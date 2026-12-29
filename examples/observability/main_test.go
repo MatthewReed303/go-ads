@@ -16,13 +16,13 @@ import (
 	"github.com/otfabric/go-ads/server"
 )
 
-const want = `{"requests":0,"answers":0,"notifications":0,"samplesLost":0,"malformed":0,"unmatched":0,"compatibility":0,"logDropped":0,"pruned":0,"pruneFailed":0,"pending":0,"subscriptions":0,"handles":0,"memory":0}
+const want = `{"requests":0,"answers":0,"notifications":0,"samplesLost":0,"malformed":0,"unmatched":0,"compatibility":0,"logDropped":0,"pruned":0,"pruneFailed":0,"deviceErrors":0,"timeouts":0,"cancelled":0,"connectionLost":0,"notSent":0,"invalid":0,"answerTime":{"count":0,"sum":0,"buckets":[0,0,0,0,0,0,0,0,0,0,0,0,0]},"pending":0,"subscriptions":0,"handles":0,"memory":0}
 batch 1001
-{"requests":1,"answers":1,"notifications":0,"samplesLost":0,"malformed":0,"unmatched":0,"compatibility":0,"logDropped":0,"pruned":0,"pruneFailed":0,"pending":0,"subscriptions":0,"handles":0,"memory":0}
+{"requests":1,"answers":1,"notifications":0,"samplesLost":0,"malformed":0,"unmatched":0,"compatibility":0,"logDropped":0,"pruned":0,"pruneFailed":0,"deviceErrors":0,"timeouts":0,"cancelled":0,"connectionLost":0,"notSent":0,"invalid":0,"answerTime":{"count":1,"sum":0,"buckets":[1,0,0,0,0,0,0,0,0,0,0,0,0]},"pending":0,"subscriptions":0,"handles":0,"memory":0}
 batch: no answer in 500ms
-{"requests":2,"answers":1,"notifications":0,"samplesLost":0,"malformed":0,"unmatched":0,"compatibility":0,"logDropped":0,"pruned":0,"pruneFailed":0,"pending":0,"subscriptions":0,"handles":0,"memory":0}
+{"requests":2,"answers":1,"notifications":0,"samplesLost":0,"malformed":0,"unmatched":0,"compatibility":0,"logDropped":0,"pruned":0,"pruneFailed":0,"deviceErrors":0,"timeouts":1,"cancelled":0,"connectionLost":0,"notSent":0,"invalid":0,"answerTime":{"count":1,"sum":0,"buckets":[1,0,0,0,0,0,0,0,0,0,0,0,0]},"pending":0,"subscriptions":0,"handles":0,"memory":0}
 batch 1001
-{"requests":3,"answers":2,"notifications":0,"samplesLost":0,"malformed":0,"unmatched":1,"compatibility":0,"logDropped":0,"pruned":0,"pruneFailed":0,"pending":0,"subscriptions":0,"handles":0,"memory":0}
+{"requests":3,"answers":2,"notifications":0,"samplesLost":0,"malformed":0,"unmatched":1,"compatibility":0,"logDropped":0,"pruned":0,"pruneFailed":0,"deviceErrors":0,"timeouts":1,"cancelled":0,"connectionLost":0,"notSent":0,"invalid":0,"answerTime":{"count":2,"sum":0,"buckets":[2,0,0,0,0,0,0,0,0,0,0,0,0]},"pending":0,"subscriptions":0,"handles":0,"memory":0}
 `
 
 const wantLog = `level=INFO msg="ads client: connected" plant="line 1" router=127.0.0.1:48898 local=192.0.2.20.1.1:33000

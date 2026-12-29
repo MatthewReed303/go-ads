@@ -381,7 +381,7 @@ func TestForwardInvalid(t *testing.T) {
 		"no source":        func(f *server.Forwarding) { f.Source = ams.NetID{} },
 		"to itself":        func(f *server.Forwarding) { f.Source = f.Target },
 		"no address":       func(f *server.Forwarding) { f.Address = "" },
-		"negative":         func(f *server.Forwarding) { f.Wait = -1 },
+		"negative":         func(f *server.Forwarding) { f.Timeout = -1 },
 		"no rules":         func(f *server.Forwarding) { f.Rules = nil },
 		"names no client":  func(f *server.Forwarding) { f.Rules[0].Clients = nil },
 		"names no client ": func(f *server.Forwarding) { f.Rules[0].Ports = nil },

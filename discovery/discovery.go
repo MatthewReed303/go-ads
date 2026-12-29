@@ -57,9 +57,9 @@ type Option func(*config)
 // earlier deadline; 3 s by default. A [Search] always waits that long.
 func WithTimeout(d time.Duration) Option { return func(c *config) { c.timeout = d } }
 
-// WithLocalAddress sets the IPv4 address to send from, on a machine that has
+// WithLocalAddr sets the IPv4 address to send from, on a machine that has
 // several.
-func WithLocalAddress(a netip.Addr) Option { return func(c *config) { c.local = a } }
+func WithLocalAddr(a netip.Addr) Option { return func(c *config) { c.local = a } }
 
 // WithMaxDevices sets how many devices a [Search] collects before it ends with
 // [ErrLimit]; 1024 by default. The answers that it keeps have 4 KiB for each of these

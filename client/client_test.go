@@ -13,6 +13,7 @@ import (
 	"net"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -891,4 +892,111 @@ func TestRequestIsCountedBeforeItsAnswer(t *testing.T) {
 		_ = d.Close()
 		<-c.Done()
 	})
+}
+
+// The counters say how each request ended, and how long the answers took.
+func TestRequestOutcomes(t *testing.T) {
+	run(t, []Option{WithLimits(Limits{FrameData: 1000}), WithRequestTimeout(10 * time.Second)}, func(t *testing.T, c *Client, d *device) {
+		plc := c.Device(plcAddr)
+		// One goroutine reads the requests, one after the other, and does what the next
+		// step says.
+		steps := make(chan func(ams.Header), 1)
+		go func() {
+			for step := range steps {
+				h, _ := d.next()
+				step(h)
+			}
+		}()
+		defer close(steps)
+		answer := func(after time.Duration, data []byte) {
+			steps <- func(h ams.Header) {
+				time.Sleep(after)
+				d.send(answerTo(h), data)
+			}
+		}
+		silent := func() { steps <- func(ams.Header) {} }
+		// Two answers, and one with an error code of the device.
+		answer(0, ok(5, 0, 1, 0))
+		if _, err := plc.State(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		answer(3*time.Millisecond, ok(5, 0, 1, 0))
+		if _, err := plc.State(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		answer(7*time.Second, number(uint32(adscodec.CodeInvalidIndexGroup)))
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		_, err := plc.Read(ctx, 1, 2, 4)
+		cancel()
+		want(t, err, adscodec.CodeInvalidIndexGroup)
+		// An answer that cannot be used.
+		answer(0, []byte{1})
+		_, err = plc.Read(t.Context(), 1, 2, 4)
+		want(t, err, ErrInvalidAnswer)
+		// A message without an answer.
+		silent()
+		if err := c.tell(t.Context(), plcAddr, adscodec.CmdWrite, nil); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		// No answer in time, with the timeout of the client and with a deadline.
+		silent()
+		_, err = plc.State(t.Context())
+		want(t, err, ErrTimeout, ErrOutcomeUnknown)
+		silent()
+		ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+		_, err = plc.State(ctx)
+		cancel()
+		want(t, err, ErrTimeout, ErrOutcomeUnknown)
+		// Given up: after it was sent, and before.
+		silent()
+		ctx, cancel = context.WithCancel(t.Context())
+		go func() {
+			time.Sleep(time.Second)
+			cancel()
+		}()
+		_, err = plc.State(ctx)
+		want(t, err, context.Canceled, ErrOutcomeUnknown)
+		_, err = plc.State(ctx)
+		want(t, err, context.Canceled, ErrNotSent)
+		// Refused here.
+		_, err = plc.Read(t.Context(), 1, 2, 2000)
+		want(t, err, ErrLimit, ErrNotSent)
+		// The connection ends under a request, and there is none for the next.
+		steps <- func(ams.Header) { _ = d.Close() }
+		_, err = plc.State(t.Context())
+		want(t, err, ErrConnectionLost, ErrOutcomeUnknown)
+		_, err = plc.State(t.Context())
+		want(t, err, ErrConnectionLost, ErrNotSent)
+
+		got := c.Stats()
+		wantTime := Latency{Count: 3, Sum: 7*time.Second + 3*time.Millisecond}
+		wantTime.Buckets[0], wantTime.Buckets[2], wantTime.Buckets[len(wantTime.Buckets)-1] = 1, 1, 1
+		if got.Requests != 9 || got.Answers != 4 || got.DeviceErrors != 1 || got.Timeouts != 2 || got.Cancelled != 2 || got.ConnectionLost != 2 ||
+			got.NotSent != 1 || got.Invalid != 1 || got.AnswerTime != wantTime {
+			t.Errorf("%+v", got)
+		}
+		var total Stats
+		total.addCounters(got)
+		total.addCounters(got)
+		if total.Timeouts != 4 || total.DeviceErrors != 2 || total.Cancelled != 4 || total.ConnectionLost != 4 || total.NotSent != 2 || total.Invalid != 2 ||
+			total.AnswerTime.Count != 6 || total.AnswerTime.Sum != 2*wantTime.Sum || total.AnswerTime.Buckets[2] != 2 {
+			t.Errorf("%+v", total)
+		}
+	})
+	bounds := LatencyBounds()
+	if len(bounds) != len(Latency{}.Buckets)-1 || bounds[0] != time.Millisecond || bounds[len(bounds)-1] != 5*time.Second || !slices.IsSorted(bounds) {
+		t.Error(bounds)
+	}
+	bounds[0] = 0
+	if LatencyBounds()[0] != time.Millisecond {
+		t.Error("the bounds can be changed")
+	}
+	var l latency
+	l.observe(-time.Second) // a clock that went back
+	l.observe(time.Millisecond)
+	l.observe(time.Millisecond + 1)
+	if got := l.load(); got.Count != 3 || got.Buckets[0] != 2 || got.Buckets[1] != 1 || got.Sum != 2*time.Millisecond+1 {
+		t.Errorf("%+v", got)
+	}
 }

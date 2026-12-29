@@ -14,8 +14,8 @@ import (
 // The counters and the two records of a connection say what the line did.
 func TestLogAndMetrics(t *testing.T) {
 	var log bytes.Buffer // written in the bubble, one record after the other
-	m := new(Metrics)
-	cfg := Config{Repeats: 1, Metrics: m, Logger: slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+	m := new(Counters)
+	cfg := Config{Repeats: 1, Counters: m, Logger: slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {
 			return slog.Attr{}
 		}
@@ -74,8 +74,8 @@ level=WARN msg="ads over a serial line: closed" cause=line
 	if got := m.Stats(); got.Connections != 3 || got.Lost != 2 {
 		t.Errorf("%+v", got)
 	}
-	if (*Metrics)(nil).Stats() != (Stats{}) {
-		t.Error("no Metrics has counted")
+	if (*Counters)(nil).Stats() != (Stats{}) {
+		t.Error("no Counters has counted")
 	}
 }
 

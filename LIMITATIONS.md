@@ -244,7 +244,7 @@ Every bound that a peer can reach, with its default, where it is set, and what h
 | Open files, unfinished listings of a connection | 64, 16 | `server.FileOptions.Open`, `Searches` | Refused |
 | Bytes of a file, of the directory; files in it | 1 GiB, 4 GiB, 10,000 | `FileOptions.FileBytes`, `TotalBytes`, `TotalFiles` | The write is refused |
 | Requests that wait for a local program | 1024, forgotten after a minute when there are more | fixed | The oldest are forgotten |
-| Wait for a device that requests are forwarded to | 2 s, and 1 s before it is tried again | `server.Forwarding.Wait` | `CodeTimeout` or a code that says that it cannot be reached |
+| Wait for a device that requests are forwarded to | 2 s, and 1 s before it is tried again | `server.Forwarding.Timeout` | `CodeTimeout` or a code that says that it cannot be reached |
 | Subscriptions of a forwarded connection that have ended and are remembered | 16,384 | fixed | No sample waits for the answer to a subscription any more |
 
 ### Discovery, MQTT and serial lines

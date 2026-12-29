@@ -52,8 +52,8 @@ type Config struct {
 	// They are written on a goroutine of their own, so the last one can come after Close
 	// has returned.
 	Logger *slog.Logger
-	// Metrics, when set, counts: see [Metrics].
-	Metrics *Metrics
+	// Counters, when set, counts: see [Counters].
+	Counters *Counters
 }
 
 func (c Config) prepare() (Config, error) {
@@ -63,8 +63,8 @@ func (c Config) prepare() (Config, error) {
 	if c.Idle == 0 {
 		c.Idle = 10 * time.Second
 	}
-	if c.Metrics == nil {
-		c.Metrics = new(Metrics) // which nobody reads
+	if c.Counters == nil {
+		c.Counters = new(Counters) // which nobody reads
 	}
 	if c.AckTimeout < 0 || c.Repeats < 0 || c.Repeats > 100 || c.Idle < 0 {
 		return c, errors.New("ads over a serial line: a time is negative, or Repeats is not from 0 to 100")
@@ -241,7 +241,7 @@ func (c *conn) deliver(f frame) error {
 			return err
 		}
 		if sent > 0 {
-			c.cfg.Metrics.repeats.Add(1)
+			c.cfg.Counters.repeats.Add(1)
 		}
 		late := time.NewTimer(c.cfg.AckTimeout)
 		for waiting := true; waiting; {
@@ -249,7 +249,7 @@ func (c *conn) deliver(f frame) error {
 			case n := <-c.acks:
 				if n == f.number {
 					late.Stop()
-					c.cfg.Metrics.sent.Add(1)
+					c.cfg.Counters.sent.Add(1)
 					return nil
 				}
 			case <-late.C:
@@ -261,7 +261,7 @@ func (c *conn) deliver(f frame) error {
 		}
 	}
 	_ = c.put(frame{cookie: cookieReset, to: c.cfg.Peer})
-	c.cfg.Metrics.unconfirmed.Add(1)
+	c.cfg.Counters.unconfirmed.Add(1)
 	return fmt.Errorf("%w within %v, sent %d times", ErrNoAcknowledge, c.cfg.AckTimeout, sent)
 }
 
@@ -287,7 +287,7 @@ func (c *conn) receive() error {
 				break
 			}
 			if f.to != c.cfg.Address || f.from != c.cfg.Peer {
-				c.cfg.Metrics.discarded.Add(1)
+				c.cfg.Counters.discarded.Add(1)
 				continue
 			}
 			switch f.cookie {
@@ -298,22 +298,22 @@ func (c *conn) receive() error {
 				}
 			case cookieReset:
 				c.resets.Add(1)
-				c.cfg.Metrics.resets.Add(1)
+				c.cfg.Counters.resets.Add(1)
 				c.came.reset()
 			case cookieData:
 				again, ok := c.came.take(f.number, c.cfg.Idle, len(c.queue) < cap(c.queue))
 				if !ok {
-					c.cfg.Metrics.discarded.Add(1)
+					c.cfg.Counters.discarded.Add(1)
 					continue // it is not confirmed: the other end resets, or does not count on it
 				}
 				if err := c.put(frame{cookie: cookieAck, to: f.from, number: f.number}); err != nil {
 					return err
 				}
 				if again {
-					c.cfg.Metrics.duplicates.Add(1)
+					c.cfg.Counters.duplicates.Add(1)
 					continue
 				}
-				c.cfg.Metrics.received.Add(1)
+				c.cfg.Counters.received.Add(1)
 				whole := binary.LittleEndian.AppendUint32(make([]byte, 2, tcpHead+len(f.data)), uint32(min(len(f.data), maxUser)))
 				c.queue <- append(whole, f.data...)
 			}

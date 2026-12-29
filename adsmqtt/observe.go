@@ -10,15 +10,15 @@ import (
 	"time"
 )
 
-// Metrics counts what the connections with it in their [Config] do. The zero value is
+// Counters counts what the connections with it in their [Config] do. The zero value is
 // ready, and one can be in several configurations. Nothing in it has a label, and no name
 // comes from a peer.
-type Metrics struct {
+type Counters struct {
 	connections, lost, sent, received, dropped, queueFull, peersGone, limited atomic.Uint64
 	eventsDropped, panics                                                     atomic.Uint64
 }
 
-// Stats is what a [Metrics] has counted.
+// Stats is what a [Counters] has counted.
 type Stats struct {
 	Connections uint64 `json:"connections"` // to the broker that were set up; for a session or [Serve], those after the first are made again
 	Lost        uint64 `json:"lost"`        // of them, ended by the broker or the network and not by a Close
@@ -33,8 +33,8 @@ type Stats struct {
 	Panics        uint64 `json:"panics"`        // of the function of Events
 }
 
-// Stats returns the counters. A nil Metrics has none.
-func (m *Metrics) Stats() Stats {
+// Stats returns the counters. A nil Counters has none.
+func (m *Counters) Stats() Stats {
 	if m == nil {
 		return Stats{}
 	}
@@ -42,8 +42,8 @@ func (m *Metrics) Stats() Stats {
 		QueueFull: m.queueFull.Load(), PeersGone: m.peersGone.Load(), Limited: m.limited.Load(), EventsDropped: m.eventsDropped.Load(), Panics: m.panics.Load()}
 }
 
-// add counts. A configuration that was prepared always has a Metrics.
-func (m *Metrics) add(c *atomic.Uint64) { c.Add(1) }
+// add counts. A configuration that was prepared always has a Counters.
+func (m *Counters) add(c *atomic.Uint64) { c.Add(1) }
 
 // What a message was dropped for, as the log says it. An event has more words.
 const (
@@ -94,7 +94,7 @@ func newNotes(cfg Config) *notes {
 
 // put never waits.
 func (n *notes) put(e note) {
-	m := n.cfg.Metrics
+	m := n.cfg.Counters
 	switch e.Kind {
 	case Connected:
 		m.add(&m.connections)
@@ -144,7 +144,7 @@ func (n *notes) run() {
 func (n *notes) tell(e Event) {
 	defer func() {
 		if recover() != nil {
-			n.cfg.Metrics.add(&n.cfg.Metrics.panics)
+			n.cfg.Counters.add(&n.cfg.Counters.panics)
 			if l := n.cfg.Logger; l != nil {
 				l.LogAttrs(context.Background(), slog.LevelError, "ads over mqtt: callback panicked", slog.String("callback", "events"))
 			}
