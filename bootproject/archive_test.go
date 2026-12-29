@@ -552,7 +552,7 @@ func TestDirectoryIsCountedFirst(t *testing.T) {
 		"a comment that is cut":                 {cut, ErrArchive},
 		"an end of the newer kind that is none": {broken, ErrArchive},
 		"an end of the newer kind far away":     {far, ErrArchive},
-		"an end further than a file is long":    {further, ErrArchive},
+		"an end further than a file is long":    {further, ErrLimit},
 		// Ten entries by the count, and 65,546 in a directory that is not too long: they
 		// are read, and counted then.
 		"more entries than the end counts": {uncounted, ErrLimit},

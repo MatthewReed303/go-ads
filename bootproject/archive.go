@@ -370,7 +370,7 @@ func directory(r io.ReaderAt, size int64) error {
 					return err
 				}
 			}
-			if large {
+			if large && far <= math.MaxInt64 { // else archive/zip takes the numbers of the older end
 				return nil // what is wrong with the record, archive/zip says
 			}
 		}
