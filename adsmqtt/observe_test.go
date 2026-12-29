@@ -5,7 +5,9 @@ package adsmqtt_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -266,4 +268,152 @@ func TestLogAndMetrics(t *testing.T) {
 	if (*adsmqtt.Counters)(nil).Stats() != (adsmqtt.Stats{}) {
 		t.Error("no Counters has counted")
 	}
+}
+
+// A function of Events that never returns does not keep Close for ever: after its time
+// Close returns with ErrEventsRunning, and the function is not called again.
+func TestCloseWithEventsThatDoNotReturn(t *testing.T) {
+	b := startBroker(t)
+	release := make(chan struct{})
+	var told atomic.Int32
+	m := new(adsmqtt.Counters)
+	stuck := func(adsmqtt.Event) {
+		told.Add(1)
+		<-release
+	}
+	const patience = 100 * time.Millisecond
+	cfg := b.config(plcID).WithEventsPatience(patience)
+	cfg.Events, cfg.Counters = stuck, m
+	ln, err := adsmqtt.Listen(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the first event", func() bool { return told.Load() == 1 })
+	begin := time.Now()
+	if err := ln.Close(); !errors.Is(err, adsmqtt.ErrEventsRunning) {
+		t.Error("a listener:", err)
+	}
+	if took := time.Since(begin); took < patience {
+		t.Errorf("Close gave the function %v, and not %v", took, patience)
+	}
+	if err := ln.Close(); !errors.Is(err, adsmqtt.ErrEventsRunning) { // again, after its end
+		t.Error("a listener that had ended:", err)
+	}
+
+	cfg = b.config(clientID).WithEventsPatience(patience)
+	cfg.Events, cfg.Counters = stuck, m
+	c, err := adsmqtt.Dial(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the first event of the client", func() bool { return told.Load() == 2 })
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		_ = c.Close()
+	}()
+	select {
+	case <-closed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Close of a client waits for the function of Events")
+	}
+	// A search waits no longer either.
+	found := make(chan error, 1)
+	go func() {
+		_, err := adsmqtt.Discover(t.Context(), cfg, time.Millisecond)
+		found <- err
+	}()
+	select {
+	case err := <-found:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("a search waits for the function of Events")
+	}
+	// Each of the three was told that it is connected, and nothing after its Close, also
+	// when the function returns at last: the ends are not delivered, and are counted.
+	close(release)
+	eventually(t, "the ends that were not delivered", func() bool { return m.Stats().EventsDropped == 3 })
+	if n, st := told.Load(), m.Stats(); n != 3 || st.Connections != 3 {
+		t.Errorf("the function was called %d times: %+v", n, st)
+	}
+}
+
+// The function of Events can close what it belongs to: that Close does not wait for the
+// function, and the function is not called again.
+func TestCloseFromEvents(t *testing.T) {
+	b := startBroker(t)
+	serve(t, b.config(plcID))
+	b.online(t)
+	t.Run("a client", func(t *testing.T) {
+		var c atomic.Pointer[client.Client]
+		var told, after atomic.Int32
+		returned := make(chan error, 1)
+		cfg := b.config(clientID)
+		cfg.Events = func(e adsmqtt.Event) {
+			if told.Add(1); e.Kind != adsmqtt.Dropped {
+				return
+			}
+			if after.Add(1) == 1 {
+				returned <- c.Load().Close()
+			}
+		}
+		dialed, err := adsmqtt.Dial(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Store(dialed)
+		b.Publish(testbroker.Packet("Line1/"+clientID.String()+"/ams", []byte("no frame"), false))
+		select {
+		case err := <-returned:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("Close from the function of Events does not return")
+		}
+		<-dialed.Done()
+		if err := dialed.Close(); err != nil { // from outside, afterwards
+			t.Error(err)
+		}
+		if n := told.Load(); n != 2 { // connected, and the message; not the end
+			t.Errorf("the function was called %d times", n)
+		}
+	})
+	t.Run("a listener", func(t *testing.T) {
+		var ln atomic.Pointer[net.Listener]
+		var told atomic.Int32
+		returned := make(chan error, 1)
+		other := ams.NetID{192, 0, 2, 40, 1, 1}
+		cfg := b.config(other)
+		cfg.Events = func(e adsmqtt.Event) {
+			if told.Add(1); e.Kind == adsmqtt.Dropped {
+				returned <- (*ln.Load()).Close()
+			}
+		}
+		listening, err := adsmqtt.Listen(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.Store(&listening)
+		b.Publish(testbroker.Packet("Line1/"+other.String()+"/ams", []byte("no frame"), false))
+		select {
+		case err := <-returned:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("Close from the function of Events does not return")
+		}
+		if _, err := listening.Accept(); err == nil {
+			t.Error("a closed listener accepts")
+		}
+		if err := listening.Close(); err != nil {
+			t.Error(err)
+		}
+		if n := told.Load(); n != 2 {
+			t.Errorf("the function was called %d times", n)
+		}
+	})
 }

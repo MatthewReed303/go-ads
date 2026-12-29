@@ -391,7 +391,7 @@ The data of the ADS commands. It does no I/O.
 | `DataType`, `DataType.Append`, `Attribute`, `Dimension`, `EnumValue`, `OffsetNone`, `ParseDataType`, `ParseDataTypes` | Type tables |
 | `TypeFlagDataType`, `TypeFlagDataItem`, `TypeFlagOversampling`, `TypeFlagBitValues`, `TypeFlagProperty`, `TypeFlagGUID`, `TypeFlagCopyMask`, `TypeFlagMethods`, `TypeFlagAttributes`, `TypeFlagEnum`, `TypeFlagStatic`, `TypeFlagAnySize`, `TypeFlagRefactor`, `TypeFlagTargets`, `TypeFlagEnumInfo`, `TypeFlagExtended` | Flags of a type or a member |
 | `AttributeArrayLength` | The attribute `TcArrayLengthIs` of a pointer to an array |
-| `NewTypes`, `Types`, `TypeLimits` | A table that converts values. `TypeLimits.Memory` bounds the estimated memory of a table, by default 4 MiB and four times what its entries take; `client.Limits.TypeMemory` sets it for a client |
+| `NewTypes`, `Types`, `TypeLimits` | A table that converts values. `TypeLimits.Memory` bounds the estimated memory of a table, by default 4 MiB and four times what its entries take; `client.Limits.TypeMemory` sets it for a client, where it also bounds the types of one symbol that are read one by one. `DataType.Memory` is the estimate for one entry |
 | `Bind[T]`, `Binding[T]`, `ErrMapping` | Compares a Go type with a symbol, and converts between them: `Decode`, `DecodeInto`, `Encode`, `Writable`. The client uses it; it needs no connection |
 | `Types.Find` | The symbols, members and elements whose names match a pattern, one by one |
 | `Types.Child`, `Types.Decode`, `Types.DecodeSymbol`, `Types.DecodeSymbolWithin`, `Types.DecodeParts`, `Types.Encode`, `Types.EncodeSymbol`, `Types.WithUTF8Strings`, `Types.WithUnknownStrings`, `Types.Declaration`, `Types.EnumName`, `Types.SizeOf`, `Types.TypeOf`, `Types.Lookup`, `Types.Composed`, `Types.AddressFlags`, `Types.CheckElementary`, `Types.List` | Its methods. Use `EncodeSymbol` for a value that is written to a symbol: the type alone does not tell that a member is an address. For a symbol of TwinCAT 2, set its type to the result of `TypeOf` first: `client` does that itself |
@@ -459,7 +459,7 @@ Parsing accepts the canonical text only: no leading zeros, signs or spaces. `Par
 | `Snapshot.Restore`, `RestoreOptions`, `NoBackup` | Writes what differs, by handle. Every risk needs a consent of its own, a field of `RestoreOptions`: `OtherDevice` for another AMS address, `WhileRunning` for a PLC in Run, `UndetectedOnlineChange` for a device that does not tell about online changes, and `ByAddress` for writes to addresses when the device has no handles |
 | `Result`, `Write`, `Outcome`, `Verification`, `ProblemsError` | What happened to each variable. Only `Result.Complete` says that all of it is written and verified |
 | `ErrFile`, `ErrLimit`, `ErrNotFound`, `ErrNotRestorable`, `ErrOtherDevice`, `ErrState`, `ErrBackup`, `ErrOverlap` | See [ERRORS.md](ERRORS.md#snapshots) |
-| `MaxFile`, `MaxVariables`, `MaxTypes` | What a file can have. A file also has at most 16 enumeration values, attributes and dimensions for each of `MaxTypes`, and its values at most 5,000,000 parts beyond eight for each of their bytes: more is `ErrLimit` |
+| `MaxFile`, `MaxVariables`, `MaxTypes` | What a file can have. A file also has at most 16 enumeration values, attributes and dimensions for each of `MaxTypes`, and its values at most 5,000,000 parts beyond eight for each of their bytes: more is `ErrLimit`. The names of the members are exact: one in other letters, such as `Variables`, one that is not known, and one that an object has twice are `ErrFile` |
 
 ```go
 s, err := snapshot.Take(ctx, plc, snapshot.Options{})
@@ -489,7 +489,7 @@ if err == nil && !r.Complete() {
 | `Archive.Restore`, `RestoreOptions`, `NoBackup` | Writes what differs or is missing. Every risk needs a consent of its own, a field of `RestoreOptions`: `OtherDevice` for another NetID, `NotInConfig` for a TwinCAT that is not in Config, and `UndetectedRestart` for a device that does not tell about its starts |
 | `Result`, `Write`, `Outcome`, `ProblemsError` | What happened to each file. Only `Result.Complete` says that all of it is written and was read back |
 | `ErrArchive`, `ErrLimit`, `ErrNotFound`, `ErrNotRestorable`, `ErrOtherDevice`, `ErrState`, `ErrBackup`, `ErrChanged` | See [ERRORS.md](ERRORS.md#boot-projects) |
-| `MaxBytes`, `MaxFiles` | What an archive can have. All of it is kept in memory |
+| `MaxBytes`, `MaxFiles` | What an archive can have. All of it is kept in memory. The names of the members of the manifest are exact: one in other letters, such as `Files`, one that is not known, and one that an object has twice are `ErrArchive` |
 
 ```go
 system := c.SystemService(netID)
@@ -522,7 +522,7 @@ Two transports are Go modules of their own, each with its version, release notes
 | `Open`, `Read` | Reads a file of up to `MaxFile` bytes. `ErrFormat` is for one that is no recording |
 | `Recording` | The exchanges, the subscriptions, and where logins are |
 | `Quality` (`Complete`) | What is missing in the recording or was not read. Look at it first |
-| `Exchange` (`Answered`, `Failed`, `Operation`), `Item` | A request with its answer, frame numbers, time and error, and the name of the symbol behind a handle. `Item` is a part of a sum command; `MaxItems` parts and subscriptions are kept, both together |
+| `Exchange` (`Answered`, `Failed`, `Operation`), `Item` | A request with its answer, frame numbers, time and error, and the name of the symbol behind a handle. `Item` is a part of a sum command; `MaxItems` parts and subscriptions are kept, both together, and fewer in a small recording: see [LIMITATIONS.md](LIMITATIONS.md#files-and-recordings) |
 | `Subscription` | A notification and how many samples it had |
 | `Recording.Traffic`, `Traffic`, `Times` | Requests, errors, bytes and response times for each client, device and kind of request |
 | `Recorder`: `NewRecorder`, `Recording`, `WriteTo`, `Connection`; `Tap.Record` | The last traffic of running clients, in at most `MaxRecorder` bytes (`DefaultRecorder` when 0), as the same report without values, or with them as a pcapng file that says that it is reconstructed. [ADR 0020](docs/adr/0020-live-tracing.md) |

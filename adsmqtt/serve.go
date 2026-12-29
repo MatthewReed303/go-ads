@@ -136,7 +136,7 @@ func (l *listener) frame(h ams.Header, frame []byte) {
 			return
 		}
 		c = newConn(l.s, id, nil)
-		c.close = func() { l.forget(id, c) }
+		c.close = func() error { l.forget(id, c); return nil }
 		select {
 		case l.accept <- c:
 			l.conns[id] = c
@@ -240,15 +240,15 @@ func (l *listener) Accept() (net.Conn, error) {
 }
 
 // Close implements [net.Listener]. It returns after the function of Events has returned
-// for the last event of the listener.
+// for the last event of the listener, or with [ErrEventsRunning] when that takes longer
+// than [EventsPatience].
 func (l *listener) Close() error {
 	select {
 	case <-l.s.done:
-		<-l.s.notes.done
+		return l.s.notes.wait(l.s.cfg.patience())
 	default:
-		l.s.leave(&l.farewell)
+		return l.s.leave(&l.farewell)
 	}
-	return nil
 }
 
 // Addr implements [net.Listener].

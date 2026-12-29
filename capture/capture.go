@@ -36,7 +36,9 @@ import (
 const MaxFile = capture.MaxFile
 
 // MaxItems is how many parts of sum commands and subscriptions a [Recording] keeps, both
-// together.
+// together. A recording that is small keeps fewer: they take no more memory than 4 MiB and
+// 8 times the bytes of its ADS messages, where a subscription counts as 512 bytes and a
+// part of a sum command as 96. What has no room is counted in [Quality].LeftOut.
 const MaxItems = 1 << 20
 
 // ErrFormat reports a file that is no recording, or a damaged one.

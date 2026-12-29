@@ -260,9 +260,9 @@ func (h *host) shake(id uint64, remote netip.AddrPort, nc net.Conn) {
 	})
 	h.mu.Lock()
 	h.shaking--
-	if err == nil && (h.closed || h.draining) {
+	late := err == nil && (h.closed || h.draining) // the server ended during the handshake
+	if late {
 		err = ErrClosed
-		_ = nc.Close()
 	}
 	if learned != nil {
 		defer h.settled(*learned) // after the connection is there, which keeps the route
@@ -273,7 +273,12 @@ func (h *host) shake(id uint64, remote netip.AddrPort, nc net.Conn) {
 		if cause == CauseTransport || cause == CauseMalformed { // before a connection is one
 			cause = CauseHandshake
 		}
+		// First the event, as in accept: the other side may look as soon as it sees
+		// the end of the connection.
 		h.refused(Event{ConnID: id, Remote: remote, Cause: cause, Reason: err.Error(), Secure: about})
+		if late {
+			_ = nc.Close()
+		}
 		return
 	}
 	defer h.mu.Unlock()

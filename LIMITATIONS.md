@@ -206,6 +206,7 @@ Every bound that a peer can reach, with its default, where it is set, and what h
 | Entries of a symbol table, of a type table | 1,000,000 each | `Limits.Symbols`, `Limits.Types` | The table is refused (`ErrLimit`) |
 | Depth of types, parts of a value | 64, 1,000,000 | `Limits.TypeDepth`, `Limits.TypeValues` | The type or the value is refused |
 | Memory of a type table | 4 MiB and four times its entries | `Limits.TypeMemory`, `adscodec.TypeLimits.Memory` | The table is refused (`ErrLimit`) |
+| Memory of the types of one symbol, when the client reads them one by one | 4 MiB | `Limits.TypeMemory` | The symbol is refused (`ErrLimit`). Like a type table, this is what a call returns or a subscription of a session keeps, and it is not counted against `Limits.Memory`, which bounds requests, answers and samples on their way. Measured with entries that are as large in memory for their bytes as they can be (14,400 names of an enumeration without a letter in an answer of 43 KB): 40 of them keep 41.7 MB under a limit of 64 MiB, about 1.0 MB each where the estimate counts 1.4 MB; with the default, the fifth answer is refused after 173 KB of answers, with 3.1 MB kept (`TestDefinitionMemory`) |
 | Items of a sum command | 500 | `Limits.SumItems` | Not sent |
 | Block, size and listing of files | 64 KiB, 1 GiB, 100,000 entries | `Limits.FileBlock`, `Limits.FileBytes`, `Limits.FileEntries` | The transfer or the listing ends with `ErrLimit` |
 | Memory of requests, answers and queued samples | 64 MiB | `Limits.Memory` | A request is not sent; samples are dropped and counted in `Stats.SamplesLost` |
@@ -257,6 +258,29 @@ Every bound that a peer can reach, with its default, where it is set, and what h
 | MQTT: data of a frame, bytes that wait, clients of a device | 16 MiB, 32 MiB, 64 | `adsmqtt.Limits` | The message is dropped, with an event and a counter |
 | MQTT: time to connect and for a message to leave; keep-alive | 5 s; 10 s | `adsmqtt.Config.Timeout`, `KeepAlive` | The connection to the broker ends |
 | MQTT: events that wait for the function of the application | 64, and room for the end of the connection | fixed | Dropped and counted |
+| MQTT: time that `Close` waits for the function of `Events` of the configuration, and the logger | 5 s | `adsmqtt.EventsPatience`, fixed | `Close` returns `adsmqtt.ErrEventsRunning`; the call that runs may still finish, and no other is made |
 | Serial: data of a frame | 255 bytes with the AMS header | the protocol | `adsserial.ErrTooLong`, the connection ends |
 | Serial: time for a confirmation, repeats | 1 s, 0 | `adsserial.Config.AckTimeout`, `Repeats` | `adsserial.ErrNoAcknowledge`, the connection ends |
 | Serial: frames that the client or the server has not read | 256 | fixed | The next one is not confirmed |
+
+### Files and recordings
+
+What reading a file costs is bounded by its size, also when the file is refused. The tests named here measure it for the files that take the most for their size, and fail above the bound.
+
+| Limit | Bound | Measured | At the limit |
+|---|---|---|---|
+| All that `snapshot.Read` allocates | 96 times the size of the file, which is `snapshot.MaxFile` at most | 72.5 times for 100,000 types without members (3.9 MB: 285 MB), 39.2 times for 200,000 variables without values (21 MB: 829 MB); the limits of types and variables bound both, so a larger file has values, which take less | n/a |
+| What a `Snapshot` keeps | 16 times the size of the file | 13.2 times for those types (52 MB), 1.9 times for those variables (40 MB) | n/a |
+| A snapshot file that is refused for what it has too many of, or for the name of a member | Refused within 32 times its size, before anything is decoded | 17.4 times for 100,001 types, 13.2 times for 800,000 variables, also under a name such as `Variables` | `ErrLimit`, `ErrFile` (`TestReadMemory`, `TestNamesAreExact` of `snapshot`) |
+| The manifest of an archive of `bootproject` | 32 MiB, and all that `bootproject.Read` allocates for it is at most 64 times its size, also when it is refused | 37.5 times for 10,000 directories with names of a few letters (66 KB: 2.5 MB), 19.8 times for 10,000 files (726 KB: 14 MB), 2.3 times for a manifest of 3 MB that is refused (7 MB) | `ErrLimit`, `ErrArchive` (`TestReadMemory`, `TestNamesAreExact` of `bootproject`) |
+
+The numbers are from go1.27.5 on darwin/arm64, as sums of all allocations; the memory in use at one time is lower. The race detector adds up to a third.
+
+| Limit | Default | Set with | At the limit |
+|---|---|---|---|
+| Size of a file that `capture` reads | `capture.MaxFile` | fixed | `Read` returns an error |
+| Frames that a `capture.Recorder` keeps | 4 MiB, up to `capture.MaxRecorder` | `capture.NewRecorder` | The oldest go, counted in `Quality.Dropped` |
+| Parts of sum commands and subscriptions of a `Recording` | `capture.MaxItems`, and the memory that they take: 4 MiB and 8 times the bytes of the ADS messages, where a subscription counts as 512 bytes and a part as 96 | fixed | Left out, counted in `Quality.LeftOut`: the recording is not `Complete` |
+
+The second bound is there because a sample takes 8 bytes of a frame, and a subscription many times that in a `Recording`. A recorder of 4 MiB that is full of samples for subscriptions without a request keeps about 73,000 subscriptions in its report, and `Recorder.Recording` then takes 25 MiB at its peak (measured, with the copy of the frames). `TestItemsTakeMemoryOfTheRecording` measures a recording of 4.8 MB of messages with 600,000 such samples: 83,463 subscriptions are kept in 9.0 MB, under the bound of 42.7 MB for that recording, and 77.9 MB are allocated in all, most of it by lists that grew. A recording with the requests of its subscriptions has room for all of them: a request and its answer are longer than a subscription counts for.
+

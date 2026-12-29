@@ -14,7 +14,7 @@ Nothing is logged or reported unless the application asks for it.
 | `cancelled` | Requests that ended because their context was cancelled, sent or not |
 | `connectionLost` | Requests that ended with the connection, by its loss or by `Close`, and those that found none |
 | `notSent` | Requests that were refused in the client for another reason: a limit, or what the request asks for |
-| `invalid` | Requests whose answer could not be used (`ErrInvalidAnswer`) |
+| `invalid` | Requests whose answer could not be used (`ErrInvalidAnswer`): one that does not fit its request, and one that arrived whole and is not what the call asked for. The second kind was answered, so its time is in `answerTime`, and it counts in `malformed` too |
 | `answerTime` | A histogram of how long the answers took, those with an error code included: `count`, `sum` in nanoseconds, and `buckets` for up to 1, 2, 5, 10, 20, 50, 100, 200 and 500 ms, 1, 2 and 5 s (`client.LatencyBounds`), and for longer. It is measured from the call to its return, so it has the queue of the client and the network in it. For each kind of request, `capture` has the times of a recording |
 | `samplesLost` | Samples dropped by full notification queues or the memory limit |
 | `malformed` | Frames that were dropped or ended the connection |
@@ -24,7 +24,7 @@ Nothing is logged or reported unless the application asks for it.
 | `logDropped` | Log records lost because the logger was slow |
 | `pending`, `subscriptions`, `handles`, `memory` | Now |
 
-Every call that asks for a request counts in exactly one of `deviceErrors`, `timeouts`, `cancelled`, `connectionLost`, `notSent` and `invalid`, or in none when it was answered without an error. Counting is an atomic addition on the goroutine of the call; nothing of the application runs for it. With no logger and no recorder a request allocates what it did before these counters: `TestRequestAllocations` pins the number, with the Go version it was measured on, and the test of the same name in package server does so for a server without events, logger and authorizer.
+Every call that asks for a request counts in exactly one of `deviceErrors`, `timeouts`, `cancelled`, `connectionLost`, `notSent` and `invalid`, or in none when it was answered without an error and the call could use the answer. Counting is an atomic addition on the goroutine of the call; nothing of the application runs for it. With no logger and no recorder a request allocates what it did before these counters: `TestRequestAllocations` pins the number, with the Go version it was measured on, and the test of the same name in package server does so for a server without events, logger and authorizer.
 
 `adsmqtt` and `adsserial` have no requests of their own: they carry the frames of a `client.Client`, whose `Stats` has these counters for them too. Their own `Stats` count frames and what the line or the broker did.
 
@@ -85,6 +85,8 @@ It needs no rights. It is tested with TCP and with TLS. With MQTT and a serial l
 | Info | `ads client: disconnected` | `reason` |
 | Warn | `ads client: dropped` | `kind` (`malformed`, `unmatched`), `reason`, `suppressed`: how many of this kind were not logged. At most one of a kind each second |
 | Warn | `ads client: not released on the device` | `reason`: a handle or subscription that may still exist on the device |
+
+`reason` is the text of an error of this library. It can quote what the device sent where that is what was wrong: a name, or the beginning of a text that is not in its code page. It has no control character, no character that changes the direction of text and no byte that is no UTF-8: each is written as an escape such as `\u000a` or `\xff`, and the whole is 256 bytes at most.
 
 ## Log records of the server
 
@@ -171,7 +173,7 @@ The logger and the event function run on goroutines of their own behind a bounde
 | Warn | `ads over mqtt: limited by the broker` | `network`, `local` |
 | Error | `ads over mqtt: callback panicked` | `callback`: `events` |
 
-The records of dropped messages and of peers come at most once a second for each cause. None has the login at the broker, a topic, the name of a station or the reason of an event, which can have text of a peer. The function of `Events` and the logger are called on one goroutine for each connection to the broker, apart from the one that receives: 64 events wait for them, the end of the connection has room of its own, and `Close` returns after the function has returned for it.
+The records of dropped messages and of peers come at most once a second for each cause. None has the login at the broker, a topic, the name of a station or the reason of an event, which can have text of a peer. The function of `Events` and the logger are called on one goroutine for each connection to the broker, apart from the one that receives: 64 events wait for them, the end of the connection has room of its own, and `Close` returns after the function has returned for it. `Close` waits 5 seconds at most for a function or a logger that does not return, and then returns `adsmqtt.ErrEventsRunning`; neither is called after a `Close` has returned, and the events that were left are counted in `eventsDropped`.
 
 | `adsserial.Stats` | Meaning |
 |---|---|

@@ -45,6 +45,10 @@ func (d definition) sameBytes(now definition) error {
 	return nil
 }
 
+// definitionMemory is the estimated memory that the types of one symbol may take
+// together when they are read one by one, without Limits.TypeMemory.
+const definitionMemory = 4 << 20
+
 // define reads the definition of a symbol. An elementary type other than STRING needs no
 // request.
 func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, error) {
@@ -89,6 +93,9 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 	// The entries of one symbol have no more bytes together than the type table of the
 	// device may have.
 	lookup, room := d.typeEntry, int(d.c.cfg.limits.FrameData)
+	// And they take no more memory together than one type table may: an entry can be
+	// many times larger here than in its answer.
+	memory := cmp.Or(d.c.cfg.limits.TypeMemory, definitionMemory)
 	for todo := []adscodec.DataType{{Type: s.Type, DataType: s.DataType, Size: s.Size}}; len(todo) > 0 && def.gap == ""; {
 		use := todo[0]
 		todo = todo[1:]
@@ -135,6 +142,9 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 		}
 		if err != nil {
 			return def, err
+		}
+		if memory -= e.Memory(); memory < 0 {
+			return def, fmt.Errorf("type %s: %w: its types take more than %d bytes of memory", s.Type, ErrLimit, cmp.Or(d.c.cfg.limits.TypeMemory, definitionMemory))
 		}
 		def.gap = cmp.Or(def.gap, undescribed(e))
 		def.types[key] = meaning(e)

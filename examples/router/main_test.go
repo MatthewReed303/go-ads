@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -51,13 +50,17 @@ func TestRun(t *testing.T) {
 	}
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	var out bytes.Buffer
+	var out extest.Output
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, &out, ln, cfg) }()
 
 	// as runs f with a client that has a NetID, one after the other: a router
-	// keeps one connection for each IP address.
-	as := func(id ams.NetID, f func(c *client.Client, plc *client.Device)) {
+	// keeps one connection for each IP address. The router reports the end of a
+	// connection when it has seen it, which is after Close has returned here, and
+	// events of different connections have no order among them: the next client
+	// comes when the router has said that this one is gone.
+	connection := 0
+	as := func(id ams.NetID, closed string, f func(c *client.Client, plc *client.Device)) {
 		t.Helper()
 		c, err := client.Dial(ctx, ln.Addr().String(), client.WithLocalAddr(ams.Addr{NetID: id, Port: 33000}))
 		if err != nil {
@@ -68,13 +71,15 @@ func TestRun(t *testing.T) {
 		if err := c.Close(); err != nil {
 			t.Error(err)
 		}
+		connection++
+		out.WaitFor(t, fmt.Sprintf("connection %d closed: %s", connection, closed))
 	}
-	as(cfg.Operator, func(c *client.Client, plc *client.Device) {
+	as(cfg.Operator, "EOF", func(c *client.Client, plc *client.Device) {
 		if err := client.Write[int16](ctx, plc, "Main.level", 30); err != nil {
 			t.Error(err)
 		}
 	})
-	as(cfg.Viewer, func(c *client.Client, plc *client.Device) {
+	as(cfg.Viewer, "EOF", func(c *client.Client, plc *client.Device) {
 		if v, err := client.Read[int16](ctx, plc, "Main.level"); err != nil || v != 30 {
 			t.Error(v, err)
 		}
@@ -92,7 +97,7 @@ func TestRun(t *testing.T) {
 		}
 	})
 	// A third NetID has a route to nothing: the router closes its connection.
-	as(ams.NetID{192, 0, 2, 22, 1, 1}, func(_ *client.Client, plc *client.Device) {
+	as(ams.NetID{192, 0, 2, 22, 1, 1}, "no route for AMS NetID 192.0.2.22.1.1", func(_ *client.Client, plc *client.Device) {
 		if _, err := plc.State(ctx); !errors.Is(err, client.ErrConnectionLost) {
 			t.Error(err)
 		}

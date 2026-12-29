@@ -21,7 +21,7 @@ func testStation() *station {
 func TestPutAfterEnd(t *testing.T) {
 	s := testStation()
 	ends := 0
-	c := newConn(s, ams.NetID{2}, func() { ends++ })
+	c := newConn(s, ams.NetID{2}, func() error { ends++; return nil })
 	if !c.put(make([]byte, 40)) || s.queued.Load() != 40 {
 		t.Error(s.queued.Load())
 	}
@@ -38,7 +38,7 @@ func TestPutAfterEnd(t *testing.T) {
 // A frame whose time is over is not given to the broker any more.
 func TestWriteTooLate(t *testing.T) {
 	s := testStation() // it has no connection: to publish would be a panic
-	c := newConn(s, ams.NetID{2}, func() {})
+	c := newConn(s, ams.NetID{2}, func() error { return nil })
 	if err := c.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestNothingAfterTheLastWord(t *testing.T) {
 }
 
 func TestWhy(t *testing.T) {
-	c, lost := newConn(testStation(), ams.NetID{2}, func() {}), errors.New("not connected")
+	c, lost := newConn(testStation(), ams.NetID{2}, func() error { return nil }), errors.New("not connected")
 	if err := c.why(lost); !errors.Is(err, lost) {
 		t.Error(err)
 	}
@@ -104,6 +104,19 @@ func TestWhy(t *testing.T) {
 		t.Error(err)
 	}
 	if err := c.why(nil); err != nil {
+		t.Error(err)
+	}
+}
+
+// A function of Events that returns just when the time of Close is over is no function
+// that still runs.
+func TestSettleAfterTheFunctionReturned(t *testing.T) {
+	n := &notes{done: make(chan struct{})}
+	if err := n.settle(); !errors.Is(err, ErrEventsRunning) || !n.quiet {
+		t.Error(err)
+	}
+	close(n.done)
+	if err := n.settle(); err != nil {
 		t.Error(err)
 	}
 }

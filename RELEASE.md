@@ -76,6 +76,13 @@ What is said here about other implementations comes from the interoperability su
 - `snapshot`: a name below an array of the device is found by its index, the values of a file share what is not their bytes, the offset of a member is shown without sign, and a comparison looks at a type once.
 - `adscodec`: an array whose size the `int` of the platform cannot hold is refused. On 32 bits the clients of a host are ordered by the 64-bit number of their connection.
 - `capture`: the subscriptions of a recording have a limit, as the parts of sum commands.
+- `snapshot`, `bootproject`: the names of the members of a file are exact. A member in other letters than the format has (`Variables`, `Files`), one that is not known and one that an object has twice are `ErrFile` or `ErrArchive`, before anything is decoded. Files that these packages wrote are read as before; one that was written by hand with other names has to be corrected.
+- `client`: the types of one symbol that are read one by one take `Limits.TypeMemory` together at most, 4 MiB by default, and a symbol with more is `ErrLimit`. `adscodec.DataType.Memory` is the estimate that the limit goes by.
+- `capture`: the parts of sum commands and the subscriptions that a `Recording` keeps take no more memory than 4 MiB and 8 times the bytes of its ADS messages; what has no room is counted in `Quality.LeftOut`.
+- `client`: an answer that arrived and that the call could not use counts in `Stats.Invalid`. It counted as answered only.
+- `client`: the `reason` of a log record has escapes for control characters and for bytes that are no UTF-8, and 256 bytes at most. `adscodec`: the error for a text that is not in its code page quotes its first 32 bytes.
+- `server`: a connection that is refused because the server ended during its handshake is counted, and reported, before it is closed.
+- [LIMITATIONS.md](LIMITATIONS.md#files-and-recordings) has what reading a snapshot, an archive and a recording takes of memory, as bounds and as measured, and tests fail above the bounds.
 
 ---
 

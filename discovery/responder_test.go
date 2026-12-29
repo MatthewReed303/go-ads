@@ -285,3 +285,34 @@ func TestResponderShutdownCutShort(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A route handler can end its responder: Close does not wait for the handler, and
+// Shutdown waits for it no longer than the handler has.
+func TestResponderEndedByItsHandler(t *testing.T) {
+	leakcheck.Check(t)
+	for name, end := range map[string]func(r *Responder) error{
+		"close":    func(r *Responder) error { return r.Close() },
+		"shutdown": func(r *Responder) error { return r.Shutdown(context.Background()) },
+	} {
+		var r *Responder
+		ready, returned := make(chan struct{}), make(chan error, 1)
+		r, address, done := serve(t, func(context.Context, RouteRequest) error {
+			<-ready
+			returned <- end(r)
+			return nil
+		}, WithHandlerTimeout(50*time.Millisecond))
+		close(ready)
+		_ = AddRoute(t.Context(), address, route, InsecureSendPasswordInClear(), WithTimeout(100*time.Millisecond))
+		select {
+		case err := <-returned:
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s from the handler does not return", name)
+		}
+		if err := <-done; !errors.Is(err, ErrClosed) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

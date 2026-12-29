@@ -31,8 +31,11 @@ func (d *Device) do(ctx context.Context, op string, cmd uint16, data payload, ma
 	return b, nil
 }
 
-// invalid is the error for an answer that arrived and cannot be decoded.
+// invalid is the error for an answer that arrived and cannot be decoded. The request
+// ended without an error, and its call ends with this one: it counts as invalid here,
+// once, and its time is among those of the answers, as it was one.
 func (d *Device) invalid(op string, err error) error {
+	d.c.stats.invalid.Add(1)
 	d.c.count(&d.c.stats.malformed, "malformed", err)
 	return fmt.Errorf("%s %s: %w: %w: %w", op, d.addr, ErrOutcomeUnknown, ErrInvalidAnswer, err)
 }
