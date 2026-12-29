@@ -226,6 +226,8 @@ Every bound that a peer can reach, with its default, where it is set, and what h
 | Clients of a device on all connections | 1024, a quarter for one connection | `Limits.Clients` | The request is refused with `CodeNoMemory`, `LimitReached`; who holds nothing makes room |
 | Subscriptions, symbol handles of a connection | 1024, 4096 | `Limits.Subscriptions`, `Limits.Handles` | The request is refused with a device code, `LimitReached` |
 | Items of a sum command | 500 | `Limits.SumItems` | Refused |
+| Name of a symbol, a type or a member | 65,535 bytes: what the 16 bits for the length of a name in an entry can say (`server.MaxNameLength`). TwinCAT sets no limit for an identifier | fixed | `AddSymbols`, `AddSymbol` and `AddTypes` refuse it |
+| Name in a request for a part of a symbol, or over a pointer | 4096 bytes | fixed | Not found. The symbol that the name begins with is found with one look for each `.`, `[` and `^` in the name, 4096 at most, whatever the names of the symbols are; each step behind it costs the same |
 | Handlers that run, abandoned ones included | 32 | `Limits.Handlers` | `CodeBusy`, counted in `Stats.HandlersBusy` |
 | Memory of requests, answers and subscriptions | 64 MiB | `Limits.Memory` | The request is refused with `CodeNoMemory` |
 | Time of a handler | 3 s | `server.WithHandlerTimeout` | `CodeTimeout` to the client; the handler keeps its slot until it returns (`Stats.HandlersLate`) |

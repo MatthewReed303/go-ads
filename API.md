@@ -237,6 +237,7 @@ Limits of the client: `Limits.FileBlock`, `Limits.FileBytes` and `Limits.FileEnt
 | `SetVariant`, `Variant` | The value of a symbol that is a `VARIANT`, also of a member of a structure |
 | `SetPointer` | Makes a pointer or a reference point to a symbol or a part of one. A client reaches it as `Main.p^`, and what a reference stands for by the name of the reference |
 | `AddTypes` | Describe the types of symbols, before the symbols are added: a type that would change what an existing symbol says is refused. Clients can then convert structures, and reach a part such as `Main.motors[1].speed` by name. The type table has an entry for each elementary type that a symbol or a type names too, which the server makes; one of the application with that name takes its place. A symbol that is an array has the data type ID of its elements |
+| `MaxNameLength` | The most bytes of the name of a symbol, a type or a member: 65,535, the range of the length of a name in an entry |
 | `HandleRead`, `HandleChange`, `HandleControl`, `Handler`, `Request` | Application code for index groups and for WriteControl |
 | `Publish` | The value that clients subscribed to an address in such an index group get |
 | `HandleMethod`, `MethodHandler`, `Call`, `Result` | Application code for a method of a symbol whose type lists it |

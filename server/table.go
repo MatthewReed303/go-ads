@@ -73,7 +73,7 @@ type table struct {
 	frame int // the limit of the server or its router
 	symbols
 	byName   map[string]int  // lower case
-	longest  int             // bytes of the longest key that byName ever had
+	names    names           // the keys of byName, for the symbol that a name begins with
 	begins   map[string]bool // what the names of symbols begin with; see beginsLocked
 	parts    map[int][]int   // the symbols with their bytes in another one, by its index
 	mem      []byte
@@ -187,6 +187,8 @@ func (t *table) entry(sym Symbol) (entry, error) {
 	switch {
 	case sym.Name == "" || strings.ContainsAny(sym.Name, reserved):
 		return entry{}, errors.New("invalid name")
+	case len(sym.Name) > MaxNameLength || len(sym.Type) > MaxNameLength:
+		return entry{}, fmt.Errorf("a name of more than %d bytes", MaxNameLength)
 	case strings.ContainsRune(sym.Type, 0):
 		return entry{}, errors.New("invalid type name") // a name ends with a zero on the wire
 	case err == nil && sym.Size != 0 && sym.Size != size:
@@ -376,6 +378,9 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 		}
 		if e.Name == "" || strings.ContainsRune(e.Name, 0) || strings.ContainsRune(e.Type, 0) {
 			return fail("invalid name")
+		}
+		if len(e.Name) > MaxNameLength || len(e.Type) > MaxNameLength || slices.ContainsFunc(e.Members, func(m adscodec.DataType) bool { return len(m.Name) > MaxNameLength || len(m.Type) > MaxNameLength }) {
+			return fmt.Errorf("%w: a name of more than %d bytes", ErrType, MaxNameLength)
 		}
 		methods := map[string]bool{}
 		for _, m := range e.Methods {
