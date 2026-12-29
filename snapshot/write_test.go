@@ -146,30 +146,132 @@ func TestWriteLarge(t *testing.T) {
 	if got, err := readMost(bytes.NewReader(b.Bytes())); err != nil || len(got.Variables) != len(s.Variables) {
 		t.Error(err)
 	}
-	// Exactly as many bytes as a file can have, and one less than it takes: with the
-	// limit in the middle of each part of the file.
-	var small bytes.Buffer
-	if err := example(t).Write(&small); err != nil {
+	// With the limit in the middle of each part of the file: a file has the bytes of all
+	// values, or it is not written. Where only the values as text do not fit, it is.
+	bare, err := most.encode(example(t), &texts{}, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for n := range small.Len() + 1 {
+	for n := range 2 * len(bare) {
 		in, out := most, new(bytes.Buffer)
 		in.file = n
 		err := in.write(example(t), out)
-		if n < small.Len() && (!errors.Is(err, ErrLimit) || out.Len() > 0) || n == small.Len() && (err != nil || !bytes.Equal(out.Bytes(), small.Bytes())) {
-			t.Fatalf("a limit of %d for a file of %d: %d bytes, %v", n, small.Len(), out.Len(), err)
+		if n <= len(bare) {
+			if !errors.Is(err, ErrLimit) || out.Len() > 0 {
+				t.Fatalf("a limit of %d for a file of %d: %d bytes, %v", n, len(bare)+1, out.Len(), err)
+			}
+			continue
 		}
+		if err != nil || out.Len() > n {
+			t.Fatalf("a limit of %d for a file of %d: %d bytes, %v", n, len(bare)+1, out.Len(), err)
+		}
+		got, err := Read(out)
+		if err != nil {
+			t.Fatal(n, err)
+		}
+		sameBytes(t, example(t), got)
 	}
 	// More than 64 MiB of values are refused without a text of them.
 	over := large(maxBytes)
-	var err error
 	if n := allocated(func() { err = over.Write(io.Discard) }); !errors.Is(err, ErrLimit) || n > 64<<10 {
 		t.Errorf("%d bytes allocated, %v", n, err)
 	}
 }
 
-// Writing takes no more than the bounds that reading has, for the file that is written.
-// The three figures are those of LIMITATIONS.md.
+func sameBytes(t *testing.T, want, got *Snapshot) {
+	t.Helper()
+	if len(got.Variables) != len(want.Variables) {
+		t.Fatalf("%d variables of %d", len(got.Variables), len(want.Variables))
+	}
+	for i, v := range got.Variables {
+		if w := want.Variables[i]; v.Symbol.Name != w.Symbol.Name || v.Missing != w.Missing || !bytes.Equal(v.Data, w.Data) {
+			t.Fatalf("%s: %q, %d bytes of %d", w.Symbol.Name, v.Missing, len(v.Data), len(w.Data))
+		}
+	}
+}
+
+// many is a snapshot with a number of variables of one type, which have bytes of 200.
+func many(t *testing.T, variables int, typ adscodec.DataType, more ...adscodec.DataType) *Snapshot {
+	t.Helper()
+	s := example(t)
+	s.Types = table(t, append(append(axisTypes(), more...), typ)...)
+	data := bytes.Repeat([]byte{200}, int(typ.Size))
+	for i := range variables {
+		s.Variables = append(s.Variables, Variable{Symbol: adscodec.Symbol{Name: fmt.Sprintf("M.v%d", i), Type: typ.Name, DataType: typ.DataType, Size: typ.Size}, Data: data})
+	}
+	return s
+}
+
+func array8(name string, n uint32) adscodec.DataType {
+	return adscodec.DataType{Name: name, Type: "USINT", DataType: 17, Size: n, Dimensions: []adscodec.Dimension{{Length: n}}}
+}
+
+// Large arrays have a text of many times their bytes. The file has their bytes, and the
+// values of the others as text too: also where all the texts would not fit.
+func TestWriteLongValues(t *testing.T) {
+	for name, s := range map[string]*Snapshot{
+		"longer than one text": many(t, 2, array8("T_Large", 900_000)),
+		"longer than all":      many(t, 60, array8("T_Middle", 100_000)),
+	} {
+		in, out := most, new(bytes.Buffer)
+		in.file = MaxFile32
+		if err := in.write(s, out); err != nil {
+			t.Fatal(name, err)
+		}
+		if n := strings.Count(out.String(), `"value": `); n < len(example(t).Variables)-1 || n >= len(s.Variables) {
+			t.Errorf("%s: %d values as text", name, n)
+		}
+		got, err := readMost(out)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		sameBytes(t, s, got)
+	}
+}
+
+// The types say how much work the text of a value is, and a device says the types. The
+// work for all of them has one bound, also for those whose text is left out.
+func TestWriteWork(t *testing.T) {
+	const size = 300
+	union := func(name string, members int) adscodec.DataType {
+		u := adscodec.DataType{Name: name, DataType: 65, Size: size}
+		for i := range members {
+			u.Members = append(u.Members, adscodec.DataType{Name: fmt.Sprintf("m%05d", i), Type: "T_Array", DataType: 65, Size: size})
+		}
+		return u
+	}
+	// One type that is too long is tried once.
+	left := most.texts()
+	if _, err := most.encode(many(t, 1000, union("U", 3400), array8("T_Array", size)), left, nil); err != nil {
+		t.Fatal(err)
+	}
+	if used := maxTextParts - left.parts; used > 2_000_000 || !left.long["U"] {
+		t.Errorf("%d parts", used)
+	}
+	// Many of them end when there is nothing left.
+	s := example(t)
+	var list []adscodec.DataType
+	for i := range 60 {
+		u := union(fmt.Sprintf("U%d", i), 100)
+		list = append(list, u)
+		s.Variables = append(s.Variables, Variable{Symbol: adscodec.Symbol{Name: "M." + u.Name, Type: u.Name, DataType: 65, Size: size}, Data: make([]byte, size)})
+	}
+	s.Types = table(t, append(append(axisTypes(), array8("T_Array", size)), list...)...)
+	left = most.texts()
+	left.parts = 100_000
+	b, err := most.encode(s, left, nil)
+	if err != nil || left.parts > 0 {
+		t.Fatalf("%d parts left, %v", left.parts, err)
+	}
+	got, err := readMost(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameBytes(t, s, got)
+}
+
+// Writing takes no more than the bounds that reading has, for the file that is written,
+// and the memory of one text that is left out. The figures are those of LIMITATIONS.md.
 func TestWriteMemory(t *testing.T) {
 	scale := 4 // the bounds are the same formulas
 	if measure.Race {
@@ -181,7 +283,7 @@ func TestWriteMemory(t *testing.T) {
 	leaves := func(of leaf) func() string {
 		return func() string { text, _, _ := leavesFile(of, 200_000/scale, 4); return text }
 	}
-	many := func(types, variables int) func() string {
+	small := func(types, variables int) func() string {
 		return func() string {
 			var b strings.Builder
 			b.WriteString(`{"complete":true,` + valuesHead + `,"types":[`)
@@ -199,8 +301,8 @@ func TestWriteMemory(t *testing.T) {
 		}
 	}
 	for name, file := range map[string]func() string{
-		"types":      many(DefaultTypes/scale, 1),
-		"variables":  many(1, MaxVariables/scale),
+		"types":      small(DefaultTypes/scale, 1),
+		"variables":  small(1, MaxVariables/scale),
 		"numbers":    leaves(leaf{"UDINT", 4, 19, "00010000", "256"}),
 		"wide texts": leaves(leaf{"WSTRING(2)", 6, 31, "610062000000", `"ab"`}),
 		"dates":      leaves(leaf{"DT", 4, 19, "01000000", `"1970-01-01T00:00:01Z"`}),
@@ -228,7 +330,7 @@ func TestWriteMemory(t *testing.T) {
 			texts -= 2 * len(v.Data)
 		}
 		size := int(out)
-		bound := readMemory + readFactor*size + typeMemory*types + variableMemory*len(s.Variables) + partMemory*small + valueMemory*texts
+		bound := readMemory + readFactor*size + typeMemory*types + variableMemory*len(s.Variables) + partMemory*small + valueMemory*texts + 4*maxText
 		atOnce := peakMemory + peakFactor*size + peakType*types + peakVariable*len(s.Variables) + peakPart*small
 		t.Logf("%s: a file of %d bytes: %d bytes allocated of %d (%.0f %%, %.1f times the file), %d in use at one time of %d (%.0f %%, %.1f times the file, %d looks), in %v", name, size,
 			took.Allocated, bound, 100*float64(took.Allocated)/float64(bound), float64(took.Allocated)/float64(size),

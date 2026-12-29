@@ -13,6 +13,7 @@ import (
 	"math"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -517,6 +518,23 @@ func TestDirectoryIsCountedFirst(t *testing.T) {
 	binary.LittleEndian.PutUint64(far[len(far)-22-20+8:], 1<<62)
 	binary.LittleEndian.PutUint64(further[len(further)-22-20+8:], 1<<63)
 	uncounted := short(empty(1<<16 + 10))
+	// The record of ZIP64 is in the directory, in the extra field of its first entry: what
+	// is after it are entries too. And one that only Go 1.26 looks at.
+	inside, begin := bytes.Clone(million), len(million)-22-20-56
+	record := bytes.Clone(inside[begin : begin+56])
+	at := int(binary.LittleEndian.Uint64(record[48:]))
+	binary.LittleEndian.PutUint64(record[24:], 100)
+	binary.LittleEndian.PutUint64(record[32:], 100)
+	binary.LittleEndian.PutUint64(record[40:], 50)
+	first := make([]byte, 46+4+56)
+	copy(first, "PK\x01\x02")
+	binary.LittleEndian.PutUint16(first[30:], 4+56)
+	copy(first[50:], record)
+	inside = slices.Concat(inside[:at], first, inside[at:begin], inside[begin+56:])
+	binary.LittleEndian.PutUint64(inside[len(inside)-22-20+8:], uint64(at+50))
+	odd := short(million)
+	binary.LittleEndian.PutUint32(odd[len(odd)-22+12:], 0xFFFF)
+	binary.LittleEndian.PutUint32(odd[len(odd)-22+16:], uint32(begin-1000))
 	for name, tt := range map[string]struct {
 		b    []byte
 		want error
@@ -525,6 +543,8 @@ func TestDirectoryIsCountedFirst(t *testing.T) {
 		"one more":                              {empty(MaxFiles + 2), ErrLimit},
 		"a million":                             {million, ErrLimit},
 		"a million, counted in 16 bits":         {short(million), ErrLimit},
+		"a million behind the end":              {inside, ErrLimit},
+		"a length that is a mark for some":      {odd, ErrLimit},
 		"a comment that is cut":                 {cut, ErrArchive},
 		"an end of the newer kind that is none": {broken, ErrArchive},
 		"an end of the newer kind far away":     {far, ErrArchive},

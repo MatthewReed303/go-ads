@@ -505,7 +505,9 @@ func (s *Subscription) Unsubscribe(ctx context.Context) error {
 // port when it sees the end of the connection. The log of the client has ended with
 // the connection by then: the error is the only place that says it. A connection
 // that waits for application code when it closes, as that of package adsmqtt does for
-// its function of events, is closed with ctx and waits no longer than that. An error
+// its function of events, is closed with ctx and waits no longer than that. One of
+// [WithDialer] or of a serial line that takes longer to close goes on by itself, and the
+// error says so, up to half a second after ctx ended. Any other error
 // means that a device may have kept a subscription: it did not confirm a removal,
 // ctx ended first, or the connection was lost or closed before. That can also be a
 // subscription from before Shutdown, for which [Device.Subscribe] or
@@ -529,10 +531,15 @@ func (c *Client) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		// Also when a port is being given back to the router: the time of ctx is all
 		// that Shutdown has, and what the router has not confirmed by then is said below.
-		_ = transport.CloseContext(ctx, c.conn)
+		if !c.closing.Load() {
+			c.closeConn(ctx)
+		}
 	}
 	if err != nil {
 		err = fmt.Errorf("shutdown: a device may have kept subscriptions: %w", err)
+	}
+	if c.closing.Load() {
+		err = errors.Join(err, fmt.Errorf("shutdown: %w: %w", transport.ErrClosing, contextError(ctx)))
 	}
 	if kept := c.portKept(ctx); kept != nil {
 		return errors.Join(err, fmt.Errorf("shutdown: %w", kept))

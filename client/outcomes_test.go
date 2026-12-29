@@ -284,6 +284,8 @@ func TestEveryCallCountsItsRequests(t *testing.T) {
 				near, far := net.Pipe()
 				go answerAll(far, st.how)
 				opts := append([]Option{WithLocalAddr(localAddr), WithDialer(func(context.Context, string, string) (net.Conn, error) { return near, nil })}, st.opts...)
+				total := new(counters) // as the one of a session, which has to count the same
+				opts = append(opts, func(c *config) { c.total = total })
 				c, err := Dial(t.Context(), "192.0.2.10", opts...)
 				if err != nil {
 					t.Fatal(err)
@@ -329,6 +331,11 @@ func TestEveryCallCountsItsRequests(t *testing.T) {
 				out := call.Call(in)
 				after := c.Stats()
 				cancel()
+				var both Stats
+				total.load(&both)
+				if outcomes(both) < outcomes(after) || both.Requests < after.Requests {
+					t.Errorf("%s: the client counted %+v, and its session %+v", name, after, both)
+				}
 				err, _ = out[len(out)-1].Interface().(error)
 				d := Stats{
 					DeviceErrors: after.DeviceErrors - before.DeviceErrors, Timeouts: after.Timeouts - before.Timeouts,

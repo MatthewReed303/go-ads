@@ -4,6 +4,7 @@ package transport
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -170,6 +171,39 @@ func TestBare(t *testing.T) {
 			}
 		}
 	})
+}
+
+// slow is a connection that takes a second to close.
+type slow struct{}
+
+func (slow) Close() error { time.Sleep(time.Second); return io.ErrClosedPipe }
+
+func TestCloseContext(t *testing.T) {
+	for name, tt := range map[string]struct {
+		c      io.Closer
+		within time.Duration // of the context
+		took   time.Duration
+		want   error
+	}{
+		"at once":              {io.NopCloser(nil), time.Minute, 0, nil},
+		"at once, and no time": {io.NopCloser(nil), 0, 0, nil},
+		"in time":              {slow{}, time.Minute, time.Second, io.ErrClosedPipe},
+		"just after":           {slow{}, 900 * time.Millisecond, time.Second, io.ErrClosedPipe},
+		"not in time":          {slow{}, 300 * time.Millisecond, 500 * time.Millisecond, ErrClosing},
+		"not in time, and why": {slow{}, 0, closePatience, context.DeadlineExceeded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), tt.within)
+				defer cancel()
+				start := time.Now()
+				if err := CloseContext(ctx, tt.c); !errors.Is(err, tt.want) || time.Since(start) != tt.took {
+					t.Errorf("%v after %v", err, time.Since(start))
+				}
+				time.Sleep(time.Second)
+			})
+		})
+	}
 }
 
 type script struct {

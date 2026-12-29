@@ -226,6 +226,10 @@ func (*inFile) UnmarshalJSON([]byte) error { return nil }
 // [DefaultFile] bytes, or with more than the other default limits, is written, and [Read]
 // refuses it: ReadWithin reads it.
 //
+// The text that a value has in the file for people is left out where it is long: over 1 MiB
+// for one value, or an eighth of the largest file for all of them. The bytes of the value
+// are always there, and comparing and restoring use only them.
+//
 // The file is made in memory, and read there before it is written. That takes what reading
 // the file takes.
 func (s *Snapshot) Write(w io.Writer) error { return most.write(s, w) }
@@ -240,7 +244,10 @@ func (l limits) write(s *Snapshot, w io.Writer) error {
 	if err := l.check(s); err != nil {
 		return err
 	}
-	b, err := l.encode(s)
+	b, err := l.encode(s, l.texts(), nil)
+	if errors.Is(err, ErrLimit) {
+		b, err = l.encode(s, &texts{}, b[:0]) // the values as bytes only
+	}
 	if err != nil {
 		return err
 	}
@@ -256,10 +263,32 @@ func sum(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-// encode makes the file. Types and variables go into it one by one, and values part by
-// part, so there is no second copy of anything large.
-func (l limits) encode(s *Snapshot) ([]byte, error) {
-	o := &indenter{most: l.file - 1} // and the end of the line
+// texts is what there is left for the values as text, for all variables of a snapshot.
+// The text is for people and the bytes are what counts, so a value without one is no
+// error. What was begun and left out again counts too: the work has this bound, whatever
+// the types say.
+type texts struct {
+	bytes int
+	parts int             // of values
+	long  map[string]bool // types with a value that had no text: the next one has none either
+}
+
+// The text of one value has maxText bytes at most: nobody reads more. All of them have an
+// eighth of the largest file, and maxTextParts parts, which take about a second.
+const (
+	maxText      = 1 << 20
+	maxTextParts = 20_000_000
+)
+
+func (l limits) texts() *texts {
+	return &texts{bytes: l.file / 8, parts: maxTextParts, long: map[string]bool{}}
+}
+
+// encode makes the file, in the memory of out when that is enough. Types and variables go
+// into it one by one, and values part by part, so there is no second copy of anything
+// large.
+func (l limits) encode(s *Snapshot, left *texts, out []byte) ([]byte, error) {
+	o := &indenter{out: out, most: l.file - 1} // and the end of the line
 	var content int
 	o.object(fileJSON{Format: format, Version: version, SHA256: sum(nil)}, func() {
 		at := len(o.out)
@@ -273,7 +302,7 @@ func (l limits) encode(s *Snapshot) ([]byte, error) {
 			o.name("types")
 			array(o, s.Types.List(), func(t adscodec.DataType) { o.json(toType(t)) })
 			o.name("variables")
-			array(o, s.Variables, func(v Variable) { o.variable(s.Types, v) })
+			array(o, s.Variables, func(v Variable) { o.variable(s.Types, v, left) })
 		})
 		if o.err == nil {
 			h := sha256.New()
@@ -286,7 +315,7 @@ func (l limits) encode(s *Snapshot) ([]byte, error) {
 }
 
 // variable writes a variable, with its value and its bytes in their places.
-func (o *indenter) variable(types *adscodec.Types, v Variable) {
+func (o *indenter) variable(types *adscodec.Types, v Variable, left *texts) {
 	y := v.Symbol
 	o.object(variableJSON{Name: y.Name, Type: y.Type, Group: y.Group, Offset: y.Offset, Size: y.Size, DataType: y.DataType,
 		Flags: y.Flags &^ undescribed, Attributes: toAttributes(y.Attributes)}, func() {
@@ -295,19 +324,39 @@ func (o *indenter) variable(types *adscodec.Types, v Variable) {
 			o.json(v.Missing)
 			return
 		}
-		// No value when no type describes the bytes, which can be known in the middle of it.
-		before := *o
-		o.name("value")
-		text := valueWriter{to: o}
-		if err := types.WalkSymbol(y, v.Data, new(math.MaxInt), &text); o.err == nil && (err != nil || text.noForm) {
-			before.out = o.out[:len(before.out)]
-			*o = before
-		}
+		o.value(types, v, left)
 		if len(v.Data) > 0 {
 			o.name("hex")
 			o.hex(v.Data)
 		}
 	})
+}
+
+// value writes the value of a variable for people. There is none when no type describes the
+// bytes, which can be known in the middle of it, when the text is too long, and when
+// there is nothing left for one.
+func (o *indenter) value(types *adscodec.Types, v Variable, left *texts) {
+	if o.err != nil || left.bytes <= 0 || left.parts <= 0 || left.long[v.Symbol.Type] {
+		return
+	}
+	before, parts := *o, left.parts
+	o.name("value")
+	begin := len(o.out)
+	o.most = min(o.most, begin+maxText, begin+left.bytes)
+	text := valueWriter{to: o}
+	err := types.WalkSymbol(v.Symbol, v.Data, &left.parts, &text)
+	size := len(o.out) - begin
+	left.bytes -= size
+	// Reading takes a text for so many parts only, see valueWithin.
+	long := o.err != nil || parts-left.parts > textParts(size)
+	if long {
+		left.long[v.Symbol.Type] = true
+	}
+	if long || err != nil || text.noForm {
+		before.out = o.out[:len(before.out)]
+		*o = before
+	}
+	o.most = before.most
 }
 
 // These flags announce what the file does not have: it says nothing about a value.
@@ -359,13 +408,16 @@ func valueWithin(types *adscodec.Types, s adscodec.Symbol, b, want []byte) bool 
 	if len(want) == 0 {
 		return true
 	}
-	parts := 8*len(want) + 64
+	parts := textParts(len(want))
 	before := parts
 	m := matcher{want: want}
 	err := types.WalkSymbol(s, b, &parts, &m)
 	converted.Add(int64(before - parts))
 	return err == nil && m.matched()
 }
+
+// textParts is the number of parts that a value with a text of so many bytes can have.
+func textParts(size int) int { return 8*size + 64 }
 
 // matcher compares the parts of a value with a text: with what encoding/json writes for
 // plain of the value, with white space between the parts of the text allowed. It keeps
@@ -737,7 +789,7 @@ func (l limits) snapshot(c contentOf[variableRead], variables []byte) (*Snapshot
 		s.Types = s.Types.WithUnknownStrings()
 	case "Latin-1":
 	default:
-		return nil, fmt.Errorf("%w: strings %q", ErrFile, c.Strings)
+		return nil, fmt.Errorf("%w: strings %.100q", ErrFile, c.Strings)
 	}
 	s.Variables = make([]Variable, 0, len(c.Variables))
 	if err := exactjson.Each(variables, func(element []byte) error {
@@ -794,8 +846,8 @@ func (l limits) values(s *Snapshot) error {
 		name := v.Symbol.Name
 		key := strings.ToLower(name)
 		switch {
-		case name == "" || len(name) > maxName || seen[key]:
-			return fmt.Errorf("%w: variable %.100q is there twice, or has no name that a variable can have", ErrFile, name)
+		case name == "" || len(name) > maxName || len(v.Symbol.Type) > maxName || seen[key]:
+			return fmt.Errorf("%w: variable %.100q is there twice, or has no name or type that a variable can have", ErrFile, name)
 		case v.Missing != "" && len(v.Data) > 0:
 			return fmt.Errorf("%w: %s is missing and has a value", ErrFile, name)
 		case v.Missing == "" && (len(v.Data) == 0 || uint64(len(v.Data)) != uint64(v.Symbol.Size)):
@@ -816,7 +868,7 @@ func (l limits) values(s *Snapshot) error {
 }
 
 func (t typeJSON) entry(left *int, depth int) (adscodec.DataType, error) {
-	if *left--; *left < 0 || depth > maxDepth || len(t.Name) > maxName || len(t.Enum) > MaxTypes {
+	if *left--; *left < 0 || depth > maxDepth || len(t.Name) > maxName || len(t.Type) > maxName || len(t.Enum) > MaxTypes {
 		return adscodec.DataType{}, fmt.Errorf("%w: type %.100q: too many types, members or names, or a name that is too long", ErrLimit, t.Name)
 	}
 	out := adscodec.DataType{Name: t.Name, Type: t.Type, Size: t.Size, Offset: t.Offset, DataType: t.DataType, Flags: t.Flags,
@@ -841,7 +893,7 @@ func (t typeJSON) entry(left *int, depth int) (adscodec.DataType, error) {
 			value, err = strconv.ParseUint(e.Value.String(), 10, 64)
 		}
 		if err != nil {
-			return out, fmt.Errorf("%w: type %q: %w", ErrFile, t.Name, err)
+			return out, fmt.Errorf("%w: type %.100q: %w", ErrFile, t.Name, err)
 		}
 		out.Enum = append(out.Enum, adscodec.EnumValue{Name: e.Name, Value: value})
 	}

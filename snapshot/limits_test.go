@@ -3,7 +3,9 @@
 package snapshot
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -211,6 +213,29 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 				s := &Snapshot{Types: table(t), Variables: []Variable{{Symbol: adscodec.Symbol{Name: strings.Repeat("n", n), Size: 1}, Data: []byte{0}}}}
 				return most.check(s)
 			}},
+			{of: "bytes of the type of a variable of a file", limit: maxName, refused: ErrFile, with: func(t *testing.T, n int) error {
+				return read(file(false, "", strings.Replace(missing, `"X"`, `"`+strings.Repeat("n", n)+`"`, 1)))
+			}},
+			{of: "bytes of the type that a type of a file stands for", limit: maxName, with: func(t *testing.T, n int) error {
+				return read(file(true, `{"name":"T","type":"`+strings.Repeat("n", n)+`","size":1,"dataType":17}`, ""))
+			}},
+		},
+		// One more than these two is no error: the file has the bytes of the value and no text.
+		"maxText": {
+			{of: "bytes of the text of a value", limit: maxText, with: func(t *testing.T, n int) error {
+				return textOf(t, append(bytes.Repeat([]byte("a"), n-2), 0), fmt.Sprintf("STRING(%d)", n-2), most.texts())
+			}},
+		},
+		"maxTextParts": {
+			{of: "parts of the values that are written as text", limit: maxTextParts, with: func(t *testing.T, n int) error {
+				one := most.texts()
+				if err := textOf(t, []byte{1, 0}, "INT", one); err != nil {
+					return err
+				}
+				left := most.texts()
+				left.parts -= n - (maxTextParts - one.parts) // what values before this one took
+				return textOf(t, []byte{1, 0}, "INT", left)
+			}},
 		},
 		"maxDepth": {
 			{of: "members inside each other in a file", limit: maxDepth, with: func(t *testing.T, n int) error {
@@ -294,4 +319,18 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 			t.Logf("%s, %s: with %d and with one more, in %v", name, b.of, b.limit, time.Since(start).Round(time.Millisecond))
 		}
 	}
+}
+
+// textOf says whether a file has the value of a variable as text, with ErrLimit when not.
+func textOf(t *testing.T, data []byte, typ string, left *texts) error {
+	t.Helper()
+	s := &Snapshot{Types: table(t), Variables: []Variable{{Symbol: adscodec.Symbol{Name: "v", Type: typ, DataType: 65, Size: uint32(len(data))}, Data: data}}}
+	b, err := most.encode(s, left, nil)
+	if err != nil || !bytes.Contains(b, []byte(`"hex": "`+hex.EncodeToString(data)+`"`)) {
+		t.Fatal("no bytes in the file", err)
+	}
+	if !bytes.Contains(b, []byte(`"value": `)) {
+		return ErrLimit
+	}
+	return nil
 }

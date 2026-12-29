@@ -190,10 +190,34 @@ func (t *TCP) Close() error { return t.conn.Close() }
 // longer than that.
 func (t *TCP) CloseContext(ctx context.Context) error { return CloseContext(ctx, t.conn) }
 
-// CloseContext closes c, with its CloseContext if it has one.
+// ErrClosing says that the Close of a connection has not returned in the time that it had.
+var ErrClosing = errors.New("the connection is still closing")
+
+// closePatience is what a Close has after its context ended: most return at once, and
+// are no error then.
+const closePatience = 200 * time.Millisecond
+
+// CloseContext closes c, with its CloseContext if it has one. Without one its Close can
+// take any time, as that of a serial line or of crypto/tls with a peer that reads
+// nothing: it goes on by itself then, and the error is [ErrClosing] with that of ctx.
 func CloseContext(ctx context.Context, c io.Closer) error {
-	if within, ok := c.(interface{ CloseContext(context.Context) error }); ok && ctx != nil {
+	if ctx == nil {
+		return c.Close()
+	}
+	if within, ok := c.(interface{ CloseContext(context.Context) error }); ok {
 		return within.CloseContext(ctx)
 	}
-	return c.Close()
+	closed := make(chan error, 1)
+	go func() { closed <- c.Close() }()
+	select {
+	case err := <-closed:
+		return err
+	case <-ctx.Done():
+	}
+	select {
+	case err := <-closed:
+		return err
+	case <-time.After(closePatience):
+		return fmt.Errorf("%w: %w", ErrClosing, ctx.Err())
+	}
 }
