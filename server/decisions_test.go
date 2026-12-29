@@ -126,6 +126,8 @@ func askings() []asking {
 		{"write that is cut off", adscodec.CmdWrite, append(words(server.SymbolGroup, 0, 5), symbol...), false},
 		{"state that is cut off", adscodec.CmdWriteControl, make([]byte, 3), false},
 		{"notification that is cut off", adscodec.CmdAddNotification, notification[:30], false},
+		{"state with data", adscodec.CmdReadState, []byte{1}, false},
+		{"samples for a device that takes none", adscodec.CmdNotification, words(8, 0), false},
 		{"no command", 99, symbol, false},
 	}
 }

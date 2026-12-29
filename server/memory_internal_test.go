@@ -374,7 +374,8 @@ func TestFold(t *testing.T) {
 			t.Errorf("%q and %q: %q, %q", pair[0], pair[1], fold(pair[0]), fold(pair[1]))
 		}
 	}
-	if fold("next") != "next" || fold("a") == fold("b") || testing.AllocsPerRun(10, func() { fold("main.next") }) != 0 {
+	same := 0
+	if fold("next") != "next" || fold("a") == fold("b") || testing.AllocsPerRun(10, func() { same += len(fold("main.next")) }) != 0 || same == 0 {
 		t.Error("a name in small letters")
 	}
 }

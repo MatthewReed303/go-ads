@@ -6,7 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
+	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
@@ -121,4 +124,49 @@ func TestVerdictOfUndecidedItems(t *testing.T) {
 	if c := newConn(&link{h: newTest(t).host, ctx: t.Context()}, s, ams.Addr{}); c.verdict(nil, 0, 2) != ok {
 		t.Error("without one")
 	}
+}
+
+// An event that the queue does not take, of a source that has others in it, is told with
+// the last of those: its number is not lost with it.
+func TestEventNotTakenIsToldLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var got []Event
+		gate := make(chan struct{})
+		s, err := New(ams.Addr{Port: 851}, WithEvents(func(e Event) {
+			<-gate
+			mu.Lock()
+			defer mu.Unlock()
+			got = append(got, e)
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := s.host
+		from := netip.MustParseAddrPort("192.0.2.50:1")
+		for range 3 {
+			h.event(Event{Kind: ConnectionAccepted, Remote: from})
+		}
+		synctest.Wait() // the function has the first one, and two wait
+		_ = s.Close()   // the queue takes nothing more, and gives what it has
+		synctest.Wait()
+		h.event(Event{Kind: ConnectionClosed, Remote: from, Suppressed: 4})
+		h.event(Event{Kind: ConnectionClosed, Remote: netip.MustParseAddrPort("192.0.2.51:1")}) // of a source with nothing in the queue
+		close(gate)
+		<-s.Done()
+		synctest.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		told := map[netip.Addr]uint64{}
+		for _, e := range got {
+			if e.Kind == LimitReached && e.Cause == CauseEventLimit {
+				told[e.Remote.Addr()] += e.Suppressed
+			}
+		}
+		// The event and the four that it stood for; and the one of the other source, which
+		// is told with no address.
+		if len(got) != 5 || told[from.Addr()] != 5 || told[netip.Addr{}] != 1 || h.events.Dropped(classSecurity) != 2 {
+			t.Errorf("%d events, told of %v, %d dropped", len(got), told, h.events.Dropped(classSecurity))
+		}
+	})
 }

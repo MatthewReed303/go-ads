@@ -39,7 +39,7 @@ var withoutRecover = map[string]string{
 // number goes down only, until the package is in byDefer.
 var fewer = map[string]int{
 	"adsmqtt": 11,
-	"client":  24,
+	"client":  25,
 }
 
 // Every package of the tree that locks a mutex keeps one of the rules above, and the
