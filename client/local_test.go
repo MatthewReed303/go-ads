@@ -179,8 +179,9 @@ func TestShutdownSaysThatThePortIsKept(t *testing.T) {
 					t.Errorf("%s: the router was not asked to take the port back", name)
 				}
 			}
-			// Again, it says the same and waits for nothing.
-			if again := c.Shutdown(ctx); errors.Is(again, ErrPortKept) != tt.kept || time.Since(start) != tt.took {
+			// Again, it says the same and waits for nothing. The confirmation of a router that
+			// answers can have come since the first time.
+			if again := c.Shutdown(ctx); errors.Is(again, ErrPortKept) != (tt.kept && !c.returned.Load()) || time.Since(start) != tt.took {
 				t.Errorf("%s, again: %v", name, again)
 			}
 		})
