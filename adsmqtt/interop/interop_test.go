@@ -632,8 +632,10 @@ func testLost(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The device has its first values, and nobody has written again.
-	if v, err := client.Read[int32](within(t, 10*time.Second), c.Device(target), "Main.scratchDint"); err != nil || v == 3 || v == 4 {
-		t.Error("a write was repeated:", v, err)
+	if v, err := client.Read[int32](within(t, 10*time.Second), c.Device(target), "Main.scratchDint"); err != nil {
+		t.Error("the device does not answer:", err)
+	} else if v == 3 || v == 4 {
+		t.Error("a write was repeated:", v)
 	}
 }
 
@@ -645,7 +647,8 @@ const (
 	afterGap       = 2*requestTimeout + 20*time.Second
 )
 
-// session subscribes to Main.watched.
+// session subscribes to Main.watched. The samples from before a gap are dropped at the gap: one
+// that is taken after it says that the device is there again.
 func (s site) session(t *testing.T, own ams.NetID, target ams.Addr) (*client.Session, chan []byte, chan client.Gap) {
 	t.Helper()
 	session, err := adsmqtt.DialSession(t.Context(), s.config(own), client.Reconnect{MinWait: 200 * time.Millisecond, MaxWait: time.Second},
@@ -657,6 +660,9 @@ func (s site) session(t *testing.T, own ams.NetID, target ams.Addr) (*client.Ses
 	samples, gaps := make(chan []byte, 10000), make(chan client.Gap, 100)
 	if _, err := session.Subscribe(within(t, 20*time.Second), target, "Main.watched", client.SubscribeRequest{Mode: adscodec.TransCyclic, Cycle: 100 * time.Millisecond}, func(u client.Update) {
 		if u.Gap != nil {
+			for len(samples) > 0 { // only this function sends, so that it ends
+				<-samples
+			}
 			gaps <- *u.Gap
 			return
 		}
