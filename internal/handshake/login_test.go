@@ -296,11 +296,11 @@ func TestLoginFailures(t *testing.T) {
 		for i := range maxFailing {
 			f.begin(netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)}))
 		}
-		if len(f.last) != maxFailing || begin(netip.MustParseAddr("192.0.2.3")) {
+		if len(f.last) != maxFailing || !begin(netip.MustParseAddr("192.0.2.3")) || len(f.last) != maxFailing {
 			t.Errorf("%d addresses", len(f.last))
 		}
 		time.Sleep(time.Minute)
-		if !begin(netip.MustParseAddr("192.0.2.3")) || len(f.last) != 1 {
+		if !begin(netip.MustParseAddr("192.0.2.4")) || len(f.last) != 1 {
 			t.Errorf("%d addresses", len(f.last))
 		}
 	})
@@ -330,6 +330,68 @@ func TestLearnedCertificates(t *testing.T) {
 	if s.Forget(id); len(s.learned) != 1 {
 		t.Error(s.learned)
 	}
+}
+
+// The limit is that of a source: an IPv4 address, in whatever form, or an IPv6 network.
+func TestLoginFailuresOfNetworks(t *testing.T) {
+	for want, addresses := range map[int][]string{
+		5:  {"2001:db8::%x", "2001:db8:0:0:%x::1", "::ffff:192.0.2.7", "192.0.2.7"},
+		10: {"2001:db8:0:%x::1", "192.0.2.%d"},
+	} {
+		for _, form := range addresses {
+			calls := 0
+			s := &Server{login: func(context.Context, secure.LoginRequest) bool { calls++; return false }, logins: make(chan struct{}, MaxLogins)}
+			for i := range 10 {
+				at := form
+				if strings.Contains(form, "%") {
+					at = fmt.Sprintf(form, i+1)
+				}
+				_ = s.enter(t.Context(), info{flags: flagAddRemote, netID: plc}, user, secure.Fingerprint{}, net.TCPAddrFromAddrPort(netip.AddrPortFrom(netip.MustParseAddr(at), 5000)))
+			}
+			if calls != want {
+				t.Errorf("10 logins from %s: the function was called %d times, want %d", form, calls, want)
+			}
+		}
+	}
+}
+
+// However many sources fail, another one can log in, one that has too many failures stays
+// refused, and no more sources are remembered. Only as many sources with too many failures
+// push out one of them.
+func TestLoginFailuresOfManySources(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var f failures
+		begin := func(from netip.Addr) bool { _, ok := f.begin(from); return ok }
+		many := func(net byte, i int) netip.Addr { return netip.AddrFrom4([4]byte{10, net, byte(i >> 8), byte(i)}) }
+		limited := netip.MustParseAddr("192.0.2.1")
+		for range maxFailures {
+			begin(limited)
+		}
+		time.Sleep(time.Second)
+		for i := range 3 * maxFailing {
+			if !begin(many(1, i)) {
+				t.Fatalf("source %d is refused", i)
+			}
+			if len(f.last) > maxFailing {
+				t.Fatalf("%d sources", len(f.last))
+			}
+		}
+		if begin(limited) {
+			t.Error("many sources reset the count of one that has too many")
+		}
+		if from := netip.MustParseAddr("192.0.2.3"); !begin(from) || !begin(from) {
+			t.Error("another source is refused")
+		}
+		time.Sleep(time.Second)
+		for i := range maxFailing {
+			for range maxFailures {
+				begin(many(2, i))
+			}
+		}
+		if len(f.last) != maxFailing || !begin(limited) {
+			t.Errorf("%d sources, and the first one of as many with too many failures is still refused", len(f.last))
+		}
+	})
 }
 
 // The login function is not called by a server that has closed, and one that panics refuses.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/events"
 	"github.com/otfabric/go-ads/secure"
 )
 
@@ -554,7 +555,7 @@ func (c *link) decide(asked []AccessRequest) []adscodec.ReturnCode {
 }
 
 // The decisions that run at a time, late ones included, have [Limits].Handlers places.
-// Of these, one source (an IPv4 address or an IPv6 network of 64 bits: see sourceOf) has
+// Of these, one source (an IPv4 address or an IPv6 network of 64 bits: see events.Source) has
 // a quarter and one connection an eighth, at least
 // one each, so that who holds many of them with a slow authorizer leaves the others
 // theirs.
@@ -577,7 +578,7 @@ func (c *link) place(ctx context.Context) (give func(), ok bool) {
 		c.deciding.Add(-1)
 		return nil, false
 	}
-	addr := sourceOf(c.remote.Addr()) // the addresses of one IPv6 network are one host
+	addr := events.Source(c.remote.Addr()) // the addresses of one IPv6 network are one host
 	of := h.shareOf(addr)
 	leave := func() {
 		c.deciding.Add(-1)

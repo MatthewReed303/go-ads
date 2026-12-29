@@ -84,23 +84,13 @@ const maxRequestEvents = 32
 // the queue: an eighth of the room. maxSources is how many sources the server knows at a
 // time, those with an event in the queue and those that are still to be told of.
 //
-// A source is an IPv4 address, or the 64 bits in front of an IPv6 address: one host has
-// all the addresses behind those. The connections without an address, of programs on a
+// A source is what [events.Source] says of an address. The connections without an address, of programs on a
 // Unix socket and of a [PeerConn], are one source together, and so are the events that
 // are of no connection.
 const (
 	sourceRoom = 384 / 8
 	maxSources = 1024
 )
-
-// sourceOf returns the source that an address belongs to.
-func sourceOf(a netip.Addr) netip.Addr {
-	if a = a.Unmap().WithZone(""); a.Is6() {
-		p, _ := a.Prefix(64) // of a valid address: it has no error
-		return p.Addr()
-	}
-	return a
-}
 
 // ofSource is what the queue has of the events of one source, and how many more there
 // were that no event has told of yet.
@@ -221,7 +211,7 @@ func (h *host) offer(e Event, back func(n uint64)) {
 		}
 		return
 	}
-	if at := h.place(sourceOf(e.Remote.Addr()), e); at != nil && !h.events.Offer(class, Event{}) {
+	if at := h.place(events.Source(e.Remote.Addr()), e); at != nil && !h.events.Offer(class, Event{}) {
 		h.placeBack(at)
 	}
 }
