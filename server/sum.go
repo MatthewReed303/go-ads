@@ -216,11 +216,12 @@ func (c *conn) sumItem(ctx context.Context, h ams.Header, i sumItem, b []byte) (
 	return adscodec.CodeOK, o.add(b)
 }
 
-// sumHandler runs the handler of one item. A panic fails the item only.
+// sumHandler runs the handler of one item. A panic fails the item only. A handler that ends
+// the goroutine ends the sum with it, which run sees and counts.
 func (c *conn) sumHandler(ctx context.Context, h ams.Header, i sumItem) (code adscodec.ReturnCode, data []byte) {
 	code = adscodec.CodeDeviceError
 	defer func() {
-		_ = recover() // code is still CodeDeviceError
+		c.h.gone("handler", recover(), true) // code is still CodeDeviceError then
 		looks := h.Command == adscodec.CmdReadWrite && c.s.group(i.Group).onlyLooks(i.Offset, i.Data)
 		if h.Command != adscodec.CmdRead && i.Group != adscodec.GroupValueByName && !looks {
 			reason := ""

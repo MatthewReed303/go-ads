@@ -149,14 +149,19 @@ func (l *listener) Accept() (net.Conn, error) {
 
 func (l *listener) Close() error {
 	l.cancel() // it ends an Accept that waits
+	if port := l.unused(); port != nil {
+		return port.Close() // without the mutex: the port is of the application
+	}
+	return nil
+}
+
+// unused takes the first port, when no Accept has it.
+func (l *listener) unused() io.ReadWriteCloser {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.first == nil {
-		return nil
-	}
 	port := l.first
 	l.first = nil
-	return port.Close()
+	return port
 }
 
 func (l *listener) Addr() net.Addr { return address{} }

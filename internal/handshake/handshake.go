@@ -379,15 +379,17 @@ func (s *Server) ask(ctx context.Context, r secure.LoginRequest) string {
 	}
 	result := make(chan bool, 1)
 	call := func() {
-		ok := false
+		ok, returned := false, false
 		defer func() {
-			if recover() != nil && s.Panicked != nil {
+			// recover does not tell the end of the goroutine.
+			if _ = recover(); !returned && s.Panicked != nil {
 				s.Panicked()
 			}
 			<-s.logins
 			result <- ok // has room: nobody may wait for it any more
 		}()
 		ok = s.login(ctx, r)
+		returned = true
 	}
 	if s.Go == nil {
 		go call()

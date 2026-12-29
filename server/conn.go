@@ -155,26 +155,31 @@ func (c *link) freeSlot(f outFrame) {
 
 func (c *link) close(reason error) {
 	c.once.Do(func() {
+		// Deferred: the connection has ended, and that is told also when the server fails
+		// while it ends what the connection had, and closes for it, or when what is below
+		// the connection does not return from its Close.
+		defer func() {
+			cause := causeOf(reason)
+			e := c.eventOf(ConnectionClosed, ams.Addr{}, reason.Error())
+			e.Cause, e.Suppressed = cause, c.leftOut()
+			c.h.event(e)
+			c.h.log(slogInfo, "connection closed", slog.Uint64("conn", c.id), slog.String("remote", c.remote.String()), slog.String("cause", cause.String()))
+		}()
+		defer func() {
+			for _, d := range c.h.forget(c) {
+				d.releaseFiles()
+			}
+		}()
 		if c.local != nil {
 			c.local.reason = reason
 		}
 		stops := c.local != nil && c.local.port == nil && errors.Is(reason, ErrClosed)
 		if c.gives() || stops { // write does it, and read ends when the answer is there, or after the note
-			c.local.hangUp, c.local.stops = time.AfterFunc(transport.GiveBack, c.h.guarded(nil, func() { _ = c.t.Close() })), stops
+			c.local.hangUp, c.local.stops = time.AfterFunc(transport.GiveBack, c.h.guarded(c, c.hangUp)), stops
 			c.cancel()
 		} else {
 			c.cancel()
-			_ = c.t.Close()
-		}
-		// Deferred: the connection has ended, and that is told also when the server fails
-		// while it ends what the connection had, and closes for it.
-		defer func() {
-			cause := causeOf(reason)
-			c.h.event(Event{Kind: ConnectionClosed, ConnID: c.id, Remote: c.remote, Identity: c.identity, Cause: cause, Reason: reason.Error(), Suppressed: c.leftOut()})
-			c.h.log(slogInfo, "connection closed", slog.Uint64("conn", c.id), slog.String("remote", c.remote.String()), slog.String("cause", cause.String()))
-		}()
-		for _, d := range c.h.forget(c) {
-			d.releaseFiles()
+			c.hangUp()
 		}
 	})
 }
@@ -200,15 +205,16 @@ func (h *host) forget(c *link) []*conn {
 
 func (c *link) write() {
 	// What is queued is given back however this ends: a panic of the server while it
-	// sends ends this connection alone, as one while it reads does.
+	// sends ends this connection alone, as one while it reads does. Each step is deferred
+	// by itself, as what is below the connection can end the goroutine in one of them.
+	returned := false
+	defer c.sayStopped()
+	defer c.giveBack()
+	defer c.drain()
 	defer func() {
-		if recover() != nil {
-			c.h.panicked("connection")
+		if c.h.gone("connection", recover(), returned) {
 			c.lose(errPanic)
 		}
-		c.drain()
-		c.giveBack()
-		c.sayStopped()
 	}()
 	for {
 		select {
@@ -219,14 +225,16 @@ func (c *link) write() {
 				c.transmit(f)
 			}
 		case <-c.ctx.Done():
+			returned = true
 			return
 		}
 	}
 }
 
-// wire writes a frame that has left the queue, and gives its memory back, however the
-// writing ends.
+// wire writes a frame that has left the queue, and gives its memory and its place in
+// unsent back, however the writing ends.
 func (c *link) wire(f outFrame) error {
+	defer c.sent(f)
 	defer c.h.memory.Add(-f.reserved)
 	// Before the client can see the answer and send the next request, and
 	// not before the frame has left the queue: a client that does not read
@@ -245,9 +253,7 @@ func (c *link) transmit(f outFrame) {
 		c.drop(f)
 		return
 	}
-	err := c.wire(f)
-	c.sent(f)
-	if err != nil {
+	if err := c.wire(f); err != nil {
 		c.lose(fmt.Errorf("send: %w", err)) // ctx has ended: write releases what is queued
 		return
 	}
@@ -387,9 +393,9 @@ func (c *link) read() {
 	}
 	// What a client sends must not end the process, whatever the application changed
 	// meanwhile: a panic ends this connection alone.
+	returned := false
 	defer func() {
-		if r := recover(); r != nil {
-			c.h.panicked("connection")
+		if c.h.gone("connection", recover(), returned) {
 			c.lose(errPanic)
 		}
 	}()
@@ -416,6 +422,7 @@ func (c *link) read() {
 			if errors.Is(err, transport.ErrFraming) {
 				c.h.stats.malformed.Add(1)
 			}
+			returned = true // what fails below is counted there: see host.shut
 			c.lose(err)
 			return
 		}
@@ -541,7 +548,7 @@ func (c *link) device(addr, client ams.Addr) (*conn, adscodec.ReturnCode) {
 		d = newConn(c, s, client)
 		c.conns[d.owner] = d
 		c.h.clients++
-		c.h.goLocked(true, c, d.notify)
+		c.h.goLocked(true, sees{c}, d.notify)
 	}
 	d.busy++
 	d.last = time.Now()
@@ -1122,18 +1129,17 @@ func (c *conn) run(h ams.Header, limit int, held *int64, event func(adscodec.Ret
 		case <-ctx.Done():
 		}
 	})
-	s.goLocked(false, c.link, func() {
+	s.goLocked(false, sees{c.link}, func() {
 		defer c.carriedOut()
+		returned := false
 		code, data := adscodec.CodeDeviceError, []byte(nil)
 		give := func() {
 			s.memory.Add(-*held)
 			*held = 0
 		}
 		defer func() {
-			if recover() != nil { // code is still CodeDeviceError
-				s.panicked("handler")
-			}
-			place.release() // before the client can see the answer
+			s.gone("handler", recover(), returned) // code is still CodeDeviceError then
+			place.release()                        // before the client can see the answer
 			if !finish(code, data, give) {
 				s.stats.late.Add(1)
 				event(code, lateReason)
@@ -1141,6 +1147,7 @@ func (c *conn) run(h ams.Header, limit int, held *int64, event func(adscodec.Ret
 			give() // when there was no answer
 		}()
 		code, data = fn(ctx)
+		returned = true
 	})
 	return true
 }

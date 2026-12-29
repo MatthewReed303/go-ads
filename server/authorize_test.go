@@ -364,7 +364,7 @@ func TestAuthorizerFails(t *testing.T) {
 		}
 		synctest.Wait()
 		s := b.Stats()
-		if got := a.classes(); len(got) != 0 || s.Authorizers != 2 || s.Unauthorized != 6 || s.AuthorizerFailed != 6 || s.AuthorizerBusy != 1 || s.AuthorizerWaited != 0 || s.Panics != 1 {
+		if got := a.classes(); len(got) != 0 || s.Authorizers != 2 || s.Unauthorized != 6 || s.AuthorizerFailed != 6 || s.AuthorizerBusy != 1 || s.AuthorizerWaited != 0 || s.Panics != 2 {
 			t.Errorf("%v, %+v", got, s)
 		}
 		var reasons []string

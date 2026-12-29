@@ -520,7 +520,7 @@ func (c *link) decide(asked []AccessRequest) []adscodec.ReturnCode {
 		return rest(0, CauseAuthorizerFailed, ErrDecisionBusy)
 	}
 	results := make(chan decision, len(asked)) // has room: nobody may wait for them any more
-	if !h.goApplication(c, func() {
+	if !h.goApplication(sees{c}, func() {
 		defer func() {
 			give()
 			close(results)
@@ -638,13 +638,10 @@ func (h *host) leave(addr netip.Addr, of *quota) {
 	}
 }
 
-// ask calls the authorizer for one request. One that panics has not returned.
+// ask calls the authorizer for one request. One that panics, or ends its goroutine, has not
+// returned.
 func (h *host) ask(ctx context.Context, q AccessRequest) (d decision) {
-	defer func() {
-		if recover() != nil {
-			h.panicked("authorizer")
-		}
-	}()
+	defer func() { h.gone("authorizer", recover(), d.returned) }()
 	d.err = h.cfg.authorizer(ctx, q)
 	d.returned = true
 	return d

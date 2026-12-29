@@ -266,7 +266,7 @@ func TestAuthorizerSumItemsFail(t *testing.T) {
 		}
 		synctest.Wait() // the authorizer that was late gives its place back
 		s := b.Stats()
-		if s.Unauthorized != 6 || s.AuthorizerFailed != 6 || s.Panics != 1 || s.Authorizers != 0 {
+		if s.Unauthorized != 6 || s.AuthorizerFailed != 6 || s.Panics != 2 || s.Authorizers != 0 {
 			t.Errorf("%+v", s)
 		}
 		a.set(nil)

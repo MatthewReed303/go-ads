@@ -486,7 +486,7 @@ func (h *host) limitReached(cause Cause, c *link) {
 	if !ok {
 		return
 	}
-	e := Event{Kind: LimitReached, Cause: cause, Reason: cause.String(), Suppressed: suppressed + h.owedOf("limit "+cause.String())}
+	e := Event{Kind: LimitReached, Reason: cause.String()}
 	attrs := []slog.Attr{slog.String("cause", cause.String())}
 	if c != nil {
 		e = c.eventOf(LimitReached, ams.Addr{}, cause.String())

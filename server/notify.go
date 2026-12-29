@@ -304,12 +304,17 @@ func (c *conn) notify() {
 	defer c.end()
 	// The values that it samples are of the application, which changes them and the
 	// symbols while this runs. A panic ends this connection, not the process.
+	returned := false
 	defer func() {
-		if recover() != nil {
-			c.h.panicked("notifications")
+		if c.h.gone("notifications", recover(), returned) {
 			c.lose(errPanic)
 		}
 	}()
+	c.sampling()
+	returned = true
+}
+
+func (c *conn) sampling() {
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for {

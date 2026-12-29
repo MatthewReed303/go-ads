@@ -70,7 +70,7 @@ func (c *link) gives() bool {
 
 func (c *link) giveBack() {
 	if c.gives() && c.local.t.WriteControl(transport.KindPortClose, transport.Port(*c.local.port)) != nil {
-		_ = c.t.Close()
+		c.hangUp()
 	}
 }
 
@@ -84,14 +84,17 @@ func (c *link) sayStopped() {
 	c.close(ErrClosed)
 	if c.local.stops {
 		_ = c.local.t.WriteControl(transport.KindRouterNote, binary.LittleEndian.AppendUint32(nil, transport.NoteStopped))
-		_ = c.t.Close()
+		c.hangUp()
 	}
 }
 
-// lose ends a connection that cannot be used any more.
 // failed ends the connection after a panic of the server on one of its goroutines.
 func (c *link) failed() { c.lose(errPanic) }
 
+// hangUp closes the connection below: see host.shut.
+func (c *link) hangUp() { c.h.shut("connection", c.t.Close) }
+
+// lose ends a connection that cannot be used any more.
 func (c *link) lose(reason error) {
 	if c.local != nil {
 		c.local.broken.Store(true)
@@ -99,8 +102,8 @@ func (c *link) lose(reason error) {
 	if c.ctx.Err() != nil {
 		reason = ErrClosed // Close cancels first; what came here is what followed from it
 	}
+	defer c.hangUp() // when it has ended already, and waits for the port
 	c.close(reason)
-	_ = c.t.Close() // when it has ended already, and waits for the port
 }
 
 // portMap is what a Router knows about the programs on its machine. The mutex of the
@@ -1110,20 +1113,29 @@ func (s *Server) registerAt(ctx context.Context, nc net.Conn) (*Registration, er
 	if err != nil {
 		return nil, err
 	}
-	l := newLocal(t)
-	l.port, l.over = &addr.Port, make(chan struct{})
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err = s.canRegisterLocked(); addr != s.addr {
-		err = fmt.Errorf("%w: the router has the NetID %s", ErrDevice, addr.NetID)
-	}
-	if err != nil {
+	r, err := s.registered(t, addr, remoteAddr(nc))
+	if err != nil { // without the mutex: the router may not read
 		_ = t.WriteControl(transport.KindPortClose, transport.Port(addr.Port))
 		_ = t.Close()
 		return nil, err
 	}
+	return r, nil
+}
+
+// registered starts to answer on the connection to the router that gave the port of addr.
+func (s *Server) registered(t *transport.TCP, addr ams.Addr, remote netip.AddrPort) (*Registration, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if addr != s.addr {
+		return nil, fmt.Errorf("%w: the router has the NetID %s", ErrDevice, addr.NetID)
+	}
+	if err := s.canRegisterLocked(); err != nil {
+		return nil, err
+	}
+	l := newLocal(t)
+	l.port, l.over = &addr.Port, make(chan struct{})
 	s.nextConn++
-	return &Registration{s.linkLocked(&link{id: s.nextConn, remote: remoteAddr(nc), t: t, identity: IdentityLocal, local: l})}, nil
+	return &Registration{s.linkLocked(&link{id: s.nextConn, remote: remote, t: t, identity: IdentityLocal, local: l})}, nil
 }
 
 func (s *Server) canRegisterLocked() error {

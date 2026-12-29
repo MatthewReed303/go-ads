@@ -587,7 +587,7 @@ func (t *trunk) run() {
 		t.end(fmt.Errorf("connect: %w", err))
 		return
 	}
-	defer context.AfterFunc(t.ctx, t.f.h.guarded(t, func() { _ = conn.Close() }))()
+	defer context.AfterFunc(t.ctx, t.f.h.guarded(t, func() { t.f.h.shut("connection", conn.Close) }))()
 	h := t.f.h
 	t.connected(conn, at)
 	h.event(Event{Kind: DeviceConnected, Remote: at, Source: ams.Addr{NetID: router}, Target: ams.Addr{NetID: t.f.target}})
