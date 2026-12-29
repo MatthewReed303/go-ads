@@ -5,17 +5,14 @@ package client
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/internal/events"
 )
 
 // Stats counts what a client did and dropped since [Dial].
@@ -179,44 +176,13 @@ func (c *Client) Stats() Stats {
 }
 
 // maxLogText is how many bytes of the text of an error a log record has.
-const maxLogText = 256
+const maxLogText = events.MaxText
 
 // logText makes the text of an error fit for a log record. An error can quote what a
 // device sent, such as a name: whatever handler writes the record, it gets no control
 // character, nothing that changes the direction of text and no bytes that are no
 // UTF-8, but their escapes, and maxLogText bytes at most.
-func logText(s string) string {
-	plain := len(s) <= maxLogText
-	for _, r := range s {
-		plain = plain && r != utf8.RuneError && unicode.IsPrint(r)
-	}
-	if plain {
-		return s
-	}
-	var b strings.Builder
-	for i, r := range s {
-		if b.Len() > maxLogText-len("\\U0010ffff")-len("…") {
-			b.WriteString("…")
-			break
-		}
-		switch {
-		case r == utf8.RuneError:
-			_, size := utf8.DecodeRuneInString(s[i:])
-			if size != 1 { // the character itself, and no broken byte
-				b.WriteString(`\ufffd`)
-				continue
-			}
-			fmt.Fprintf(&b, `\x%02x`, s[i])
-		case unicode.IsPrint(r):
-			b.WriteRune(r)
-		case r < 0x10000:
-			fmt.Fprintf(&b, `\u%04x`, r)
-		default:
-			fmt.Fprintf(&b, `\U%08x`, r)
-		}
-	}
-	return b.String()
-}
+func logText(s string) string { return events.Text(s) }
 
 // record is a log record made of values the client owns.
 type record struct {

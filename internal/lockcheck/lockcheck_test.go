@@ -23,6 +23,8 @@ var byDefer = []string{
 	"internal/transaction/model",
 	"internal/transaction/reference",
 	"server",
+	"adsmqtt",
+	"client",
 }
 
 // withoutRecover are the packages that release a mutex without defer somewhere, and
@@ -37,10 +39,7 @@ var withoutRecover = map[string]string{
 
 // fewer are the packages that recover and have locks without defer, with how many: the
 // number goes down only, until the package is in byDefer.
-var fewer = map[string]int{
-	"adsmqtt": 11,
-	"client":  25,
-}
+var fewer = map[string]int{}
 
 // Every package of the tree that locks a mutex keeps one of the rules above, and the
 // lists say nothing that the source does not.
