@@ -5,6 +5,7 @@ package adscodec
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"unsafe"
@@ -131,11 +132,54 @@ func TestNewTypesMemory(t *testing.T) {
 	}
 }
 
-// Memory is the estimate that the limits of a table go by, members included.
+// Memory is no less than what an entry keeps, for the entries that keep the most for
+// what they say: a client bounds with it what it keeps of the answers of a device.
 func TestDataTypeMemory(t *testing.T) {
+	names := func(n int) (out []EnumValue) {
+		for i := range n {
+			out = append(out, EnumValue{Value: int64(i % 100)})
+		}
+		return out
+	}
+	for name, e := range map[string]DataType{
+		"nothing":            {},
+		"a name":             {Name: "T", Type: "U"},
+		"long names":         {Name: strings.Repeat("n", 250), Type: strings.Repeat("t", 250), Comment: strings.Repeat("c", 250)},
+		"a member":           {Name: "T", Members: []DataType{{Name: "m", Type: "U", Size: 4}}},
+		"members in members": {Name: "T", Members: []DataType{{Name: "a", Members: []DataType{{Name: "b", Members: []DataType{{Name: "c", Type: "U"}}}}}}},
+		"an array":           {Name: "T", Type: "U", Size: 4, Dimensions: []Dimension{{0, 2}, {0, 2}}},
+		"attributes":         {Name: "T", Attributes: make([]Attribute, 16000)},
+		"names of numbers":   {Name: "T", Type: "SINT", DataType: 16, Size: 1, Enum: names(14400)},
+		"a few of each": {Name: "T", Type: "DINT", DataType: 3, Size: 4, Enum: []EnumValue{{Name: "a", Value: int64(1), Comment: "c", Attributes: []Attribute{{"x", "y"}}}},
+			Attributes: []Attribute{{"x", "y"}}, Methods: []Method{{Name: "M", ReturnType: "INT", Parameters: []Parameter{{Name: "p", Type: "INT", Attributes: []Attribute{{"x", ""}}}}}}},
+	} {
+		b, err := e.Append(nil)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		copies := max(64, 1<<19/len(b))
+		var before, after runtime.MemStats
+		kept := make([]DataType, copies)
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		for i := range kept {
+			if kept[i], _, err = ParseDataType(b); err != nil {
+				t.Fatal(name, err)
+			}
+		}
+		runtime.GC()
+		runtime.ReadMemStats(&after)
+		// The entries themselves are in the list, which was there before.
+		each, says := (int(after.HeapAlloc)-int(before.HeapAlloc))/copies, kept[0].Memory()-sizeOf[DataType]()
+		t.Logf("%s: %d bytes in its answer, %d kept, %d estimated", name, len(b), each, says)
+		if each > says || says > 4*each+256 {
+			t.Errorf("%s: an entry keeps %d bytes, and Memory says %d", name, each, says)
+		}
+		runtime.KeepAlive(kept)
+	}
 	member := DataType{Name: "m", Type: "INT"}
-	whole := DataType{Name: "T", Members: []DataType{member, member}, Enum: make([]EnumValue, 3)}
-	if alone, n := (DataType{Name: "T", Enum: make([]EnumValue, 3)}).Memory(), whole.Memory(); n != alone+2*member.Memory() || member.Memory() <= len("m")+len("INT") {
-		t.Errorf("%d, of which %d without members and %d for each member", n, alone, member.Memory())
+	whole := DataType{Name: "T", Members: []DataType{member, member}}
+	if n := whole.Memory(); n <= 2*member.Memory() || member.Memory() <= sizeOf[DataType]()+len("m")+len("INT") {
+		t.Errorf("%d, and %d for each member", n, member.Memory())
 	}
 }

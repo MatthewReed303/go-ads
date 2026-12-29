@@ -2,7 +2,10 @@
 
 package adscodec
 
-import "fmt"
+import (
+	"fmt"
+	"reflect"
+)
 
 // A device chooses what its type table holds, and a few bytes of it can stand for much
 // more memory here: a name of an enumeration can take three bytes there, and an entry
@@ -58,10 +61,59 @@ func (t *DataType) own() int {
 	return n
 }
 
-// Memory estimates what the entry takes in memory with its members, in bytes: the
-// measure of [TypeLimits].Memory. A caller that keeps entries from several answers of
-// a device can bound them together with it.
-func (t DataType) Memory() int { return t.memory() }
+// Memory is an upper bound of what the entry keeps of memory, in bytes, with all that
+// it points to: its members, its texts and its lists, each with the room that it has
+// and with what the allocator rounds it up to. A caller that keeps entries from several
+// answers of a device can bound them together with it. It is more than the estimate
+// that [TypeLimits].Memory goes by, which is for the entries of one table.
+func (t DataType) Memory() int { return sizeOf[DataType]() + t.kept() }
+
+// sizeOf is the size of a T, without what it points to.
+func sizeOf[T any]() int { return int(reflect.TypeFor[T]().Size()) }
+
+// textRoom is what a text keeps at most, and listRoom a list with room for n things
+// of size bytes: a piece of memory is rounded up by an eighth at most, and by 16 bytes
+// when it is small.
+func textRoom(s string) int { return pieceRoom(len(s)) }
+
+func listRoom(n, size int) int { return pieceRoom(n * size) }
+
+func pieceRoom(n int) int {
+	if n == 0 {
+		return 0
+	}
+	return n + n/8 + 16
+}
+
+func attributesRoom(list []Attribute) int {
+	n := listRoom(cap(list), sizeOf[Attribute]())
+	for _, a := range list {
+		n += textRoom(a.Name) + textRoom(a.Value)
+	}
+	return n
+}
+
+// kept is what an entry points to.
+func (t *DataType) kept() int {
+	n := textRoom(t.Name) + textRoom(t.Type) + textRoom(t.Comment) + attributesRoom(t.Attributes) +
+		listRoom(cap(t.Dimensions), sizeOf[Dimension]()) + listRoom(cap(t.Targets), sizeOf[GUID]()) +
+		listRoom(cap(t.Methods), sizeOf[Method]()) + listRoom(cap(t.Enum), sizeOf[EnumValue]()) +
+		listRoom(cap(t.Members), sizeOf[DataType]())
+	for i := range t.Methods {
+		m := &t.Methods[i]
+		n += textRoom(m.Name) + textRoom(m.Comment) + textRoom(m.ReturnType) + listRoom(cap(m.Parameters), sizeOf[Parameter]())
+		for _, p := range m.Parameters {
+			n += textRoom(p.Name) + textRoom(p.Type) + textRoom(p.Comment) + attributesRoom(p.Attributes)
+		}
+	}
+	for _, e := range t.Enum {
+		n += 16 + textRoom(e.Name) + textRoom(e.Comment) + attributesRoom(e.Attributes) // 16: the value, which is a number behind a pointer
+	}
+	for i := range t.Members {
+		n += t.Members[i].kept()
+	}
+	return n
+}
 
 // memory estimates what an entry takes with its members.
 func (t *DataType) memory() int {

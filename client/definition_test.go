@@ -278,96 +278,108 @@ func TestDefinitionFails(t *testing.T) {
 	})
 }
 
-// What the types of one symbol take when they are read one by one, measured with
-// entries that are as large in memory for their bytes as an entry can be: 14,400 names
-// of an enumeration without a letter in an answer of 43 KB. LIMITATIONS.md has the
-// bound: a definition keeps no more than Limits.TypeMemory, 4 MiB by default, and a
-// symbol with more is refused with the entry that is too much, which no answer makes
-// larger than 2 MiB. Measured with go1.27.5 on darwin/arm64: 40 such entries keep
-// 41.7 MB, about 1.0 MB each, where the estimate counts 1.4 MB; with the default the
-// fifth answer is refused, after 173 KB of answers, with 3.1 MB kept.
+// What the types of one symbol take when they are read one by one, measured with the
+// entries that keep the most for their bytes. LIMITATIONS.md has the bounds: a
+// definition keeps no more than Limits.TypeMemory, 4 MiB by default, whether the symbol
+// is taken or refused, and all that the client allocates until then is at most 8 times
+// that limit and 8 MiB. Each kind of entry is served twice: as more types than the limit
+// has room for, and as two fewer than were asked for then, which is taken.
 func TestDefinitionMemory(t *testing.T) {
-	const entries = 40
-	answers := map[string][]byte{}
-	one := func(name, next string) {
-		e := typeEntry(name, "SINT", 16, 1, typeEntry("m", next, bigType, 4))
-		e.Enum = make([]adscodec.EnumValue, 14400)
-		for j := range e.Enum {
-			e.Enum[j].Value = int64(j % 100)
-		}
-		b, err := e.Append(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		answers[name+"\x00"] = counted(b...)
+	numbers := make([]adscodec.EnumValue, 14400)
+	for j := range numbers {
+		numbers[j].Value = int64(j % 100)
 	}
-	first, _ := typeEntry("ST_X", "", bigType, 4, typeEntry("a", "T_0", bigType, 4)).Append(nil)
-	answers["ST_X\x00"] = counted(first...)
-	for i := range entries {
-		one(fmt.Sprintf("T_%d", i), fmt.Sprintf("T_%d", i+1))
-	}
-	for name, tt := range map[string]struct {
-		memory int   // Limits.TypeMemory
-		want   error // of define
-	}{
-		"the default": {0, ErrLimit},
-		"64 MiB":      {64 << 20, nil},
-		"16 MiB":      {16 << 20, ErrLimit},
+	for name, entry := range map[string]func(name, next string) adscodec.DataType{
+		"names for a type": func(name, next string) adscodec.DataType {
+			return adscodec.DataType{Name: name, Type: next, Size: 2}
+		},
+		"arrays": func(name, next string) adscodec.DataType {
+			return adscodec.DataType{Name: name, Type: next, Size: 2, Dimensions: []adscodec.Dimension{{Length: 1}}}
+		},
+		"a member": func(name, next string) adscodec.DataType {
+			return typeEntry(name, "", bigType, 4, typeEntry("m", next, bigType, 4))
+		},
+		"attributes": func(name, next string) adscodec.DataType {
+			e := typeEntry(name, "", bigType, 4, typeEntry("m", next, bigType, 4))
+			e.Attributes = make([]adscodec.Attribute, 16000)
+			return e
+		},
+		"names of numbers": func(name, next string) adscodec.DataType {
+			e := typeEntry(name, "SINT", 16, 1, typeEntry("m", next, bigType, 4))
+			e.Enum = numbers
+			return e
+		},
 	} {
-		var asked, received int
-		var before, after, later runtime.MemStats
-		var def definition
-		var err error
-		run(t, []Option{WithLimits(Limits{TypeMemory: tt.memory})}, func(t *testing.T, c *Client, d *device) {
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				for {
-					h, err := d.Next()
-					if err != nil {
-						return
-					}
-					b, _ := d.Body()
-					reply := codeOnly(adscodec.CodeSymbolNotFound)
-					if r, err := adscodec.ParseReadRequest(b); h.Command == adscodec.CmdRead && err == nil && r.Group == adscodec.GroupSymbolVersion {
-						reply = counted(1)
-					}
-					if r, err := adscodec.ParseReadWriteRequest(b); h.Command == adscodec.CmdReadWrite && err == nil && r.Group == adscodec.GroupTypeByName {
-						if a, ok := answers[string(r.Data)]; ok {
-							reply = a
-							asked++
-							received += len(a)
-						}
-					}
-					d.send(answerTo(h), reply)
+		for _, limit := range []int{0, 16 << 20} {
+			asked := 1 << 30 // as many as it asks for
+			for _, want := range []error{ErrLimit, nil} {
+				got, made, kept, bytes, err := definitionOf(t, entry, asked, limit)
+				most := cmp.Or(limit, definitionMemory)
+				t.Logf("%s, with a limit of %d: %d answers with %d bytes: %d bytes allocated, %d kept: %v", name, most, got, bytes, made, kept, err)
+				if !errors.Is(err, want) || (err == nil) != (want == nil) {
+					t.Errorf("%s, %d types: %v", name, asked, err)
 				}
-			}()
-			runtime.GC()
-			runtime.ReadMemStats(&before)
-			def, err = c.Device(plcAddr).define(t.Context(), structured)
-			runtime.ReadMemStats(&after)
-			_ = c.Close()
-			<-done
-		})
-		runtime.GC()
-		runtime.ReadMemStats(&later)
-		limit := cmp.Or(tt.memory, definitionMemory)
-		made, kept := int(after.TotalAlloc-before.TotalAlloc), max(int(later.HeapAlloc)-int(before.HeapAlloc), 0)
-		t.Logf("%s: %d answers with %d bytes: %d bytes allocated, %d kept in %d types, limit %d: %v", name, asked, received, made, kept, len(def.types), limit, err)
-		if !errors.Is(err, tt.want) || (err == nil) != (tt.want == nil) {
-			t.Errorf("%s: %v", name, err)
+				if kept > most || made > 8*most+8<<20 {
+					t.Errorf("%s: %d bytes kept and %d allocated, with a limit of %d", name, kept, made, most)
+				}
+				if want == nil && 8*kept < most && got > 100 {
+					t.Errorf("%s: only %d bytes kept in %d types, with a limit of %d", name, kept, got, most)
+				}
+				asked = got - 2
+			}
 		}
-		if kept > limit || tt.want == nil && len(def.types) != entries+1 {
-			t.Errorf("%s: %d bytes kept in %d types, with a limit of %d", name, kept, len(def.types), limit)
-		}
-		// Refused with the entry that is too much: no more was asked for. All that the
-		// client allocated until then, most of it while it decoded and gone again, is
-		// within 6 times the limit and that entry: the entries here take 5.4 times in
-		// allocations what they keep.
-		const entry = 2 << 20
-		if tt.want != nil && (received > limit/8 || made > 6*(limit+entry)) {
-			t.Errorf("%s: %d bytes of answers and %d bytes allocated before it was refused, with a limit of %d", name, received, made, limit)
-		}
-		runtime.KeepAlive(def)
 	}
+}
+
+// definitionOf reads the definition of a symbol whose type names another one, and so
+// on for count types, each made by entry. It returns how many types the client asked
+// for, with how many bytes of answers, what it allocated and what the definition keeps.
+func definitionOf(t *testing.T, entry func(name, next string) adscodec.DataType, count, memory int) (asked, made, kept, bytes int, err error) {
+	t.Helper()
+	var before, after, later runtime.MemStats
+	var def definition
+	run(t, []Option{WithLimits(Limits{TypeMemory: memory, Types: 1 << 20, FrameData: 1 << 30})}, func(t *testing.T, c *Client, d *device) {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				h, err := d.Next()
+				if err != nil {
+					return
+				}
+				b, _ := d.Body()
+				reply := codeOnly(adscodec.CodeSymbolNotFound)
+				if r, err := adscodec.ParseReadRequest(b); h.Command == adscodec.CmdRead && err == nil && r.Group == adscodec.GroupSymbolVersion {
+					reply = counted(1)
+				}
+				if r, err := adscodec.ParseReadWriteRequest(b); h.Command == adscodec.CmdReadWrite && err == nil && r.Group == adscodec.GroupTypeByName {
+					var i int
+					if _, err := fmt.Sscanf(string(r.Data), "T_%d\x00", &i); err == nil && i < count {
+						next := "INT"
+						if i+1 < count {
+							next = fmt.Sprintf("T_%d", i+1)
+						}
+						e, err := entry(fmt.Sprintf("T_%d", i), next).Append(nil)
+						if err != nil {
+							t.Error(err)
+						}
+						reply = counted(e...)
+						asked++
+						bytes += len(reply)
+					}
+				}
+				d.send(answerTo(h), reply)
+			}
+		}()
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		def, err = c.Device(plcAddr).define(t.Context(), adscodec.Symbol{Name: "Main.x", Type: "T_0", DataType: bigType, Size: 4})
+		runtime.ReadMemStats(&after)
+		_ = c.Close()
+		<-done
+	})
+	runtime.GC()
+	runtime.ReadMemStats(&later)
+	runtime.KeepAlive(def)
+	return asked, int(after.TotalAlloc - before.TotalAlloc), max(int(later.HeapAlloc)-int(before.HeapAlloc), 0), bytes, err
 }

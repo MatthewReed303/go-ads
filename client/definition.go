@@ -49,6 +49,11 @@ func (d definition) sameBytes(now definition) error {
 // together when they are read one by one, without Limits.TypeMemory.
 const definitionMemory = 4 << 20
 
+// definitionEntry is what the place of an entry among the types of a definition takes
+// at most, in bytes: the entry and its name in a map that is less than half full after
+// it has grown, and the name rounded up.
+var definitionEntry = 3*(int(reflect.TypeFor[adscodec.DataType]().Size())+16) + 32
+
 // define reads the definition of a symbol. An elementary type other than STRING needs no
 // request.
 func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, error) {
@@ -143,11 +148,14 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 		if err != nil {
 			return def, err
 		}
-		if memory -= e.Memory(); memory < 0 {
+		// Counted as what is kept of it: the entry without what says nothing about the
+		// bytes, its name, and its place among the others.
+		kept := meaning(e)
+		if memory -= definitionEntry + len(key) + kept.Memory(); memory < 0 {
 			return def, fmt.Errorf("type %s: %w: its types take more than %d bytes of memory", s.Type, ErrLimit, cmp.Or(d.c.cfg.limits.TypeMemory, definitionMemory))
 		}
 		def.gap = cmp.Or(def.gap, undescribed(e))
-		def.types[key] = meaning(e)
+		def.types[key] = kept
 		todo = append(todo, e)
 		todo = append(todo, e.Members...)
 	}
