@@ -115,6 +115,13 @@ What is said here about other implementations comes from the interoperability su
 - [LIMITATIONS.md](LIMITATIONS.md#files-and-recordings) has what reading a snapshot, an archive, the types of a symbol and a recording takes, as three bounds each and as measured: all that is allocated, what is in use at one time, and the work in counted steps. Tests fail above each bound, in every configuration that CI runs, and read an input with exactly as many as each limit of these packages allows and one with one more (`TestEveryLimitAtItAndOneOver`).
 - `discovery.Responder.Shutdown` returns when its context ends, also while a handler of the application or a read of the socket has not returned; the responder is closed then, as before.
 - `client.Shutdown` of a client that registered a port at a local router has the time of its context for giving the port back. When the router has not confirmed by then, or within its second, the connection is closed at that moment, nothing of the client is left, and the error is the new `client.ErrPortKept`, with the error of the context in it when the context ended first. Before, `Shutdown` with a context that had ended returned no error for it, and with a router that does not answer it returned none after a second.
+- `server`: `Request.Identity` is set for the items of a sum and for method calls, and `Event.Identity` for `ChangeDone`, `ChangeRefused` and the events of programs, as for single requests and connections.
+- `server`: a handler, a method, an authorizer or a login that panics or ends its goroutine is counted once in `Stats.Panics` and logged, alone and in a sum. A `Forwarding.Dial` or a method of a connection that does so gives back what it held.
+- `server`: a connection whose `Close` panics or ends its goroutine is ended alone, with its `ConnectionClosed`; the server goes on.
+- `server`, `adsserial`: listeners and connections are closed without a lock of the server held, so `Close` and `Shutdown` do not wait for a function of `Events` of `adsmqtt` that reads `Stats`.
+- `server`: failed logins of Secure ADS are counted for an IPv6 network of 64 bits, as for an IPv4 address. With 1024 sources of them, a new source takes the place of the one with the fewest failures, and is no longer refused.
+- `server`: a name in a request is decoded once, and one that is longer than any name of the server is not decoded. 500 names of a sum allocate 8 MiB at most, found or not; with names of 32,000 bytes they allocated hundreds of MiB.
+- `server`: the handle of a method counts against `Limits.Memory` with its name, and is in `Stats.Memory`, until it is released. Without room the answer is `CodeNoMemory`.
 
 ---
 

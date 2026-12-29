@@ -46,7 +46,7 @@ The counters of outcomes count requests, and not calls. Every request that a cal
 | `authorizerFailed` | Those of them where it panicked, was late, had no free place or lost its connection |
 | `authorizerBusy` | Requests refused because they got no place for their decision: the connection had its share with decisions that did not return, or none came free in time. They are in `authorizerFailed` too |
 | `authorizerWaited` | Times that a request waited for a place: of its address, or of the server |
-| `panics` | Functions of the application that panicked or ended their goroutine: a handler, the authorizer, `secure.Server.Login`, the function of `WithEvents`. Also a fault on a goroutine of a connection, which ends that connection |
+| `panics` | Functions of the application that panicked or ended their goroutine, each once: a handler (also of a method, of a service and of an item of a sum), the authorizer, `secure.Server.Login`, the function of `WithEvents`. Also a fault on a goroutine of a connection, or a connection or a listener whose methods do that: it ends that connection |
 | `faults` | Panics of the server itself while it held the lock of what all connections share. After the first one the server closes, as with `Close`: 0 or 1 |
 | `limitsReached` | Refusals because of a limit of connections, handshakes, memory, clients, handles, subscriptions, handlers or learned routes |
 | `firstFrameLate` | Connections closed by `WithFirstFrameTimeout` |
@@ -108,7 +108,7 @@ It needs no rights. It is tested with TCP and with TLS. With MQTT and a serial l
 | Warn | `ads server: authorizer failed` | `cause`, `conn`, `remote`, `suppressed` |
 | Warn | `ads server: limit reached` | `cause`, and `conn` and `remote` when it was that of a connection; `suppressed` |
 | Warn | `ads server: accept failed` | `suppressed` |
-| Error | `ads server: callback panicked` | `callback`: `handler`, `authorizer`, `login`, `events`, `connection`, `notifications` or `close` |
+| Error | `ads server: callback panicked` | `callback`: `handler`, `authorizer`, `login`, `events`, `connection`, `notifications`, `close` or `server` |
 | Error | `ads server: fault in the state of the server: it closes` | |
 | Info | `ads server: shutting down`, `ads server: closed` | |
 
@@ -136,7 +136,7 @@ An event has `Cause`, a value that says why: `server.CauseNoRoute`, `CauseLogin`
 |---|---|
 | `ConnectionAccepted` | `Identity`: how the peer is known. With Secure ADS `Secure` has what was verified: the NetID of its router (also in `Source`), the SHA-256 fingerprint of its certificate, the verified name when a CA was used, and the common name, serial number and end of validity of the certificate. The common name is what the certificate says, and proves nothing by itself |
 | `ConnectionRefused` | `Cause`. After a handshake that got as far as a certificate, `Secure` has what the peer showed, which was not accepted: `Identity` stays empty |
-| `ConnectionClosed` | `Cause`. `Suppressed` has the refused requests of the connection that no event told of |
+| `ConnectionClosed` | `Cause`. Every `ConnectionAccepted` has one, also when the `Close` of the connection panics or ends its goroutine. `Suppressed` has the refused requests of the connection that no event told of |
 | `RouteAdded` | `Secure`, as above. It is made in one step with the route: a login that the application accepted has both, also when its connection ended before the answer |
 | `RouteForgotten` | The route of a login, with the NetID in `Source` and the address in `Remote`, made room for a newer one |
 | `RequestRefused` | A request that `WithAuthorizer` refused: `Operation`, `Identity`, the addresses, the command, the index group and offset, the `Code` that the client got, and as `Cause` `CauseAuthorizer` or `CauseAuthorizerFailed` |
@@ -155,7 +155,7 @@ In the class of connections, routes, programs and devices the 384 places are sha
 
 The order of events of this class is the order of coming. An event that got the place of one that was taken out can reach the function before an event of another class that came between the two.
 
-A number in `Suppressed` is told once and not lost: when the queue has no room for the event that carries it, the number stays with its source, connection or limit for the next event that the queue takes. `Reason` and the names in `Secure` have 256 bytes at most, with escapes for control characters, so the full queue of 1152 events holds 2 MiB at most.
+A number in `Suppressed` is told once and not lost: when the queue has no room for the event that carries it, the number stays with its source, connection or limit for the next event that the queue takes. `Reason` and the names in `Secure` have 256 bytes at most, with escapes for control characters, so the full queue of 1152 events holds 2.5 MiB at most (measured: 2.13 MB).
 
 A function of `WithEvents` that panics loses that event and gets the next one; the counter `panics` has it.
 
