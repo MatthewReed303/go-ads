@@ -3,6 +3,7 @@
 package server_test
 
 import (
+	"bytes"
 	"encoding/hex"
 	"fmt"
 	"testing"
@@ -50,6 +51,23 @@ func TestArraySymbolDataType(t *testing.T) {
 			if s, err := d.Symbol(ctx, name); err != nil || s.DataType != want {
 				t.Errorf("%s: data type %d, %v; want %d", typ, s.DataType, err, want)
 			}
+		}
+		// Beside the recorded entry of MAIN.arBytes, field for field. Size, data type, the
+		// lengths and both names are the same bytes. The device has another address, the
+		// flags 0x108 for the GUID of the type, and that GUID behind the comment, which this
+		// server does not send. So the size is that of the whole array, and the type name
+		// the array's: AdsLib's tool, which decides by the data type alone, prints the
+		// first element of such an array from this server as it would from that device.
+		recorded, _ := hex.DecodeString("580000004040000038e205000004000011000000080100000c00170000004d41494e2e61724279746573004152524159205b302e2e313032335d204f4620425954450000b57641644373e00203c9ff0afc139b1d00000000")
+		if err := b.AddTypes(adscodec.DataType{Name: "ARRAY [0..1023] OF BYTE", Type: "BYTE", DataType: 17, Size: 1024, Dimensions: dim(1024)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.AddSymbol(server.Symbol{Name: "MAIN.arBytes", Type: "ARRAY [0..1023] OF BYTE"}); err != nil {
+			t.Fatal(err)
+		}
+		entry, err := d.ReadWrite(ctx, adscodec.GroupInfoByNameEx, 0, 1000, []byte("MAIN.arBytes\x00"))
+		if err != nil || len(entry) != 68 || !bytes.Equal(entry[12:20], recorded[12:20]) || !bytes.Equal(entry[24:68], recorded[24:68]) {
+			t.Errorf("%x, %v\nrecorded %x", entry, err, recorded[:68])
 		}
 		// On the wire: the data type is behind the size, in the answer to 0xF009.
 		if err := b.AddSymbol(server.Symbol{Name: "Main.list", Type: "ARRAY [0..9] OF INT"}); err != nil {

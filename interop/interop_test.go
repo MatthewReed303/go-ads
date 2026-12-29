@@ -1339,7 +1339,16 @@ func testServer(t *testing.T, net lan, f Fixture, raw []byte) {
 						check("read-raw", hexData, "--index-group", fmt.Sprint(server.SymbolGroup), "--index-offset", fmt.Sprint(offset), "--length", fmt.Sprint(len(data)))
 					}
 					switch s.Type {
-					case "SINT", "LINT", "WSTRING(20)", "ARRAY [0..4] OF INT", "ST_Sample":
+					case "ARRAY [0..4] OF INT":
+						// SymbolAccess::Read of AdsLib decides by the data type of the symbol alone. For an
+						// array that is the type of the elements, as on a TwinCAT 3 device, so the tool
+						// prints the first element of ten bytes that it read.
+						if adapter == "adslib" {
+							check("read-value", `{"value":1}`, "--symbol", s.Name)
+							break
+						}
+						fallthrough
+					case "SINT", "LINT", "WSTRING(20)", "ST_Sample":
 						if adapter == "adslib" { // the library does not convert these
 							if a := run("read-value", "--symbol", s.Name); a.String() != "unsupported" {
 								t.Errorf("read-value %s: %s", s.Name, a)

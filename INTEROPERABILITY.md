@@ -223,7 +223,7 @@ This shows that others understand what the server makes of the file, not that a 
 | ads (Rust) | What the adapter offers | |
 | ads-client | What the adapter offers | |
 | ads-async | Information, symbol table, reads, writes, notifications | Types of 64 bits, see below |
-| PLC4X | Information, WriteControl, the symbol table, cyclic notifications, reads and writes of bytes, by name too, and of dates, times of day, arrays and structures by type | Elementary types by type: PLC4X looks them up in the type table, and the fixture has no entries for them |
+| PLC4X | Information, WriteControl, the symbol table, cyclic notifications and those on change, reads and writes of bytes, by name too, and of elementary types, strings, dates, times of day, arrays and structures by type: PLC4X looks elementary types up in the type table, where the server lists them | Enumerations, see below |
 | pyads (AdsLib) | What the adapter offers | |
 | aioads | What the adapter offers: symbols, types, reads of all values by type, bytes, notifications, sum read and read-write, routes over MQTT | Information about the device: it reads 20 bytes for a name of 16. A device state other than 0 |
 
@@ -237,12 +237,11 @@ Each client but aioads, which only reads them, writes 30 values by type: both li
 
 | Client | Deviates |
 |---|---|
-| Beckhoff .NET | LWORD: bytes instead of a number, and no write, when the type table has no entry for it, as here |
-| AdsLib | **Writes wrong bytes for SINT and LINT and reports a success**: the text of the number. The adapter does not offer the other types that the library does not know |
+| AdsLib | **Writes wrong bytes for SINT and LINT and reports a success**: the text of the number. The adapter does not offer the other types that the library does not know. An array by type: its tool decides by the data type of the symbol alone, which is that of the elements, as on a TwinCAT 3 device, and gives the first element |
 | ads-client | **An array with two dimensions: writes 24 bytes for 12, over the next variable**. No LDATE, LTIME_OF_DAY and LDATE_AND_TIME |
-| ads-async | Types of 64 bits, WSTRING, arrays with two dimensions or a negative index, nested structures, and STRING outside ASCII |
-| pyads | Sends a STRING as UTF-8. No arrays with two dimensions or a negative index, no nested structures |
-| PLC4X | Elementary types, strings and enumerations, see above; the largest LTIME, LDATE and LDT |
+| ads-async | Types of 64 bits, WSTRING, nested structures, and STRING outside ASCII. It reads an array with two dimensions as one list, and writes no array with two dimensions or a negative index |
+| pyads | Sends a STRING as UTF-8. It reads an array with two dimensions as one list and does not write one. No nested structures |
+| PLC4X | Enumerations; the largest LTIME, LDATE and LDT |
 
 As bytes, by name, every client reads and writes all of them.
 
