@@ -515,7 +515,7 @@ func TestReadMemory(t *testing.T) {
 		"a number that is too large":                  {content(false, "", list(MaxVariables/2, "{}")+`,{"size":1e999},`+list(MaxVariables/2-1, "{}")), ErrFile, 0, MaxVariables, 0},
 		"no JSON at its end":                          {content(false, "", list(MaxVariables, "{}")) + "}", ErrFile, -1, 0, 0},
 		"arrays in arrays, deeper than a document is": {strings.Repeat("[", 10_001), ErrFile, -1, 0, 0},
-		"arrays in arrays in a value":                 {content(false, "", `{"name":"x","type":"X","indexGroup":0,"indexOffset":0,"size":1,"dataType":17,"flags":0,"missing":"x","value":`+strings.Repeat("[", 9_990)+strings.Repeat("]", 9_990)+`}`), ErrFile, -1, 0, 0},
+		"arrays in arrays in a value":                 {content(false, "", `{"name":"x","type":"X","indexGroup":0,"indexOffset":0,"size":1,"dataType":17,"flags":0,"missing":"x","value":`+strings.Repeat("[", 9_990)+strings.Repeat("]", 9_990)+`}`), ErrFile, 0, 1, 0}, // it is decoded: encoding/json takes memory for the depth
 	} {
 		var before, after, later runtime.MemStats
 		r := strings.NewReader(tt.text)
