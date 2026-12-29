@@ -103,10 +103,7 @@ func newHost(opts []Option) (*host, error) {
 	return h, nil
 }
 
-// ListenAndServe listens on a TCP address and serves until Close, which makes
-// it return [ErrClosed]. With an empty address it listens on [DefaultAddress],
-// or [DefaultSecureAddress] with [WithTLS].
-// An address without a host, such as ":48898", means every interface.
+// ListenAndServe is [Server.ListenAndServe] and [Router.ListenAndServe].
 func (h *host) ListenAndServe(address string) error {
 	if address == "" {
 		address = DefaultAddress
@@ -124,8 +121,7 @@ func (h *host) ListenAndServe(address string) error {
 	return h.Serve(ln)
 }
 
-// Serve accepts connections on ln until Close, or until ln fails for good. It
-// closes ln.
+// Serve is [Server.Serve] and [Router.Serve].
 func (h *host) Serve(ln net.Listener) error { return h.serve(ln, false) }
 
 func (h *host) serve(ln net.Listener, local bool) error {
@@ -508,12 +504,7 @@ func (h *host) goroutineEnded() {
 	}
 }
 
-// Close stops listening and closes every connection at once. It does not wait for
-// handlers, the authorizer, the event function or the logger, so that they may call it;
-// Done and Wait do. What a handler returns after Close is not sent, but still
-// reported as an event. Shutdown is the orderly end.
-//
-// Close is safe to call more than once and from multiple goroutines.
+// Close is [Server.Close] and [Router.Close].
 func (h *host) Close() error {
 	h.mu.Lock()
 	first := !h.closed
@@ -537,22 +528,7 @@ func (h *host) Close() error {
 	return nil
 }
 
-// Shutdown ends the server in order: it stops listening and takes no new connection, lets
-// the requests that have begun get their answers, and then closes each connection and
-// does what Close does. A request that comes while it waits is answered with
-// [adscodec.CodeTargetPortNotFound] and not carried out. Subscriptions end with their
-// connection, without a last sample.
-//
-// A request has begun when the server has read its header. It is over when its answer was
-// written to the connection, or dropped; one that a router passed on, when the answer of
-// the device or the program came back. Shutdown waits for that until ctx ends, and for
-// nothing else: not for a handler that goes on after its request got the answer that it
-// took too long, and not for the event function or the logger, which Wait is for. When
-// ctx ends first, it closes what is left as Close does and returns the error of ctx; the
-// requests that ran then get no answer.
-//
-// Shutdown is safe to call more than once and from multiple goroutines, and together
-// with Close, which wins. A handler must not call it: it would wait for itself.
+// Shutdown is [Server.Shutdown] and [Router.Shutdown].
 func (h *host) Shutdown(ctx context.Context) error {
 	h.mu.Lock()
 	if !h.closed && !h.draining {
@@ -627,12 +603,10 @@ func (h *host) idleLocked(l *link) bool {
 	return true
 }
 
-// Done returns a channel that is closed when the server is closed and the last
-// handler and event call returned.
+// Done is [Server.Done] and [Router.Done].
 func (h *host) Done() <-chan struct{} { return h.done }
 
-// Wait waits for Done or the end of ctx. A handler must not call it:
-// it would wait for itself.
+// Wait is [Server.Wait] and [Router.Wait].
 func (h *host) Wait(ctx context.Context) error {
 	select {
 	case <-h.done:
@@ -698,7 +672,7 @@ type counters struct {
 	unauthorized, failedDecisions, panics, limits, firstFrame, routesForgotten, refusedSuppressed       atomic.Uint64
 }
 
-// Stats returns the counters. They stay readable after Close.
+// Stats is [Server.Stats] and [Router.Stats].
 func (h *host) Stats() Stats {
 	h.mu.Lock()
 	conns := len(h.links)

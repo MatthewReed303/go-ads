@@ -932,9 +932,7 @@ func (c *conn) info() ClientInfo {
 	return i
 }
 
-// Clients returns who used a device and what they hold, sorted by connection and
-// address. A client is an AMS address on one connection; several can share one. When
-// there are as many as [Limits].Clients, those that hold nothing are not in it any more.
+// Clients is [Server.Clients] and [Router.Clients].
 func (h *host) Clients() []ClientInfo {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -962,14 +960,7 @@ func byConnection(a, b ClientInfo) int {
 	return strings.Compare(a.Client.String()+" "+a.Device.String(), b.Client.String()+" "+b.Device.String())
 }
 
-// ReleaseClient ends all that a client holds on a connection, as if the connection of
-// that client alone had ended: symbol handles, subscriptions, files, and the requests that
-// run, which get no answer. It reports whether there was anything of the client. The
-// client can go on, and is not told.
-//
-// It is for a server at the router of another vendor, see [Server.Register]: that one
-// does not say when a client crashed. A client that only listens to notifications sends
-// nothing either, so silence proves nothing.
+// ReleaseClient is [Server.ReleaseClient] and [Router.ReleaseClient].
 func (h *host) ReleaseClient(connID uint64, client ams.Addr) bool {
 	h.mu.Lock()
 	var of *link
