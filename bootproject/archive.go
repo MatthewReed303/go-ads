@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -344,7 +345,11 @@ func directory(r io.ReaderAt, size int64) error {
 		if n, _ := r.ReadAt(l[:], max(at-locator, 0)); at >= locator && n == locator && string(l[:4]) == "PK\x06\x07" &&
 			binary.LittleEndian.Uint32(l[4:]) == 0 && binary.LittleEndian.Uint32(l[16:]) == 1 {
 			var e [end64]byte
-			at = int64(min(binary.LittleEndian.Uint64(l[8:]), uint64(size)))
+			far := binary.LittleEndian.Uint64(l[8:])
+			if far > math.MaxInt64 {
+				return nil // archive/zip says what is wrong with it
+			}
+			at = min(int64(far), size)
 			if n, _ := r.ReadAt(e[:], at); n < end64 || string(e[:4]) != "PK\x06\x06" {
 				return nil // archive/zip says what is wrong with it
 			}

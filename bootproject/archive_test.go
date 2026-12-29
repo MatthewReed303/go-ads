@@ -512,7 +512,10 @@ func TestDirectoryIsCountedFirst(t *testing.T) {
 	cut := empty(1)
 	cut[len(cut)-2] = 5 // bytes of a comment that is not there
 	broken := bytes.Clone(million)
-	broken[len(broken)-22-20-56] = 'p' // the record of ZIP64 is none
+	broken[len(broken)-22-20-56] = 'p'                         // the record of ZIP64 is none
+	far, further := bytes.Clone(million), bytes.Clone(million) // the record of ZIP64 is after the end
+	binary.LittleEndian.PutUint64(far[len(far)-22-20+8:], 1<<62)
+	binary.LittleEndian.PutUint64(further[len(further)-22-20+8:], 1<<63)
 	uncounted := short(empty(1<<16 + 10))
 	for name, tt := range map[string]struct {
 		b    []byte
@@ -524,6 +527,8 @@ func TestDirectoryIsCountedFirst(t *testing.T) {
 		"a million, counted in 16 bits":         {short(million), ErrLimit},
 		"a comment that is cut":                 {cut, ErrArchive},
 		"an end of the newer kind that is none": {broken, ErrArchive},
+		"an end of the newer kind far away":     {far, ErrArchive},
+		"an end further than a file is long":    {further, ErrArchive},
 		// Ten entries by the count, and 65,546 in a directory that is not too long: they
 		// are read, and counted then.
 		"more entries than the end counts": {uncounted, ErrLimit},

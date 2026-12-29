@@ -5,6 +5,7 @@
 package measure
 
 import (
+	"math"
 	"runtime"
 	"runtime/debug"
 	"time"
@@ -77,7 +78,7 @@ func measured(f func() any, looks bool) Taken {
 			runtime.ReadMemStats(&began)
 			runtime.GC()
 			runtime.ReadMemStats(&ended)
-			t.Peak, t.Samples = max(t.Peak, int(ended.HeapAlloc)-int(ended.TotalAlloc-began.TotalAlloc)), t.Samples+1
+			t.Peak, t.Samples = max(t.Peak, size(ended.HeapAlloc)-size(ended.TotalAlloc-began.TotalAlloc)), t.Samples+1
 			pause := shortest
 			if t.Samples > first {
 				pause = max(shortest, 3*time.Since(start), time.Since(running)/part)
@@ -101,9 +102,9 @@ func measured(f func() any, looks bool) Taken {
 	runtime.ReadMemStats(&later)
 	runtime.KeepAlive(v)
 	t.Time = took
-	t.Allocated = int(after.TotalAlloc - before.TotalAlloc)
-	t.Kept = max(int(later.HeapAlloc)-int(before.HeapAlloc), 0)
-	t.Peak = max(t.Peak-int(before.HeapAlloc), t.Kept)
+	t.Allocated = size(after.TotalAlloc - before.TotalAlloc)
+	t.Kept = max(size(later.HeapAlloc)-size(before.HeapAlloc), 0)
+	t.Peak = max(t.Peak-size(before.HeapAlloc), t.Kept)
 	if !looks {
 		t.Peak = max(t.Allocated, t.Kept)
 	}
@@ -115,4 +116,11 @@ func measured(f func() any, looks bool) Taken {
 func collect() {
 	runtime.GC()
 	runtime.GC()
+}
+
+func size(n uint64) int {
+	if n > math.MaxInt {
+		return math.MaxInt // where an address has 32 bits, a call can allocate more in all
+	}
+	return int(n)
 }

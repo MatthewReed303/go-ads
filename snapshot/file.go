@@ -141,7 +141,9 @@ func (s *Snapshot) Complete() bool {
 	return !slices.ContainsFunc(s.Variables, func(v Variable) bool { return v.Missing != "" })
 }
 
-// The file has names of its own, so that a change of the API does not change it.
+// The file has names of its own, so that a change of the API does not change it. An
+// exactjson.List has things without lists in them. A file can have many of them, and each
+// is decoded into memory of its size.
 type (
 	fileJSON struct {
 		Format  string          `json:"format"`
@@ -172,16 +174,16 @@ type (
 		Version string `json:"version,omitempty"`
 	}
 	typeJSON struct {
-		Name       string                   `json:"name"`
-		Type       string                   `json:"type,omitempty"`
-		Size       uint32                   `json:"size"`
-		Offset     uint32                   `json:"offset,omitempty"`
-		DataType   uint32                   `json:"dataType"`
-		Flags      uint32                   `json:"flags,omitempty"`
-		Dimensions list[adscodec.Dimension] `json:"dimensions,omitempty"`
-		Members    []typeJSON               `json:"members,omitempty"`
-		Enum       list[enumJSON]           `json:"enum,omitzero"`
-		Attributes list[attributeJSON]      `json:"attributes,omitzero"`
+		Name       string                             `json:"name"`
+		Type       string                             `json:"type,omitempty"`
+		Size       uint32                             `json:"size"`
+		Offset     uint32                             `json:"offset,omitempty"`
+		DataType   uint32                             `json:"dataType"`
+		Flags      uint32                             `json:"flags,omitempty"`
+		Dimensions exactjson.List[adscodec.Dimension] `json:"dimensions,omitempty"`
+		Members    []typeJSON                         `json:"members,omitempty"`
+		Enum       exactjson.List[enumJSON]           `json:"enum,omitzero"`
+		Attributes exactjson.List[attributeJSON]      `json:"attributes,omitzero"`
 	}
 	enumJSON struct {
 		Name  string      `json:"name"`
@@ -191,26 +193,23 @@ type (
 		Name  string `json:"name"`
 		Value string `json:"value,omitempty"`
 	}
-	// list is a list of things that have no lists in them. A file can have many of
-	// them, and each is decoded into memory of its size.
-	list[T any] = exactjson.List[T]
 
 	// A variable has its bytes as hex, and its value for people: what the bytes convert
 	// to, which is not there when no type of the file describes the bytes, or when the
 	// variable is missing.
 	variableJSON         = variableOf[json.RawMessage, string]
 	variableOf[V, H any] struct {
-		Name       string              `json:"name"`
-		Type       string              `json:"type"`
-		Group      uint32              `json:"indexGroup"`
-		Offset     uint32              `json:"indexOffset"`
-		Size       uint32              `json:"size"`
-		DataType   uint32              `json:"dataType"`
-		Flags      uint32              `json:"flags"`
-		Attributes list[attributeJSON] `json:"attributes,omitzero"`
-		Value      V                   `json:"value,omitempty"`
-		Hex        H                   `json:"hex,omitempty"`
-		Missing    string              `json:"missing,omitempty"`
+		Name       string                        `json:"name"`
+		Type       string                        `json:"type"`
+		Group      uint32                        `json:"indexGroup"`
+		Offset     uint32                        `json:"indexOffset"`
+		Size       uint32                        `json:"size"`
+		DataType   uint32                        `json:"dataType"`
+		Flags      uint32                        `json:"flags"`
+		Attributes exactjson.List[attributeJSON] `json:"attributes,omitzero"`
+		Value      V                             `json:"value,omitempty"`
+		Hex        H                             `json:"hex,omitempty"`
+		Missing    string                        `json:"missing,omitempty"`
 	}
 	// variableRead is a variable of a file that is read: its value and its bytes stay
 	// where they are in the file, which has no copy of them made then.
@@ -318,11 +317,11 @@ const (
 		adscodec.TypeFlagEnumInfo | adscodec.TypeFlagExtended
 )
 
-func toAttributes(of []adscodec.Attribute) list[attributeJSON] {
+func toAttributes(of []adscodec.Attribute) exactjson.List[attributeJSON] {
 	if of == nil {
 		return nil // the device announced some that could not be read, when the flag is set
 	}
-	out := list[attributeJSON]{}
+	out := exactjson.List[attributeJSON]{}
 	for _, a := range of {
 		out = append(out, attributeJSON(a))
 	}
@@ -336,7 +335,7 @@ func toType(t adscodec.DataType) typeJSON {
 		out.Members = append(out.Members, toType(m))
 	}
 	if t.Enum != nil {
-		out.Enum = list[enumJSON]{}
+		out.Enum = exactjson.List[enumJSON]{}
 	}
 	for _, e := range t.Enum {
 		out.Enum = append(out.Enum, enumJSON{e.Name, json.Number(fmt.Sprint(e.Value))})
@@ -849,7 +848,7 @@ func (t typeJSON) entry(left *int, depth int) (adscodec.DataType, error) {
 	return out, nil
 }
 
-func fromAttributes(of list[attributeJSON]) []adscodec.Attribute {
+func fromAttributes(of exactjson.List[attributeJSON]) []adscodec.Attribute {
 	if of == nil {
 		return nil
 	}

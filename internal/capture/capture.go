@@ -261,7 +261,7 @@ func pcap(b []byte, order binary.ByteOrder, unit time.Duration) ([]Packet, error
 	}
 	// Counted first, by their lengths: the list has its size from the start.
 	count := 0
-	for rest := b[24:]; len(rest) >= 16 && uint64(order.Uint32(rest[8:])) <= uint64(len(rest)-16); count++ {
+	for rest := b[24:]; len(rest) >= 16 && int64(order.Uint32(rest[8:])) <= int64(len(rest))-16; count++ {
 		rest = rest[16+order.Uint32(rest[8:]):]
 	}
 	all := make([]Packet, 0, count)
