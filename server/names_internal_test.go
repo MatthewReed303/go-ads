@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
@@ -170,7 +171,7 @@ func TestNamesAtAndOverTheirLength(t *testing.T) {
 // released or its client is gone. Handles of symbols have no name.
 func TestMemoryOfMethodHandles(t *testing.T) {
 	const each = 256 + len("Main.st")
-	c := deviceOfNames(t, WithLimits(Limits{Memory: 10*each + each/2}))
+	c := deviceOfNames(t, WithLimits(Limits{Memory: 8 * (10*each + each/2)}))
 	open := func(name string) (uint32, adscodec.ReturnCode) {
 		o, _ := c.readWriteOwn(adscodec.ReadWriteRequest{Group: adscodec.GroupHandleByName, ReadLength: 4, Data: []byte(name)})
 		if o.code != adscodec.CodeOK {
@@ -214,7 +215,7 @@ func TestMemoryOfMethodHandles(t *testing.T) {
 // Where an address has 32 bits they keep less: up to half of it.
 func TestMethodHandlesTakeWhatIsCounted(t *testing.T) {
 	for _, letters := range []int{1, 4000} {
-		c := deviceOfNames(t)
+		c := deviceOfNames(t, WithLimits(Limits{Memory: 256 << 20})) // an eighth has all of them
 		member := strings.Repeat("m", letters)
 		if err := errors.Join(c.s.AddTypes(adscodec.DataType{Name: "OUTER", DataType: 65, Size: 2, Members: []adscodec.DataType{{Name: member, Type: "ST", DataType: 65, Size: 2}}}),
 			c.s.AddSymbol(Symbol{Name: "Main.o", Type: "OUTER"})); err != nil {
@@ -240,5 +241,88 @@ func TestMethodHandlesTakeWhatIsCounted(t *testing.T) {
 			t.Errorf("names of %d bytes: %d bytes kept, %d counted", len("Main.o.")+letters, kept, counted)
 		}
 		c.end()
+	}
+}
+
+// The handles of methods of one connection have an eighth of the memory, and those of one
+// source a quarter, so that other clients have the rest. Each has one handle at least.
+func TestShareOfMethodHandles(t *testing.T) {
+	const each = 256 + len("Main.st")
+	ask := adscodec.ReadWriteRequest{Group: adscodec.GroupHandleByName, ReadLength: 4, Data: []byte("Main.st#Start")}
+	for _, tt := range []struct {
+		name                   string
+		memory                 int
+		ofConnection, ofSource int
+	}{
+		{"shares", 16 * each, 2, 4},
+		{"one at least", 3 * each, 1, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := deviceOfNames(t, WithLimits(Limits{Memory: tt.memory}))
+			// all opens as many handles as the connection gets, and returns the code of the end.
+			all := func(c *conn) (n int, code adscodec.ReturnCode) {
+				for {
+					o, _ := c.readWriteOwn(ask)
+					if o.code != adscodec.CodeOK {
+						return n, o.code
+					}
+					n++
+				}
+			}
+			at := func(address string) *conn {
+				l := &link{h: c.h, frame: c.frame, ctx: t.Context(), remote: netip.AddrPortFrom(netip.MustParseAddr(address), 5000)}
+				return newConn(l, c.s, ams.Addr{})
+			}
+			var conns []*conn
+			opened := 0
+			for _, one := range []struct {
+				address string
+				first   bool // of its source
+			}{
+				{"192.0.2.1", true}, {"::ffff:192.0.2.1", false}, {"192.0.2.1", false},
+				{"2001:db8::1", true}, {"2001:db8::2", false}, {"2001:db8::3", false},
+			} {
+				c := at(one.address)
+				conns = append(conns, c)
+				want := tt.ofConnection
+				if one.first {
+					opened = 0
+				}
+				want = min(want, tt.ofSource-opened)
+				n, code := all(c)
+				if opened += n; n != want || code != adscodec.CodeNoMemory || int(c.link.handles.Load()) != n {
+					t.Errorf("%s: %d handles and %v, want %d", one.address, n, code, want)
+				}
+			}
+			if n := int(c.h.memory.Load()); n != 2*tt.ofSource*each {
+				t.Errorf("%d bytes held", n)
+			}
+			if o, _ := conns[0].readWriteOwn(adscodec.ReadWriteRequest{Group: adscodec.GroupHandleByName, ReadLength: 4, Data: []byte("Main.st")}); o.code != adscodec.CodeOK {
+				t.Error("the handle of a symbol:", o.code)
+			}
+			// What is given back can be taken again, by another connection of the source too.
+			for handle, to := range conns[0].handles {
+				if to.method != nil {
+					if code, _ := conns[0].writeOwn(ams.Header{}, adscodec.WriteRequest{Group: adscodec.GroupReleaseHandle, Data: adscodec.AppendHandle(nil, handle)}); code != adscodec.CodeOK {
+						t.Fatal(code)
+					}
+					break
+				}
+			}
+			if n, _ := all(conns[2]); n != 1 {
+				t.Errorf("%d handles after one was released", n)
+			}
+			for _, c := range conns {
+				c.end()
+			}
+			if c.h.memory.Load() != 0 || len(c.h.methods) != 0 || conns[0].methods != 0 || conns[2].methods != 0 {
+				t.Errorf("in the end %d bytes, %v", c.h.memory.Load(), c.h.methods)
+			}
+			// A handle that is refused for another reason costs nothing of the share.
+			c.h.cfg.limits.Handles = 0
+			if n, code := all(at("192.0.2.1")); n != 0 || code != adscodec.CodeNoMoreHandles || len(c.h.methods) != 0 {
+				t.Errorf("%d handles, %v, %v", n, code, c.h.methods)
+			}
+		})
 	}
 }

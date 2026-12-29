@@ -352,6 +352,7 @@ func (c *conn) end() {
 	defer c.handleMu.Unlock()
 	for _, to := range c.handles {
 		c.h.memory.Add(-to.reserved)
+		c.releasesMethod(to.reserved)
 	}
 	c.link.handles.Add(-int32(len(c.handles)))
 	c.handles = nil

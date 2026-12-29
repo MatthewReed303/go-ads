@@ -44,6 +44,7 @@ type link struct {
 	handles, subs atomic.Int32    // of all clients and devices, for the limits
 	files         atomic.Int32    // open files and listings of its clients at devices on other machines
 	held          atomic.Int64    // memory of the samples in all batches
+	methods       int64           // memory of the handles of methods, for its share; h.shareMu guards it
 	ended         int             // subscriptions that its clients had at devices on other machines; h.mu guards it
 	local         *local          // of a program on this machine, or to its router; nil without
 	// For Shutdown: the reader has a request, handlers of this connection hold a slot,
@@ -850,6 +851,7 @@ func (c *conn) writeOwn(h ams.Header, r adscodec.WriteRequest) (adscodec.ReturnC
 		if to, ok := c.handles[handle]; err == nil && ok {
 			delete(c.handles, handle)
 			c.h.memory.Add(-to.reserved)
+			c.releasesMethod(to.reserved)
 			c.link.handles.Add(-1)
 			code = adscodec.CodeOK
 		}
@@ -1013,7 +1015,12 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 	if c.handles == nil { // the device left the router
 		return failed(adscodec.CodeNoMoreHandles), true
 	}
+	if !c.keepsMethod(held.n) {
+		c.h.limitReached(CauseMemoryLimit, c.link)
+		return failed(adscodec.CodeNoMemory), true
+	}
 	if !take(&c.link.handles, c.h.cfg.limits.Handles) {
+		c.releasesMethod(held.n)
 		c.h.limitReached(CauseHandleLimit, c.link)
 		return failed(adscodec.CodeNoMoreHandles), true
 	}
