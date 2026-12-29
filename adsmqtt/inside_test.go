@@ -107,3 +107,16 @@ func TestWhy(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A function of Events that returns just when the time of Close is over is no function
+// that still runs.
+func TestSettleAfterTheFunctionReturned(t *testing.T) {
+	n := &notes{done: make(chan struct{})}
+	if err := n.settle(); !errors.Is(err, ErrEventsRunning) || !n.quiet {
+		t.Error(err)
+	}
+	close(n.done)
+	if err := n.settle(); err != nil {
+		t.Error(err)
+	}
+}

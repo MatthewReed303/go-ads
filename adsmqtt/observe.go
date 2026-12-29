@@ -176,6 +176,11 @@ func (n *notes) wait(patience time.Duration) error {
 		case <-t.C:
 		}
 	}
+	return n.settle()
+}
+
+// settle ends the calls of the function, and says whether one still runs.
+func (n *notes) settle() error {
 	n.mu.Lock()
 	n.quiet = true
 	n.mu.Unlock()
