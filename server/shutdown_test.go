@@ -208,7 +208,7 @@ func (l timed) CloseContext(ctx context.Context) error {
 	case l.with <- ctx:
 	default:
 	}
-	return l.Listener.Close()
+	return l.Close()
 }
 
 // Shutdown closes such a listener with its context, so that the end in order takes

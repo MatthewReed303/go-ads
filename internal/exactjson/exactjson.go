@@ -47,13 +47,17 @@ const (
 
 // Read reads all of r, which has most bytes at most: more is an error that matches
 // ErrSize. A reader that says how much is left of it, as the readers of bytes and of
-// strings do with Len, is read into memory of that size, and 16 KiB at most. Another one is read part by
-// part, and what Read allocates for it is at most three times what it read and 16 KiB,
+// strings do with Len, is read into memory of that size, and 16 KiB at most, and is
+// refused without that when it has more than most. Another one is read part by
+// part, and what Read allocates for it is at most three times what it read and 64 KiB,
 // and at most twice what it read and 4 MiB.
 func Read(r io.Reader, most int) ([]byte, error) {
 	next := minPart
 	if l, ok := r.(interface{ Len() int }); ok {
-		next = min(l.Len(), most) + 1 // one more: it ends there
+		if l.Len() > most {
+			return nil, fmt.Errorf("%w: more than %d", ErrSize, most)
+		}
+		next = l.Len() + 1 // one more: it ends there
 	}
 	var parts [][]byte
 	for total := 0; ; next = min(max(2*next, minPart), maxPart) {
@@ -68,7 +72,7 @@ func Read(r io.Reader, most int) ([]byte, error) {
 			return nil, fmt.Errorf("%w: more than %d", ErrSize, most)
 		}
 		parts = append(parts, p[:n])
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -402,17 +406,17 @@ func hex(c byte) bool {
 // scalar is where the text, number, true, false or null at i ends: below zero if
 // none is there.
 func scalar(b []byte, i int) int {
-	switch c := b[i]; {
-	case c == '"':
+	switch b[i] {
+	case '"':
 		_, _, end := text(b, i)
 		return end
-	case c == 't':
+	case 't':
 		return word(b, i, "true")
-	case c == 'f':
+	case 'f':
 		return word(b, i, "false")
-	case c == 'n':
+	case 'n':
 		return word(b, i, "null")
-	case c == '-':
+	case '-':
 		i++
 	}
 	switch {

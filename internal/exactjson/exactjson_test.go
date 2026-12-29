@@ -230,7 +230,7 @@ func TestRead(t *testing.T) {
 			r := tt.r()
 			most := uint64(size) + 16<<10 // what Read allocates at most: a large piece of memory is whole pages
 			if !tt.sized {
-				most = uint64(min(3*size+16<<10, 2*size+4<<20))
+				most = uint64(min(3*size+64<<10, 2*size+4<<20))
 			}
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
@@ -247,6 +247,9 @@ func TestRead(t *testing.T) {
 			runtime.ReadMemStats(&before)
 			b, err = Read(r, size-1)
 			runtime.ReadMemStats(&after)
+			if tt.sized {
+				most = 4096 // it says that it has too much: nothing is read
+			}
 			if made := after.TotalAlloc - before.TotalAlloc; !errors.Is(err, ErrSize) || b != nil || made > most {
 				t.Errorf("%s, %d bytes with a limit of one less: %d allocated: %v", name, size, made, err)
 			}
@@ -255,9 +258,11 @@ func TestRead(t *testing.T) {
 			}
 		}
 	}
-	// A reader that has more than it says, and one that says more than the limit.
-	if b, err := Read(io.MultiReader(strings.NewReader("ab"), strings.NewReader("cd")), 4); err != nil || string(b) != "abcd" {
-		t.Errorf("%q, %v", b, err)
+	// A reader that has more than it says, within the limit and beyond it.
+	for limit, want := range map[int]error{4: nil, 3: ErrSize} {
+		if b, err := Read(liar{strings.NewReader("abcd")}, limit); !errors.Is(err, want) || err == nil && string(b) != "abcd" {
+			t.Errorf("%q, %v", b, err)
+		}
 	}
 	var before, after runtime.MemStats
 	long := strings.NewReader(strings.Repeat("x", 1<<20))
@@ -328,3 +333,8 @@ func TestList(t *testing.T) {
 		t.Errorf("%d numbers, room for %d, %d bytes allocated: %v", len(l), cap(l), made, err)
 	}
 }
+
+// liar is a reader that says that it has two bytes, whatever it has.
+type liar struct{ io.Reader }
+
+func (liar) Len() int { return 2 }

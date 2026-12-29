@@ -1015,7 +1015,7 @@ type timed struct {
 
 func (c timed) CloseContext(ctx context.Context) error {
 	c.with <- ctx
-	return c.Conn.Close()
+	return c.Close()
 }
 
 // Shutdown closes such a connection with its context, so that the end in order takes

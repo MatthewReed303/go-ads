@@ -488,7 +488,9 @@ func (s *Subscription) Unsubscribe(ctx context.Context) error {
 // go on until the connection ends. It does not release handles of symbols, and
 // does not wait for notification handlers, so that a handler may call it.
 //
-// The connection is closed in any case, at the latest when ctx ends. An error
+// The connection is closed in any case, at the latest when ctx ends. A connection
+// that waits for application code when it closes, as that of package adsmqtt does for
+// its function of events, is closed with ctx and waits no longer than that. An error
 // means that a device may have kept a subscription: it did not confirm a removal,
 // ctx ended first, or the connection was lost or closed before. That can also be a
 // subscription from before Shutdown, for which [Device.Subscribe] or

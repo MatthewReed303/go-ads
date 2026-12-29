@@ -248,19 +248,28 @@ func TestRecorderReportOfManySamples(t *testing.T) {
 // default size, the other a file of the largest recorder. All that reading one allocates,
 // most of it in lists that grow, is 4 MiB and 64 times those bytes at most.
 func TestRecordingTakesMemoryOfItsSize(t *testing.T) {
-	const base, factor, all = 4 << 20, 16, 64 // kept, and allocated in all
-	for name, size := range map[string]int{"the default": 0, "the largest": capture.MaxRecorder} {
+	const base, factor, all = 4 << 20, 16, 48 // kept for a byte of the messages, and allocated in all for a byte of the file
+	for name, mix := range map[string]struct{ size, requests, samples int }{
+		"the default":                     {0, 600, 2000},
+		"the default, requests":           {0, 600, 0},
+		"the default, mostly requests":    {0, 3000, 1000},
+		"the default, samples":            {0, 0, 2000},
+		"the default, a sample a request": {0, 2000, 2000},
+		"the largest":                     {capture.MaxRecorder, 600, 2000},
+	} {
+		size := mix.size
 		r := capture.NewRecorder(size)
 		tap := r.Connection("TCP")
-		handle, id, sent := uint32(0), uint32(0), 0
-		for sent < cmp.Or(size, capture.DefaultRecorder)*3/4 { // nothing is dropped
-			for range 600 {
+		handle, id, sent, frames := uint32(0), uint32(0), 0, 0
+		for sent+96*frames < cmp.Or(size, capture.DefaultRecorder)*3/4 { // nothing is dropped: a recorder counts 88 bytes for a frame, and its bytes
+			frames += mix.requests + 1
+			for range mix.requests {
 				id++
 				frame := amsFrame(adscodec.CmdReadDeviceInfo, false, id, nil)
 				tap.Record(true, frame)
 				sent += len(frame)
 			}
-			samples := make([]adscodec.Sample, 2000)
+			samples := make([]adscodec.Sample, mix.samples)
 			for i := range samples {
 				handle++
 				samples[i] = adscodec.Sample{Handle: handle, Time: time.Unix(1_800_000_000, 0)}
@@ -292,11 +301,11 @@ func TestRecordingTakesMemoryOfItsSize(t *testing.T) {
 				t.Fatal(err)
 			}
 			kept, made, most := int(later.HeapAlloc)-int(before.HeapAlloc), int(after.TotalAlloc-before.TotalAlloc), base+factor*sent
-			t.Logf("%s, from %s: %d bytes of messages in a file of %d: %d exchanges, %d subscriptions, %d left out: %d bytes kept (%.1f times), %d allocated (%.1f times), bound %d",
-				name, from, sent, file.Len(), len(got.Exchanges), len(got.Subscriptions), got.Quality.LeftOut, kept, float64(kept)/float64(sent), made, float64(made)/float64(sent), most)
-			if len(got.Exchanges) != int(id) || len(got.Subscriptions) == 0 || kept > most || made > base+all*sent {
+			t.Logf("%s, from %s: %d bytes of messages in a file of %d: %d exchanges, %d subscriptions, %d left out: %d bytes kept (%.1f times), %d allocated (%.1f times the file), bound %d",
+				name, from, sent, file.Len(), len(got.Exchanges), len(got.Subscriptions), got.Quality.LeftOut, kept, float64(kept)/float64(sent), made, float64(made)/float64(file.Len()), most)
+			if len(got.Exchanges) != int(id) || got.Quality.Dropped != 0 || (len(got.Subscriptions) == 0) != (mix.samples == 0) || kept > most || made > base+all*file.Len() {
 				t.Errorf("%s, from %s: %d exchanges and %d subscriptions keep %d bytes, of %d allocated, for %d bytes of messages: the bounds are %d and %d",
-					name, from, len(got.Exchanges), len(got.Subscriptions), kept, made, sent, most, base+all*sent)
+					name, from, len(got.Exchanges), len(got.Subscriptions), kept, made, sent, most, base+all*file.Len())
 			}
 			runtime.KeepAlive(got)
 		}

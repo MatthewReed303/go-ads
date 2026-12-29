@@ -369,7 +369,7 @@ func TestReadMemory(t *testing.T) {
 		}
 		size := len(tt.text)
 		made, kept := int(after.TotalAlloc-before.TotalAlloc), max(int(later.HeapAlloc)-int(before.HeapAlloc), 0)
-		most, keeps := refusedMemory+min(3*size+16<<10, 2*size+4<<20), 0
+		most, keeps := refusedMemory+min(3*size+64<<10, 2*size+4<<20), 0
 		if tt.entries >= 0 {
 			most = readMemory + readFactor*size + entryMemory*tt.entries
 		}

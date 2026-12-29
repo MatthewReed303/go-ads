@@ -135,12 +135,12 @@ type (
 		Version string `json:"version,omitempty"`
 	}
 	typeJSON struct {
-		Name       string               `json:"name"`
-		Type       string               `json:"type,omitempty"`
-		Size       uint32               `json:"size"`
-		Offset     uint32               `json:"offset,omitempty"`
-		DataType   uint32               `json:"dataType"`
-		Flags      uint32               `json:"flags,omitempty"`
+		Name       string                   `json:"name"`
+		Type       string                   `json:"type,omitempty"`
+		Size       uint32                   `json:"size"`
+		Offset     uint32                   `json:"offset,omitempty"`
+		DataType   uint32                   `json:"dataType"`
+		Flags      uint32                   `json:"flags,omitempty"`
 		Dimensions list[adscodec.Dimension] `json:"dimensions,omitempty"`
 		Members    []typeJSON               `json:"members,omitempty"`
 		Enum       list[enumJSON]           `json:"enum,omitzero"`
@@ -159,17 +159,17 @@ type (
 	list[T any] = exactjson.List[T]
 
 	variableJSON struct {
-		Name       string          `json:"name"`
-		Type       string          `json:"type"`
-		Group      uint32          `json:"indexGroup"`
-		Offset     uint32          `json:"indexOffset"`
-		Size       uint32          `json:"size"`
-		DataType   uint32          `json:"dataType"`
-		Flags      uint32          `json:"flags"`
+		Name       string              `json:"name"`
+		Type       string              `json:"type"`
+		Group      uint32              `json:"indexGroup"`
+		Offset     uint32              `json:"indexOffset"`
+		Size       uint32              `json:"size"`
+		DataType   uint32              `json:"dataType"`
+		Flags      uint32              `json:"flags"`
 		Attributes list[attributeJSON] `json:"attributes,omitzero"`
 		Value      json.RawMessage     `json:"value,omitempty"`
-		Hex        string          `json:"hex,omitempty"`
-		Missing    string          `json:"missing,omitempty"`
+		Hex        string              `json:"hex,omitempty"`
+		Missing    string              `json:"missing,omitempty"`
 	}
 )
 
