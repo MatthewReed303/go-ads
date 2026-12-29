@@ -42,9 +42,24 @@ var (
 	ErrLimit = errors.New("snapshot: over the limit")
 )
 
-// Limits of a file. A file is input from a stranger.
+// What [Read] takes of a file when nothing else is said: [Limits] of zero. They are for
+// a device with a few hundred MiB of memory that it shares with other programs: reading
+// a file within them has 77 MiB in use at one time at most, and LIMITATIONS.md has how
+// that is counted. A file is input from a stranger.
+const (
+	DefaultFile      = 8 << 20 // bytes
+	DefaultVariables = 20_000
+	DefaultTypes     = 10_000 // with the members of each
+)
+
+// The most that [Limits] can allow, and what a snapshot in memory can have: [Limits] with
+// more is refused. Where an address has 32 bits a file has [MaxFile32] bytes at most: a
+// file of [MaxFile] bytes can have 1.42 GiB in use at one time while it is read, which a
+// process with 2 or 3 GiB of addresses in all cannot plan with, and one of MaxFile32
+// has 557 MiB at most.
 const (
 	MaxFile      = 256 << 20 // bytes
+	MaxFile32    = 32 << 20  // bytes, where an address has 32 bits
 	MaxVariables = 200_000
 	MaxTypes     = 100_000 // with the members of each
 	maxName      = 4096
@@ -52,6 +67,25 @@ const (
 	maxDepth     = 64
 	maxBytes     = 64 << 20 // of all values
 )
+
+// Limits are what [ReadWithin] takes of a file at most. A field that is 0 has its
+// default. The memory and the work of reading a file are bounded by these three and by
+// nothing else: LIMITATIONS.md has the formulas.
+type Limits struct {
+	File      int // bytes: DefaultFile, and MaxFile at most, MaxFile32 where an address has 32 bits
+	Variables int // DefaultVariables, and MaxVariables at most
+	Types     int // types with the members of each: DefaultTypes, and MaxTypes at most
+}
+
+// within returns the limits to read with. Limits above the most are refused: no caller
+// can ask for more than the package has bounds for.
+func (l Limits) within() (limits, error) {
+	if l.File < 0 || l.Variables < 0 || l.Types < 0 || l.File > most.file || l.Variables > most.variables || l.Types > most.types {
+		return limits{}, fmt.Errorf("%w: limits of %d bytes, %d variables and %d types: the most are %d, %d and %d, and none is negative",
+			ErrLimit, l.File, l.Variables, l.Types, most.file, most.variables, most.types)
+	}
+	return limits{cmp.Or(l.File, DefaultFile), cmp.Or(l.Variables, DefaultVariables), cmp.Or(l.Types, DefaultTypes), maxBytes}, nil
+}
 
 const (
 	format  = "otfabric-ads-snapshot"
@@ -486,18 +520,40 @@ func plain(v any) any {
 
 // Read reads a snapshot, and checks that it is whole and does not contradict itself. The
 // file can be from anybody: nothing in it proves who made it.
+//
+// It reads with the default limits, [DefaultFile], [DefaultVariables] and [DefaultTypes]:
+// a larger file is [ErrLimit], and [ReadWithin] reads it.
 func Read(r io.Reader) (*Snapshot, error) {
-	return most.read(r)
+	return ReadWithin(r, Limits{})
 }
 
-var most = limits{MaxFile, MaxVariables, MaxTypes, maxBytes}
+// ReadWithin is [Read] with other limits, up to [MaxFile] ([MaxFile32] where an address
+// has 32 bits), [MaxVariables] and [MaxTypes]. Limits above those are [ErrLimit], and
+// nothing is read then.
+func ReadWithin(r io.Reader, l Limits) (*Snapshot, error) {
+	in, err := l.within()
+	if err != nil {
+		return nil, err
+	}
+	return in.read(r)
+}
+
+// most is the most that a file and a snapshot in memory can have.
+var most = limits{maxFile(strconv.IntSize), MaxVariables, MaxTypes, maxBytes}
+
+func maxFile(bits int) int {
+	if bits < 64 {
+		return MaxFile32
+	}
+	return MaxFile
+}
 
 type limits struct{ file, variables, types, bytes int }
 
 func (l limits) read(r io.Reader) (*Snapshot, error) {
 	b, err := exactjson.Read(r, l.file)
 	if errors.Is(err, exactjson.ErrSize) {
-		return nil, fmt.Errorf("%w: more than %d bytes", ErrLimit, l.file)
+		return nil, fmt.Errorf("%w: more than %d bytes: ReadWithin reads up to %d", ErrLimit, l.file, most.file)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("snapshot: %w", err)
@@ -585,8 +641,8 @@ func (l limits) counted(content []byte) (variables, listed int, err error) {
 			small++
 		}
 		if variables > l.variables || types > l.types || small/smallParts > l.types {
-			return fmt.Errorf("%w: more than %d variables, or than %d types and members, or than %d times as many values, attributes and dimensions of them",
-				ErrLimit, l.variables, l.types, smallParts)
+			return fmt.Errorf("%w: more than %d variables, or than %d types and members, or than %d times as many values, attributes and dimensions of them: ReadWithin reads up to %d and %d",
+				ErrLimit, l.variables, l.types, smallParts, most.variables, most.types)
 		}
 		return nil
 	}))
@@ -707,6 +763,12 @@ func (l limits) values(s *Snapshot) error {
 		seen[key] = true
 		if total += len(v.Data); total > l.bytes {
 			return fmt.Errorf("%w: more than %d bytes of values", ErrLimit, l.bytes)
+		}
+		// The bytes are what a snapshot is: they are compared and written back, with or
+		// without a text of the value beside them. So they have the size of their type
+		// where the table has the type, whatever the text says.
+		if size, err := s.Types.SizeOfSymbol(v.Symbol); v.Missing == "" && err == nil && size != len(v.Data) {
+			return fmt.Errorf("%w: %s has %d bytes, and its type %s has %d", ErrFile, name, len(v.Data), v.Symbol.Type, size)
 		}
 	}
 	return nil

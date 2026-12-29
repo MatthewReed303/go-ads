@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -85,7 +86,7 @@ func written(t testing.TB, s *Snapshot) []byte {
 func TestFile(t *testing.T) {
 	s := example(t)
 	b := written(t, s)
-	got, err := Read(bytes.NewReader(b))
+	got, err := readMost(bytes.NewReader(b))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +104,7 @@ func TestFile(t *testing.T) {
 	}
 	for _, types := range []*adscodec.Types{s.Types.WithUTF8Strings(), s.Types.WithUnknownStrings()} {
 		s.Types = types
-		if got, err := Read(bytes.NewReader(written(t, s))); err != nil || got.Types.StringEncoding() != types.StringEncoding() {
+		if got, err := readMost(bytes.NewReader(written(t, s))); err != nil || got.Types.StringEncoding() != types.StringEncoding() {
 			t.Error(got, err)
 		}
 	}
@@ -115,7 +116,7 @@ func TestFile(t *testing.T) {
 // the one with the texts, and written again it has them. A text that is there is that of
 // the bytes, or the file is refused.
 func TestValueIsOptionalInAFile(t *testing.T) {
-	whole, err := Read(bytes.NewReader(written(t, example(t))))
+	whole, err := readMost(bytes.NewReader(written(t, example(t))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +129,7 @@ func TestValueIsOptionalInAFile(t *testing.T) {
 			}
 		}
 	})
-	got, err := Read(bytes.NewReader(bare))
+	got, err := readMost(bytes.NewReader(bare))
 	if err != nil || texts == 0 {
 		t.Fatal(err, texts)
 	}
@@ -151,10 +152,16 @@ func TestValueIsOptionalInAFile(t *testing.T) {
 // change writes the example, lets a test change its content, and gives it a right checksum.
 func change(t testing.TB, edit func(c map[string]any)) []byte {
 	t.Helper()
+	return changed(t, written(t, example(t)), edit)
+}
+
+// changed is a file with its content changed, and a right checksum.
+func changed(t testing.TB, file []byte, edit func(c map[string]any)) []byte {
+	t.Helper()
 	var f struct {
 		Content map[string]any `json:"content"`
 	}
-	if err := json.Unmarshal(written(t, example(t)), &f); err != nil {
+	if err := json.Unmarshal(file, &f); err != nil {
 		t.Fatal(err)
 	}
 	edit(f.Content)
@@ -167,6 +174,92 @@ func change(t testing.TB, edit func(c map[string]any)) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// withoutTexts is a file without the text of the value of any variable.
+func withoutTexts(t testing.TB, file []byte) []byte {
+	t.Helper()
+	return changed(t, file, func(c map[string]any) {
+		for _, v := range c["variables"].([]any) {
+			delete(v.(map[string]any), "value")
+		}
+	})
+}
+
+// The bytes of a variable are what a snapshot is, with the text of the value beside them
+// or without it: they have the size that the variable says and the size of its type,
+// where the table of the file has the type, and a file in which they do not is refused
+// in the same way with the text and without it. Bytes of a type that the table does not
+// have are checked for the size of the variable alone.
+func TestBytesAreCheckedWithoutTheText(t *testing.T) {
+	variable := func(c map[string]any, name string) map[string]any {
+		for _, v := range c["variables"].([]any) {
+			if v := v.(map[string]any); v["name"] == name {
+				return v
+			}
+		}
+		t.Fatal(name)
+		return nil
+	}
+	for name, tt := range map[string]struct {
+		edit func(c map[string]any)
+		want error
+	}{
+		"as written":                         {func(map[string]any) {}, nil},
+		"fewer bytes than the variable says": {func(c map[string]any) { variable(c, "Main.x")["hex"] = "0000f07f" }, ErrFile},
+		"more bytes than the variable says":  {func(c map[string]any) { variable(c, "Main.x")["hex"] = "000000000000f07f00" }, ErrFile},
+		"no bytes":                           {func(c map[string]any) { variable(c, "Main.x")["hex"] = "" }, ErrFile},
+		"no hex":                             {func(c map[string]any) { variable(c, "Main.x")["hex"] = "zz000000000000f0" }, ErrFile},
+		"the bytes of a smaller number":      {func(c map[string]any) { v := variable(c, "Main.x"); v["hex"], v["size"] = "0000f07f", 4 }, ErrFile},
+		"the bytes of a larger number": {func(c map[string]any) {
+			v := variable(c, "Main.x")
+			v["hex"], v["size"] = "00000000000000000000f07f", 12
+		}, ErrFile},
+		"a structure with a byte less": {func(c map[string]any) { v := variable(c, "Main.axis"); v["hex"], v["size"] = v["hex"].(string)[2:], 31 }, ErrFile},
+		"a structure with a byte more": {func(c map[string]any) {
+			v := variable(c, "Main.axis")
+			v["hex"], v["size"] = v["hex"].(string)+"00", 33
+		}, ErrFile},
+		"another type of the same size":              {func(c map[string]any) { variable(c, "Main.x")["type"] = "ULINT" }, nil},
+		"a type that the table does not have":        {func(c map[string]any) { v := variable(c, "Main.odd"); v["hex"], v["size"] = "070809", 3 }, nil},
+		"a type that the table does not have, short": {func(c map[string]any) { variable(c, "Main.odd")["hex"] = "07" }, ErrFile},
+	} {
+		file := changed(t, written(t, example(t)), tt.edit)
+		for _, texts := range []bool{true, false} {
+			if texts && name == "another type of the same size" {
+				continue // the text is that of the other type then, and is refused for that
+			}
+			if !texts {
+				file = withoutTexts(t, file)
+			}
+			s, err := Read(bytes.NewReader(file))
+			if !errors.Is(err, tt.want) || (err == nil) != (tt.want == nil) {
+				t.Errorf("%s, with the texts: %t: %v", name, texts, err)
+			}
+			if err != nil {
+				continue
+			}
+			// What was read is the bytes of the file, and it is written as it was read.
+			var c struct {
+				Content struct {
+					Variables []struct {
+						Name, Hex string
+					} `json:"variables"`
+				} `json:"content"`
+			}
+			if err := json.Unmarshal(file, &c); err != nil {
+				t.Fatal(err)
+			}
+			for i, v := range c.Content.Variables {
+				if got := hex.EncodeToString(s.Variables[i].Data); got != v.Hex || s.Variables[i].Symbol.Name != v.Name {
+					t.Errorf("%s, with the texts: %t: %s has the bytes %s, want %s", name, texts, v.Name, got, v.Hex)
+				}
+			}
+			if err := s.Write(io.Discard); err != nil {
+				t.Errorf("%s: written again: %v", name, err)
+			}
+		}
+	}
 }
 
 // A snapshot that was made in memory gets the checks of a file, before the device is asked.
@@ -183,7 +276,13 @@ func TestMemoryRefused(t *testing.T) {
 		"long":             {func(s *Snapshot) { s.Variables[1].Data = make([]byte, 9) }, ErrFile},
 		"no value":         {func(s *Snapshot) { s.Variables[1].Data = nil }, ErrFile},
 		"missing and here": {func(s *Snapshot) { s.Variables[0].Missing = "gone" }, ErrFile},
-		"many":             {func(s *Snapshot) { s.Variables = make([]Variable, MaxVariables+1) }, ErrLimit},
+		"another size than its type": {func(s *Snapshot) {
+			s.Variables[1].Data, s.Variables[1].Symbol.Size = []byte{0, 0, 0xF0, 0x7F}, 4
+		}, ErrFile},
+		"a structure of another size than its type": {func(s *Snapshot) {
+			s.Variables[0].Data, s.Variables[0].Symbol.Size = s.Variables[0].Data[:31], 31
+		}, ErrFile},
+		"many": {func(s *Snapshot) { s.Variables = make([]Variable, MaxVariables+1) }, ErrLimit},
 		"large": {func(s *Snapshot) {
 			s.Variables[1].Data, s.Variables[1].Symbol.Size = make([]byte, maxBytes), maxBytes
 		}, ErrLimit},
@@ -192,6 +291,9 @@ func TestMemoryRefused(t *testing.T) {
 		tt.edit(s)
 		if p, err := s.Validate(t.Context(), d, nil); p != nil || !errors.Is(err, tt.want) {
 			t.Errorf("Validate, %s: %v", name, err)
+		}
+		if err := s.Write(io.Discard); !errors.Is(err, tt.want) && name != "no types" { // Write makes a table of none
+			t.Errorf("Write, %s: %v", name, err)
 		}
 		s.Device.Addr = plc
 		if r, err := s.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup}); r != nil || !errors.Is(err, tt.want) {
@@ -243,7 +345,7 @@ func TestFileRefused(t *testing.T) {
 			typ(c, 2)["members"].([]any)[0].(map[string]any)["name"] = strings.Repeat("x", maxName+1)
 		})), ErrLimit},
 	} {
-		if s, err := Read(strings.NewReader(tt.file)); s != nil || !errors.Is(err, tt.want) {
+		if s, err := readMost(strings.NewReader(tt.file)); s != nil || !errors.Is(err, tt.want) {
 			t.Errorf("%s: %v, %v", name, s, err)
 		}
 	}
@@ -252,7 +354,7 @@ func TestFileRefused(t *testing.T) {
 			t.Errorf("%s: %v, %v", name, s, err)
 		}
 	}
-	if _, err := Read(iotest.ErrReader(io.ErrUnexpectedEOF)); !errors.Is(err, io.ErrUnexpectedEOF) {
+	if _, err := readMost(iotest.ErrReader(io.ErrUnexpectedEOF)); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Error(err)
 	}
 }
@@ -296,7 +398,7 @@ func FuzzRead(f *testing.F) {
 	f.Fuzz(func(t *testing.T, text string) {
 		// The checksum would stop nearly every change, so the content is tried too.
 		for _, b := range [][]byte{[]byte(text), signed(text)} {
-			s, err := Read(bytes.NewReader(b))
+			s, err := readMost(bytes.NewReader(b))
 			if err != nil {
 				continue
 			}
@@ -350,7 +452,7 @@ func TestFileCountedFirst(t *testing.T) {
 	} {
 		text := file(tt.content)
 		var err error
-		n := allocated(func() { _, err = Read(strings.NewReader(text)) })
+		n := allocated(func() { _, err = readMost(strings.NewReader(text)) })
 		if !errors.Is(err, tt.want) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -531,9 +633,13 @@ func summing(text string) taken {
 }
 
 func readingFrom(r io.Reader, measured func(func() any) measure.Taken) taken {
+	return readingWithin(most, r, measured)
+}
+
+func readingWithin(in limits, r io.Reader, measured func(func() any) measure.Taken) taken {
 	out := taken{scanned: -exactjson.Scanned(), parts: -converted.Load()}
 	out.Taken = measured(func() any {
-		s, err := Read(r)
+		s, err := in.read(r)
 		out.err = err
 		return s
 	})
@@ -551,7 +657,7 @@ func TestNamesAreExact(t *testing.T) {
 		return `{"format":"` + format + `","version":1,"sha256":"` + sum(compacted(content)) + `","content":` + content + `}`
 	}
 	good := file(`{` + head + `,"types":[],"variables":[]}`)
-	if _, err := Read(strings.NewReader(good)); err != nil {
+	if _, err := readMost(strings.NewReader(good)); err != nil {
 		t.Fatal(err)
 	}
 	over := 2 * MaxVariables
@@ -571,7 +677,7 @@ func TestNamesAreExact(t *testing.T) {
 		"unknown":         file(`{` + head + `,"types":[],"variables":[],"more":[` + many(over) + `]}`),
 	} {
 		var err error
-		n := allocated(func() { _, err = Read(strings.NewReader(text)) })
+		n := allocated(func() { _, err = readMost(strings.NewReader(text)) })
 		if !errors.Is(err, ErrFile) || errors.Is(err, ErrLimit) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -581,7 +687,7 @@ func TestNamesAreExact(t *testing.T) {
 	}
 	// The names inside a value are those of the program, and are not looked at.
 	value := file(`{` + head + `,"types":[],"variables":[{"name":"Main.x","type":"INT","indexGroup":1,"indexOffset":0,"size":2,"dataType":2,"flags":0,"value":{"Value":1,"value":2}}]}`)
-	if _, err := Read(strings.NewReader(value)); errors.Is(err, exactjson.ErrName) {
+	if _, err := readMost(strings.NewReader(value)); errors.Is(err, exactjson.ErrName) {
 		t.Error(err)
 	}
 }
@@ -806,11 +912,28 @@ const (
 	scanFactor = 8
 )
 
-// A file has MaxFile bytes at most, on every platform: one byte more is refused for its
-// size, before anything is read of it.
+// A file has as many bytes as the limits say at most: one byte more is refused for its
+// size, before anything is read of it. Where an address has 32 bits the most is MaxFile32.
 func TestFileLimit(t *testing.T) {
-	if _, err := Read(sized{MaxFile + 1}); !errors.Is(err, ErrLimit) {
+	if _, err := readMost(sized{most.file + 1}); !errors.Is(err, ErrLimit) {
 		t.Error(err)
+	}
+	if _, err := Read(sized{DefaultFile + 1}); !errors.Is(err, ErrLimit) {
+		t.Error(err)
+	}
+	if want := map[int]int{32: MaxFile32, 64: MaxFile}[strconv.IntSize]; most.file != want {
+		t.Errorf("a file has %d bytes at most, want %d", most.file, want)
+	}
+	for _, l := range []Limits{{File: -1}, {Variables: -1}, {Types: -1}, {File: most.file + 1}, {Variables: MaxVariables + 1}, {Types: MaxTypes + 1}} {
+		if _, err := ReadWithin(sized{1}, l); !errors.Is(err, ErrLimit) { // and nothing is read
+			t.Errorf("%+v: %v", l, err)
+		}
+	}
+	if in, err := (Limits{}).within(); err != nil || in != (limits{DefaultFile, DefaultVariables, DefaultTypes, maxBytes}) {
+		t.Error(in, err)
+	}
+	if in, err := (Limits{File: most.file, Variables: MaxVariables, Types: MaxTypes}).within(); err != nil || in != most {
+		t.Error(in, err)
 	}
 }
 
@@ -821,22 +944,47 @@ type sized struct{ n int }
 func (s sized) Len() int                 { return s.n }
 func (s sized) Read([]byte) (int, error) { panic("read") }
 
-// The figures of LIMITATIONS.md for a file with the limits of a file are those of the
-// bounds that the tests here hold a file to.
+// The figures of LIMITATIONS.md and of the package for a file with the default limits,
+// with the most where an address has 32 bits and with the most are those of the bounds
+// that the tests here hold a file to.
 func TestWorstCaseIsWhatTheDocumentSays(t *testing.T) {
 	// In 64 bits: the figures are more than an int has where an address has 32.
-	const file, small int64 = MaxFile, smallParts * MaxTypes
-	plain := readMemory + readFactor*file + typeMemory*MaxTypes + variableMemory*MaxVariables + partMemory*small
-	measure.Figures(t, "../LIMITATIONS.md", map[string]string{
-		"allocated in all, without texts of values":     measure.GiB(plain),
-		"of which for the bytes of the file":            measure.GiB(readFactor * file),
-		"allocated in all for a file that is all texts": measure.GiB(plain + valueMemory*file),
-		"kept": measure.GiB(keptMemory + keptFactor*file + keptType*MaxTypes + keptVariable*MaxVariables + keptPart*small),
-		"of which for the bytes of the file, kept":     measure.MiB(keptFactor * file),
-		"in use at one time":                           measure.GiB(peakMemory + peakFactor*file + peakType*MaxTypes + peakVariable*MaxVariables + peakPart*small),
-		"of which for the bytes of the file, in use":   measure.GiB(peakFactor * file),
-		"parts converted for a file that is all texts": measure.Count(8*file>>20) + " Mi parts",
-		"bytes gone through":                           measure.Count(scanFactor*file>>20) + " Mi bytes gone through",
+	type of struct{ file, types, variables int64 }
+	allocated := func(l of) int64 {
+		return readMemory + readFactor*l.file + typeMemory*l.types + variableMemory*l.variables + partMemory*smallParts*l.types
+	}
+	atOnce := func(l of) int64 {
+		return peakMemory + peakFactor*l.file + peakType*l.types + peakVariable*l.variables + peakPart*smallParts*l.types
+	}
+	keeps := func(l of) int64 {
+		return keptMemory + keptFactor*l.file + keptType*l.types + keptVariable*l.variables + keptPart*smallParts*l.types
+	}
+	usual, narrow, wide := of{DefaultFile, DefaultTypes, DefaultVariables}, of{MaxFile32, MaxTypes, MaxVariables}, of{MaxFile, MaxTypes, MaxVariables}
+	figures := map[string]string{
+		"the most: allocated in all, without texts of values":     measure.GiB(allocated(wide)),
+		"the most: of which for the bytes of the file":            measure.GiB(readFactor * wide.file),
+		"the most: allocated in all for a file that is all texts": measure.GiB(allocated(wide) + valueMemory*wide.file),
+		"the most: kept": measure.GiB(keeps(wide)),
+		"the most: of which for the bytes of the file, kept":     measure.MiB(keptFactor * wide.file),
+		"the most: in use at one time":                           measure.GiB(atOnce(wide)),
+		"the most: of which for the bytes of the file, in use":   measure.GiB(peakFactor * wide.file),
+		"the most: parts converted for a file that is all texts": measure.Count(8*wide.file>>20) + " Mi parts",
+		"the most: bytes gone through":                           measure.Count(scanFactor*wide.file>>20) + " Mi bytes gone through",
+		"32 bits: allocated in all for a file that is all texts": measure.GiB(allocated(narrow) + valueMemory*narrow.file),
+		"32 bits: allocated in all, without texts":               measure.MiB(allocated(narrow)),
+		"32 bits: in use at one time":                            measure.MiB(atOnce(narrow)),
+		"32 bits: kept":                                          measure.MiB(keeps(narrow)),
+		"32 bits: bytes gone through":                            measure.Count(scanFactor*narrow.file>>20) + " Mi bytes gone through",
+		"default: allocated in all for a file that is all texts": measure.MiB(allocated(usual) + valueMemory*usual.file),
+		"default: allocated in all, without texts":               measure.MiB(allocated(usual)),
+		"default: in use at one time":                            measure.MiB(atOnce(usual)),
+		"default: of which for the bytes of the file, in use":    measure.MiB(peakFactor * usual.file),
+		"default: kept":               measure.MiB(keeps(usual)),
+		"default: bytes gone through": measure.Count(scanFactor*usual.file>>20) + " Mi bytes gone through",
+	}
+	measure.Figures(t, "../LIMITATIONS.md", figures)
+	measure.Figures(t, "file.go", map[string]string{ // the comments of the limits
+		"default": figures["default: in use at one time"], "32 bits": figures["32 bits: in use at one time"], "the most": figures["the most: in use at one time"],
 	})
 }
 
@@ -910,26 +1058,49 @@ func wrapped(content []piece) *pieces {
 // needs the memory of the reading alone, 1 GiB. It runs when ADS_LARGE_FILES_REQUIRED is
 // set, and says so when it is not.
 func TestReadFileNearTheLimit(t *testing.T) {
-	if os.Getenv("ADS_LARGE_FILES_REQUIRED") == "" {
-		t.Skip("not run: set ADS_LARGE_FILES_REQUIRED=1 on a machine with 1 GiB of memory to spare")
+	const elements, types = 999_990, 4 // a value has a million parts at most, and all values 64 MiB
+	usual, err := Limits{}.within()
+	if err != nil {
+		t.Fatal(err)
 	}
-	const elements, variables, types = 999_990, 62, 4 // a value has a million parts at most, and all values 64 MiB
-	file, size, values := nearTheLimit(elements, variables)
-	if size < MaxFile*9/10 || size > MaxFile {
-		t.Fatalf("a file of %d bytes", size)
-	}
-	got := readingFrom(file, measure.Of)
-	if got.err != nil {
-		t.Fatal(got.err)
-	}
-	most := readMemory + readFactor*int64(size) + typeMemory*types + variableMemory*variables + valueMemory*int64(values)
-	keeps := keptMemory + keptFactor*int64(size) + keptType*types + keptVariable*variables
-	atOnce := peakMemory + peakFactor*int64(size) + peakType*types + peakVariable*variables
-	work, scans := int64(8*values+64*variables), scanFactor*int64(size)
-	t.Logf("a file of %d bytes, %d of them the text of values: %d bytes allocated of %d, %d in use at one time of %d (%d looks), %d kept of %d, %d parts walked of %d, %d bytes gone through of %d, in %v",
-		size, values, got.Allocated, most, got.Peak, atOnce, got.Samples, got.Kept, keeps, got.parts, work, got.scanned, scans, got.Time)
-	if int64(got.Allocated) > most || int64(got.Peak) > atOnce || int64(got.Kept) > keeps || got.parts > work || got.scanned > scans {
-		t.Errorf("over a bound: %+v", got)
+	for _, tt := range []struct {
+		name      string
+		in        limits
+		variables int
+		large     bool // it needs the memory of a file of MaxFile bytes
+	}{
+		{"the default limits", usual, 2, false},
+		{"the most where an address has 32 bits", limits{maxFile(32), MaxVariables, MaxTypes, maxBytes}, 8, false},
+		{"the most", limits{MaxFile, MaxVariables, MaxTypes, maxBytes}, 62, true},
+	} {
+		switch required := os.Getenv("ADS_LARGE_FILES_REQUIRED") != ""; {
+		case tt.in.file > most.file:
+			t.Logf("%s: not on this platform", tt.name)
+			continue
+		case tt.large && !required:
+			t.Logf("%s: not run: set ADS_LARGE_FILES_REQUIRED=1 on a machine with 1 GiB of memory to spare", tt.name)
+			continue
+		case tt.in.file > DefaultFile && measure.Race && !required:
+			t.Logf("%s: not run with the race detector: set ADS_LARGE_FILES_REQUIRED=1", tt.name)
+			continue
+		}
+		file, size, values := nearTheLimit(elements, tt.variables)
+		if size < tt.in.file*9/10 || size > tt.in.file {
+			t.Fatalf("%s: a file of %d bytes", tt.name, size)
+		}
+		got := readingWithin(tt.in, file, measure.Of)
+		if got.err != nil {
+			t.Fatal(tt.name, got.err)
+		}
+		bound := readMemory + readFactor*int64(size) + typeMemory*types + variableMemory*int64(tt.variables) + valueMemory*int64(values)
+		keeps := keptMemory + keptFactor*int64(size) + keptType*types + keptVariable*int64(tt.variables)
+		atOnce := peakMemory + peakFactor*int64(size) + peakType*types + peakVariable*int64(tt.variables)
+		work, scans := int64(8*values+64*tt.variables), scanFactor*int64(size)
+		t.Logf("near %s: a file of %d bytes, %d of them the text of values: %d bytes allocated of %d, %d in use at one time of %d (%d looks), %d kept of %d, %d parts walked of %d, %d bytes gone through of %d, in %v",
+			tt.name, size, values, got.Allocated, bound, got.Peak, atOnce, got.Samples, got.Kept, keeps, got.parts, work, got.scanned, scans, got.Time)
+		if int64(got.Allocated) > bound || int64(got.Peak) > atOnce || int64(got.Kept) > keeps || got.parts > work || got.scanned > scans {
+			t.Errorf("%s: over a bound: %+v", tt.name, got)
+		}
 	}
 }
 
@@ -944,7 +1115,7 @@ func TestPieces(t *testing.T) {
 	if string(b) != text || values != said {
 		t.Errorf("%s\n%s\n%d bytes of values, want %d", b, text, values, said)
 	}
-	if _, err := Read(bytes.NewReader(b)); err != nil {
+	if _, err := readMost(bytes.NewReader(b)); err != nil {
 		t.Error(err)
 	}
 }
@@ -968,5 +1139,56 @@ func TestHexOfAFile(t *testing.T) {
 		if got, err := fromHex([]byte(text)); err == nil {
 			t.Errorf("%s: % x", text, got)
 		}
+	}
+}
+
+// readMost reads with the most that limits can allow: the tests of the bounds read
+// files with as much of everything as a file can have.
+func readMost(r io.Reader) (*Snapshot, error) { return most.read(r) }
+
+// A file with all that the default limits allow at once, read with them: as many types as
+// they allow, each with as many values of an enumeration as a type can have, as many
+// variables, each with bytes and the text of its value, and long names that fill the
+// file to its limit. It is held to the bounds with those counts, which are what
+// LIMITATIONS.md says that a file with the default limits takes at most.
+func TestReadFileWithAllThatTheDefaultLimitsAllow(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`{"complete":true,` + valuesHead + `,"types":[`)
+	values, texts := strings.Repeat(`,{"name":"eState","value":0}`, smallParts)[1:], 0
+	for i := range DefaultTypes {
+		fmt.Fprintf(&b, `%s{"name":"T_%04x","type":"DINT","size":4,"dataType":3,"enum":[%s]}`, strings.Repeat(",", min(i, 1)), i, values)
+	}
+	b.WriteString(`],"variables":[`)
+	// What is left of the file for the names of the variables, for each of them.
+	const variable = `,{"name":"%s%05x","type":"UDINT","indexGroup":16416,"indexOffset":0,"size":4,"dataType":19,"flags":0,"hex":"00010000","value":256}`
+	room := (DefaultFile - b.Len() - 200 - DefaultVariables*len(fmt.Sprintf(variable, "", 0))) / DefaultVariables
+	long := strings.Repeat("n", room)
+	for i := range DefaultVariables {
+		b.WriteString(fmt.Sprintf(variable, long, i)[min(i, 1)^1:])
+		texts += len(`,"value":256`)
+	}
+	b.WriteString(`]}`)
+	content := b.String()
+	text := `{"format":"` + format + `","version":1,"sha256":"` + sum(compacted(content)) + `","content":` + content + `}`
+	if size := len(text); size > DefaultFile || size < DefaultFile-DefaultFile/100 {
+		t.Fatalf("a file of %d bytes", size)
+	}
+	usual, err := Limits{}.within()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := readingWithin(usual, strings.NewReader(text), measure.Of)
+	runtime.KeepAlive(text)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	const size, types, variables, small = DefaultFile, DefaultTypes, DefaultVariables, smallParts * DefaultTypes
+	bound := readMemory + readFactor*size + typeMemory*types + variableMemory*variables + partMemory*small + valueMemory*texts
+	keeps := keptMemory + keptFactor*size + keptType*types + keptVariable*variables + keptPart*small
+	atOnce := peakMemory + peakFactor*size + peakType*types + peakVariable*variables + peakPart*small
+	t.Logf("all that the default limits allow: a file of %d bytes: %d bytes allocated of %d (%.0f %%), %d in use at one time of %d (%.0f %%, %d looks), %d kept of %d (%.0f %%), %d parts walked, %d bytes gone through of %d, in %v",
+		len(text), got.Allocated, bound, 100*float64(got.Allocated)/float64(bound), got.Peak, atOnce, 100*float64(got.Peak)/float64(atOnce), got.Samples, got.Kept, keeps, 100*float64(got.Kept)/float64(keeps), got.parts, got.scanned, scanFactor*size, got.Time)
+	if got.Allocated > bound || got.Peak > atOnce || got.Kept > keeps || got.scanned > scanFactor*size || got.parts > int64(8*texts+64*variables) {
+		t.Errorf("over a bound: %+v", got)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,6 +24,7 @@ type boundary struct {
 	of    string
 	limit int
 	with  func(t *testing.T, n int) error
+	bits  int  // it is a limit only where an address has so many bits; 0: everywhere
 	large bool // it needs the memory of a file of MaxFile bytes: see ADS_LARGE_FILES_REQUIRED
 	// refused is what one more than the limit is refused with, when that is not
 	// ErrLimit: a variable with a name that is too long has no name that a variable can
@@ -53,8 +55,13 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 		content := fmt.Sprintf(`{"complete":%t,%s,"types":[%s],"variables":[%s]}`, complete, valuesHead, types, variables)
 		return `{"format":"` + format + `","version":1,"sha256":"` + sum(compacted(content)) + `","content":` + content + `}`
 	}
+	// asked reads the file of a snapshot of nothing with limits.
+	asked := func(l Limits) error {
+		_, err := ReadWithin(strings.NewReader(file(true, "", "")), l)
+		return err
+	}
 	read := func(text string) error {
-		_, err := Read(strings.NewReader(text))
+		_, err := readMost(strings.NewReader(text))
 		return err
 	}
 	const (
@@ -89,24 +96,74 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 
 	limits := map[string][]boundary{
 		"MaxFile": {
-			{of: "bytes of a file", limit: MaxFile, large: true, with: func(t *testing.T, n int) error {
+			{of: "bytes of a file", limit: MaxFile, large: true, bits: 64, with: func(t *testing.T, n int) error {
 				// The file of a snapshot of nothing, with white space after it.
+				text := file(true, "", "")
+				_, err := readMost(&pieces{list: []piece{{text, 1}, {" ", n - len(text)}}, left: n})
+				return err
+			}},
+			{of: "bytes that a reader says that it has", limit: MaxFile, bits: 64, with: func(t *testing.T, n int) error {
+				if n > MaxFile {
+					_, err := readMost(sized{n}) // and nothing of it is read
+					return err
+				}
+				return nil // the case above
+			}},
+			{of: "bytes that limits ask for", limit: MaxFile, bits: 64, with: func(t *testing.T, n int) error { return asked(Limits{File: n}) }},
+		},
+		"MaxFile32": {
+			// The limits of a platform with addresses of 32 bits, read on every platform.
+			{of: "bytes of a file where an address has 32 bits", limit: MaxFile32, with: func(t *testing.T, n int) error {
+				if maxFile(32) != MaxFile32 || maxFile(64) != MaxFile {
+					t.Error(maxFile(32), maxFile(64))
+				}
+				text := file(true, "", "")
+				_, err := limits{maxFile(32), MaxVariables, MaxTypes, maxBytes}.read(&pieces{list: []piece{{text, 1}, {" ", n - len(text)}}, left: n})
+				return err
+			}},
+			{of: "bytes that limits ask for", limit: MaxFile32, bits: 32, with: func(t *testing.T, n int) error { return asked(Limits{File: n}) }},
+		},
+		"DefaultFile": {
+			{of: "bytes of a file that is read with no limits", limit: DefaultFile, with: func(t *testing.T, n int) error {
 				text := file(true, "", "")
 				_, err := Read(&pieces{list: []piece{{text, 1}, {" ", n - len(text)}}, left: n})
 				return err
 			}},
-			{of: "bytes that a reader says that it has", limit: MaxFile, with: func(t *testing.T, n int) error {
-				if n > MaxFile {
-					_, err := Read(sized{n}) // and nothing of it is read
-					return err
-				}
-				return nil // the case above
+			{of: "bytes of a file that is read with as many asked for", limit: DefaultFile + 4096, with: func(t *testing.T, n int) error {
+				text := file(true, "", "")
+				_, err := ReadWithin(&pieces{list: []piece{{text, 1}, {" ", n - len(text)}}, left: n}, Limits{File: DefaultFile + 4096})
+				return err
+			}},
+		},
+		"DefaultVariables": {
+			{of: "variables of a file that is read with no limits", limit: DefaultVariables, with: func(t *testing.T, n int) error {
+				_, err := Read(strings.NewReader(file(false, "", list(n, `{"name":"%x","missing":"x"}`))))
+				return err
+			}},
+			{of: "variables of a file that is read with as many asked for", limit: DefaultVariables + 7, with: func(t *testing.T, n int) error {
+				_, err := ReadWithin(strings.NewReader(file(false, "", list(n, `{"name":"%x","missing":"x"}`))), Limits{Variables: DefaultVariables + 7})
+				return err
+			}},
+		},
+		"DefaultTypes": {
+			{of: "types of a file that is read with no limits", limit: DefaultTypes, with: func(t *testing.T, n int) error {
+				_, err := Read(strings.NewReader(file(true, list(n, typ), "")))
+				return err
+			}},
+			{of: "types of a file that is read with as many asked for", limit: DefaultTypes + 7, with: func(t *testing.T, n int) error {
+				_, err := ReadWithin(strings.NewReader(file(true, list(n, typ), "")), Limits{Types: DefaultTypes + 7})
+				return err
+			}},
+			{of: "attributes of a type of a file that is read with no limits", limit: smallParts*(DefaultTypes+1) - 1, with: func(t *testing.T, n int) error {
+				_, err := Read(strings.NewReader(file(true, `{"name":"T","size":1,"dataType":65,"attributes":[`+list(n, `{}`)+`]}`, "")))
+				return err
 			}},
 		},
 		"MaxVariables": {
 			{of: "variables of a file", limit: MaxVariables, with: func(t *testing.T, n int) error {
 				return read(file(false, "", list(n, `{"name":"%x","missing":"x"}`))) // as short as a variable can be written
 			}},
+			{of: "variables that limits ask for", limit: MaxVariables, with: func(t *testing.T, n int) error { return asked(Limits{Variables: n}) }},
 			{of: "variables of a snapshot in memory", limit: MaxVariables, with: func(t *testing.T, n int) error { return inMemory(t, n, 1) }},
 			{of: "variables that are taken", limit: MaxVariables, with: func(t *testing.T, n int) error {
 				_, err := picked(t, octet, n, 0, 0, Options{Patterns: []string{"M.x[*]"}})
@@ -115,6 +172,7 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 		},
 		"MaxTypes": {
 			{of: "types of a file", limit: MaxTypes, with: func(t *testing.T, n int) error { return read(file(true, list(n, typ), "")) }},
+			{of: "types that limits ask for", limit: MaxTypes, with: func(t *testing.T, n int) error { return asked(Limits{Types: n}) }},
 			{of: "a type of a file and its members", limit: MaxTypes, with: func(t *testing.T, n int) error {
 				return read(file(true, `{"name":"T","size":1,"dataType":65,"members":[`+list(n-1, `{"name":"m%x","type":"USINT","size":1,"dataType":17}`)+`]}`, ""))
 			}},
@@ -158,7 +216,8 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 			}},
 		},
 		"maxBytes": {
-			{of: "bytes of the values of a file", limit: maxBytes, large: true, with: func(t *testing.T, n int) error {
+			// A file has fewer bytes than that where an address has 32 bits.
+			{of: "bytes of the values of a file", bits: 64, limit: maxBytes, large: true, with: func(t *testing.T, n int) error {
 				const each = 1 << 20
 				array := fmt.Sprintf(`{"name":"A","type":"USINT","size":%d,"dataType":17,"dimensions":[{"Lower":0,"Length":%d}]}`, each, each)
 				content := []piece{{fmt.Sprintf(`{"complete":true,%s,"types":[%s],"variables":[`, valuesHead, array), 1}}
@@ -169,7 +228,7 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 				for i := range n % each {
 					content = append(content, piece{fmt.Sprintf(`,{"name":"w%d","type":"USINT","indexGroup":0,"indexOffset":0,"size":1,"dataType":17,"flags":0,"hex":"00"}`, i), 1})
 				}
-				_, err := Read(wrapped(append(content, piece{`]}`, 1})))
+				_, err := readMost(wrapped(append(content, piece{`]}`, 1})))
 				return err
 			}},
 			{of: "bytes of the values of a snapshot in memory", limit: maxBytes, with: func(t *testing.T, n int) error {
@@ -211,6 +270,10 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 	}
 	for _, name := range names {
 		for _, b := range limits[name] {
+			if b.bits != 0 && b.bits != strconv.IntSize {
+				t.Logf("%s, %s: a limit where an address has %d bits", name, b.of, b.bits)
+				continue
+			}
 			if b.large && os.Getenv("ADS_LARGE_FILES_REQUIRED") == "" {
 				t.Logf("%s, %s: not run: set ADS_LARGE_FILES_REQUIRED=1 on a machine with 1 GiB of memory to spare", name, b.of)
 				continue

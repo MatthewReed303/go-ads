@@ -779,3 +779,73 @@ func TestFinderTakesOneElement(t *testing.T) {
 		t.Errorf("%v allocations to find a few names", looked)
 	}
 }
+
+// A snapshot from a file without the texts of its values is restored as the one with
+// them: the same comparison with the device, the same writes, the same bytes in the
+// device afterwards. The texts are for people, and no check of a restore reads them.
+func TestRestoreWithoutTheTexts(t *testing.T) {
+	leakcheck.Check(t)
+	s, d := connect(t)
+	machine(t, s, 3)
+	file := written(t, take(t, d, Options{}))
+	with, err := Read(bytes.NewReader(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare := withoutTexts(t, file)
+	if bytes.Contains(bare, []byte(`"value"`)) || !bytes.Contains(file, []byte(`"value"`)) {
+		t.Fatalf("%s", bare)
+	}
+	without, err := Read(bytes.NewReader(bare))
+	if err != nil {
+		t.Fatal(err)
+	}
+	set(t, s, "M.v0", dint(7))
+	set(t, s, "M.v2", dint(9))
+	plans := [2]*Plan{}
+	for i, saved := range []*Snapshot{with, without} {
+		if plans[i], err = saved.Validate(t.Context(), d, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(plans[0].Variables, plans[1].Variables) || !reflect.DeepEqual(statuses(plans[1]), map[string]Status{"M.v0": Differs, "M.v1": Same, "M.v2": Differs}) {
+		t.Errorf("%+v\nwant %+v", plans[1].Variables, plans[0].Variables)
+	}
+	r, err := without.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup})
+	if err != nil || !r.Complete() {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	if want := []Write{{"M.v0", Written, Verified, nil}, {"M.v2", Written, Verified, nil}}; !reflect.DeepEqual(r.Writes, want) {
+		t.Errorf("%+v", r)
+	}
+	holds(t, s, "M.v0", dint(0))
+	holds(t, s, "M.v2", dint(0))
+
+	// Bytes of another size than the variable and its type have are refused where the
+	// file is read, and in a snapshot in memory before the device is asked: nothing is
+	// written.
+	set(t, s, "M.v0", dint(7))
+	short := changed(t, bare, func(c map[string]any) {
+		v := c["variables"].([]any)[0].(map[string]any)
+		v["hex"], v["size"] = "0000", 2
+	})
+	if got, err := Read(bytes.NewReader(short)); got != nil || !errors.Is(err, ErrFile) {
+		t.Error(err)
+	}
+	without.Variables[0].Data, without.Variables[0].Symbol.Size = []byte{0, 0}, 2
+	if r, err := without.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup}); r != nil || !errors.Is(err, ErrFile) {
+		t.Error(r, err)
+	}
+	without.Variables[0].Data = []byte{0, 0, 0, 0} // and the size that the variable says is not that of its bytes
+	if r, err := without.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup}); r != nil || !errors.Is(err, ErrFile) {
+		t.Error(r, err)
+	}
+	// A variable that says another size than the device has for it, with the bytes of
+	// an unknown type that no table can contradict: the comparison with the device
+	// finds it, and nothing is written.
+	without.Variables[0].Symbol.Size, without.Variables[0].Symbol.Type, without.Variables[0].Data = 2, "T_Other", []byte{0, 0}
+	if r, err := without.Restore(t.Context(), d, RestoreOptions{Backup: NoBackup}); !errors.Is(err, ErrNotRestorable) {
+		t.Error(r, err)
+	}
+	holds(t, s, "M.v0", dint(7))
+}
