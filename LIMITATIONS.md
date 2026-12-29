@@ -206,6 +206,7 @@ Every bound that a peer can reach, with its default, where it is set, and what h
 | Entries of a symbol table, of a type table | 1,000,000 each | `Limits.Symbols`, `Limits.Types` | The table is refused (`ErrLimit`) |
 | Depth of types, parts of a value | 64, 1,000,000 | `Limits.TypeDepth`, `Limits.TypeValues` | The type or the value is refused |
 | Memory of a type table | 4 MiB and four times its entries | `Limits.TypeMemory`, `adscodec.TypeLimits.Memory` | The table is refused (`ErrLimit`) |
+| Memory of the types of one symbol, when the client reads them one by one | 4 MiB | `Limits.TypeMemory` | The symbol is refused (`ErrLimit`). Like a type table, this is what a call returns or a subscription of a session keeps, and it is not counted against `Limits.Memory`, which bounds requests, answers and samples on their way |
 | Items of a sum command | 500 | `Limits.SumItems` | Not sent |
 | Block, size and listing of files | 64 KiB, 1 GiB, 100,000 entries | `Limits.FileBlock`, `Limits.FileBytes`, `Limits.FileEntries` | The transfer or the listing ends with `ErrLimit` |
 | Memory of requests, answers and queued samples | 64 MiB | `Limits.Memory` | A request is not sent; samples are dropped and counted in `Stats.SamplesLost` |

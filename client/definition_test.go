@@ -4,6 +4,7 @@ package client
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -224,6 +225,18 @@ func TestDefinitionFails(t *testing.T) {
 			return 1
 		}}
 	}
+	// Entries that are small in their answers and large in memory: 14,400 names of an
+	// enumeration without a letter take 3 bytes each there. Each of the ten types has
+	// a member of the next one, so the client asks for all of them.
+	dense := typed{types: outer(typeEntry("a", "T_0", bigType, 4))}
+	for i := range 10 {
+		e := typeEntry(fmt.Sprintf("T_%d", i), "SINT", 16, 1, typeEntry("m", fmt.Sprintf("T_%d", i+1), bigType, 4))
+		e.Enum = make([]adscodec.EnumValue, 14400)
+		for j := range e.Enum {
+			e.Enum[j].Value = int64(j % 100)
+		}
+		dense.types = append(dense.types, e)
+	}
 	for name, c := range map[string]struct {
 		p    typed
 		opts []Option
@@ -235,6 +248,9 @@ func TestDefinitionFails(t *testing.T) {
 		"too many types":            {deep, []Option{WithLimits(Limits{Types: 1})}, ErrLimit},
 		"too many bytes":            {deep, []Option{WithLimits(Limits{FrameData: 170})}, ErrLimit},
 		"bytes that fit":            {deep, []Option{WithLimits(Limits{FrameData: 400})}, nil},
+		"too much memory":           {dense, nil, ErrLimit},
+		"memory that fits":          {dense, []Option{WithLimits(Limits{TypeMemory: 64 << 20})}, nil},
+		"too little memory":         {deep, []Option{WithLimits(Limits{TypeMemory: 300})}, ErrLimit},
 		"no table either":           {typed{types: deep.types, noSingle: adscodec.CodeServiceNotSupported, noTable: true}, nil, adscodec.CodeServiceNotSupported},
 		"busy":                      {typed{types: deep.types, noSingle: adscodec.CodeBusy}, nil, adscodec.CodeBusy},
 		"malformed":                 {typed{raw: []byte{1, 2, 3}}, nil, ErrInvalidAnswer},

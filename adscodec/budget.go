@@ -58,6 +58,11 @@ func (t *DataType) own() int {
 	return n
 }
 
+// Memory estimates what the entry takes in memory with its members, in bytes: the
+// measure of [TypeLimits].Memory. A caller that keeps entries from several answers of
+// a device can bound them together with it.
+func (t DataType) Memory() int { return t.memory() }
+
 // memory estimates what an entry takes with its members.
 func (t *DataType) memory() int {
 	n := t.own()

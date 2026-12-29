@@ -130,3 +130,12 @@ func TestNewTypesMemory(t *testing.T) {
 		}
 	}
 }
+
+// Memory is the estimate that the limits of a table go by, members included.
+func TestDataTypeMemory(t *testing.T) {
+	member := DataType{Name: "m", Type: "INT"}
+	whole := DataType{Name: "T", Members: []DataType{member, member}, Enum: make([]EnumValue, 3)}
+	if alone, n := (DataType{Name: "T", Enum: make([]EnumValue, 3)}).Memory(), whole.Memory(); n != alone+2*member.Memory() || member.Memory() <= len("m")+len("INT") {
+		t.Errorf("%d, of which %d without members and %d for each member", n, alone, member.Memory())
+	}
+}
