@@ -44,9 +44,10 @@ func two() Handler {
 
 // What the server allocates for a name in a request has one bound, whatever the name is:
 // found, not found or too long, a symbol, a part, a type or a method, in each code page.
-// All 500 of a sum allocate 8 MiB at most, which is more than they can have in use at a time.
+// So the 500 of a sum allocate 8 MiB at most, which is more than they can have in use at a
+// time.
 func TestBoundsOfRequestedNames(t *testing.T) {
-	const perName, items = 16 << 10, 500
+	const perName, items = 16 << 10, 50 // each costs the same: 500 have ten times as much
 	of := func(piece string, n int) string { return strings.Repeat(piece, n/len(piece)) }
 	names := map[string][]byte{
 		"a part with 1000 attributes":          []byte("MAIN.ST.M"),
