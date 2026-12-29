@@ -531,10 +531,10 @@ func wholeValue(elements int) func(string) string {
 
 func TestValuesTakeWorkOfTheirText(t *testing.T) {
 	// The files have a quarter of their elements, 0.5 to 6 MB, when the large files are
-	// not asked for, and a thirty-second part with the race detector, which makes the reading of
+	// not asked for, and a thirty-second part with the race detector or with coverage, which makes the reading of
 	// the whole ones take minutes: the bounds are the same formulas.
 	scale := 4
-	if measure.Race {
+	if measure.Slow() {
 		scale = 32
 	}
 	if os.Getenv("ADS_LARGE_FILES_REQUIRED") != "" {
@@ -731,10 +731,10 @@ func TestReadMemory(t *testing.T) {
 		typ      = `{"name":"%x","size":1,"dataType":65}`
 	)
 	// The files that are decoded have as many of each kind as a file can have. With the
-	// race detector the limits are a sixteenth, and the bounds the same formulas, unless
+	// race detector or with coverage the limits are a sixteenth, and the bounds the same formulas, unless
 	// the large files are asked for: reading them takes minutes there.
 	in := most
-	if measure.Race && os.Getenv("ADS_LARGE_FILES_REQUIRED") == "" {
+	if measure.Slow() && os.Getenv("ADS_LARGE_FILES_REQUIRED") == "" {
 		in.types, in.variables = MaxTypes/16, MaxVariables/16
 	}
 	types, variables, small := in.types, in.variables, smallParts*in.types
@@ -1084,8 +1084,8 @@ func TestReadFileNearTheLimit(t *testing.T) {
 		case tt.large && !required:
 			t.Logf("%s: not run: set ADS_LARGE_FILES_REQUIRED=1 on a machine with 1 GiB of memory to spare", tt.name)
 			continue
-		case tt.in.file > DefaultFile && measure.Race && !required:
-			t.Logf("%s: not run with the race detector: set ADS_LARGE_FILES_REQUIRED=1", tt.name)
+		case tt.in.file > DefaultFile && measure.Slow() && !required:
+			t.Logf("%s: not run with the race detector or with coverage: set ADS_LARGE_FILES_REQUIRED=1", tt.name)
 			continue
 		}
 		file, size, values := nearTheLimit(elements, tt.variables)
