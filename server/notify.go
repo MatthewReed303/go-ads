@@ -168,6 +168,11 @@ func (c *conn) newSubscription(r adscodec.AddNotificationRequest) (*subscription
 		c.h.limitReached(CauseSubscriptionLimit, c.link)
 		return nil, adscodec.CodeNoMoreHandles
 	}
+	if !c.keepsSubscription(sub.reserved) {
+		c.link.subs.Add(-1)
+		c.h.limitReached(CauseMemoryLimit, c.link)
+		return nil, adscodec.CodeNoMemory
+	}
 	sub.handle = unused(&c.lastSub, c.subs)
 	c.subs[sub.handle] = sub
 	room.pass() // the subscription has it, and gives it back when it ends
@@ -272,6 +277,20 @@ func (c *conn) start(subs []*subscription) {
 	}
 }
 
+// keepsSubscription takes n bytes for a subscription from the shares of the connection and
+// its source. A client chooses the values and keeps them as long as it likes, so one
+// connection has a quarter of [Limits].Memory for its subscriptions and one source a half,
+// at least one subscription each. The samples that wait have a limit of their own:
+// batchMemory. The memory itself is reserved by the caller.
+func (c *link) keepsSubscription(n int64) bool { return c.keeps(c.h.subscribed, &c.subscribed, 4, n) }
+
+// releasesSubscriptions gives back the memory of subscriptions that ended, n bytes together,
+// and their part of the shares.
+func (c *link) releasesSubscriptions(n int64) {
+	c.h.memory.Add(-n)
+	c.releases(c.h.subscribed, &c.subscribed, n)
+}
+
 func (c *conn) unsubscribe(handle uint32) adscodec.ReturnCode {
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
@@ -281,7 +300,7 @@ func (c *conn) unsubscribe(handle uint32) adscodec.ReturnCode {
 	}
 	delete(c.subs, handle)
 	c.link.subs.Add(-1)
-	c.h.memory.Add(-sub.reserved)
+	c.releasesSubscriptions(sub.reserved)
 	if b := c.batch; b != nil {
 		b.samples = slices.DeleteFunc(b.samples, func(h held) bool {
 			if h.sub != sub {
@@ -361,9 +380,11 @@ func (c *conn) end() {
 func (c *conn) endSubs() {
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
+	kept := int64(0)
 	for _, sub := range c.subs {
-		c.h.memory.Add(-sub.reserved)
+		kept += sub.reserved
 	}
+	c.releasesSubscriptions(kept)
 	if c.batch != nil {
 		for _, h := range c.batch.samples {
 			c.release(h)
@@ -451,7 +472,7 @@ func (c *conn) takeDue(now time.Time) (wait time.Duration, over []adscodec.Sampl
 				if !c.sample(sub, now) && len(over) < batchSize/adscodec.NotificationOverhead {
 					delete(c.subs, sub.handle)
 					c.link.subs.Add(-1)
-					c.h.memory.Add(-sub.reserved)
+					c.releasesSubscriptions(sub.reserved)
 					over = append(over, adscodec.Sample{Handle: sub.handle, Time: now})
 					continue
 				}

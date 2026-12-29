@@ -45,6 +45,7 @@ type link struct {
 	files         atomic.Int32    // open files and listings of its clients at devices on other machines
 	held          atomic.Int64    // memory of the samples in all batches
 	methods       int64           // memory of the handles of methods, for its share; h.shareMu guards it
+	subscribed    int64           // and that of the subscriptions
 	ended         int             // subscriptions that its clients had at devices on other machines; h.mu guards it
 	local         *local          // of a program on this machine, or to its router; nil without
 	// For Shutdown: the reader has a request, handlers of this connection hold a slot,

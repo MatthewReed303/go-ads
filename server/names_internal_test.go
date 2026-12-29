@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
@@ -324,5 +325,118 @@ func TestShareOfMethodHandles(t *testing.T) {
 				t.Errorf("%d handles, %v, %v", n, code, c.h.methods)
 			}
 		})
+	}
+}
+
+// The subscriptions of one connection have a quarter of the memory, and those of one source
+// a half, beside the limit for their number. Each has one at least, and every way in which a
+// subscription ends gives both back.
+func TestShareOfSubscriptions(t *testing.T) {
+	const each = subscriptionOverhead + 2
+	state := adscodec.AddNotificationRequest{Group: adscodec.GroupDeviceState, Length: 2, Mode: adscodec.TransCyclic, Cycle: time.Hour}
+	for _, tt := range []struct {
+		name                   string
+		memory                 int
+		ofConnection, ofSource int
+	}{
+		{"shares", 16 * each, 4, 8},
+		{"one at least", 3 * each, 1, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			first := deviceOfNames(t, WithLimits(Limits{Memory: tt.memory}))
+			h := first.h
+			at := func(address string) *conn {
+				l := &link{h: h, frame: first.frame, ctx: t.Context(), remote: netip.AddrPortFrom(netip.MustParseAddr(address), 5000)}
+				return newConn(l, first.s, ams.Addr{})
+			}
+			all := func(c *conn) (made []*subscription, code adscodec.ReturnCode) {
+				for {
+					sub, code := c.newSubscription(state)
+					if sub == nil {
+						return made, code
+					}
+					made = append(made, sub)
+				}
+			}
+			var conns []*conn
+			var subs [][]*subscription
+			for i, address := range []string{"192.0.2.1", "::ffff:192.0.2.1", "192.0.2.1", "2001:db8::1"} {
+				c := at(address)
+				made, code := all(c)
+				want := min(tt.ofConnection, tt.ofSource-i*tt.ofConnection)
+				if want = max(want, 0); i == 3 { // another source has a share of its own
+					want = tt.ofConnection
+				}
+				if len(made) != want || code != adscodec.CodeNoMemory || int(c.link.subs.Load()) != want {
+					t.Errorf("%s: %d subscriptions and %v, %d counted, want %d", address, len(made), code, c.link.subs.Load(), want)
+				}
+				conns, subs = append(conns, c), append(subs, made)
+			}
+			if n := int(h.memory.Load()); n != (tt.ofSource+tt.ofConnection)*each {
+				t.Errorf("%d bytes held", n)
+			}
+			// Another connection of the source can take what one gives back.
+			if code := conns[0].unsubscribe(subs[0][0].handle); code != adscodec.CodeOK {
+				t.Fatal(code)
+			}
+			if made, _ := all(conns[2]); len(made) != 1 {
+				t.Errorf("%d subscriptions after one ended", len(made))
+			}
+			// One whose value is not there any more ends by itself.
+			gone := subs[3][0]
+			gone.started, gone.own = true, func() []byte { return nil }
+			if _, over := conns[3].takeDue(time.Now()); len(over) != 1 || conns[3].subscribed != int64((tt.ofConnection-1)*each) {
+				t.Errorf("%d ended, %d bytes left", len(over), conns[3].subscribed)
+			}
+			for _, c := range conns {
+				c.end() // the connection, or the server
+			}
+			if h.memory.Load() != 0 || len(h.subscribed) != 0 || conns[0].subscribed != 0 || conns[2].subscribed != 0 {
+				t.Errorf("in the end %d bytes, %v", h.memory.Load(), h.subscribed)
+			}
+			// One that is refused for another reason costs nothing of the share.
+			h.cfg.limits.Subscriptions = 0
+			if made, code := all(at("192.0.2.1")); len(made) != 0 || code != adscodec.CodeNoMoreHandles || len(h.subscribed) != 0 || h.memory.Load() != 0 {
+				t.Errorf("%d subscriptions, %v, %v", len(made), code, h.subscribed)
+			}
+		})
+	}
+}
+
+// A client that subscribes to large values as long as it can leaves room for the others,
+// and the end of its connection, or of the server, gives everything back.
+func TestSubscriptionsLeaveRoom(t *testing.T) {
+	const size = 60_000
+	c := deviceOfNames(t, WithLimits(Limits{Memory: 4 << 20}))
+	c.remote = netip.MustParseAddrPort("192.0.2.1:5000")
+	if err := c.s.AddSymbol(Symbol{Name: "Big", Type: "BLOB", Size: size}); err != nil {
+		t.Fatal(err)
+	}
+	big, ok := c.s.table.find("Big")
+	if !ok {
+		t.Fatal("no symbol")
+	}
+	request := adscodec.AddNotificationRequest{Group: big.Group, Offset: big.Offset, Length: size, Mode: adscodec.TransCyclic, Cycle: time.Hour}
+	n := 0
+	for ; ; n++ {
+		sub, code := c.newSubscription(request)
+		if sub == nil {
+			if code != adscodec.CodeNoMemory {
+				t.Error(code)
+			}
+			break
+		}
+	}
+	if want := (1 << 20) / (size + subscriptionOverhead); n != want {
+		t.Errorf("%d subscriptions, want %d", n, want)
+	}
+	if room, ok := c.h.held(3 << 20); !ok {
+		t.Error("no room is left for other clients")
+	} else {
+		room.free()
+	}
+	c.end()
+	if c.h.memory.Load() != 0 || len(c.h.subscribed) != 0 {
+		t.Errorf("%d bytes, %v", c.h.memory.Load(), c.h.subscribed)
 	}
 }
