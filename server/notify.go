@@ -153,22 +153,24 @@ func (c *conn) newSubscription(r adscodec.AddNotificationRequest) (*subscription
 	}
 	sub := &subscription{conn: c, reg: reg, own: own, log: messages, cyclic: r.Mode != adscodec.TransOnChange && r.Mode != adscodec.TransOnChangeInContext, cycle: max(r.Cycle, c.s.cfg.minCycle), delay: r.MaxDelay,
 		reserved: subscriptionOverhead + int64(reg.size)}
-	if !c.h.reserve(sub.reserved) {
+	room, ok := c.h.held(sub.reserved)
+	defer room.free() // of a subscription that is not in the table when this returns
+	if !ok {
 		return nil, adscodec.CodeNoMemory
 	}
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
+	c.h.at("subscribe")
 	if c.subs == nil || c.left() { // nil: the client ended; or the device left the router
-		c.h.memory.Add(-sub.reserved)
 		return nil, adscodec.CodeNoMoreHandles
 	}
 	if !take(&c.link.subs, c.h.cfg.limits.Subscriptions) {
 		c.h.limitReached(CauseSubscriptionLimit, c.link)
-		c.h.memory.Add(-sub.reserved)
 		return nil, adscodec.CodeNoMoreHandles
 	}
 	sub.handle = unused(&c.lastSub, c.subs)
 	c.subs[sub.handle] = sub
+	room.pass() // the subscription has it, and gives it back when it ends
 	return sub, adscodec.CodeOK
 }
 
@@ -509,10 +511,14 @@ func (c *conn) add(sub *subscription, now time.Time, size int, get func() []byte
 	reserved := heldOverhead + int64(size)
 	alone := adscodec.NotificationOverhead+size >= batchSize // it never waits in a batch
 	full := c.held.Load()+reserved > batchMemory && !alone
-	ok := !full && c.h.reserve(reserved)
+	room, ok := lease{h: c.h}, false
+	defer room.free() // of a sample that is not in the batch when this returns
+	if !full {
+		room, ok = c.h.held(reserved)
+	}
 	if !ok {
 		c.flush()
-		ok = c.h.reserve(reserved)
+		room, ok = c.h.held(reserved)
 	}
 	if !ok {
 		c.h.stats.delayed.Add(1)
@@ -520,8 +526,6 @@ func (c *conn) add(sub *subscription, now time.Time, size int, get func() []byte
 	}
 	value := get()
 	if value == nil || !sub.cyclic && sub.last != nil && bytes.Equal(value, sub.last) { // nil: there is nothing to sample
-
-		c.h.memory.Add(-reserved)
 		return
 	}
 	h := held{sub: sub, time: now, value: value, reserved: reserved}
@@ -541,7 +545,7 @@ func (c *conn) add(sub *subscription, now time.Time, size int, get func() []byte
 	h.before = sub.last // the flush may have changed it
 	b.samples = append(b.samples, h)
 	b.size += h.size()
-	c.held.Add(reserved)
+	c.held.Add(room.pass()) // the sample has it, and gives it back when it is sent or left out
 	sub.last = value
 	if b.size >= batchSize || full {
 		c.flush()
@@ -563,17 +567,19 @@ func (c *conn) flush() {
 		samples[i] = adscodec.Sample{Handle: h.sub.handle, Time: h.time, Data: h.value}
 	}
 	reserved := ams.HeaderLen + int64(b.size)
-	if c.h.reserve(reserved) {
+	room, ok := c.h.held(reserved)
+	defer room.free() // of a frame that the connection did not take
+	if ok {
 		// It cannot fail: subscribe and sample have checked the size.
 		data, _ := adscodec.AppendNotification(make([]byte, ams.HeaderLen, reserved), samples)
 		select {
 		case c.out <- outFrame{b: c.notification(data), of: c, reserved: reserved, notification: true}:
+			room.pass() // who writes the frame gives it back
 			if c.link.ctx.Err() != nil {
 				c.drain()
 			}
 			return
 		default:
-			c.h.memory.Add(-reserved)
 		}
 	}
 	c.h.stats.delayed.Add(uint64(len(samples)))

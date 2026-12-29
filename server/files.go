@@ -616,10 +616,12 @@ func (c *conn) readFile(f *served, r Request, held *int64) ([]byte, error) {
 		return nil, fileCode(err)
 	}
 	size := max(0, min(int64(r.ReadLength), maxFileRead, info.Size()-o.at))
-	if !c.h.reserve(size) {
+	room, ok := c.h.held(size)
+	defer room.free()
+	if !ok {
 		return nil, adscodec.CodeNoMemory
 	}
-	*held += size
+	*held += room.pass() // the handler gives it back with what it has
 	b := make([]byte, size)
 	n, err := o.file.ReadAt(b, o.at)
 	o.at += int64(n)

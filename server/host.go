@@ -3,6 +3,7 @@
 package server
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -54,13 +55,17 @@ func (g *guard) Unlock() {
 	}
 }
 
+// fail is what Unlock does after a panic, for a panic elsewhere that leaves nothing else
+// to end.
+func (g *guard) fail() { g.once.Do(g.fault) }
+
 // fault stops a host after a panic under its mutex: it accepts nothing more and ends its
 // connections, as Close does, on a goroutine of its own. Nothing can say what the state
 // is worth then, so nothing goes on with it.
 func (h *host) fault() {
 	h.stats.faults.Add(1)
 	h.log(slogError, "fault in the state of the server: it closes")
-	go func() {
+	go func() { // not with goLocked: the mutex is not held, and what failed may be what that needs
 		defer func() {
 			if recover() != nil {
 				h.panicked("close")
@@ -68,6 +73,45 @@ func (h *host) fault() {
 		}()
 		_ = h.Close()
 	}()
+}
+
+// ends is what a goroutine of the server works for, which ends when the server panics
+// on that goroutine: a connection, or the connection to a device on another machine.
+type ends interface{ failed() }
+
+// endsWith is something that ends with a function.
+type endsWith func()
+
+func (f endsWith) failed() { f() }
+
+// caught is deferred first on every goroutine that the server starts, and by every
+// function that a timer calls. After a panic of the server there, it counts and logs
+// the panic and ends what the goroutine worked for. With nothing to end, or when that
+// fails too, the server closes as after a fault in what all connections share. So no
+// panic of the server ends the process, wherever it is.
+func (h *host) caught(of ends) {
+	if recover() == nil {
+		return
+	}
+	h.panicked("server")
+	defer func() {
+		if recover() != nil {
+			h.mu.fail()
+		}
+	}()
+	if of == nil {
+		h.mu.fail()
+		return
+	}
+	of.failed()
+}
+
+// guarded returns fn for a timer, which calls it on a goroutine of its own: see caught.
+func (h *host) guarded(of ends, fn func()) func() {
+	return func() {
+		defer h.caught(of)
+		fn()
+	}
 }
 
 // host is the network side of a [Server] or a [Router]: the listeners, the
@@ -97,7 +141,12 @@ type host struct {
 	// how many were left out for sources that have none in it: see offer.
 	sourceMu sync.Mutex
 	sources  map[netip.Addr]*ofSource
-	unplaced uint64
+	line     list.List              // of *waiting: the events of that class, in the order of coming
+	active   int                    // sources with an event in line
+	owing    []*ofSource            // sources without one that are still to be told of
+	unplaced uint64                 // events of sources that the server could not know
+	sizes    [sourceRoom + 1]int    // how many sources have so many events in line, from one on
+	looked   uint64                 // sources that place looked at: the work of making room, for the tests
 	limit    events.Limiter[string] // of the records and events that can come often
 	refusal  events.Window          // of the events of refused connections
 	ctx      context.Context
@@ -150,7 +199,7 @@ func newHost(opts []Option) (*host, error) {
 	h.mu.fault = h.fault
 	h.newQueues()
 	if h.tls != nil {
-		h.tls.Go, h.tls.Panicked = h.goApplication, func() { h.panicked("login") }
+		h.tls.Go, h.tls.Panicked = func(fn func()) bool { return h.goApplication(nil, fn) }, func() { h.panicked("login") }
 	}
 	return h, nil
 }
@@ -283,7 +332,8 @@ func (h *host) admit(nc net.Conn, local bool, remote netip.AddrPort, source ams.
 		return id, CauseHandshakeLimit, "handshake limit"
 	case h.tls != nil:
 		h.shaking++
-		h.goLocked(true, func() { h.shake(id, remote, nc) })
+		over := new(bool) // the handshake has given its place back; h.mu guards it
+		h.goLocked(true, endsWith(func() { h.unshaken(nc, over) }), func() { h.shake(id, remote, nc, over) })
 		return id, CauseNone, ""
 	}
 	h.linkLocked(&link{id: id, remote: remote, t: transport.NewTCP(nc, h.cfg.limits.frame(), h.cfg.ioTimeout), identity: IdentityClaimed})
@@ -291,7 +341,7 @@ func (h *host) admit(nc net.Conn, local bool, remote netip.AddrPort, source ams.
 }
 
 // shake does the handshake of Secure ADS on a connection, and starts to answer it.
-func (h *host) shake(id uint64, remote netip.AddrPort, nc net.Conn) {
+func (h *host) shake(id uint64, remote netip.AddrPort, nc net.Conn, over *bool) {
 	var learned *route // what this handshake keeps in use
 	told := false      // the refusal is counted and reported
 	refused := func(about secure.Connection, err error) {
@@ -326,7 +376,8 @@ func (h *host) shake(id uint64, remote netip.AddrPort, nc net.Conn) {
 	if learned != nil {
 		defer h.settled(*learned) // after the connection is there, which keeps the route
 	}
-	late, err := h.shaken(id, remote, c, about, err)
+	h.at("handshake")
+	late, err := h.shaken(id, remote, c, about, err, over)
 	if err != nil {
 		// A refusal that the other side was told is counted and reported before that, as
 		// in accept: the other side may look as soon as it sees it. What is left failed
@@ -343,10 +394,11 @@ func (h *host) shake(id uint64, remote netip.AddrPort, nc net.Conn) {
 // shaken starts to answer a connection after its handshake, unless that failed with err
 // or the server closed meanwhile: late says that it did, and the connection is then
 // for shake to close, after the refusal is counted.
-func (h *host) shaken(id uint64, remote netip.AddrPort, c *handshake.Conn, about secure.Connection, err error) (late bool, _ error) {
+func (h *host) shaken(id uint64, remote netip.AddrPort, c *handshake.Conn, about secure.Connection, err error, over *bool) (late bool, _ error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.shaking--
+	*over = true
 	if err == nil && (h.closed || h.draining) {
 		return true, ErrClosed
 	}
@@ -384,14 +436,14 @@ func (h *host) passes(w *events.Window) (bool, uint64) {
 }
 
 // goApplication runs a function of the application on a goroutine that Done waits for,
-// and Close does not. It returns false when the server has closed.
-func (h *host) goApplication(fn func()) bool {
+// and Close does not. It returns false when the server has closed. of is as in goLocked.
+func (h *host) goApplication(of ends, fn func()) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
 		return false
 	}
-	h.goLocked(false, fn)
+	h.goLocked(false, of, fn)
 	return true
 }
 
@@ -417,7 +469,7 @@ func (h *host) linkLocked(l *link) *link {
 	h.event(accepted)
 	h.log(slogInfo, "connection accepted", attrs...)
 	for _, fn := range []func(){l.read, l.write} {
-		h.goLocked(true, fn)
+		h.goLocked(true, l, fn)
 	}
 	return l
 }
@@ -556,7 +608,11 @@ func (h *host) settled(r route) {
 
 // goLocked starts a goroutine; library is one that Close waits for. h.mu is
 // held.
-func (h *host) goLocked(library bool, fn func()) {
+//
+// Every goroutine of the server starts here, and a test reads the source for that. So each
+// ends in one way when the server panics on it: see caught. of is what ends then, and
+// nil when the goroutine works for nothing that can end alone.
+func (h *host) goLocked(library bool, of ends, fn func()) {
 	h.running++
 	if library {
 		h.wg.Add(1)
@@ -566,8 +622,21 @@ func (h *host) goLocked(library bool, fn func()) {
 			defer h.wg.Done()
 		}
 		defer h.goroutineEnded()
+		defer h.caught(of)
 		fn()
 	}()
+}
+
+// unshaken ends a connection whose handshake the server failed on, and gives the place
+// of the handshake back when the handshake has not.
+func (h *host) unshaken(nc net.Conn, over *bool) {
+	_ = nc.Close()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !*over {
+		*over = true
+		h.shaking--
+	}
 }
 
 func (h *host) goroutineEnded() {
@@ -743,6 +812,15 @@ func (h *host) held(n int64) (lease, bool) {
 
 func (l *lease) free() { l.h.memory.Add(-l.pass()) }
 
+// more reserves n bytes more for the same frame, or reports that there is no room.
+func (l *lease) more(n int64) bool {
+	if !l.h.reserve(n) {
+		return false
+	}
+	l.n += n
+	return true
+}
+
 // pass returns what the lease has, which is of the caller now.
 func (l *lease) pass() int64 {
 	n := l.n
@@ -801,7 +879,8 @@ type Stats struct {
 	// than 32 of one connection in a second.
 	RequestsUnlisted uint64 `json:"requestsUnlisted"`
 	// SourceEventsUnlisted counts the events about connections, programs and routes without
-	// an event of their own: their source had 48 in the queue.
+	// an event of their own: their source had its share of the queue, or gave a place to
+	// a source with less.
 	SourceEventsUnlisted uint64 `json:"sourceEventsUnlisted"`
 	// What the function of [WithEvents] did not get, for each class of events: the
 	// changes of clients, the refused connections, the refused requests with the limits
@@ -820,7 +899,7 @@ type Stats struct {
 type counters struct {
 	accepted, refused, requests, malformed, notifications, delayed, unrouted, compatibility, busy, late atomic.Uint64
 	unauthorized, failedDecisions, panics, limits, firstFrame, routesForgotten, refusedSuppressed       atomic.Uint64
-	requestsSuppressed, faults, busyDecisions, waitedDecisions, sourceSuppressed                        atomic.Uint64
+	requestsSuppressed, faults, busyDecisions, waitedDecisions, sourceSuppressed, securityFull          atomic.Uint64
 }
 
 func (h *host) connections() int {
@@ -839,7 +918,7 @@ func (h *host) Stats() Stats {
 		FirstFrameLate: h.stats.firstFrame.Load(), RoutesForgotten: h.stats.routesForgotten.Load(), RefusedUnlisted: h.stats.refusedSuppressed.Load(),
 		RequestsUnlisted: h.stats.requestsSuppressed.Load(), Faults: h.stats.faults.Load(), SourceEventsUnlisted: h.stats.sourceSuppressed.Load(),
 		AuthorizerBusy: h.stats.busyDecisions.Load(), AuthorizerWaited: h.stats.waitedDecisions.Load(), RequestEventsDropped: h.events.Dropped(classRequest),
-		EventsDropped: h.events.Dropped(classChange), RefusedEventsDropped: h.events.Dropped(classRefused), SecurityEventsDropped: h.events.Dropped(classSecurity), LogDropped: h.logs.Dropped(),
+		EventsDropped: h.events.Dropped(classChange), RefusedEventsDropped: h.events.Dropped(classRefused), SecurityEventsDropped: h.events.Dropped(classSecurity) + h.stats.securityFull.Load(), LogDropped: h.logs.Dropped(),
 		Connections: conns, Handlers: len(h.handlers), Authorizers: len(h.deciding), Memory: h.memory.Load(),
 	}
 }

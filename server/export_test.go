@@ -78,8 +78,12 @@ func (h *host) FailNextRequest(closeToo bool) {
 }
 
 // FailAt makes the server panic the next time it passes a place: see host.at. The places
-// are "request", "close", "end", "program" and "forward", with the mutex of the server,
-// and "command" and "sum", with a request in the hands of its connection.
+// are "request", "close", "end", "program", "forward" and "device answer", with the mutex
+// of the server; "command" and "sum", with a request in the hands of its connection;
+// "handles", "table" and "subscribe", with the lock of the handles, of the symbols and of
+// the subscriptions, the last behind the memory of a subscription; "write", "device read"
+// and "device write", on the goroutines that send to a client and that read from and send
+// to a device on another machine; and "handshake", on that of a handshake.
 func (h *host) FailAt(where string) {
 	var fail func(string)
 	fail = func(at string) {

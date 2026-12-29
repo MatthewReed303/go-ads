@@ -160,7 +160,7 @@ func (c *link) close(reason error) {
 		}
 		stops := c.local != nil && c.local.port == nil && errors.Is(reason, ErrClosed)
 		if c.gives() || stops { // write does it, and read ends when the answer is there, or after the note
-			c.local.hangUp, c.local.stops = time.AfterFunc(transport.GiveBack, func() { _ = c.t.Close() }), stops
+			c.local.hangUp, c.local.stops = time.AfterFunc(transport.GiveBack, c.h.guarded(nil, func() { _ = c.t.Close() })), stops
 			c.cancel()
 		} else {
 			c.cancel()
@@ -199,6 +199,17 @@ func (h *host) forget(c *link) []*conn {
 }
 
 func (c *link) write() {
+	// What is queued is given back however this ends: a panic of the server while it
+	// sends ends this connection alone, as one while it reads does.
+	defer func() {
+		if recover() != nil {
+			c.h.panicked("connection")
+			c.lose(errPanic)
+		}
+		c.drain()
+		c.giveBack()
+		c.sayStopped()
+	}()
 	for {
 		select {
 		case f := <-c.out:
@@ -208,12 +219,25 @@ func (c *link) write() {
 				c.transmit(f)
 			}
 		case <-c.ctx.Done():
-			c.drain()
-			c.giveBack()
-			c.sayStopped()
 			return
 		}
 	}
+}
+
+// wire writes a frame that has left the queue, and gives its memory back, however the
+// writing ends.
+func (c *link) wire(f outFrame) error {
+	defer c.h.memory.Add(-f.reserved)
+	// Before the client can see the answer and send the next request, and
+	// not before the frame has left the queue: a client that does not read
+	// would otherwise make any number of handlers wait for room in it.
+	c.freeSlot(f)
+	c.h.at("write")
+	if f.control != 0 {
+		return c.local.t.WriteControl(f.control, f.b)
+	}
+	_, err := c.t.Write(c.fit(f.b))
+	return err
 }
 
 func (c *link) transmit(f outFrame) {
@@ -221,17 +245,7 @@ func (c *link) transmit(f outFrame) {
 		c.drop(f)
 		return
 	}
-	// Before the client can see the answer and send the next request, and
-	// not before the frame has left the queue: a client that does not read
-	// would otherwise make any number of handlers wait for room in it.
-	c.freeSlot(f)
-	var err error
-	if f.control != 0 {
-		err = c.local.t.WriteControl(f.control, f.b)
-	} else {
-		_, err = c.t.Write(c.fit(f.b))
-	}
-	c.h.memory.Add(-f.reserved)
+	err := c.wire(f)
 	c.sent(f)
 	if err != nil {
 		c.lose(fmt.Errorf("send: %w", err)) // ctx has ended: write releases what is queued
@@ -380,10 +394,10 @@ func (c *link) read() {
 		}
 	}()
 	if wait := c.h.cfg.firstFrame; wait > 0 && c.local == nil && !c.peer {
-		first := time.AfterFunc(wait, func() {
+		first := time.AfterFunc(wait, c.h.guarded(c, func() {
 			c.h.stats.firstFrame.Add(1)
 			c.lose(errFirstFrame)
-		})
+		}))
 		defer first.Stop()
 		c.first = first
 	}
@@ -527,7 +541,7 @@ func (c *link) device(addr, client ams.Addr) (*conn, adscodec.ReturnCode) {
 		d = newConn(c, s, client)
 		c.conns[d.owner] = d
 		c.h.clients++
-		c.h.goLocked(true, d.notify)
+		c.h.goLocked(true, c, d.notify)
 	}
 	d.busy++
 	d.last = time.Now()
@@ -854,7 +868,7 @@ func (c *conn) readWriteRequest(h ams.Header, r adscodec.ReadWriteRequest, verdi
 			return c.call(h, r, to)
 		}
 	}
-	if f := c.s.servedFiles(); f != nil && fileGroup(r.Group) {
+	if f := c.s.filesOf(r.Group); f != nil {
 		return c.fileRequest(h, f, r)
 	}
 	if o, ok := c.readWriteOwn(r); ok {
@@ -942,6 +956,7 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 	}
 	c.handleMu.Lock()
 	defer c.handleMu.Unlock()
+	c.h.at("handles")
 	if c.handles == nil { // the device left the router
 		return failed(adscodec.CodeNoMoreHandles), true
 	}
@@ -1072,7 +1087,7 @@ func (c *conn) run(h ams.Header, limit int, held *int64, event func(adscodec.Ret
 	}
 	c.inflight.Add(1) // under the lock: Shutdown sees the request, or it has not begun
 	c.busy++
-	s.goLocked(true, func() { // the time limit of the wait
+	s.goLocked(true, c.link, func() { // the time limit of the wait
 		timer := time.NewTimer(c.s.cfg.handlerTimeout)
 		defer timer.Stop()
 		select {
@@ -1081,7 +1096,7 @@ func (c *conn) run(h ams.Header, limit int, held *int64, event func(adscodec.Ret
 		case <-ctx.Done():
 		}
 	})
-	s.goLocked(false, func() {
+	s.goLocked(false, c.link, func() {
 		defer c.carriedOut()
 		code, data := adscodec.CodeDeviceError, []byte(nil)
 		give := func() {

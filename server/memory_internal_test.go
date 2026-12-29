@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -231,31 +232,45 @@ func TestNameLookupIsOnePass(t *testing.T) {
 	var n names
 	n.add("a.b[1]", 1)
 	n.add("a.b", 2)
-	if b := n.behind("a").behind(".b"); n.remove("a.x") || n.remove("a.b[1]") || !b.ends || b.only != nil || b.next != nil {
+	if b := n.behind("a").behind(".b"); n.remove("a.x") || n.remove("a.b[1]") || !b.ends || b.only != nil || b.more != nil {
 		t.Error("the longer name")
 	}
-	if !n.remove("a.b") || n.only != nil || n.next != nil {
+	if !n.remove("a.b") || n.only != nil || n.more != nil {
 		t.Error("the shorter name")
 	}
-	// A piece has one piece behind it in itself, and a map from the second on, which goes
-	// with its last one.
-	n.add("a.b", 1)
-	n.add("a.c", 2)
-	n.add("a.d", 3)
-	a := n.behind("a")
-	if len(a.next) != 3 || a.only != nil || n.next != nil || a.behind(".x") != nil || n.behind("b") != nil {
-		t.Errorf("%+v", a)
-	}
-	for i, name := range []string{"a.b", "a.c", "a.d"} {
-		if _, _, found, _ := n.longest(name, "", true); !found {
-			t.Errorf("%s is not found", name)
+	// A piece has one piece behind it in itself, up to fewNames in a list and more in a map,
+	// which go with the last one of them.
+	for _, count := range []int{1, 2, 3, fewNames, fewNames + 1, 3 * fewNames} {
+		all := make([]string, count)
+		for i := range all {
+			all[i] = fmt.Sprint("a.b", i)
+			n.add(all[i], i)
+			n.add(all[i], i) // twice is once
 		}
-		if last := i == 2; n.remove(name) != last {
-			t.Errorf("after %s: nothing left is %t", name, !last)
+		a := n.behind("a")
+		switch {
+		case a.behind(".x") != nil, n.behind("b0") != nil, n.more != nil:
+			t.Errorf("%d: a piece that no name has", count)
+		case count == 1 && (a.only == nil || a.more != nil), count > 1 && (a.only != nil || len(a.more.few)+len(a.more.many) != count),
+			count > 1 && (count > fewNames) != (a.more.few == nil), count > 1 && cap(a.more.few) != len(a.more.few):
+			t.Errorf("%d: %+v, %+v", count, a, a.more)
 		}
-	}
-	if n.only != nil || n.next != nil || a.next != nil {
-		t.Error("something is left")
+		for i, name := range all {
+			if at, end, found, _ := n.longest(name+".x", ".", false); !found || at != i || end != len(name) {
+				t.Errorf("%d: %s is not found", count, name)
+			}
+		}
+		for i, name := range all {
+			if last := i == count-1; n.remove(name) != last {
+				t.Errorf("%d, after %s: nothing left is %t", count, name, !last)
+			}
+			if _, _, found, _ := n.longest(name, "", true); found {
+				t.Errorf("%d: %s is found when it is taken back", count, name)
+			}
+		}
+		if n.only != nil || n.more != nil || a.only != nil || a.more != nil {
+			t.Errorf("%d: something is left", count)
+		}
 	}
 }
 
@@ -319,7 +334,7 @@ func cost(t *testing.T, s *Server, name string) (allocations float64, bytes uint
 func TestStepCostsTheSameForEachType(t *testing.T) {
 	name := "Main.n" + strings.Repeat(".NEXT^", maxPointers) + ".v"
 	allocations, bytes, _ := cost(t, chain(t, 3, 7), name)
-	// Measured: 37 allocations and 496 bytes for the 16 pointers and 33 steps of the name.
+	// Measured: 3 allocations and 240 bytes for the 16 pointers and 33 steps of the name.
 	if allocations > 40 || bytes > 2048 {
 		t.Errorf("%v allocations and %d bytes for a name of %d steps", allocations, bytes, 2*maxPointers+1)
 	}
@@ -356,13 +371,146 @@ func TestStepsOfNameHaveLimit(t *testing.T) {
 	if len(worst) < maxMemberName*9/10 || len(worst) > maxMemberName {
 		t.Fatalf("the name has %d bytes", len(worst))
 	}
-	allocations, bytes, shapes := cost(t, s, worst)
-	// Measured: 51 allocations and 12,272 bytes for a name of 3920 bytes: the pieces of the
-	// name, the name as it is put together, and the name as it is returned. The limit is four
-	// times the longest name, 16 KiB, so a sum of 500 names, the most that a request has,
-	// allocates 8 MiB at most to find them.
-	if allocations > 80 || bytes > 4*maxMemberName || shapes != 0 {
-		t.Errorf("the name that costs most: %v allocations, %d bytes, %d shapes", allocations, bytes, shapes)
+	// Measured: 3 allocations and 8208 bytes for a name of 3920 bytes, and 53 allocations and
+	// 12,320 bytes for it in capitals: the name in small letters, its pieces in small letters,
+	// and the name as it is put together and returned. The limit is four times the longest
+	// name, 16 KiB, so a sum of 500 names, the most that a request has, allocates 8 MiB at
+	// most to find them. TestNameCostsItsLengthOnce has the names without pointers.
+	for _, asked := range []string{worst, strings.ToUpper(worst)} {
+		if allocations, bytes, shapes := cost(t, s, asked); allocations > 80 || bytes > 4*maxMemberName || shapes != 0 {
+			t.Errorf("the name that costs most, %.6q: %v allocations, %d bytes, %d shapes", asked, allocations, bytes, shapes)
+		}
+	}
+}
+
+// nest is a server with structures in structures, as deep as types can be. Each has the
+// next one as its member, and with arrays as the one element of an array that is its
+// member, so that a name takes two steps for each. It returns the path from the symbol to
+// the innermost structure, whose member is v.
+func nest(t *testing.T, symbol, member string, arrays, pointers bool) (*Server, string) {
+	t.Helper()
+	for levels := 64; levels > 0; levels-- {
+		s, err := New(ams.Addr{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		types := []adscodec.DataType{{Name: "ST_0", Size: 8, Members: []adscodec.DataType{{Name: "v", Type: "LINT", Size: 8}}}}
+		path := ""
+		for i := 1; i < levels; i++ {
+			inner := fmt.Sprint("ST_", i-1)
+			if arrays {
+				array := "ARRAY [0..0] OF " + inner
+				types = append(types, adscodec.DataType{Name: array, Type: inner, DataType: 65, Size: 8, Dimensions: []adscodec.Dimension{{Length: 1}}})
+				inner, path = array, path+"."+member+"[0]"
+			} else {
+				path += "." + member
+			}
+			types = append(types, adscodec.DataType{Name: fmt.Sprint("ST_", i), Size: 8, Members: []adscodec.DataType{{Name: member, Type: inner, Size: 8}}})
+		}
+		if s.AddTypes(types...) != nil {
+			continue // deeper than types go
+		}
+		err = errors.Join(s.AddSymbol(Symbol{Name: symbol, Type: fmt.Sprint("ST_", levels-1)}), s.AddSymbol(Symbol{Name: "Main.p", Type: "POINTER TO LINT", Size: 8}))
+		if pointers {
+			err = errors.Join(err, s.SetPointer("Main.p", symbol))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, path
+	}
+	t.Fatal("no types")
+	return nil, ""
+}
+
+// What a name costs does not grow with its steps times its length, with pointers on its
+// way and without: the name of what is found is put together once. The names here are
+// as long as a name can be and have the steps that the types allow, over members, over
+// elements and over both, in the letters of the table and in capitals.
+func TestNameCostsItsLengthOnce(t *testing.T) {
+	const perName = 4 * maxMemberName // as in LIMITATIONS.md
+	long := func(n int) string { return strings.Repeat("x", n) }
+	for _, c := range []struct {
+		title          string
+		symbol, member string
+		arrays         bool
+	}{
+		{"members with long names", "Main.s", "m" + long(60), false},
+		{"members behind a long symbol", "Main." + long(3900), "m", false},
+		{"elements and members with long names", "Main.s", "m" + long(183), true},
+		{"elements and members behind a long symbol", "Main." + long(3900), "m", true},
+		{"members with letters of two bytes", "Main.s", strings.Repeat("é", 30), false},
+	} {
+		for _, pointers := range []bool{false, true} {
+			s, path := nest(t, c.symbol, c.member, c.arrays, pointers)
+			name := c.symbol + path + ".v"
+			if len(name) < maxMemberName*9/10 || len(name) > maxMemberName {
+				t.Fatalf("%s: the name has %d bytes", c.title, len(name))
+			}
+			e, found := s.table.find(name)
+			if !found || e.Name != name || e.Type != "LINT" {
+				t.Fatalf("%s: found %t, %.20q of %s", c.title, found, e.Name, e.Type)
+			}
+			for kind, asked := range map[string]string{"as in the table": name, "in capitals": strings.ToUpper(name)} {
+				if upper, _ := s.table.find(asked); upper.Name != name {
+					t.Fatalf("%s, %s: %.20q", c.title, kind, upper.Name)
+				}
+				allocations, bytes, shapes := cost(t, s, asked)
+				var a, b runtime.MemStats
+				runtime.ReadMemStats(&a)
+				for range 500 { // a sum has that many names at most
+					s.table.find(asked)
+				}
+				runtime.ReadMemStats(&b)
+				sum := b.TotalAlloc - a.TotalAlloc
+				// Measured, at most: 69 allocations and 13,328 bytes for a name, in capitals
+				// over 64 members, and 6,660,032 bytes for 500.
+				if allocations > 100 || bytes > perName || sum > 500*perName || shapes != 0 {
+					t.Errorf("%s, pointers %t, %s: %d bytes for a name of %d and %d for 500 of them, want at most %d and %d; %d shapes", c.title, pointers, kind, bytes, len(name), sum, perName, 500*perName, shapes)
+				}
+			}
+			for kind, asked := range map[string]string{"nothing at the last step": c.symbol + path + ".w", "a step behind the last": name + ".v"} {
+				if _, found := s.table.find(asked); found {
+					t.Fatalf("%s, %s: found", c.title, kind)
+				}
+				var a, b runtime.MemStats
+				runtime.ReadMemStats(&a)
+				for range 500 {
+					s.table.find(asked)
+				}
+				runtime.ReadMemStats(&b)
+				if sum := b.TotalAlloc - a.TotalAlloc; sum > 500*perName {
+					t.Errorf("%s, pointers %t, %s: %d bytes for 500 names, want at most %d", c.title, pointers, kind, sum, 500*perName)
+				}
+			}
+		}
+	}
+}
+
+// A table with pointers goes over a name once, also when the name leads over none: what
+// it finds then is what a table without pointers finds, and it finds nothing where that
+// one finds nothing.
+func TestNameWithoutPointerIsFoundOnce(t *testing.T) {
+	s := chain(t, 3, 7)
+	if !s.table.points {
+		t.Fatal("no pointer is set")
+	}
+	names := []string{"Main.n", "Main.n.v", "MAIN.N.V", "Main.n.deep", "main.n.Deep." + inName, "Main.n.next", "Main.n.x", "Main.n.v.x", "Main.n[0]", "Main.n.v[0]",
+		"Main.n.", "Main.n..v", "Main.n.v]", "Main.n.deep[", "Main.n.dee", "Main.nn", "Main", "", ".v", "Main.n.x^.v", "Main.n.x.next^", "Main.n.deep." + inName + "." + strings.ToUpper(inName)}
+	for _, name := range names {
+		direct, exact := s.table.byName[strings.ToLower(name)]
+		e, followed, found := s.table.follow(name)
+		if followed {
+			t.Fatalf("%q leads over a pointer", name)
+		}
+		want, wantFound := s.table.member(name)
+		if exact {
+			want, wantFound = s.table.entries[direct], true
+		}
+		got, gotFound := s.table.find(name)
+		if gotFound != wantFound || wantFound && !reflect.DeepEqual(got, want) || !exact && (found != wantFound || found && !reflect.DeepEqual(e, want)) {
+			t.Errorf("%q: found %t, %+v; without pointers %t, %+v", name, gotFound, got, wantFound, want)
+		}
 	}
 }
 
@@ -404,17 +552,20 @@ func TestEventQueueMemory(t *testing.T) {
 	}
 	places := 0
 	for class, room := range eventRoom {
-		if dropped := h.events.Dropped(class); dropped != 10 {
+		// The ten of the class of connections are of a ninth source, which has places of
+		// those that have most: ten events of theirs are counted and not dropped.
+		if dropped := h.events.Dropped(class); dropped != 10 && class != classSecurity || class == classSecurity && (dropped != 0 || s.Stats().SourceEventsUnlisted != 10) {
 			t.Errorf("class %d: %d dropped, want the 10 that had no place", class, dropped)
 		}
 		places += room
 	}
 	runtime.GC()
 	runtime.ReadMemStats(&after)
-	// Measured: 1,838,088 bytes for the server and the 1152 events: 304 bytes for each place,
-	// and five texts of 256 bytes at most in each event.
+	// Measured: 1,968,216 bytes for the server and the 1152 events: 304 bytes for each place,
+	// five texts of 256 bytes at most in each event, and for an event of the class of
+	// connections the event beside its place.
 	const limit = 2 << 20
-	if held := int64(after.HeapAlloc) - int64(before.HeapAlloc); places != 1152 || held > limit {
+	if held := int64(after.HeapAlloc) - int64(before.HeapAlloc); places != 1152 || h.line.Len() != eventRoom[classSecurity] || held > limit {
 		t.Errorf("%d places hold %d bytes, want at most %d", places, held, limit)
 	}
 	runtime.KeepAlive(s)
@@ -450,6 +601,38 @@ func TestNameIndexMemory(t *testing.T) {
 	} {
 		if x.per > x.most || x.per < 16 {
 			t.Errorf("%s: %.0f bytes for each piece, want at most %.0f", shape, x.per, x.most)
+		}
+	}
+	// Names that part at every piece, with so many pieces behind each. A piece with none
+	// behind it takes 48 bytes, and most pieces of such names have none: so what is
+	// measured is also what the pieces behind one take beyond that, for each of them.
+	// Measured, for a piece: 88, 85, 80 and 76 bytes with 2, 3, 4 and 8 behind each, in a
+	// list, where a map of 2 and of 3 made 176 and 133; 107 with 9 and 111 with 16, in a map;
+	// 115 at most, for every number from 2 to 69.
+	for fan := 2; fan < 70; fan++ {
+		var all []string
+		count := 0
+		var grow func(name string, depth int)
+		grow = func(name string, depth int) {
+			if depth == 0 {
+				all = append(all, name)
+				return
+			}
+			for i := range fan {
+				count++
+				grow(name+"."+string(rune('a'+i)), depth-1)
+			}
+		}
+		depth := 1
+		for n := fan; n*fan <= 40_000; n *= fan {
+			depth++
+		}
+		grow("", depth)
+		bytes := held(func(n *names) { add(n, all) })
+		inner := count - len(all) + 1 // the pieces that have pieces behind them, with the first
+		per, beyond := bytes/float64(count), (bytes-48*float64(count))/float64(inner)/float64(fan)
+		if per > 128 || per < 16 || beyond > 80 {
+			t.Errorf("%d behind each piece: %.1f bytes for each of %d pieces, and %.1f beyond its own; want at most 128 and 80", fan, per, count, beyond)
 		}
 	}
 }

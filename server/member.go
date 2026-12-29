@@ -52,55 +52,98 @@ const MaxNameLength = math.MaxUint16
 // symbol that a name begins with is found in one pass over the name, with one step for
 // each piece of it, whatever the names of the symbols are and however long.
 //
-// A piece with one piece behind it has that one in itself, and a map only from the second
-// on: most pieces of long names have one. That makes 48 bytes for such a piece where a map
-// of one made 280; see TestNameIndexMemory for what was measured.
+// A piece with one piece behind it has that one in itself: most pieces of long names have
+// one. Up to fewNames are in a list, and a map has them from there on: a map of two takes
+// more than twice what the two pieces take themselves. See TestNameIndexMemory for what
+// each takes.
 type names struct {
-	key    string            // of only
-	only   *names            // the piece behind this one, while there is one
-	next   map[string]*names // those behind it, from the second on
+	key    string // of only
+	only   *names // the piece behind this one, while there is one
+	more   *several
 	symbol int
 	ends   bool // a symbol has the name up to here
 }
 
+// several is the pieces behind one that has more than one behind it: few of them in a
+// list, which is gone over for a key, or many in a map.
+type several struct {
+	few  []keyed
+	many map[string]*names
+}
+
+type keyed struct {
+	key   string
+	piece *names
+}
+
+// fewNames is how many pieces behind one are in a list.
+const fewNames = 8
+
 // behind returns the piece with a key behind this one, or nil.
 func (n *names) behind(key string) *names {
-	if n.only != nil {
+	switch {
+	case n.only != nil:
 		if n.key == key {
 			return n.only
 		}
-		return nil
+	case n.more == nil:
+	case n.more.many != nil:
+		return n.more.many[key]
+	default:
+		for _, k := range n.more.few {
+			if k.key == key {
+				return k.piece
+			}
+		}
 	}
-	return n.next[key]
+	return nil
 }
 
 // put returns the piece with a key behind this one, which it adds when there is none.
 func (n *names) put(key string) *names {
 	next := n.behind(key)
+	if next != nil {
+		return next
+	}
+	next = new(names)
 	switch {
-	case next != nil:
-	case n.only == nil && n.next == nil:
-		next = new(names)
+	case n.only != nil:
+		n.more = &several{few: []keyed{{n.key, n.only}, {key, next}}}
+		n.key, n.only = "", nil
+	case n.more == nil:
 		n.key, n.only = key, next
+	case n.more.many != nil:
+		n.more.many[key] = next
+	case len(n.more.few) < fewNames:
+		few := make([]keyed, len(n.more.few)+1) // no room for more than it has
+		few[copy(few, n.more.few)] = keyed{key, next}
+		n.more.few = few
 	default:
-		next = new(names)
-		if n.next == nil {
-			n.next = map[string]*names{n.key: n.only}
-			n.key, n.only = "", nil
+		many := make(map[string]*names, len(n.more.few)+1)
+		for _, k := range n.more.few {
+			many[k.key] = k.piece
 		}
-		n.next[key] = next
+		many[key] = next
+		n.more.few, n.more.many = nil, many
 	}
 	return next
 }
 
 // drop takes the piece with a key out.
 func (n *names) drop(key string) {
-	if n.only != nil {
+	switch {
+	case n.only != nil:
 		n.key, n.only = "", nil
 		return
+	case n.more == nil:
+		return
+	case n.more.many != nil:
+		delete(n.more.many, key)
+	default:
+		n.more.few = slices.DeleteFunc(n.more.few, func(k keyed) bool { return k.key == key })
 	}
-	if delete(n.next, key); len(n.next) == 0 {
-		n.next = nil
+	if len(n.more.many)+len(n.more.few) == 0 {
+		n.more = nil
 	}
 }
 
@@ -130,7 +173,7 @@ func (n *names) remove(key string) bool {
 	} else if end := piece(key, 0); n.behind(key[:end]) != nil && n.behind(key[:end]).remove(key[end:]) {
 		n.drop(key[:end])
 	}
-	return !n.ends && n.only == nil && n.next == nil
+	return !n.ends && n.only == nil && n.more == nil
 }
 
 // longest is symbolIn. It also returns how many pieces of the name it looked up: at most
@@ -322,8 +365,19 @@ func (t *table) targetOf(sh *shape) *shape {
 // walk follows the rest of a name from a symbol to a part of it. When there is none with a
 // place in the symbol, the relation says why.
 func (t *table) walk(e entry, path string) (entry, relation) {
+	if path == "" {
+		e.Flags |= t.shapeOf(e.Type).address
+		e.Attributes = slices.Clone(e.Attributes)
+		return e, inside
+	}
 	steps := maxSteps
-	to, _, r := t.walkShape(e, t.shapeOf(e.Type), path, &steps)
+	var name strings.Builder
+	name.Grow(len(e.Name) + len(path))
+	name.WriteString(e.Name)
+	to, _, r := t.walkShape(e, t.shapeOf(e.Type), path, &steps, &name)
+	if r == inside {
+		to.Name = name.String()
+	}
 	to.Attributes = slices.Clone(to.Attributes)
 	return to, r
 }
@@ -331,7 +385,11 @@ func (t *table) walk(e entry, path string) (entry, relation) {
 // walkShape is walk for an entry with its shape. It takes one of steps for each part, and
 // finds nothing behind the last. The attributes of what it returns are those of the type
 // table: a caller that gives the entry away copies them.
-func (t *table) walkShape(e entry, sh *shape, path string, steps *int) (entry, *shape, relation) {
+//
+// The name of what it finds is not in the entry: each step writes its part behind what
+// name has, and the caller makes the name of it once. A step that put its part behind
+// the name so far would copy that name, and so cost the more the longer the name is.
+func (t *table) walkShape(e entry, sh *shape, path string, steps *int, name *strings.Builder) (entry, *shape, relation) {
 	e.Flags |= sh.address
 	for path != "" {
 		if *steps--; *steps < 0 {
@@ -342,15 +400,15 @@ func (t *table) walkShape(e entry, sh *shape, path string, steps *int) (entry, *
 		}
 		typ, ok := sh.made, true
 		var part adscodec.DataType
-		var name string
 		var next *shape
+		var indices string
+		member := false
 		switch path[0] {
 		case '[':
-			var indices string
 			if indices, path, ok = strings.Cut(path[1:], "]"); !ok {
 				return entry{}, nil, contradicts
 			}
-			if part, name, ok = element(typ, indices); ok {
+			if part, ok = element(typ, indices); ok {
 				next = t.elementOf(sh)
 			}
 		case '.':
@@ -366,11 +424,15 @@ func (t *table) walkShape(e entry, sh *shape, path string, steps *int) (entry, *
 			if part, next, r = t.memberOf(sh, path[:n]); r != inside {
 				return entry{}, nil, r
 			}
-			name, path = "."+part.Name, path[n:]
+			member, path = true, path[n:]
 		default:
 			return entry{}, nil, contradicts
 		}
-		if !ok || len(e.Name)+len(name) > math.MaxUint16 {
+		added := len("[]") + len(indices)
+		if member {
+			added = len(".") + len(part.Name)
+		}
+		if !ok || name.Len()+added > math.MaxUint16 {
 			return entry{}, nil, contradicts
 		}
 		bit, isBit := int(part.Offset%8), part.Flags&adscodec.TypeFlagBitValues != 0
@@ -382,10 +444,15 @@ func (t *table) walkShape(e entry, sh *shape, path string, steps *int) (entry, *
 		}
 		sh = next
 		e.Flags |= sh.address // also for what is inside
-		if name[0] == '.' {   // an element has the attributes of its array
+		if member {           // an element has the attributes of its array
 			e.Attributes = part.Attributes[:len(part.Attributes):len(part.Attributes)]
+			name.WriteByte('.')
+			name.WriteString(part.Name)
+		} else {
+			name.WriteByte('[')
+			name.WriteString(indices)
+			name.WriteByte(']')
 		}
-		e.Name += name
 		e.Type, e.Comment, e.DataType = part.Type, part.Comment, part.DataType
 		e.Offset, e.Size = e.Offset+part.Offset, part.Size
 		if isBit {
@@ -420,25 +487,25 @@ func (t *table) noParts(item adscodec.DataType) relation {
 	return contradicts
 }
 
-func element(typ adscodec.DataType, indices string) (adscodec.DataType, string, bool) {
+func element(typ adscodec.DataType, indices string) (adscodec.DataType, bool) {
 	if strings.Count(indices, ",")+1 != len(typ.Dimensions) { // before it is split
-		return typ, "", false
+		return typ, false
 	}
 	list := strings.Split(indices, ",")
 	at, count := uint64(0), uint64(1)
 	for i, d := range typ.Dimensions {
 		n, err := strconv.ParseInt(list[i], 10, 32)
 		if strconv.FormatInt(n, 10) != list[i] {
-			return typ, "", false // such as 007 or +7
+			return typ, false // such as 007 or +7
 		}
 		if n -= int64(d.Lower); err != nil || n < 0 || n >= int64(d.Length) {
-			return typ, "", false
+			return typ, false
 		}
 		at, count = at*uint64(d.Length)+uint64(n), count*uint64(d.Length)
 		if count > uint64(typ.Size) {
-			return typ, "", false
+			return typ, false
 		}
 	}
 	size := uint64(typ.Size) / count
-	return adscodec.DataType{Type: typ.Type, DataType: typ.DataType, Offset: uint32(at * size), Size: uint32(size)}, "[" + indices + "]", true
+	return adscodec.DataType{Type: typ.Type, DataType: typ.DataType, Offset: uint32(at * size), Size: uint32(size)}, true
 }

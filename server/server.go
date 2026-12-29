@@ -62,7 +62,7 @@ func New(addr ams.Addr, opts ...Option) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{host: h, addr: addr, groups: map[uint32]group{}}
-	s.table.frame, s.table.utf8, s.table.page = h.cfg.limits.FrameData, h.cfg.utf8, h.cfg.page
+	s.table.frame, s.table.utf8, s.table.page, s.table.probe = h.cfg.limits.FrameData, h.cfg.utf8, h.cfg.page, h.at
 	h.devices[addr] = s
 	s.SetState(adscodec.DeviceState{ADS: adscodec.StateRun})
 	return s, nil
@@ -259,4 +259,39 @@ func (s *Server) servedFiles() *served {
 	s.deviceMu.Lock()
 	defer s.deviceMu.Unlock()
 	return s.files
+}
+
+// filesOf returns the files when a request to the index group goes to them, and nil when
+// it goes elsewhere.
+func (s *Server) filesOf(id uint32) *served {
+	s.deviceMu.Lock()
+	defer s.deviceMu.Unlock()
+	return s.filesLocked(id)
+}
+
+func (s *Server) filesLocked(id uint32) *served {
+	if !fileGroup(id) {
+		return nil
+	}
+	return s.files
+}
+
+// changes is what a request is that changes something through a service of the system,
+// by the name of the service. A service that is not here changes as any write does.
+var changes = map[string]Operation{"routes": OperationRoute}
+
+// does returns what a request to an index group is by who carries it out: the files, or
+// a service of the system that changes something of a kind. It is 0 for a group that
+// says nothing about its requests. The same table gives a request its handler, so what
+// a request is asked as and what carries it out cannot differ.
+func (s *Server) does(id uint32) Operation {
+	s.deviceMu.Lock()
+	defer s.deviceMu.Unlock()
+	if s.filesLocked(id) != nil {
+		return OperationFile
+	}
+	if g := s.groups[id]; g.change != nil {
+		return changes[g.service]
+	}
+	return 0
 }

@@ -89,6 +89,9 @@ func (c *link) sayStopped() {
 }
 
 // lose ends a connection that cannot be used any more.
+// failed ends the connection after a panic of the server on one of its goroutines.
+func (c *link) failed() { c.lose(errPanic) }
+
 func (c *link) lose(reason error) {
 	if c.local != nil {
 		c.local.broken.Store(true)
@@ -914,8 +917,9 @@ func (q *queue) add(f outFrame, most int64) bool {
 // putRefusal sends a frame back with the error that its target is not there. It returns
 // false when there is no room for it.
 func (c *link) putRefusal(h ams.Header, of ender) bool {
-	return c.h.reserve(forwardOverhead) &&
-		c.put(outFrame{b: answerHeader(h, adscodec.CodeTargetPortNotFound, 0), reserved: forwardOverhead, of: of})
+	held, ok := c.h.held(forwardOverhead)
+	defer held.free()
+	return ok && c.put(outFrame{b: answerHeader(h, adscodec.CodeTargetPortNotFound, 0), reserved: held.pass(), of: of})
 }
 
 // next takes the first frame.
