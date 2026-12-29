@@ -26,6 +26,7 @@ var errMore = errors.New("more than is kept")
 // exactly as many as it allows and one more. A limit that is added to the package and
 // not here fails the test.
 func TestEveryLimitAtItAndOneOver(t *testing.T) {
+	t.Parallel()
 	type boundary struct {
 		of      string
 		limit   int

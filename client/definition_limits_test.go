@@ -21,6 +21,7 @@ import (
 // bytes of their answers, and the memory that they are counted to take. A limit that
 // reading a definition comes to use and that is not here fails the test.
 func TestEveryLimitOfADefinitionAtItAndOneOver(t *testing.T) {
+	t.Parallel()
 	// Types that each name the next one, and the last one an INT.
 	chain := func(names []string, comment func(i int) string) []adscodec.DataType {
 		list := make([]adscodec.DataType, len(names))

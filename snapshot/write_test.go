@@ -129,6 +129,7 @@ func TestValueWithoutAForm(t *testing.T) {
 // A snapshot that is large for Read is written, and ReadWithin reads it. One that is too
 // large for any file is refused before a text is made of it, or as soon as the text is.
 func TestWriteLarge(t *testing.T) {
+	t.Parallel()
 	large := func(bytes uint32) *Snapshot {
 		s := example(t)
 		s.Types = table(t, append(axisTypes(), adscodec.DataType{Name: "T_Large", Type: "BYTE", DataType: 17, Size: bytes, Dimensions: []adscodec.Dimension{{Length: bytes}}})...)
@@ -209,6 +210,7 @@ func array8(name string, n uint32) adscodec.DataType {
 // Large arrays have a text of many times their bytes. The file has their bytes, and the
 // values of the others as text too: also where all the texts would not fit.
 func TestWriteLongValues(t *testing.T) {
+	t.Parallel()
 	for name, s := range map[string]*Snapshot{
 		"longer than one text": many(t, 2, array8("T_Large", 900_000)),
 		"longer than all":      many(t, 60, array8("T_Middle", 100_000)),
@@ -300,9 +302,13 @@ func TestWriteMemory(t *testing.T) {
 			return `{"format":"` + format + `","version":1,"sha256":"` + sum(compacted(content)) + `","content":` + content + `}`
 		}
 	}
+	variables := MaxVariables / scale
+	if most.file == MaxFile32 { // so many do not fit in the largest file there
+		variables = min(variables, MaxVariables/2)
+	}
 	for name, file := range map[string]func() string{
 		"types":      small(DefaultTypes/scale, 1),
-		"variables":  small(1, MaxVariables/scale),
+		"variables":  small(1, variables),
 		"numbers":    leaves(leaf{"UDINT", 4, 19, "00010000", "256"}),
 		"wide texts": leaves(leaf{"WSTRING(2)", 6, 31, "610062000000", `"ab"`}),
 		"dates":      leaves(leaf{"DT", 4, 19, "01000000", `"1970-01-01T00:00:01Z"`}),

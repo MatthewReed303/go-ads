@@ -41,6 +41,7 @@ type boundary struct {
 // memory is checked before it is written, compared or restored, and where one is taken
 // from a device. A limit that is added to the package and not here fails the test.
 func TestEveryLimitAtItAndOneOver(t *testing.T) {
+	t.Parallel()
 	list := func(n int, form string) string {
 		var b strings.Builder
 		for i := range n {

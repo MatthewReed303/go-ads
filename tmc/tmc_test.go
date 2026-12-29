@@ -347,6 +347,7 @@ func TestMalformed(t *testing.T) {
 }
 
 func TestLimits(t *testing.T) {
+	t.Parallel()
 	var levels, chain strings.Builder
 	for i := range maxPointer + 1 {
 		levels.WriteString(`<ArrayInfo Level="` + string(rune('a'+i)) + `"><LBound>0</LBound><Elements>1</Elements></ArrayInfo>`)
@@ -384,6 +385,7 @@ func allocated(b []byte) (uint64, error) {
 // Many short aliases of the first of a chain of long ones: each must not walk
 // the chain again.
 func TestAliasChain(t *testing.T) {
+	t.Parallel()
 	const links = 60
 	file := func(size, aliases int) []byte {
 		var b strings.Builder
@@ -607,6 +609,7 @@ func kept(f *File) int {
 
 // Everything that a file holds counts for the limit.
 func TestBudget(t *testing.T) {
+	t.Parallel()
 	many := func(s string) string { return strings.Repeat(s, 1000) }
 	files := map[string][]byte{
 		"layouts":     doc(layouts, ""),

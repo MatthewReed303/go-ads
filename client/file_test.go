@@ -406,6 +406,7 @@ var faults = []struct {
 // Each fault, at each request of each operation: the report must agree with what
 // the directory has afterwards.
 func TestFileFaults(t *testing.T) {
+	t.Parallel()
 	for _, op := range changes {
 		requests := 1
 		for at := 0; at < requests; at++ {

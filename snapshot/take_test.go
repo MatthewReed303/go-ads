@@ -324,6 +324,7 @@ func TestTakeCut(t *testing.T) {
 
 // What the picker does with tables that are larger or stranger than those of a device here.
 func TestPicker(t *testing.T) {
+	t.Parallel()
 	array := func(typ string, size, n uint32) adscodec.DataType {
 		return adscodec.DataType{Name: "T_Many", Type: typ, DataType: 65, Size: size * n, Dimensions: []adscodec.Dimension{{Length: n}}}
 	}

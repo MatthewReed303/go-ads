@@ -289,6 +289,10 @@ func TestDefinitionFails(t *testing.T) {
 // TestDefinitionOfEntriesThatAreNotKept for entries of which little is kept. Each kind of entry is served twice: as more types than the limit
 // has room for, and as two fewer than were asked for then, which is taken.
 func TestDefinitionMemory(t *testing.T) {
+	limits := []int{0, 16 << 20}
+	if measure.Race { // the bounds are the same formulas, and it is much slower
+		limits[1] = 2 << 20
+	}
 	numbers := make([]adscodec.EnumValue, 14400)
 	for j := range numbers {
 		numbers[j].Value = int64(j % 100)
@@ -314,7 +318,7 @@ func TestDefinitionMemory(t *testing.T) {
 			return e
 		},
 	} {
-		for _, limit := range []int{0, 16 << 20} {
+		for _, limit := range limits {
 			asked := 1 << 30 // as many as it asks for
 			for _, want := range []error{ErrLimit, nil} {
 				got, made, kept, bytes, peak, err := definitionOf(t, entry, asked, limit)

@@ -260,6 +260,7 @@ func countingStates() []counting {
 // are found in the types, and the types in the source of the package: a new one is
 // called here, or the test fails for it.
 func TestEveryCallCountsItsRequests(t *testing.T) {
+	t.Parallel()
 	states := countingStates()
 	receivers := func(c *Client) []any {
 		d, sys, master := c.Device(plcAddr), c.SystemService(plcAddr.NetID), c.EtherCATMaster(plcAddr.NetID)

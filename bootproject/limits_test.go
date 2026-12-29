@@ -32,6 +32,7 @@ type boundary struct {
 	with    func(t *testing.T, n int) error
 	refused error
 	large   bool // it needs the memory of an archive of MaxBytes: see ADS_LARGE_FILES_REQUIRED
+	slow    bool // not run with the race detector, unless large files are
 }
 
 // zeros is a file of zeros, of any size.
@@ -151,9 +152,9 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 				b := unchecked(t, archive(empty(n-1)...))
 				return directory(bytes.NewReader(b), int64(len(b)))
 			}},
-			{of: "files that a device lists", limit: MaxFiles, with: func(t *testing.T, n int) error { return listed(t, n, false) }},
+			{of: "files that a device lists", limit: MaxFiles, slow: true, with: func(t *testing.T, n int) error { return listed(t, n, false) }},
 			// The boot directory itself is one of them.
-			{of: "directories that a device lists", limit: MaxFiles - 1, with: func(t *testing.T, n int) error { return listed(t, n, true) }},
+			{of: "directories that a device lists", limit: MaxFiles - 1, slow: true, with: func(t *testing.T, n int) error { return listed(t, n, true) }},
 		},
 		"MaxArchive": {
 			{of: "bytes of the file of an archive", limit: MaxArchive, with: func(t *testing.T, n int) error {
@@ -228,6 +229,10 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 		for _, b := range limits[name] {
 			if b.large && os.Getenv("ADS_LARGE_FILES_REQUIRED") == "" {
 				t.Logf("%s, %s: not run: set ADS_LARGE_FILES_REQUIRED=1 on a machine with 2 GiB of memory to spare", name, b.of)
+				continue
+			}
+			if b.slow && measure.Race && os.Getenv("ADS_LARGE_FILES_REQUIRED") == "" {
+				t.Logf("%s, %s: not run with the race detector: set ADS_LARGE_FILES_REQUIRED=1", name, b.of)
 				continue
 			}
 			if err := b.with(t, b.limit); err != nil {

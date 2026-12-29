@@ -176,19 +176,26 @@ func TestCallAndCloseAtTheSameTime(t *testing.T) {
 		}
 	}
 	s.notes = newNotes(s.cfg)
-	s.notes.put(note{Event: Event{Kind: Connected}})
+	for range 50 {
+		s.notes.put(note{Event: Event{Kind: Connected}})
+	}
 	s.notes.put(note{Event: Event{Kind: Lost}})
 	<-first
 	done := make(chan error)
 	go func() { done <- s.notes.wait(time.Hour, goOn) }() // it gives up when the call returns
 	close(goOn)
 	err := <-done
+	before := told.Load()
 	s.notes.stop()
 	<-s.notes.done
-	// Whether it found the call or not, at most that one was made: the second event
-	// came to nobody unless the Close had seen that all was done.
-	if n := told.Load(); err != nil && n != 1 {
-		t.Errorf("%d calls, and the Close said: %v", n, err)
+	// Some calls can have been made before it gave up. After it only the one that had
+	// begun by then can still arrive, and that is what the error says.
+	most := before
+	if err != nil {
+		most++
+	}
+	if n := told.Load(); n > most {
+		t.Errorf("%d calls, %d before the Close returned, and it said: %v", n, before, err)
 	}
 }
 

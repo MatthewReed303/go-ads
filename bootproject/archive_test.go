@@ -509,7 +509,11 @@ func TestDirectoryIsCountedFirst(t *testing.T) {
 		binary.LittleEndian.PutUint32(b[end+16:], uint32(binary.LittleEndian.Uint64(long[48:])))
 		return b
 	}
-	million := empty(1<<20 + 100) // 100, counted in 16 bits
+	many := 1 << 20
+	if measure.Race { // slower, and as many times more than the limit allows as it takes
+		many = 1 << 17
+	}
+	million := empty(many + 100) // 100, counted in 16 bits
 	cut := empty(1)
 	cut[len(cut)-2] = 5 // bytes of a comment that is not there
 	broken := bytes.Clone(million)
