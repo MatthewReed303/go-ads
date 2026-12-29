@@ -330,3 +330,58 @@ func TestDialThatDoesNotReturn(t *testing.T) {
 		})
 	}
 }
+
+// brokenListener has a Close that ends the listener and does not return the first time.
+type brokenListener struct {
+	*pipe.Listener
+	fail func()
+	once *atomic.Bool
+}
+
+func (l brokenListener) Close() error {
+	_ = l.Listener.Close()
+	if !l.once.Swap(true) {
+		l.fail()
+	}
+	return nil
+}
+
+// A listener whose Close panics or ends its goroutine is counted, whichever way the
+// server ends, and the server ends all the same.
+func TestCloseOfAListenerThatDoesNotReturn(t *testing.T) {
+	for how, fail := range fails {
+		for end, stop := range map[string]func(context.Context, *server.Server){
+			"Close":    func(_ context.Context, s *server.Server) { _ = s.Close() },
+			"Shutdown": func(_ context.Context, s *server.Server) { _ = s.Shutdown(context.Background()) },
+			"Shutdown with a deadline": func(ctx context.Context, s *server.Server) {
+				ctx, cancel := context.WithTimeout(ctx, time.Second)
+				defer cancel()
+				_ = s.Shutdown(ctx)
+			},
+		} {
+			synctest.Test(t, func(t *testing.T) {
+				s, err := server.New(plc, server.WithRoute(clientID, clientIP))
+				must(t, err)
+				served := make(chan struct{})
+				go func() {
+					defer close(served)
+					_ = s.Serve(brokenListener{pipe.Listen("192.0.2.10:48898"), fail, new(atomic.Bool)})
+				}()
+				synctest.Wait()
+				over := make(chan struct{})
+				start := time.Now()
+				go func() { defer close(over); stop(t.Context(), s) }()
+				<-over
+				if took := time.Since(start); took > 2*time.Second {
+					t.Errorf("%s, a listener that %s: %v", end, how, took)
+				}
+				_ = s.Close() // for one that lost its goroutine
+				<-served
+				<-s.Done()
+				if st := s.Stats(); st.Panics != 1 || st.Faults != 0 {
+					t.Errorf("%s, a listener that %s: %+v", end, how, st)
+				}
+			})
+		}
+	}
+}

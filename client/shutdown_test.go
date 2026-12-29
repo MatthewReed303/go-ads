@@ -391,8 +391,34 @@ func TestShutdownWithASlowConnection(t *testing.T) {
 						t.Errorf("%v after %v", err, took)
 					}
 					<-c.Done()
+					// Again, when that is over: nothing is closing.
+					time.Sleep(5 * time.Second)
+					if err := c.Shutdown(t.Context()); errors.Is(err, transport.ErrClosing) || errors.Is(err, context.DeadlineExceeded) {
+						t.Error("again:", err)
+					}
 				})
 			})
 		}
 	}
+}
+
+// A Shutdown says it too when a Close was there before it.
+func TestShutdownAfterASlowClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		near, far := net.Pipe()
+		go answerAll(far, silence)
+		c, err := Dial(t.Context(), "192.0.2.10", WithLocalAddr(localAddr),
+			WithDialer(func(context.Context, string, string) (net.Conn, error) { return slowEnd{near, new(atomic.Bool)}, nil }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = c.Close() }()
+		synctest.Wait()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := c.Shutdown(ctx); !errors.Is(err, transport.ErrClosing) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Error(err)
+		}
+		<-c.Done()
+	})
 }

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -203,6 +204,49 @@ func TestCloseContext(t *testing.T) {
 				time.Sleep(time.Second)
 			})
 		})
+	}
+}
+
+// broken is a connection whose Close does not return after a time.
+type broken struct {
+	after time.Duration
+	with  any // of the panic; nil ends the goroutine
+}
+
+func (b broken) Close() error {
+	time.Sleep(b.after)
+	if b.with != nil {
+		panic(b.with)
+	}
+	runtime.Goexit()
+	return nil
+}
+
+// The caller gets what the Close did, as without a context, while it waits. After that
+// the end of the Close is nobody's.
+func TestCloseContextThatDoesNotReturn(t *testing.T) {
+	for _, with := range []any{"a panic", nil} {
+		for _, after := range []time.Duration{0, time.Second} {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+				defer cancel()
+				var err error
+				var got any
+				returned := false
+				ended := make(chan struct{})
+				go func() {
+					defer close(ended)
+					defer func() { got = recover() }()
+					err = CloseContext(ctx, broken{after, with})
+					returned = true
+				}()
+				<-ended
+				if late := after > 0; returned != late || errors.Is(err, ErrClosing) != late || !late && got != with {
+					t.Errorf("%v after %v: returned %t, %v, %v", with, after, returned, err, got)
+				}
+				time.Sleep(time.Minute)
+			})
+		}
 	}
 }
 

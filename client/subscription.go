@@ -531,15 +531,13 @@ func (c *Client) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		// Also when a port is being given back to the router: the time of ctx is all
 		// that Shutdown has, and what the router has not confirmed by then is said below.
-		if !c.closing.Load() {
-			c.closeConn(ctx)
-		}
+		_ = c.conn.CloseContext(ctx)
 	}
 	if err != nil {
 		err = fmt.Errorf("shutdown: a device may have kept subscriptions: %w", err)
 	}
-	if c.closing.Load() {
-		err = errors.Join(err, fmt.Errorf("shutdown: %w: %w", transport.ErrClosing, contextError(ctx)))
+	if ended := contextError(ctx); ended != nil && c.conn.Closing() {
+		err = errors.Join(err, fmt.Errorf("shutdown: %w: %w", transport.ErrClosing, ended))
 	}
 	if kept := c.portKept(ctx); kept != nil {
 		return errors.Join(err, fmt.Errorf("shutdown: %w", kept))

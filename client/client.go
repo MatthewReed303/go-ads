@@ -55,7 +55,6 @@ type Client struct {
 	// is broken.
 	registered *transport.TCP
 	broken     atomic.Bool
-	closing    atomic.Bool // the Close of the connection goes on by itself
 	hangUp     *time.Timer // closes the connection when the router does not answer; set before dead is closed
 	returned   atomic.Bool // the router has confirmed that it has the port again
 
@@ -347,7 +346,7 @@ func (c *Client) fail(err error) {
 		return
 	}
 	if !giveBack {
-		c.closeConn(within)
+		_ = c.conn.CloseContext(within)
 	}
 	for _, call := range calls {
 		call.result <- result{err: call.failed(err)}
@@ -357,13 +356,6 @@ func (c *Client) fail(err error) {
 	}
 	c.logEvent(slog.LevelInfo, "disconnected", err.Error())
 	c.log.Stop()
-}
-
-// closeConn closes the connection, and keeps whether that goes on after ctx.
-func (c *Client) closeConn(ctx context.Context) {
-	if err := transport.CloseContext(ctx, c.conn); errors.Is(err, transport.ErrClosing) {
-		c.closing.Store(true)
-	}
 }
 
 // end notes the end of the connection, and takes what waited for it. first is false when
@@ -382,7 +374,7 @@ func (c *Client) end(err error) (calls map[uint32]*call, subs map[subKey]*Subscr
 	c.pending, c.subs = map[uint32]*call{}, map[subKey]*Subscription{}
 	giveBack = c.registered != nil && !c.broken.Load()
 	if giveBack { // write does it, and read ends when the answer is there
-		c.hangUp = time.AfterFunc(transport.GiveBack, func() { c.closeConn(within) })
+		c.hangUp = time.AfterFunc(transport.GiveBack, func() { _ = c.conn.CloseContext(within) })
 	}
 	close(c.dead)
 	for _, call := range calls {

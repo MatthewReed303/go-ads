@@ -245,14 +245,16 @@ func (l limits) write(s *Snapshot, w io.Writer) error {
 		return err
 	}
 	b, err := l.encode(s, l.texts(), nil)
-	if errors.Is(err, ErrLimit) {
-		b, err = l.encode(s, &texts{}, b[:0]) // the values as bytes only
+	if err == nil {
+		_, err = l.decode(b)
 	}
-	if err != nil {
-		return err
-	}
-	if _, err := l.decode(b); err != nil {
-		return err
+	if err != nil { // also for a text that reading does not take
+		if b, err = l.encode(s, &texts{}, b[:0]); err != nil { // the values as bytes only
+			return err
+		}
+		if _, err = l.decode(b); err != nil {
+			return err
+		}
 	}
 	_, err = w.Write(append(b, '\n'))
 	return err

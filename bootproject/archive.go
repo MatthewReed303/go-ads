@@ -340,11 +340,14 @@ func directory(r io.ReaderAt, size int64) error {
 	records := uint64(binary.LittleEndian.Uint16(tail[10:]))
 	length, begin := uint64(binary.LittleEndian.Uint32(tail[12:])), uint64(binary.LittleEndian.Uint32(tail[16:]))
 	last := uint64(at) // where the directory can reach to at most, wherever a record of ZIP64 is
-	within := func(records, length, begin uint64) error {
+	within := func(records, length, begin, end uint64) error {
 		// The entries are read from where the directory begins: the place that the end
-		// names, or the one that its length gives when something stands before the ZIP.
-		if begin <= last {
-			length = max(length, last-begin)
+		// names, or the one that its length gives when something stands before the ZIP, from
+		// where the record is that says all this.
+		for _, from := range []uint64{begin, end - length} {
+			if from <= last { // no place is over it, and none is under 0
+				length = max(length, last-from)
+			}
 		}
 		if records > MaxFiles+1 || length > maxDirectory {
 			return fmt.Errorf("%w: %d files in a directory of %d bytes, %d files in %d bytes at most", ErrLimit, records, length, MaxFiles+1, maxDirectory)
@@ -363,7 +366,7 @@ func directory(r io.ReaderAt, size int64) error {
 				n, _ = r.ReadAt(e[:], min(int64(far), size))
 			}
 			if n == end64 && string(e[:4]) == "PK\x06\x06" {
-				if err := within(binary.LittleEndian.Uint64(e[32:]), binary.LittleEndian.Uint64(e[40:]), binary.LittleEndian.Uint64(e[48:])); err != nil {
+				if err := within(binary.LittleEndian.Uint64(e[32:]), binary.LittleEndian.Uint64(e[40:]), binary.LittleEndian.Uint64(e[48:]), far); err != nil {
 					return err
 				}
 			}
@@ -372,7 +375,7 @@ func directory(r io.ReaderAt, size int64) error {
 			}
 		}
 	}
-	return within(records, length, begin)
+	return within(records, length, begin, last)
 }
 
 // Read reads an archive, and checks that it is whole and does not contradict itself. It can

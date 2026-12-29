@@ -344,3 +344,21 @@ func TestWriteMemory(t *testing.T) {
 type length int
 
 func (c *length) Write(p []byte) (int, error) { *c += length(len(p)); return len(p), nil }
+
+// Two names that are the same in a file, as no UTF-8 is in JSON, are no text that reading
+// takes. The bytes are written all the same.
+func TestWriteTextThatIsNotRead(t *testing.T) {
+	s := example(t)
+	s.Types = table(t, append(axisTypes(), adscodec.DataType{Name: "ST_Odd", DataType: 65, Size: 2, Members: []adscodec.DataType{
+		{Name: "a\xfe", Type: "USINT", DataType: 17, Size: 1}, {Name: "a\xff", Type: "USINT", DataType: 17, Size: 1, Offset: 1}}})...)
+	s.Variables = append(s.Variables, Variable{Symbol: adscodec.Symbol{Name: "M.odd", Type: "ST_Odd", DataType: 65, Size: 2}, Data: []byte{1, 2}})
+	var b bytes.Buffer
+	if err := s.Write(&b); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Read(&b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameBytes(t, s, got)
+}

@@ -532,6 +532,9 @@ func TestDirectoryIsCountedFirst(t *testing.T) {
 	copy(first[50:], record)
 	inside = slices.Concat(inside[:at], first, inside[at:begin], inside[begin+56:])
 	binary.LittleEndian.PutUint64(inside[len(inside)-22-20+8:], uint64(at+50))
+	// The same, where the record names a place at the end: its length says where to read.
+	behind := bytes.Clone(inside)
+	binary.LittleEndian.PutUint64(behind[at+50+48:], uint64(len(behind)-22-1))
 	odd := short(million)
 	binary.LittleEndian.PutUint32(odd[len(odd)-22+12:], 0xFFFF)
 	binary.LittleEndian.PutUint32(odd[len(odd)-22+16:], uint32(begin-1000))
@@ -544,6 +547,7 @@ func TestDirectoryIsCountedFirst(t *testing.T) {
 		"a million":                             {million, ErrLimit},
 		"a million, counted in 16 bits":         {short(million), ErrLimit},
 		"a million behind the end":              {inside, ErrLimit},
+		"a million behind a short length":       {behind, ErrLimit},
 		"a length that is a mark for some":      {odd, ErrLimit},
 		"a comment that is cut":                 {cut, ErrArchive},
 		"an end of the newer kind that is none": {broken, ErrArchive},

@@ -25,7 +25,9 @@ type recorder struct {
 	record func(data []byte) // called by the writer of the client only
 }
 
-func (*recorder) MaxData() int { return 1000 }
+func (*recorder) MaxData() int                         { return 1000 }
+func (r *recorder) CloseContext(context.Context) error { return r.Close() }
+func (*recorder) Closing() bool                        { return false }
 
 func startRecorder(t *testing.T, record func([]byte)) *Client {
 	t.Helper()

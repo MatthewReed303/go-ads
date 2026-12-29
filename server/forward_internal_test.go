@@ -638,7 +638,10 @@ func (e ended) Body() ([]byte, error)     { return nil, e.err }
 func (e ended) Read([]byte) (int, error)  { return 0, e.err }
 func (e ended) Write([]byte) (int, error) { return 0, e.err }
 func (e ended) Close() error              { return nil }
-func (e ended) MaxData() int              { return 1000 }
+
+func (e ended) CloseContext(context.Context) error { return nil }
+func (e ended) Closing() bool                      { return false }
+func (e ended) MaxData() int                       { return 1000 }
 
 type whole struct{ ended }
 
