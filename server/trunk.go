@@ -516,9 +516,7 @@ func (t *trunk) unansweredLocked(a *asked) {
 
 // eventLocked reports what became of a request.
 func (f *forwarding) eventLocked(kind EventKind, a *asked, code adscodec.ReturnCode) {
-	l := a.guest.link
-	f.h.event(Event{Kind: kind, ConnID: l.id, Remote: l.remote, Source: a.header.Source, Target: a.header.Target, InvokeID: a.header.InvokeID,
-		Command: a.header.Command, Group: a.q.group, Offset: a.q.offset, Code: code})
+	f.h.event(a.guest.link.requestEvent(kind, a.header, a.q.group, a.q.offset, code, ""))
 }
 
 // pruneLocked forgets requests that the device has not answered for a long time.

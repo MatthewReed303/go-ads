@@ -625,7 +625,7 @@ func (c *conn) command(h ams.Header, body []byte, verdicts []adscodec.ReturnCode
 	case adscodec.CmdWriteControl:
 		var r adscodec.WriteControlRequest
 		if r, err = adscodec.ParseWriteControlRequest(body); err == nil {
-			return c.handle(h, c.s.controlHandler(r.ADSState), adscodec.CodeServiceNotSupported, true, Request{ADSState: r.ADSState, DeviceState: r.DeviceState, Data: r.Data})
+			return c.handle(h, c.s.controlHandler(r.ADSState), adscodec.CodeServiceNotSupported, true, c.controlOf(h, r))
 		}
 	case adscodec.CmdAddNotification:
 		var r adscodec.AddNotificationRequest
@@ -688,7 +688,7 @@ func (c *conn) readRequest(h ams.Header, r adscodec.ReadRequest) bool {
 		return false
 	}
 	fn, none := c.external(h.Command, r.Group, r.Offset, nil)
-	return c.handle(h, fn, none, false, Request{Group: r.Group, Offset: r.Offset, ReadLength: c.readLength(r.Length)})
+	return c.handle(h, fn, none, false, c.requestOf(h, r.Group, r.Offset, r.Length, nil))
 }
 
 // readLength is what a handler may return for a request of n bytes.
@@ -801,7 +801,7 @@ func (c *conn) writeRequest(h ams.Header, r adscodec.WriteRequest) bool {
 		return false
 	}
 	fn, none := c.external(h.Command, r.Group, r.Offset, nil)
-	return c.handle(h, fn, none, true, Request{Group: r.Group, Offset: r.Offset, Data: r.Data})
+	return c.handle(h, fn, none, true, c.requestOf(h, r.Group, r.Offset, 0, r.Data))
 }
 
 // writeOwn writes to an index group of the server, and reports it as an event
@@ -850,7 +850,34 @@ func (c *conn) changeEvent(h ams.Header, group, offset uint32, code adscodec.Ret
 	if code != adscodec.CodeOK {
 		kind = ChangeRefused
 	}
-	c.h.event(Event{Kind: kind, ConnID: c.id, Remote: c.remote, Source: h.Source, Target: h.Target, InvokeID: h.InvokeID, Command: h.Command, Group: group, Offset: offset, Code: code, Reason: reason})
+	c.h.event(c.requestEvent(kind, h, group, offset, code, reason))
+}
+
+// requestOf is what a handler gets about a request of this client, or about an item of a
+// sum: h has the command of the item then. Every [Request] is made here, and a test reads
+// the source for that: so whatever way a request comes, the handler knows who asks. length
+// is what the client asked for; no handler has to make more than a frame can have.
+func (c *conn) requestOf(h ams.Header, group, offset, length uint32, data []byte) Request {
+	return Request{ConnID: c.id, Remote: c.remote, Source: h.Source, Identity: c.identity, Command: h.Command, Group: group, Offset: offset, ReadLength: c.readLength(length), Data: data}
+}
+
+// controlOf is requestOf for a control command.
+func (c *conn) controlOf(h ams.Header, r adscodec.WriteControlRequest) Request {
+	q := c.requestOf(h, 0, 0, 0, r.Data)
+	q.ADSState, q.DeviceState = r.ADSState, r.DeviceState
+	return q
+}
+
+// eventOf is an event about the connection, or about source on it. Every event of a
+// connection that is answered is made here, or by requestEvent, which adds the request.
+func (c *link) eventOf(kind EventKind, source ams.Addr, reason string) Event {
+	return Event{Kind: kind, ConnID: c.id, Remote: c.remote, Identity: c.identity, Source: source, Reason: reason}
+}
+
+func (c *link) requestEvent(kind EventKind, h ams.Header, group, offset uint32, code adscodec.ReturnCode, reason string) Event {
+	e := c.eventOf(kind, h.Source, reason)
+	e.Target, e.InvokeID, e.Command, e.Group, e.Offset, e.Code = h.Target, h.InvokeID, h.Command, group, offset, code
+	return e
 }
 
 func (c *conn) readWriteRequest(h ams.Header, r adscodec.ReadWriteRequest, verdicts []adscodec.ReturnCode) bool {
@@ -876,7 +903,7 @@ func (c *conn) readWriteRequest(h ams.Header, r adscodec.ReadWriteRequest, verdi
 		return false
 	}
 	fn, none := c.external(h.Command, r.Group, r.Offset, r.Data)
-	return c.handle(h, fn, none, r.Group != adscodec.GroupValueByName && !c.s.group(r.Group).onlyLooks(r.Offset, r.Data), Request{Group: r.Group, Offset: r.Offset, ReadLength: c.readLength(r.ReadLength), Data: r.Data})
+	return c.handle(h, fn, none, r.Group != adscodec.GroupValueByName && !c.s.group(r.Group).onlyLooks(r.Offset, r.Data), c.requestOf(h, r.Group, r.Offset, r.ReadLength, r.Data))
 }
 
 // readWriteOwn carries out a ReadWrite to an index group of the server. None of
@@ -1014,7 +1041,6 @@ func (c *conn) handleHolding(h ams.Header, held *int64, fn Handler, none adscode
 		c.answer(h, none, nil)
 		return false
 	}
-	r.ConnID, r.Remote, r.Source, r.Identity, r.Command = c.id, c.remote, h.Source, c.identity, h.Command
 	return c.run(h, r.ReadLength, held, event, func(ctx context.Context) (adscodec.ReturnCode, []byte) {
 		out, err := fn(ctx, r)
 		if h.Command != adscodec.CmdRead && h.Command != adscodec.CmdReadWrite {

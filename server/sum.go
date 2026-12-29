@@ -233,7 +233,7 @@ func (c *conn) sumHandler(ctx context.Context, h ams.Header, i sumItem) (code ad
 	if i.fn == nil {
 		return i.none, nil
 	}
-	r := Request{ConnID: c.id, Remote: c.remote, Source: h.Source, Command: h.Command, Group: i.Group, Offset: i.Offset, ReadLength: int(i.ReadLength), Data: i.Data}
+	r := c.requestOf(h, i.Group, i.Offset, i.ReadLength, i.Data)
 	out, err := i.fn(ctx, r)
 	if h.Command == adscodec.CmdWrite {
 		out = nil

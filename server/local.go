@@ -364,7 +364,7 @@ func (c *link) register(port uint16) *program {
 	}
 	addr := ams.Addr{NetID: h.ports.id, Port: port}
 	if reason != "" {
-		c.refusal(Event{Kind: ProgramRefused, Source: addr, Reason: reason})
+		c.refusal(c.eventOf(ProgramRefused, addr, reason))
 		return nil
 	}
 	// Before anybody can send a request to the program.
@@ -373,7 +373,7 @@ func (c *link) register(port uint16) *program {
 	}
 	p := &program{link: c, addr: addr, waiting: map[uint32]waiting{}, load: map[*link]int{}, clients: map[ams.Addr]*claim{}}
 	h.ports.programs[port], c.local.programs[port] = p, p
-	h.event(Event{Kind: ProgramRegistered, ConnID: c.id, Remote: c.remote, Source: addr})
+	h.event(c.eventOf(ProgramRegistered, addr, ""))
 	return p
 }
 
@@ -403,7 +403,7 @@ func (c *link) endProgram(port uint16) []*conn {
 		return nil
 	}
 	left := c.h.endProgramLocked(p)
-	c.h.event(Event{Kind: ClientEnded, ConnID: c.id, Remote: c.remote, Source: p.addr, Reason: "the program gave its port back"})
+	c.h.event(c.eventOf(ClientEnded, p.addr, "the program gave its port back"))
 	return left
 }
 
@@ -1043,7 +1043,7 @@ func (h *host) release(c *link, client ams.Addr, reason string) bool {
 		d.releaseFiles()
 	}
 	if some {
-		h.event(Event{Kind: ClientEnded, ConnID: c.id, Remote: c.remote, Source: client, Reason: reason})
+		h.event(c.eventOf(ClientEnded, client, reason))
 	}
 	return some
 }

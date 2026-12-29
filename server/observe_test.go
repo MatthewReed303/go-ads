@@ -216,7 +216,7 @@ func TestSecureIdentity(t *testing.T) {
 					t.Errorf("the client knows %+v", about)
 				}
 				for _, e := range b.of(server.ChangeDone) {
-					if e.Identity != 0 || e.Secure != (secure.Connection{}) || e.ConnID != accepted[0].ConnID {
+					if e.Identity != server.IdentityVerified || e.Secure != (secure.Connection{}) || e.ConnID != accepted[0].ConnID {
 						t.Errorf("%+v", e)
 					}
 				}

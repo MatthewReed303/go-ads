@@ -499,8 +499,9 @@ func (c *link) decide(asked []AccessRequest) []adscodec.ReturnCode {
 			h.stats.failedDecisions.Add(1)
 			h.warn(slogWarn, "authorizer failed", cause, c)
 		}
-		c.refusal(Event{Kind: RequestRefused, Identity: c.identity, Cause: cause, Reason: err.Error(), Operation: q.Operation,
-			Source: q.Source, Target: q.Target, InvokeID: q.InvokeID, Command: q.Command, Group: q.Group, Offset: q.Offset, Code: code})
+		e := c.requestEvent(RequestRefused, ams.Header{Source: q.Source, Target: q.Target, InvokeID: q.InvokeID, Command: q.Command}, q.Group, q.Offset, code, err.Error())
+		e.Cause, e.Operation = cause, q.Operation
+		c.refusal(e)
 	}
 	rest := func(from int, cause Cause, err error) []adscodec.ReturnCode {
 		for i := from; i < len(asked); i++ {

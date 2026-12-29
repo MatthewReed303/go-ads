@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/internal/events"
 	"github.com/otfabric/go-ads/internal/transport"
 	"github.com/otfabric/go-ads/secure"
@@ -142,7 +143,7 @@ func (c *link) refusal(e Event) {
 		h.stats.requestsSuppressed.Add(1)
 		return
 	}
-	e.ConnID, e.Remote, e.Suppressed = c.id, c.remote, suppressed
+	e.Suppressed = suppressed
 	h.offer(e, c.owe)
 }
 
@@ -488,12 +489,13 @@ func (h *host) limitReached(cause Cause, c *link) {
 	e := Event{Kind: LimitReached, Cause: cause, Reason: cause.String(), Suppressed: suppressed + h.owedOf("limit "+cause.String())}
 	attrs := []slog.Attr{slog.String("cause", cause.String())}
 	if c != nil {
-		e.ConnID, e.Remote, e.Identity = c.id, c.remote, c.identity
+		e = c.eventOf(LimitReached, ams.Addr{}, cause.String())
 		attrs = append(attrs, slog.Uint64("conn", c.id), slog.String("remote", c.remote.String()))
 	}
 	if suppressed > 0 {
 		attrs = append(attrs, slog.Uint64("suppressed", suppressed))
 	}
+	e.Cause, e.Suppressed = cause, suppressed+h.owedOf("limit "+cause.String())
 	h.offer(e, func(n uint64) { h.owe("limit "+cause.String(), n) })
 	h.log(slogWarn, "limit reached", attrs...)
 }

@@ -457,7 +457,8 @@ func (h *host) linkLocked(l *link) *link {
 	l.ctx, l.cancel = context.WithCancel(h.ctx)
 	h.links[l] = struct{}{}
 	h.stats.accepted.Add(1)
-	accepted := Event{Kind: ConnectionAccepted, ConnID: l.id, Remote: l.remote, Identity: l.identity, Secure: l.secure}
+	accepted := l.eventOf(ConnectionAccepted, ams.Addr{}, "")
+	accepted.Secure = l.secure
 	attrs := []slog.Attr{slog.Uint64("conn", l.id), slog.String("remote", l.remote.String()), slog.String("identity", l.identity.String())}
 	if l.router != nil {
 		accepted.Source.NetID = *l.router
