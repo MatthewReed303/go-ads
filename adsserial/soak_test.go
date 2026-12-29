@@ -94,7 +94,11 @@ func TestSoakSerial(t *testing.T) {
 		works(t, "unsubscribe", sub.Unsubscribe(ctx))
 		works(t, "shutdown", c.Shutdown(ctx))
 		<-c.Done()
-		// The line does not end: the device keeps its side of it, with nothing on it.
+		// The line does not end: the device keeps its side of it, with nothing on it. It gives
+		// the memory of a request back behind the answer.
+		for end := time.Now().Add(30 * time.Second); s.Stats().Memory != 0 && time.Now().Before(end); {
+			time.Sleep(time.Millisecond)
+		}
 		if st := s.Stats(); st.Memory != 0 || st.Malformed != 0 || st.Panics != 0 || st.Handlers != 0 {
 			t.Errorf("the device: %+v", st)
 		}
