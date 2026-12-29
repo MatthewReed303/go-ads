@@ -434,16 +434,24 @@ func (c *link) route(h ams.Header, from *program) error {
 		c.h.memory.Add(-reserved)
 		return err
 	}
-	if q, ok := d.classify(h, body); ok {
-		if code, ok := c.allows(q); !ok {
-			if h.Command != adscodec.CmdNotification { // it has no answer
-				d.answer(h, code, nil)
+	var verdicts []adscodec.ReturnCode // of the items of a sum
+	if c.h.cfg.authorizer != nil {     // without one, nothing is made for the question
+		q, items, ok := d.classify(h, body)
+		switch {
+		case !ok:
+		case items != nil:
+			verdicts = c.decide(items)
+		default:
+			if code, ok := c.allows(q); !ok {
+				if h.Command != adscodec.CmdNotification { // it has no answer
+					d.answer(h, code, nil)
+				}
+				c.h.memory.Add(-reserved)
+				return nil
 			}
-			c.h.memory.Add(-reserved)
-			return nil
 		}
 	}
-	if d.command(h, body) { // a handler has the body now
+	if d.command(h, body, verdicts) { // a handler has the body now
 		return nil
 	}
 	c.h.memory.Add(-reserved)
@@ -532,7 +540,7 @@ func some32(n int) int32 { return int32(min(max(n, 0), math.MaxInt32)) }
 
 // command carries out one request. It returns true when a handler took over
 // the body, and with it the memory reserved for it.
-func (c *conn) command(h ams.Header, body []byte) bool {
+func (c *conn) command(h ams.Header, body []byte, verdicts []adscodec.ReturnCode) bool {
 	var err error
 	switch h.Command {
 	case adscodec.CmdReadDeviceInfo, adscodec.CmdReadState:
@@ -559,7 +567,7 @@ func (c *conn) command(h ams.Header, body []byte) bool {
 	case adscodec.CmdReadWrite:
 		var r adscodec.ReadWriteRequest
 		if r, err = adscodec.ParseReadWriteRequest(body); err == nil {
-			return c.readWriteRequest(h, r)
+			return c.readWriteRequest(h, r, verdicts)
 		}
 	case adscodec.CmdWriteControl:
 		var r adscodec.WriteControlRequest
@@ -798,15 +806,15 @@ func (c *conn) changeEvent(h ams.Header, group, offset uint32, code adscodec.Ret
 	c.h.event(Event{Kind: kind, ConnID: c.id, Remote: c.remote, Source: h.Source, Target: h.Target, InvokeID: h.InvokeID, Command: h.Command, Group: group, Offset: offset, Code: code, Reason: reason})
 }
 
-func (c *conn) readWriteRequest(h ams.Header, r adscodec.ReadWriteRequest) bool {
+func (c *conn) readWriteRequest(h ams.Header, r adscodec.ReadWriteRequest, verdicts []adscodec.ReturnCode) bool {
 	switch r.Group {
 	case adscodec.GroupSumRead, adscodec.GroupSumWrite, adscodec.GroupSumReadWrite, adscodec.GroupSumReadEx, adscodec.GroupSumReadEx2:
-		return c.sumRequest(h, r)
+		return c.sumRequest(h, r, verdicts)
 	case adscodec.GroupSumAddNotification:
-		c.subscribeSum(h, r)
+		c.subscribeSum(h, r, verdicts)
 		return false
 	case adscodec.GroupSumDeleteNotification:
-		c.unsubscribeSum(h, r)
+		c.unsubscribeSum(h, r, verdicts)
 		return false
 	case adscodec.GroupValueByHandle:
 		c.handleMu.Lock()

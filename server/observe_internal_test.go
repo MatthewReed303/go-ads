@@ -77,7 +77,7 @@ func TestHandleOfDeviceThatLeft(t *testing.T) {
 // application is most careful with.
 func TestClassOfUnreadable(t *testing.T) {
 	h := ams.Header{Target: ams.Addr{Port: 851}, Command: adscodec.CmdRead, InvokeID: 4}
-	if q := classifyApart(h, nil, 3); q.Operation != OperationWrite || !q.Forwarded || q.Length != 3 || q.InvokeID != 4 {
+	if q := classifyApart(h, nil, 3); len(q) != 1 || q[0].Operation != OperationWrite || !q[0].Forwarded || q[0].Length != 3 || q[0].InvokeID != 4 {
 		t.Errorf("%+v", q)
 	}
 }

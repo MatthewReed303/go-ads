@@ -553,7 +553,7 @@ func (c *link) forward(h ams.Header, from *program, to *program) error {
 	}
 	if c.h.cfg.authorizer != nil {
 		q, _ := takeApart(h, b[ams.HeaderLen:], c.h.cfg.limits.SumItems) // nil for what the router cannot read
-		if code, ok := c.allows(classifyApart(h, q, len(b)-ams.HeaderLen)); !ok {
+		if code, ok := c.allowsApart(h, q, len(b)-ams.HeaderLen, false); !ok {
 			c.h.memory.Add(-reserved)
 			return refuse(code)
 		}

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"slices"
 	"sync/atomic"
 	"time"
 
@@ -193,13 +192,18 @@ func (f *forwarding) admitLocked(who party, h ams.Header, q *apart, b []byte, re
 	}
 	var makes [kinds]int
 	got := 0 // by the device
+	foreign := false
 	for i, p := range q.parts {
+		if q.refused != nil && q.refused[i] != adscodec.CodeOK { // by the authorizer: nothing of it counts
+			continue
+		}
 		if p.uses != nil {
 			u := f.held[handleIn(p.uses)]
 			if code := f.mayUse(g, u, p, h.Target.Port); code != adscodec.CodeOK {
 				if !q.refuse(i, code) {
 					return code
 				}
+				foreign = foreign || code == adscodec.CodeAccessDenied
 				continue
 			}
 			used[i] = u
@@ -213,7 +217,7 @@ func (f *forwarding) admitLocked(who party, h ams.Header, q *apart, b []byte, re
 		if n := q.longest(func(int) bool { return true }); n > q.most || n+8 > int64(f.h.cfg.limits.FrameData) {
 			return adscodec.CodeInvalidSize
 		}
-		if slices.Contains(q.refused, adscodec.CodeAccessDenied) {
+		if foreign {
 			who.link.refused(h, adscodec.CodeAccessDenied, notYours)
 		}
 		if got == 0 {

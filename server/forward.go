@@ -322,8 +322,10 @@ func (c *link) forwardOut(f *forwarding, h ams.Header, from *program) error {
 	case p.access == Observe && !q.observes(p.groups):
 		return drop(adscodec.CodeAccessDenied, "more than the client may do")
 	}
-	if code, ok := c.allows(classifyApart(h, q, len(b)-ams.HeaderLen)); !ok {
-		return drop(code, "")
+	if c.h.cfg.authorizer != nil {
+		if code, ok := c.allowsApart(h, q, len(b)-ams.HeaderLen, true); !ok {
+			return drop(code, "")
+		}
 	}
 	c.h.mu.Lock()
 	code = f.admitLocked(who, h, q, b, reserved)

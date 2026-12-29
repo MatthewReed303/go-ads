@@ -26,6 +26,7 @@ const (
 type part struct {
 	command uint16
 	group   uint32
+	offset  uint32 // the index offset, where the request has one
 	// The handle that it uses: where it is in the frame, and of what. nil without.
 	uses   []byte
 	kind   holds
@@ -206,6 +207,9 @@ func (q *apart) takeSum(r adscodec.ReadWriteRequest, most int, add func(command 
 // service, where the index groups of files are.
 func onePart(files bool, command uint16, group uint32, offset, data []byte) (part, error) {
 	p := part{command: command, group: group}
+	if len(offset) == 4 {
+		p.offset = binary.LittleEndian.Uint32(offset)
+	}
 	switch {
 	case command == adscodec.CmdDeleteNotification:
 		p.uses, p.kind, p.ends = data, aSubscription, true
@@ -256,6 +260,13 @@ var (
 	}
 )
 
+// observedRead reports whether a Read of an index group is one that [Observe] permits
+// without a rule for the group.
+func observedRead(group uint32) bool {
+	bit := group >= adscodec.GroupDataBit0 && group < adscodec.GroupDataBit0+8
+	return bit || slices.Contains(observedReads, group)
+}
+
 // observes reports whether [Observe] permits every part. more has the index groups of the
 // rule.
 func (q *apart) observes(more []uint32) bool {
@@ -265,8 +276,7 @@ func (q *apart) observes(more []uint32) bool {
 		case adscodec.CmdReadDeviceInfo, adscodec.CmdReadState, adscodec.CmdDeleteNotification:
 			ok = true
 		case adscodec.CmdRead, adscodec.CmdAddNotification:
-			bit := p.group >= adscodec.GroupDataBit0 && p.group < adscodec.GroupDataBit0+8
-			ok = bit || slices.Contains(observedReads, p.group) || slices.Contains(more, p.group)
+			ok = observedRead(p.group) || slices.Contains(more, p.group)
 		case adscodec.CmdWrite:
 			ok = p.group == adscodec.GroupReleaseHandle
 		case adscodec.CmdReadWrite:

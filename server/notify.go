@@ -83,7 +83,7 @@ func (c *conn) subscribe(h ams.Header, r adscodec.AddNotificationRequest) {
 
 // subscribeSum answers a request for several notifications: each has a code of
 // its own, and one that is refused does not undo the others.
-func (c *conn) subscribeSum(h ams.Header, r adscodec.ReadWriteRequest) {
+func (c *conn) subscribeSum(h ams.Header, r adscodec.ReadWriteRequest, verdicts []adscodec.ReturnCode) {
 	if !c.sumFits(h, r, 8) {
 		return
 	}
@@ -96,6 +96,9 @@ func (c *conn) subscribeSum(h ams.Header, r adscodec.ReadWriteRequest) {
 	results := make([]adscodec.SumHandle, len(items))
 	var made []*subscription
 	for i, item := range items {
+		if results[i].Code = c.verdict(verdicts, i, len(items)); results[i].Code != adscodec.CodeOK {
+			continue
+		}
 		sub, code := c.newSubscription(item)
 		if results[i].Code = code; sub != nil {
 			results[i].Handle = sub.handle
@@ -109,7 +112,7 @@ func (c *conn) subscribeSum(h ams.Header, r adscodec.ReadWriteRequest) {
 }
 
 // unsubscribeSum ends several notifications, with a code for each.
-func (c *conn) unsubscribeSum(h ams.Header, r adscodec.ReadWriteRequest) {
+func (c *conn) unsubscribeSum(h ams.Header, r adscodec.ReadWriteRequest, verdicts []adscodec.ReturnCode) {
 	if !c.sumFits(h, r, 4) {
 		return
 	}
@@ -120,8 +123,12 @@ func (c *conn) unsubscribeSum(h ams.Header, r adscodec.ReadWriteRequest) {
 		return
 	}
 	var b []byte
-	for _, handle := range handles {
-		b = binary.LittleEndian.AppendUint32(b, uint32(c.unsubscribe(handle)))
+	for i, handle := range handles {
+		code := c.verdict(verdicts, i, len(handles))
+		if code == adscodec.CodeOK {
+			code = c.unsubscribe(handle)
+		}
+		b = binary.LittleEndian.AppendUint32(b, uint32(code))
 	}
 	c.counted(h, b, r.ReadLength)
 }
