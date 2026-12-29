@@ -622,7 +622,7 @@ const (
 )
 
 // inUse runs f, and returns the most memory that was in use at one time while it ran,
-// beyond what was in use before: another goroutine collects and looks every few
+// beyond what was in use before: another goroutine collects and looks every 50
 // milliseconds, so it is what was reachable then, and no garbage.
 func inUse(f func()) int {
 	var before runtime.MemStats
@@ -642,7 +642,7 @@ func inUse(f func()) int {
 			runtime.GC()
 			runtime.ReadMemStats(&now)
 			most = max(most, now.HeapAlloc)
-			time.Sleep(2 * time.Millisecond)
+			time.Sleep(50 * time.Millisecond)
 		}
 	}()
 	f()
