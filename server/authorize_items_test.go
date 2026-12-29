@@ -7,9 +7,11 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/server"
 )
@@ -356,6 +358,81 @@ func TestAuthorizerSumItemsProgram(t *testing.T) {
 		got := a.requests()
 		if len(got) != 2 || got[0].Operation != server.OperationRead || got[1].Operation != server.OperationWrite || got[1].Sum != adscodec.GroupSumReadWrite || got[1].Group != 0x4040 || got[1].Length != 1 {
 			t.Errorf("%+v", got)
+		}
+		a.set(nil)
+	})
+}
+
+// Of the 32 places for decisions, one source address has 8 and one connection 4. Who has
+// more requests than that waits for a place of its own share, in the order of coming and
+// at most as long as a decision may take, and takes none from another address: that one
+// is answered at once.
+func TestAuthorizerPlaces(t *testing.T) {
+	a := new(asked)
+	opts := []server.Option{server.WithAuthorizer(a.authorize), server.WithRoute(otherID, otherIP), server.WithAuthorizerTimeout(2 * time.Second)}
+	run(t, opts, func(t *testing.T, b *bench) {
+		ctx := t.Context()
+		release := make(chan struct{})
+		a.set(func(_ context.Context, q server.AccessRequest) error {
+			if q.Remote.Addr() == clientIP {
+				<-release // it does not look at its context
+			}
+			return nil
+		})
+		const many = 40
+		failed := make(chan error, many)
+		var slow []*client.Device
+		for range many {
+			d := dial(t, b, client.WithRequestTimeout(time.Minute))
+			slow = append(slow, d)
+			go func() { failed <- d.Write(ctx, server.SymbolGroup, 2, []byte{9, 9}) }()
+		}
+		synctest.Wait()
+		if s := b.Stats(); s.Authorizers != 8 || s.AuthorizerWaited != many-8 || s.AuthorizerBusy != 0 || b.DecisionAddresses() != 1 {
+			t.Errorf("%+v, %d addresses", s, b.DecisionAddresses())
+		}
+		c, err := client.Dial(ctx, "plc", client.WithLocalAddr(ams.Addr{NetID: otherID, Port: 30000}), client.WithDialer(b.ln.Dialer(otherIP.String()+":5000")))
+		must(t, err)
+		defer shut(t, c)
+		other, start := c.Device(plc), time.Now()
+		for range 200 {
+			must(t, other.Write(ctx, server.SymbolGroup, 2, []byte{7, 7}))
+		}
+		if s := b.Stats(); time.Since(start) != 0 || s.Authorizers != 8 || s.AuthorizerBusy != 0 || s.Unauthorized != 0 {
+			t.Errorf("after %v: %+v", time.Since(start), s)
+		}
+		// The time of a decision ends: the 8 that were asked are refused, and so are the
+		// 32 that waited, which were not asked. The 8 keep their places.
+		for range many {
+			code(t, "slow", <-failed, denied)
+		}
+		if s := b.Stats(); time.Since(start) != 2*time.Second || s.Authorizers != 8 || s.AuthorizerBusy != many-8 || s.AuthorizerFailed != many || len(a.requests()) != 8+200 {
+			t.Errorf("after %v: %+v", time.Since(start), s)
+		}
+		must(t, other.Write(ctx, server.SymbolGroup, 2, []byte{7, 7}))
+		close(release)
+		synctest.Wait()
+		if s := b.Stats(); s.Authorizers != 0 || b.DecisionAddresses() != 0 {
+			t.Errorf("%+v, %d addresses", s, b.DecisionAddresses())
+		}
+
+		// One connection whose decisions do not return has 4 places at most.
+		release = make(chan struct{})
+		for i := range 5 {
+			start := time.Now()
+			code(t, "late", slow[0].Write(ctx, server.SymbolGroup, 2, []byte{9, 9}), denied)
+			if waited := time.Since(start); i < 4 && waited != 2*time.Second || i == 4 && waited != 0 {
+				t.Errorf("request %d waited %v", i, waited)
+			}
+		}
+		if s := b.Stats(); s.Authorizers != 4 || s.AuthorizerBusy != many-8+1 {
+			t.Errorf("%+v", s)
+		}
+		must(t, other.Write(ctx, server.SymbolGroup, 2, []byte{7, 7}))
+		close(release)
+		synctest.Wait()
+		if v, _ := b.Value("Main.rw"); !slices.Equal(v, []byte{7, 7}) || b.Stats().Authorizers != 0 || b.DecisionAddresses() != 0 {
+			t.Errorf("%v, %+v", v, b.Stats())
 		}
 		a.set(nil)
 	})

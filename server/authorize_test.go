@@ -330,7 +330,7 @@ func TestAuthorizerFails(t *testing.T) {
 			t.Error(text)
 		}
 	}()
-	run(t, []server.Option{server.WithLogger(log.logger()), server.WithAuthorizer(a.authorize), server.WithAuthorizerTimeout(2 * time.Second), server.WithLimits(server.Limits{Handlers: 2})}, func(t *testing.T, b *bench) {
+	run(t, []server.Option{server.WithLogger(log.logger()), server.WithAuthorizer(a.authorize), server.WithAuthorizerTimeout(2 * time.Second), server.WithLimits(server.Limits{Handlers: 16})}, func(t *testing.T, b *bench) {
 		release := make(chan struct{})
 		d, ctx := dial(t, b, client.WithRequestTimeout(time.Minute)), t.Context()
 		write := func() error { return d.Write(ctx, server.SymbolGroup, 2, []byte{9, 9}) }
@@ -353,12 +353,17 @@ func TestAuthorizerFails(t *testing.T) {
 				t.Errorf("%s: waited %v", name, waited)
 			}
 		}
-		// Both places for decisions are taken by those that did not return: nobody is asked.
+		// The connection has its share of the places, an eighth, with the two that did not
+		// return: nobody is asked, and the request does not wait.
 		a.classes()
+		start := time.Now()
 		code(t, "no place", write(), adscodec.CodeAccessDenied)
+		if time.Since(start) != 0 {
+			t.Error("it waited")
+		}
 		synctest.Wait()
 		s := b.Stats()
-		if got := a.classes(); len(got) != 0 || s.Authorizers != 2 || s.Unauthorized != 6 || s.AuthorizerFailed != 6 || s.Panics != 1 {
+		if got := a.classes(); len(got) != 0 || s.Authorizers != 2 || s.Unauthorized != 6 || s.AuthorizerFailed != 6 || s.AuthorizerBusy != 1 || s.AuthorizerWaited != 0 || s.Panics != 1 {
 			t.Errorf("%v, %+v", got, s)
 		}
 		var reasons []string

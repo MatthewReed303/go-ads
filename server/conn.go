@@ -54,6 +54,8 @@ type link struct {
 
 	first *time.Timer // of the first frame, until it came; only read uses it
 
+	deciding atomic.Int32 // authorizers for its requests that have not returned
+
 	refusalMu sync.Mutex
 	refusals  events.Window // of the events of its refused requests
 

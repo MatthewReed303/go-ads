@@ -229,7 +229,9 @@ Every bound that a peer can reach, with its default, where it is set, and what h
 | Handlers that run, abandoned ones included | 32 | `Limits.Handlers` | `CodeBusy`, counted in `Stats.HandlersBusy` |
 | Memory of requests, answers and subscriptions | 64 MiB | `Limits.Memory` | The request is refused with `CodeNoMemory` |
 | Time of a handler | 3 s | `server.WithHandlerTimeout` | `CodeTimeout` to the client; the handler keeps its slot until it returns (`Stats.HandlersLate`) |
-| Time of an access decision | 5 s | `server.WithAuthorizerTimeout` | Refused, `ErrDecisionTimedOut`; the decision keeps a handler slot until it returns |
+| Access decisions that run, late ones included | 32 | `Limits.Handlers` | The request waits for a place, at most for the time of a decision; then refused, `ErrDecisionBusy`, `Stats.AuthorizerBusy` |
+| The same for one source address, for one connection | 8, 4: a quarter and an eighth of the places, at least 1 | `Limits.Handlers` | For the address as above; a connection that has its share with decisions that did not return is refused at once |
+| Time of an access decision, the wait for its place included | 5 s | `server.WithAuthorizerTimeout` | Refused, `ErrDecisionTimedOut`; the decision keeps its place until it returns |
 | Time of one frame | 10 s | `server.WithFrameTimeout` | The connection ends. It is also the time of a TLS handshake |
 | Time to the first frame of a connection | none | `server.WithFirstFrameTimeout` | The connection ends, `LimitReached`, `Stats.FirstFrameLate` |
 | Shortest cycle of a notification | 10 ms | `server.WithMinCycle` | A shorter one that is asked for becomes this one |

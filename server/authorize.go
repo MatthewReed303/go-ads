@@ -125,7 +125,8 @@ var (
 	ErrDecisionTimedOut = errors.New("ads: the authorizer took too long")
 	// ErrDecisionEnded: the connection or the server ended while it ran.
 	ErrDecisionEnded = errors.New("ads: the connection ended before the authorizer returned")
-	// ErrDecisionBusy: as many authorizers run as the server has handlers.
+	// ErrDecisionBusy: the connection has as many authorizers running as one connection
+	// may have, or no place came free for it in the time of [WithAuthorizerTimeout].
 	ErrDecisionBusy = errors.New("ads: too many authorizers run")
 )
 
@@ -155,7 +156,12 @@ var (
 // connection, with the server, and after the time of [WithAuthorizerTimeout]. A decision
 // that panics, ends its goroutine, or has not returned when ctx ends is a refusal, and
 // what it returns later is dropped. Until it returns it keeps one of [Limits].Handlers
-// places for decisions; when all are taken, requests are refused without asking. It may
+// places for decisions. Of these, one source address has a quarter and one connection an
+// eighth, at least one each: a request of a connection that has its share with decisions
+// that did not return is refused without asking, and any other request waits for a place
+// of its address and of the server, in the order of coming and no longer than the
+// decision may take. So a slow authorizer and one client with many connections do not
+// take the places of the other clients. [Stats] has AuthorizerBusy and AuthorizerWaited. It may
 // call methods of the server, but not Wait.
 //
 // What the decision can rely on is in the request: see [Identity]. On plain ADS the
@@ -419,17 +425,17 @@ func (c *link) decide(asked []AccessRequest) []adscodec.ReturnCode {
 	for i := range asked {
 		asked[i].ConnID, asked[i].Remote, asked[i].Identity, asked[i].Secure = c.id, c.remote, c.identity, c.secure
 	}
-	select {
-	case h.deciding <- struct{}{}:
-	default:
-		return rest(0, CauseAuthorizerFailed, ErrDecisionBusy)
-	}
 	ctx, cancel := context.WithTimeout(c.ctx, h.cfg.authorizerTimeout)
 	defer cancel()
+	give, ok := c.place(ctx)
+	if !ok {
+		h.stats.busyDecisions.Add(1)
+		return rest(0, CauseAuthorizerFailed, ErrDecisionBusy)
+	}
 	results := make(chan decision, len(asked)) // has room: nobody may wait for them any more
 	if !h.goApplication(func() {
 		defer func() {
-			<-h.deciding
+			give()
 			close(results)
 		}()
 		for _, q := range asked {
@@ -439,7 +445,7 @@ func (c *link) decide(asked []AccessRequest) []adscodec.ReturnCode {
 			results <- h.ask(ctx, q)
 		}
 	}) {
-		<-h.deciding
+		give()
 		return rest(0, CauseClosed, ErrDecisionEnded)
 	}
 	for i := range asked {
@@ -458,6 +464,90 @@ func (c *link) decide(asked []AccessRequest) []adscodec.ReturnCode {
 		}
 	}
 	return codes
+}
+
+// The decisions that run at a time, late ones included, have [Limits].Handlers places.
+// Of these, one source address has a quarter and one connection an eighth, at least
+// one each, so that who holds many of them with a slow authorizer leaves the others
+// theirs.
+func (h *host) addressPlaces() int    { return max(1, h.cfg.limits.Handlers/4) }
+func (h *host) connectionPlaces() int { return max(1, h.cfg.limits.Handlers/8) }
+
+// quota is the places of one source address.
+type quota struct {
+	places chan struct{}
+	users  int // decisions that hold or wait for one; h.shareMu guards it
+}
+
+// place takes a place for a decision of the connection, and returns how to give it back.
+// A connection that has its share, with decisions that did not return in time, gets
+// none. Otherwise it waits until ctx ends for one of its address, and then for one of the
+// server: who waits is served in the order of coming.
+func (c *link) place(ctx context.Context) (give func(), ok bool) {
+	h := c.h
+	if int(c.deciding.Add(1)) > h.connectionPlaces() {
+		c.deciding.Add(-1)
+		return nil, false
+	}
+	addr := c.remote.Addr()
+	of := h.shareOf(addr)
+	leave := func() {
+		c.deciding.Add(-1)
+		h.leave(addr, of)
+	}
+	if !h.waitFor(ctx, of.places) {
+		leave()
+		return nil, false
+	}
+	if !h.waitFor(ctx, h.deciding) {
+		<-of.places
+		leave()
+		return nil, false
+	}
+	return func() {
+		<-h.deciding
+		<-of.places
+		leave()
+	}, true
+}
+
+// waitFor takes a place, now or when one is free, and returns false when ctx ends first.
+func (h *host) waitFor(ctx context.Context, places chan struct{}) bool {
+	select {
+	case places <- struct{}{}:
+		return true
+	default:
+	}
+	h.stats.waitedDecisions.Add(1)
+	select {
+	case places <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// shareOf returns the places of an address, for one more decision. Connections without
+// an address, as those of a PeerConn, are one address.
+func (h *host) shareOf(addr netip.Addr) *quota {
+	h.shareMu.Lock()
+	defer h.shareMu.Unlock()
+	of := h.shares[addr]
+	if of == nil {
+		of = &quota{places: make(chan struct{}, h.addressPlaces())}
+		h.shares[addr] = of
+	}
+	of.users++
+	return of
+}
+
+// leave forgets the places of an address that nothing uses any more.
+func (h *host) leave(addr netip.Addr, of *quota) {
+	h.shareMu.Lock()
+	defer h.shareMu.Unlock()
+	if of.users--; of.users == 0 {
+		delete(h.shares, addr)
+	}
 }
 
 // ask calls the authorizer for one request. One that panics has not returned.

@@ -44,6 +44,8 @@ Every call that asks for a request counts in exactly one of `deviceErrors`, `tim
 | `handlersLate` | Handlers that returned after their request had ended |
 | `unauthorized` | Requests refused at `WithAuthorizer`, by its answer or because it failed |
 | `authorizerFailed` | Those of them where it panicked, was late, had no free place or lost its connection |
+| `authorizerBusy` | Requests refused because they got no place for their decision: the connection had its share with decisions that did not return, or none came free in time. They are in `authorizerFailed` too |
+| `authorizerWaited` | Times that a request waited for a place: of its address, or of the server |
 | `panics` | Functions of the application that panicked or ended their goroutine: a handler, the authorizer, `secure.Server.Login`, the function of `WithEvents`. Also a fault on a goroutine of a connection, which ends that connection |
 | `faults` | Panics of the server itself while it held the lock of what all connections share. After the first one the server closes, as with `Close`: 0 or 1 |
 | `limitsReached` | Refusals because of a limit of connections, handshakes, memory, clients, handles, subscriptions, handlers or learned routes |

@@ -88,6 +88,8 @@ type host struct {
 	logs     *events.Queue[record]
 	handlers chan struct{} // one element for each running handler
 	deciding chan struct{} // one for each authorizer that has not returned
+	shareMu  sync.Mutex
+	shares   map[netip.Addr]*quota // of the places in deciding, for each source address that uses or waits for one
 
 	limitMu sync.Mutex
 	limit   events.Limiter[string] // of the records and events that can come often
@@ -131,7 +133,7 @@ func newHost(opts []Option) (*host, error) {
 	if _, err := cfg.info.Append(nil); err != nil {
 		return nil, err
 	}
-	h := &host{cfg: cfg, handlers: make(chan struct{}, cfg.limits.Handlers), deciding: make(chan struct{}, cfg.limits.Handlers), done: make(chan struct{}), refusal: events.Window{Most: maxRefusedEvents},
+	h := &host{cfg: cfg, handlers: make(chan struct{}, cfg.limits.Handlers), deciding: make(chan struct{}, cfg.limits.Handlers), shares: map[netip.Addr]*quota{}, done: make(chan struct{}), refusal: events.Window{Most: maxRefusedEvents},
 		links: map[*link]struct{}{}, listeners: map[*net.Listener]struct{}{}, devices: map[ams.Addr]*Server{}}
 	if cfg.tls != nil {
 		if h.tls, err = handshake.NewServer(*cfg.tls); err != nil {
@@ -728,6 +730,11 @@ type Stats struct {
 	// that was free.
 	Unauthorized     uint64 `json:"unauthorized"`
 	AuthorizerFailed uint64 `json:"authorizerFailed"`
+	// AuthorizerBusy counts the requests, each sum as one, that were refused because they
+	// got no place for their decision: the connection had its share, or none came free in
+	// time. AuthorizerWaited counts the times that a request had to wait for a place.
+	AuthorizerBusy   uint64 `json:"authorizerBusy"`
+	AuthorizerWaited uint64 `json:"authorizerWaited"`
 	Panics           uint64 `json:"panics"` // functions of the application that panicked: a handler, the authorizer, a login, the event function
 	// Faults counts the panics of the server itself while it changed what all connections
 	// share: 0 or 1, as the server closes after the first.
@@ -756,7 +763,7 @@ type Stats struct {
 type counters struct {
 	accepted, refused, requests, malformed, notifications, delayed, unrouted, compatibility, busy, late atomic.Uint64
 	unauthorized, failedDecisions, panics, limits, firstFrame, routesForgotten, refusedSuppressed       atomic.Uint64
-	requestsSuppressed, faults                                                                          atomic.Uint64
+	requestsSuppressed, faults, busyDecisions, waitedDecisions                                          atomic.Uint64
 }
 
 func (h *host) connections() int {
@@ -773,7 +780,8 @@ func (h *host) Stats() Stats {
 		Notifications: h.stats.notifications.Load(), Delayed: h.stats.delayed.Load(), Unrouted: h.stats.unrouted.Load(), Compatibility: h.stats.compatibility.Load(), HandlersBusy: h.stats.busy.Load(), HandlersLate: h.stats.late.Load(),
 		Unauthorized: h.stats.unauthorized.Load(), AuthorizerFailed: h.stats.failedDecisions.Load(), Panics: h.stats.panics.Load() + h.events.Panics(), LimitsReached: h.stats.limits.Load(),
 		FirstFrameLate: h.stats.firstFrame.Load(), RoutesForgotten: h.stats.routesForgotten.Load(), RefusedUnlisted: h.stats.refusedSuppressed.Load(),
-		RequestsUnlisted: h.stats.requestsSuppressed.Load(), Faults: h.stats.faults.Load(), RequestEventsDropped: h.events.Dropped(classRequest),
+		RequestsUnlisted: h.stats.requestsSuppressed.Load(), Faults: h.stats.faults.Load(),
+		AuthorizerBusy: h.stats.busyDecisions.Load(), AuthorizerWaited: h.stats.waitedDecisions.Load(), RequestEventsDropped: h.events.Dropped(classRequest),
 		EventsDropped: h.events.Dropped(classChange), RefusedEventsDropped: h.events.Dropped(classRefused), SecurityEventsDropped: h.events.Dropped(classSecurity), LogDropped: h.logs.Dropped(),
 		Connections: conns, Handlers: len(h.handlers), Authorizers: len(h.deciding), Memory: h.memory.Load(),
 	}

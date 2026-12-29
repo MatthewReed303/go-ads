@@ -66,3 +66,11 @@ func (h *host) FailNextRequest() {
 		panic("a fault of the test")
 	}
 }
+
+// DecisionAddresses returns for how many source addresses the server keeps places for
+// decisions.
+func (h *host) DecisionAddresses() int {
+	h.shareMu.Lock()
+	defer h.shareMu.Unlock()
+	return len(h.shares)
+}
