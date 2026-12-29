@@ -59,7 +59,7 @@ func (f *forwarding) askAt(t *testing.T, l *link, from ams.Addr, port, cmd uint1
 	}
 	f.h.mu.Lock()
 	defer f.h.mu.Unlock()
-	code := f.admitLocked(party{link: l}, h, q, b, int64(len(b)))
+	code := f.admitLocked(party{link: l}, h, q, b, &lease{f.h, int64(len(b))})
 	if code != adscodec.CodeOK {
 		f.h.memory.Add(-int64(len(b)))
 	}
@@ -89,7 +89,7 @@ func (f *forwarding) reply(t *testing.T, q queued, data []byte) bool {
 	b := append(h.Append(nil), data...)
 	f.h.mu.Lock()
 	defer f.h.mu.Unlock()
-	return f.trunk.answerLocked(f.ports[h.Target.Port], h, b, 0)
+	return f.trunk.answerLocked(f.ports[h.Target.Port], h, b, &lease{h: f.h})
 }
 
 func (f *forwarding) leave(l *link) {

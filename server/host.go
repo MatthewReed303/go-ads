@@ -40,8 +40,7 @@ const DefaultSecureAddress = "127.0.0.1:8016"
 type guard struct {
 	sync.Mutex
 	once  sync.Once
-	fault func()             // without the mutex, on the goroutine that panicked
-	probe func(where string) // of a test: called in two sections, with a request and with Close
+	fault func() // without the mutex, on the goroutine that panicked
 }
 
 // Unlock releases the mutex. It has to be deferred by the function that locked: only
@@ -91,6 +90,7 @@ type host struct {
 	shareMu  sync.Mutex
 	shares   map[netip.Addr]*quota // of the places in deciding, for each source address that uses or waits for one
 
+	probe   atomic.Pointer[func(where string)] // of a test: see at
 	limitMu sync.Mutex
 	owed    map[string]uint64 // events of a kind that were left out and not told of: see owe
 	// The events of the class of connections that wait in the queue, by their source, and
@@ -610,9 +610,7 @@ func (h *host) Close() error {
 func (h *host) closing() (first bool, links []*link) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.mu.probe != nil {
-		h.mu.probe("close")
-	}
+	h.at("close")
 	first = !h.closed
 	if first {
 		h.closed = true
@@ -721,6 +719,40 @@ func (h *host) Wait(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// lease is memory that a function has reserved for the frame in its hands. The function
+// defers free where it reserves, so what nobody took over is given back however the
+// function ends: a panic that ends the connection alone leaves nothing in the count.
+// pass is for who has the frame from then on, a queue or a handler, and gives it back
+// later.
+type lease struct {
+	h *host
+	n int64
+}
+
+// held reserves n bytes, or reports that there is no room for them.
+func (h *host) held(n int64) (lease, bool) {
+	if !h.reserve(n) {
+		return lease{h: h}, false
+	}
+	return lease{h, n}, true
+}
+
+func (l *lease) free() { l.h.memory.Add(-l.pass()) }
+
+// pass returns what the lease has, which is of the caller now.
+func (l *lease) pass() int64 {
+	n := l.n
+	l.n = 0
+	return n
+}
+
+// at is a place where a test can make the server fail: see probe.
+func (h *host) at(where string) {
+	if fail := h.probe.Load(); fail != nil {
+		(*fail)(where)
 	}
 }
 

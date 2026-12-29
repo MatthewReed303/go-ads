@@ -121,27 +121,29 @@ func (c *conn) sumRequest(h ams.Header, r adscodec.ReadWriteRequest, verdicts []
 	if length > uint64(r.ReadLength) || length+8 > uint64(max(c.frame, 0)) {
 		return refuse(adscodec.CodeInvalidSize)
 	}
-	reserved := int64(length)
-	if !c.h.reserve(reserved) {
+	answer, ok := c.h.held(int64(length))
+	if !ok {
 		return refuse(adscodec.CodeNoMemory)
 	}
+	defer answer.free()
+	c.h.at("sum")
 	external := false
 	for _, i := range items {
 		external = external || i.fn != nil
 	}
 	item := h
 	item.Command = cmd
-	held := int64(h.Length) + reserved
+	held := int64(h.Length) + answer.n
 	if external && c.run(h, int(length), &held, event, func(ctx context.Context) (adscodec.ReturnCode, []byte) {
 		return c.sum(ctx, r.Group, head, item, items, int(length), verdicts)
 	}) {
+		answer.pass() // the handler gives it back
 		return true
 	}
 	if !external {
 		_, data := c.sum(c.ctx, r.Group, head, item, items, int(length), verdicts)
 		c.counted(h, data, r.ReadLength)
 	}
-	c.h.memory.Add(-reserved)
 	return false
 }
 

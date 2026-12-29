@@ -166,12 +166,16 @@ func (c *link) close(reason error) {
 			c.cancel()
 			_ = c.t.Close()
 		}
+		// Deferred: the connection has ended, and that is told also when the server fails
+		// while it ends what the connection had, and closes for it.
+		defer func() {
+			cause := causeOf(reason)
+			c.h.event(Event{Kind: ConnectionClosed, ConnID: c.id, Remote: c.remote, Identity: c.identity, Cause: cause, Reason: reason.Error(), Suppressed: c.leftOut()})
+			c.h.log(slogInfo, "connection closed", slog.Uint64("conn", c.id), slog.String("remote", c.remote.String()), slog.String("cause", cause.String()))
+		}()
 		for _, d := range c.h.forget(c) {
 			d.releaseFiles()
 		}
-		cause := causeOf(reason)
-		c.h.event(Event{Kind: ConnectionClosed, ConnID: c.id, Remote: c.remote, Identity: c.identity, Cause: cause, Reason: reason.Error(), Suppressed: c.leftOut()})
-		c.h.log(slogInfo, "connection closed", slog.Uint64("conn", c.id), slog.String("remote", c.remote.String()), slog.String("cause", cause.String()))
 	})
 }
 
@@ -344,12 +348,15 @@ func (c *conn) dataFrame(h ams.Header, size int, limit uint32, add func(b []byte
 	if int64(size) > int64(limit) || int64(size)+8 > int64(c.frame) {
 		return answerFrame(h, adscodec.CodeInvalidSize, nil)
 	}
-	if !c.h.reserve(int64(size)) {
+	held, ok := c.h.held(int64(size))
+	if !ok {
 		return answerFrame(h, adscodec.CodeNoMemory, nil)
 	}
+	defer held.free()
 	b := adscodec.AppendResult(answerHeader(h, 0, size+8), adscodec.CodeOK)
 	b = binary.LittleEndian.AppendUint32(b, count32(size))
-	return outFrame{b: add(b), reserved: int64(size)}
+	b = add(b)
+	return outFrame{b: b, reserved: held.pass()}
 }
 
 func (c *conn) counted(h ams.Header, data []byte, limit uint32) {
@@ -444,16 +451,16 @@ func (c *link) route(h ams.Header, from *program) error {
 		return nil
 	}
 	defer d.carriedOut()
-	reserved := int64(h.Length)
-	if !c.h.reserve(reserved) {
+	held, ok := c.h.held(int64(h.Length))
+	if !ok {
 		if h.Command != adscodec.CmdNotification { // it has no answer
 			d.answer(h, adscodec.CodeNoMemory, nil)
 		}
 		return nil
 	}
+	defer held.free()
 	body, err := c.t.Body()
 	if err != nil {
-		c.h.memory.Add(-reserved)
 		return err
 	}
 	var verdicts []adscodec.ReturnCode // of the items of a sum
@@ -464,15 +471,14 @@ func (c *link) route(h ams.Header, from *program) error {
 		r := c.rule(qs, func(int, adscodec.ReturnCode) bool { return true })
 		if r.code != adscodec.CodeOK {
 			d.refused(h, qs, r)
-			c.h.memory.Add(-reserved)
 			return nil
 		}
 		verdicts = r.items
 	}
-	if d.command(h, body, verdicts) { // a handler has the body now
-		return nil
+	c.h.at("command")
+	if d.command(h, body, verdicts) { // a handler has the body now, and gives its memory back
+		held.pass()
 	}
-	c.h.memory.Add(-reserved)
 	return nil
 }
 
@@ -497,9 +503,7 @@ func (c *conn) refused(h ams.Header, qs questions, r ruling) {
 func (c *link) device(addr, client ams.Addr) (*conn, adscodec.ReturnCode) {
 	c.h.mu.Lock()
 	defer c.h.mu.Unlock()
-	if c.h.mu.probe != nil {
-		c.h.mu.probe("request")
-	}
+	c.h.at("request")
 	s := c.h.devices[addr]
 	if s == nil {
 		if c.h.ports != nil && addr.NetID == c.h.ports.id { // the machine of the router, also without a device

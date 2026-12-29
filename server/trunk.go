@@ -162,7 +162,8 @@ func (f *forwarding) reset() {
 
 // admitLocked queues a request for the device, or says why not. Then the frame is still
 // that of the caller.
-func (f *forwarding) admitLocked(who party, h ams.Header, q *apart, b []byte, reserved int64) adscodec.ReturnCode {
+func (f *forwarding) admitLocked(who party, h ams.Header, q *apart, b []byte, held *lease) adscodec.ReturnCode {
+	reserved := held.n
 	if f.h.forwards[f.target] != f || who.gone() { // who is gone gets no answer either
 		return adscodec.CodeHostUnreachable
 	}
@@ -220,8 +221,7 @@ func (f *forwarding) admitLocked(who party, h ams.Header, q *apart, b []byte, re
 		if foreign {
 			who.link.refused(h, adscodec.CodeAccessDenied, notYours)
 		}
-		if got == 0 {
-			f.h.memory.Add(-reserved)
+		if got == 0 { // the frame is not sent: who reserved its memory gives it back
 			who.link.deliverLocked(answerFrame(h, adscodec.CodeOK, q.refusedAll()), who)
 			return adscodec.CodeOK
 		}
@@ -266,7 +266,7 @@ func (f *forwarding) admitLocked(who party, h ams.Header, q *apart, b []byte, re
 	}
 	q.forgetFrame()
 	g.last = now
-	t.askLocked(&asked{guest: g, header: h, q: q, used: used, since: now}, b, reserved)
+	t.askLocked(&asked{guest: g, header: h, q: q, used: used, since: now}, b, held.pass())
 	return adscodec.CodeOK
 }
 
@@ -736,7 +736,8 @@ func (f *forwarding) samples(g *guest, port uint16, s []adscodec.Sample) outFram
 // frame handles one that came from the device.
 func (t *trunk) frame(head ams.Header) error {
 	f, h := t.f, t.f.h
-	b, reserved, err := h.wholeFrame(t.conn, head)
+	b, held, err := h.wholeFrame(t.conn, head)
+	defer held.free()
 	if err != nil {
 		return err
 	}
@@ -747,7 +748,6 @@ func (t *trunk) frame(head ams.Header) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if t.ended {
-		h.memory.Add(-reserved)
 		return nil
 	}
 	answer := head.StateFlags&adscodec.FlagResponse != 0
@@ -755,15 +755,13 @@ func (t *trunk) frame(head ams.Header) error {
 	switch {
 	case g == nil || head.Target.NetID != f.source || head.Source.NetID != f.target:
 	case !answer && head.Command == adscodec.CmdNotification && head.ErrorCode == 0 && b != nil:
-		h.memory.Add(-reserved)
 		f.samplesLocked(g, head.Source.Port, body)
 		return nil
 	case answer:
-		if t.answerLocked(g, head, b, reserved) {
+		if t.answerLocked(g, head, b, &held) {
 			return nil
 		}
 	}
-	h.memory.Add(-reserved)
 	h.stats.unrouted.Add(1)
 	return nil
 }
@@ -854,8 +852,9 @@ func (f *forwarding) passKeptLocked(g *guest) {
 }
 
 // answerLocked passes an answer on. It returns false when nobody waits for it, or it is of
-// no use; the frame is still that of the caller then.
-func (t *trunk) answerLocked(g *guest, head ams.Header, b []byte, reserved int64) bool {
+// no use. The memory of the frame goes with it into the queue of the client; of a frame
+// that is not passed on, the caller gives it back.
+func (t *trunk) answerLocked(g *guest, head ams.Header, b []byte, held *lease) bool {
 	f := t.f
 	a := t.waiting[head.InvokeID]
 	if a == nil || !a.sent || a.guest != g || a.header.Target != head.Source || a.header.Command != head.Command {
@@ -863,7 +862,6 @@ func (t *trunk) answerLocked(g *guest, head ams.Header, b []byte, reserved int64
 	}
 	t.takeLocked(head.InvokeID)
 	if a.tidying {
-		f.h.memory.Add(-reserved)
 		f.settleLocked(g)
 		return true
 	}
@@ -877,6 +875,8 @@ func (t *trunk) answerLocked(g *guest, head ams.Header, b []byte, reserved int64
 			f.h.stats.malformed.Add(1)
 		} else if more = int64(len(body)) - int64(head.Length); more > 0 && !f.h.reserve(more) {
 			err = adscodec.ErrMalformed
+		} else if more > 0 {
+			held.n += more
 		}
 	}
 	if err != nil {
@@ -887,7 +887,7 @@ func (t *trunk) answerLocked(g *guest, head ams.Header, b []byte, reserved int64
 		f.partLocked(g, a, i, p, all[i])
 	}
 	if more > 0 { // with the parts that the device did not get
-		head.Length, reserved = count32(len(body)), reserved+more
+		head.Length = count32(len(body))
 		b = frameOf(head, body)
 	}
 	if g.adding == 0 {
@@ -905,7 +905,6 @@ func (t *trunk) answerLocked(g *guest, head ams.Header, b []byte, reserved int64
 		f.eventLocked(kind, a, code)
 	}
 	if g.gone() {
-		f.h.memory.Add(-reserved)
 		if g.left {
 			for _, u := range g.held { // that came with this answer
 				f.releaseLocked(u)
@@ -916,7 +915,7 @@ func (t *trunk) answerLocked(g *guest, head ams.Header, b []byte, reserved int64
 	}
 	head.Target, head.Source, head.InvokeID = a.header.Source, a.header.Target, a.header.InvokeID
 	head.Append(b[:0])
-	g.link.deliverLocked(outFrame{b: b, reserved: reserved}, g.party)
+	g.link.deliverLocked(outFrame{b: b, reserved: held.pass()}, g.party)
 	f.passKeptLocked(g)
 	return true
 }

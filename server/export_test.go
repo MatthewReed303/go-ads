@@ -61,20 +61,33 @@ func (s *Server) FilesOfLinks() (n [2]int) {
 // connection that has the next request for a device. With closeToo, the Close that
 // follows panics as well, once.
 func (h *host) FailNextRequest(closeToo bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.mu.probe = func(where string) {
-		switch {
-		case where == "request":
-			if !closeToo {
-				h.mu.probe = nil
-			}
+	if !closeToo {
+		h.FailAt("request")
+		return
+	}
+	fail := func(at string) {
+		switch at {
+		case "request":
 			panic("a fault of the test")
-		case closeToo:
-			h.mu.probe = nil
+		case "close":
+			h.probe.Store(nil)
 			panic("another fault of the test")
 		}
 	}
+	h.probe.Store(&fail)
+}
+
+// FailAt makes the server panic the next time it passes a place: see host.at. The places
+// are "request", "close", "end", "program" and "forward", with the mutex of the server,
+// and "command" and "sum", with a request in the hands of its connection.
+func (h *host) FailAt(where string) {
+	var fail func(string)
+	fail = func(at string) {
+		if at == where && h.probe.CompareAndSwap(&fail, nil) {
+			panic("a fault of the test")
+		}
+	}
+	h.probe.Store(&fail)
 }
 
 // DecisionAddresses returns for how many source addresses the server keeps places for
