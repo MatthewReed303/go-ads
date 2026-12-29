@@ -66,6 +66,8 @@ jobs:
           go-version-file: go.mod
       - run: make core-deps-check coverpkg-check coverage-pkg-check cross
       - run: go vet -tags captures ./...
+      # The programs under examples/, built and run with their tests.
+      - run: make examples
 
   # go-ci runs on amd64. The recorded traffic is decoded and replayed here too.
   arm64:
@@ -78,3 +80,16 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make test
+
+  # int has 32 bits here: sizes and counts from the wire that only fit in 64.
+  # Run, and not only compiled: cross-compilation is in the gates job.
+  bits32:
+    name: Tests on 32 bits (linux/386)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make test-386

@@ -3,7 +3,7 @@
 # A go build that writes a binary uses -o bin/<name>, also from a nested module (GO-013).
 
 .DEFAULT_GOAL := help
-.PHONY: help check fmt fmt-check vet lint lint-ci vuln test coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt serial mqtt-interop examples
+.PHONY: help check fmt fmt-check vet lint lint-ci vuln test test-386 coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt serial mqtt-interop examples
 
 help: ## This help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -59,6 +59,11 @@ test: ## Tests with the race detector
 examples: ## Build the example programs and run their tests
 	@go build -o /dev/null ./examples/...
 	@go test -count=1 -race ./examples/...
+
+test-386: ## Tests of the three modules as linux/386 (no race detector there; needs a linux/amd64 host)
+	@GOOS=linux GOARCH=386 CGO_ENABLED=0 go test -count=1 ./...
+	@cd adsmqtt && GOOS=linux GOARCH=386 CGO_ENABLED=0 go test -count=1 ./...
+	@cd adsserial && GOOS=linux GOARCH=386 CGO_ENABLED=0 go test -count=1 ./...
 
 e2e: ## Client against server on loopback TCP (part of make test)
 	@go test -count=1 -race ./e2e
