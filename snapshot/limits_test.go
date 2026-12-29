@@ -28,7 +28,7 @@ type boundary struct {
 	limit int
 	with  func(t *testing.T, n int) error
 	bits  int  // it is a limit only where an address has so many bits; 0: everywhere
-	slow  bool // it takes many seconds with the race detector: not run with it, unless the large files are asked for
+	slow  bool // it takes many seconds with the race detector or with coverage: not run with them, unless the large files are asked for
 	large bool // it needs the memory of a file of MaxFile bytes: see ADS_LARGE_FILES_REQUIRED
 	// refused is what one more than the limit is refused with, when that is not
 	// ErrLimit: a variable with a name that is too long has no name that a variable can
@@ -306,8 +306,8 @@ func TestEveryLimitAtItAndOneOver(t *testing.T) {
 				t.Logf("%s, %s: not run: set ADS_LARGE_FILES_REQUIRED=1 on a machine with 1 GiB of memory to spare", name, b.of)
 				continue
 			}
-			if b.slow && measure.Race && os.Getenv("ADS_LARGE_FILES_REQUIRED") == "" {
-				t.Logf("%s, %s: not run with the race detector: set ADS_LARGE_FILES_REQUIRED=1", name, b.of)
+			if b.slow && measure.Slow() && os.Getenv("ADS_LARGE_FILES_REQUIRED") == "" {
+				t.Logf("%s, %s: not run with the race detector or with coverage: set ADS_LARGE_FILES_REQUIRED=1", name, b.of)
 				continue
 			}
 			start := time.Now()

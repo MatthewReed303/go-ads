@@ -55,7 +55,7 @@ func newIdentities(t *testing.T, subnet string, pins bool) *identities {
 	for n := 1; n < 255; n++ {
 		addresses = append(addresses, testcert.IP(fmt.Sprint(subnet, n)))
 	}
-	i := &identities{dir: t.TempDir(), pins: pins, ca: ca, server: testcert.NewRSA(t, ca, addresses...), client: testcert.NewRSA(t, ca, testcert.CommonName("client"), testcert.DNS("client"))}
+	i := &identities{dir: t.TempDir(), pins: pins, ca: ca, server: testcert.NewRSA(t, ca, addresses...), client: testcert.NewRSA(t, ca, append(addresses[1:len(addresses):len(addresses)], testcert.CommonName("client"), testcert.DNS("client"))...)}
 	for name, c := range map[string]*testcert.Cert{"server": i.server, "client": i.client, "ca": ca} {
 		var b []byte
 		for _, der := range c.Certificate.Certificate {

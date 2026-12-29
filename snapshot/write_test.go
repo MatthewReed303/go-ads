@@ -279,7 +279,7 @@ func TestWriteWork(t *testing.T) {
 // and the memory of one text that is left out. The figures are those of LIMITATIONS.md.
 func TestWriteMemory(t *testing.T) {
 	scale := 4 // the bounds are the same formulas
-	if measure.Race {
+	if measure.Slow() {
 		scale = 32
 	}
 	if os.Getenv("ADS_LARGE_FILES_REQUIRED") != "" {

@@ -109,7 +109,7 @@ func testRefusals(t *testing.T, net lan) {
 	t.Run("client", func(t *testing.T) {
 		net := net
 		net.tls = good
-		id := net.serve(t, net.subnet+"210", "beckhoff-dotnet")
+		id := net.serve(t, net.subnet+"210", "beckhoff-dotnet", "--route", local.NetID.String()+"="+net.subnet+"1")
 		expired := testcert.NewRSA(t, good.ca, testcert.DNS("client"), testcert.Valid(-2*time.Hour, -time.Hour))
 		for name, c := range map[string]struct {
 			s    secure.Client
