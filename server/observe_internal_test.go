@@ -518,3 +518,24 @@ func TestLimitsWithoutRoomAreToldLater(t *testing.T) {
 		<-s.Done()
 	})
 }
+
+// Two events have their place in the order of coming, and the queue ends before it has the
+// place of the first one. The place of the second gives the first, and then the second is
+// the one that is taken out: it is counted, and neither waits nor is counted twice.
+func TestPlaceBackOfAnEventThatHasGone(t *testing.T) {
+	h := newTest(t).host
+	one, other := netip.MustParseAddr("192.0.2.61"), netip.MustParseAddr("192.0.2.62")
+	first := h.place(one, Event{Kind: ConnectionAccepted, Remote: netip.AddrPortFrom(one, 1)})
+	second := h.place(other, Event{Kind: ConnectionAccepted, Remote: netip.AddrPortFrom(other, 1), Suppressed: 6})
+	if e, _, ok := h.next(); !ok || e.Remote.Addr() != one {
+		t.Fatalf("%+v, %t", e, ok)
+	}
+	h.placeBack(first)
+	if h.line.Len() != 0 || h.active != 0 || h.sources[one] != nil || h.sources[other] == nil || h.sources[other].left != 7 {
+		t.Errorf("%d events of %d sources wait: %+v", h.line.Len(), h.active, h.sources)
+	}
+	h.placeBack(second) // nothing waits any more
+	if h.line.Len() != 0 || h.active != 0 || h.sources[other].left != 7 {
+		t.Errorf("%d events of %d sources wait: %+v", h.line.Len(), h.active, h.sources)
+	}
+}

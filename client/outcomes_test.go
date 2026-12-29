@@ -5,6 +5,7 @@ package client
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -228,7 +229,9 @@ func countingStates() []counting {
 			only(t, call, "invalid", d.Invalid, outcomes(d))
 		}},
 		{name: "no answer", how: silence, opts: []Option{WithRequestTimeout(5 * time.Millisecond)}, expected: func(t *testing.T, call string, sent uint64, d Stats, err error, _ bool) {
-			if outcomes(d) != sent || err == nil && sent > 0 {
+			// One more when the time was over before the last request left.
+			unsent := errors.Is(err, ErrNotSent) && outcomes(d) == sent+1
+			if outcomes(d) != sent && !unsent || err == nil && sent > 0 {
 				t.Errorf("%s: %d requests, %d outcomes, %v", call, sent, outcomes(d), err)
 			}
 			only(t, call, "timeouts", d.Timeouts, outcomes(d))
@@ -261,7 +264,6 @@ func countingStates() []counting {
 // are found in the types, and the types in the source of the package: a new one is
 // called here, or the test fails for it.
 func TestEveryCallCountsItsRequests(t *testing.T) {
-	t.Parallel()
 	states := countingStates()
 	receivers := func(c *Client) []any {
 		d, sys, master := c.Device(plcAddr), c.SystemService(plcAddr.NetID), c.EtherCATMaster(plcAddr.NetID)

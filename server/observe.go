@@ -326,10 +326,16 @@ func (h *host) leaveLocked(w *ofSource, n uint64) {
 }
 
 // placeBack takes an event out again that the queue has no place for: the queue has
-// ended. It is counted for its source.
+// ended. It is counted for its source. When the event itself has gone meanwhile, with the
+// place of another one or for a source with less, that is the newest one that waits.
 func (h *host) placeBack(at *list.Element) {
 	h.sourceMu.Lock()
 	defer h.sourceMu.Unlock()
+	if !slices.Contains(at.Value.(*lined).of.own, at) {
+		if at = h.line.Back(); at == nil {
+			return
+		}
+	}
 	out := h.line.Remove(at).(*lined)
 	w := out.of
 	had := len(w.own)

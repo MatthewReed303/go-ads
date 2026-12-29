@@ -555,6 +555,9 @@ func (c *Client) claim(r *call) bool {
 	}
 	r.writing = true
 	r.started.Store(true)
+	// Counted before it leaves: its answer can come before Write has returned, and its
+	// caller can give up.
+	c.add(nRequests, 1)
 	return true
 }
 
@@ -639,8 +642,6 @@ func (c *Client) transmit(r *call) error {
 		return nil
 	}
 	defer c.written(r)
-	// Counted before it leaves: its answer can come before Write has returned.
-	c.add(nRequests, 1)
 	n, err := c.conn.Write(r.frame)
 	if err != nil {
 		if n == 0 {
