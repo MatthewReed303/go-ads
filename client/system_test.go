@@ -396,7 +396,8 @@ func TestLog(t *testing.T) {
 				t.Errorf("%+v % x", h, b)
 			}
 			d.send(answerTo(h), append(ok(), 7, 0, 0, 0))
-			samples, _ := adscodec.AppendNotification(nil, []adscodec.Sample{{Handle: 7, Data: entry.Append(nil)}, {Handle: 7, Data: []byte{1}}})
+			line, _ := entry.Append(nil)
+			samples, _ := adscodec.AppendNotification(nil, []adscodec.Sample{{Handle: 7, Data: line}, {Handle: 7, Data: []byte{1}}})
 			d.send(ams.Header{Target: c.LocalAddr(), Source: h.Target, Command: adscodec.CmdNotification, StateFlags: adscodec.FlagCommand}, samples)
 		}()
 		sub, err := l.Subscribe(ctx, func(m LogMessage) { got <- m })
