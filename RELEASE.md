@@ -2,6 +2,83 @@
 
 Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
 
+## v0.28.0
+
+**Date:** 2026-12-29
+**Previous release:** v0.27.0
+
+A hardening round: no new protocol functionality. The server and the responder get what an application needs to run them (access decisions, events with a cause, log records, counters, an orderly shutdown), every bound that a peer can reach has a documented limit, and the server answers as the pinned references and the recorded tables of TwinCAT 3 expect in six places. The experimental packages stay experimental.
+
+What is said here about other implementations comes from the interoperability suite against the pinned references of ads-interop, and from recorded traffic. **Nothing in this release was validated on a TwinCAT device.**
+
+### Breaking
+
+- **`discovery.WithLocalAddress` is `discovery.WithLocalAddr`.** Rename the call.
+- **`snapshot.Device.Address` is `snapshot.Device.Addr`.** Rename the field. The file format is unchanged, and files from before are read.
+- **`server.Forwarding.Wait` is `server.Forwarding.Timeout`.** Rename the field. [API.md](API.md#names) has the rule behind the three names.
+- **`bootproject.Version.Size` is a `uint64`**, as the device reports the size of a file. Convert where it was used as an `int64`.
+- **`Limits.FrameData` below 40 is refused**, in `client` and in `server`: what makes a client, a server or a router returns an error for 1 to 39. 40 bytes is the longest fixed part of a command. Use 0 for the default, or 40 and more.
+- **`Files.List` returns an error for a directory that is not there**, one that matches `adscodec.CodeNotFound`. Until v0.27.0 that was an empty list, as for an empty directory. Check the error where a missing directory is expected.
+- **A symbol that is an array has the data type ID of its elements** in the symbol table of the server, and 65 only when the elements are structures. A client of your own that took 65 for "an array" has to look at the type entry instead.
+- **The type table of the server has entries for elementary types.** The type upload (0xF00E) and a type by name (0xF011) now have an entry for each elementary type and string that a symbol or a type names. A program that counted the entries of the table, or expected an error for `INT` by name, sees more.
+- **The answer of the server to a sum read with lengths (0xF083) changed**: each item has the length that was asked for, also one that failed or was short. A client of your own that took the length 0 for a failed item has to go by the return code.
+- **A request for a free port of the own NetID of a router is answered with `adscodec.CodeTargetPortNotFound`**, also for a router with `ServeLocal` alone. It was `CodeTargetMachineNotFound` there.
+- **`Limits.Handles`, `Limits.Subscriptions`, `FileOptions.Open` and `FileOptions.Searches` of a server count for a connection**, all its source addresses and, through a forwarding, all devices together. They counted for each source address. Raise them where one connection carries many clients.
+- **A `client.Session` subscription no longer sends its request again on the same connection** when the outcome of the first is unknown. It waits for the answer as long as the connection lasts, or for the next connection when a router says that the device did not answer. `SessionSubscription.State` and the counters `Unknown` and `Unanswered` report it; nothing else does.
+- **The log message `ads client: dropped: <kind>` is `ads client: dropped`**, with the attribute `kind`. Change a filter that matched the old text.
+- **`discovery.NewResponder` takes options.** Calls compile as before; a variable of its function type does not.
+- **A `RouteHandler` of a responder runs on a goroutine of its own, for 5 seconds at most.** One that is late refuses its request, and route requests are answered with `adscodec.CodeBusy` while it still runs. `discovery.WithHandlerTimeout` sets the time.
+- **`secure.Server.Login` runs on a goroutine of its own, for 5 seconds at most and 8 at a time.** A call that is late or panics refuses the login. A server keeps 1024 routes from logins and 8 certificates for a NetID: with more, the one that was used longest ago and has no connection goes.
+- **The server refuses more names.** A file name with a control character is answered with `adscodec.CodeNotFound`, and `AddSymbol`, `AddSymbols` and `AddTypes` refuse a type name with a zero byte.
+- **`bootproject` refuses a path with a device name of Windows** (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`, with or without an extension) or with the form of a short name (`PROGRA~1`). Such a file of a device is named in the archive as left out, and an archive with one is refused.
+- **Smaller bounds where there were none.** A type table above the memory budget is refused (`adscodec.ErrTypeLimit`; `TypeLimits.Memory`, `client.Limits.TypeMemory`), a search of `discovery` keeps 4 KiB of answers for each device and takes no answer with more than 64 tags, a snapshot file has at most 16 enumeration values, attributes and dimensions for each of `MaxTypes`, and `capture` keeps `MaxItems` parts and subscriptions together. The recorded tables of devices need a fraction of the defaults; raise the limit where yours do not.
+- **`capture`: a frame of a TCP connection without room for an AMS header is no message.** It is counted in `Quality.Malformed`, and what follows it is read. Counts of messages of such recordings are lower.
+
+### Added
+
+- **`server.WithAuthorizer`** (`Authorizer`, `AccessRequest`, `Operation`, `Identity`, `WithAuthorizerTimeout`): a function of the application that can refuse a request before the server or a handler acts on it, by its class (`OperationRead`, `OperationWrite`, `OperationControl`, `OperationSubscribe`, `OperationFile`, `OperationMethod`, `OperationRoute`) and by what the transport knows about the sender. **It cannot be stronger than that**: on plain ADS the NetID is `IdentityClaimed`, and proves nothing; with Secure ADS it is `IdentityVerified`, for the router of the peer; `IdentityTransport` and `IdentityLocal` are the other two. It only restricts, and a call that panics, is late, has no place or loses its connection refuses the request (`ErrDecisionFailed`, `ErrDecisionTimedOut`, `ErrDecisionBusy`, `ErrDecisionEnded` as the reason of the event). [SECURITY.md](SECURITY.md#access-decisions) says what the classes mean.
+- **Events of the server say more.** `Event.Cause` is a value to compare (`server.Cause`: `CauseNoRoute`, `CauseLogin`, `CauseCertificate`, `CauseAuthorizer`, `CauseConnectionLimit` and the others), `Identity` says how the peer is known, `Secure` has what Secure ADS verified, `Operation` the class of a refused request, and `Suppressed` how many events were left out. `RequestRefused` and `LimitReached` are new kinds. The events have three classes with room and counters of their own, so refused connections do not push out the others.
+- **`secure.Connection` has `Name`, `CommonName`, `SerialNumber` and `NotAfter`** of the peer's certificate, beside the NetID and the fingerprint. It never has the certificate, a key or a login. The common name is what the certificate says and proves nothing by itself.
+- **`server.WithLogger`** for a server or a router, and **`discovery.WithLogger`** for a responder: fixed messages and attributes, at most one Warn record a second for each cause, and no value, name of a symbol or file, user, password, key or certificate in any record. [OBSERVABILITY.md](OBSERVABILITY.md#log-records-of-the-server) lists them.
+- **`Server.Shutdown`, `Router.Shutdown` and `discovery.Responder.Shutdown`**: no new connection and no new request, the requests that run have their answers until the context ends, then a close. `Close` stays immediate.
+- **`server.WithFirstFrameTimeout`** closes a connection that sends nothing. The default is no limit.
+- **Counters of the server**: `unauthorized`, `authorizerFailed`, `panics`, `limitsReached`, `firstFrameLate`, `routesForgotten`, `refusedUnlisted`, `refusedEventsDropped`, `securityEventsDropped`, `logDropped` and `authorizers`. **`discovery.Responder.Stats`** (`ResponderStats`, `ResponderOption`, `WithHandlerTimeout`).
+- **`client.Stats` says how requests ended**: `DeviceErrors`, `Timeouts`, `Cancelled`, `ConnectionLost`, `NotSent` and `Invalid`, and `AnswerTime`, a histogram with fixed buckets (`Latency`, `LatencyBounds`). There are no labels and no hooks, and a request allocates what it did before: a test pins the number.
+- **`Session.Status`** (`SessionStatus`, `SessionState`, `SessionConnected`, `SessionReconnecting`, `SessionClosed`) says whether there is a connection and lets a caller wait for the next change. `client.MaxUnfinished` and `SessionStats.Unfinished`: with four lost connections whose handlers do not return, a session does not connect again until one has ended.
+- **`SessionSubscription.State`** (`SubscriptionState`: `SubscriptionActive`, `SubscriptionInterrupted`, `SubscriptionUnanswered`, `SubscriptionUnknown`, `SubscriptionEnded`) and the counter `SessionSubscriptionStats.Unanswered`.
+- **`server.Symbol.Refusal`**: the code of a write to a symbol that is not writable, among the documented errors of a device, such as `adscodec.CodeAccessDenied` (0x723). Without one it stays 0x704.
+- **`adscodec.CommandName`**, **`ReturnCode.Documented`**, **`Types.Child`** and **`Types.DecodeSymbolWithin`**. `Types.EnumName` takes Go types that are defined as integers.
+- **`Server` and `Router` have the methods of the network as their own** (`Serve`, `ListenAndServe`, `Close`, `Shutdown`, `Done`, `Wait`, `Stats`, `Clients`, `ReleaseClient`), with their documentation. Calls are unchanged.
+- **Example programs** in [examples](examples/README.md), each with a test that compares all of its output against a simulated device: the quick start of the README, typed values, sums, subscriptions, sessions, a device from a `.tmc` file, a router, Secure ADS, access, snapshots, boot projects and recordings. Six packages have examples for pkg.go.dev. `make examples` is part of `make check`.
+- **One table of every limit and timeout**, with its default and what happens at it, in [LIMITATIONS.md](LIMITATIONS.md#limits-and-timeouts), and the rule of names in [API.md](API.md#names).
+- **Tests on 32 bits run in CI** (`make test-386`, linux/386), beside the cross-compilation. `ADS_INTEROP_ADAPTERS` selects the adapters of a run of the interoperability suite, and the workflow Self-interop runs it against this module in a container: that compares the stack with itself and is no independent evidence. [TESTING.md](TESTING.md) has both, and the new end-to-end tests over TCP, TLS, a broker and a serial line.
+
+### Changed
+
+- **The server lists elementary types as Beckhoff's .NET server does**, byte for byte, without the GUID and the display attributes that a TwinCAT 3 device has. In the suite the .NET client now reads and writes an `LWORD`, and PLC4X reads and writes elementary types and strings by type.
+- **Arrays of the server** are read by pyads and ads-async in the suite, with two dimensions as one list. AdsLib's tool decides by the data type of a symbol alone and prints the first element of an array, as it would from a device with such an entry; the entry was compared with a recorded one of TwinCAT 3.
+- **`ReadFile` reads a server without the search of files** (0x701 or 0x702 to index group 133) without the comparison of size and time. Uploads, appends and deletes still need the search.
+- **The client reads both forms of the answer to 0xF083** that Beckhoff describes, and a forwarding router puts a refused item into the form that the device used. What a TwinCAT device puts in the length of an item that failed is in no recording.
+- **A request is counted in `client.Stats.Requests` when it is given to the connection**, so the counter has it when the call returns.
+- **A router tells a program about the end of every client that it got a request of**, before the address has another owner, and a `Server` releases what that client held.
+- **The texts of file and JSON requests, the entries of snapshot files and boot project archives are counted before they are decoded**, and the search for the symbol of a name does not grow with its dots. Answers are the same.
+- **Conversions between sizes are checked where they are made.** What goes on the wire and what is accepted is the same.
+
+### Fixed
+
+- A sum read with lengths (0xF083) with a failed or a short item: a client that goes by the lengths, as Beckhoff's .NET client, read the next item from the wrong place.
+- The numbers of handles of a forwarding go on for the life of the router, also when the forwarding is stopped and made again. A client without a rule gets the answer of a NetID that nobody has for every command.
+- The limits of a connection hold through a forwarding, and files at a forwarded device count for the connection (256).
+- The end of a port or a connection takes away what that one holds at programs, and nothing of the others. The samples of notifications made with a sum reach their client.
+- A subscription to a value of an NC axis that a later `ServeNC` takes away ends with a sample without data, and a service does not take an index group that has published values.
+- An answer with names that cannot be written is an error code for the client.
+- `client`: the handles of several variables are released when entries are missing, and the types of one symbol have a limit of bytes when they are read one by one.
+- `snapshot`: a name below an array of the device is found by its index, the values of a file share what is not their bytes, the offset of a member is shown without sign, and a comparison looks at a type once.
+- `adscodec`: an array whose size the `int` of the platform cannot hold is refused. On 32 bits the clients of a host are ordered by the 64-bit number of their connection.
+- `capture`: the subscriptions of a recording have a limit, as the parts of sum commands.
+
+---
+
 ## v0.27.0
 
 **Date:** 2026-12-28
