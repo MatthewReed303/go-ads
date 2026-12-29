@@ -109,6 +109,10 @@ func TestNamesThatCannotBeWritten(t *testing.T) {
 	if len(c.handles) != 0 || c.link.handles.Load() != 0 {
 		t.Error("a handle was given")
 	}
+	// Nor is a byte that the code page does not have a name.
+	if o, own := c.readWriteOwn(adscodec.ReadWriteRequest{Group: adscodec.GroupInfoByName, ReadLength: 12, Data: []byte("Main.x\x80")}); !own || o.code != adscodec.CodeSymbolNotFound {
+		t.Errorf("a byte that is no text: %v", o.code)
+	}
 }
 
 // The search for the symbol that a name begins with looks only where a symbol of the table
