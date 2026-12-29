@@ -455,13 +455,13 @@ func TestRestoreStops(t *testing.T) {
 // The connection ends at every request of a restore in turn. What the result says is what
 // the device has.
 func TestRestoreCut(t *testing.T) {
+	leakcheck.Check(t) // of both, which run at the same time
 	for name, how := range map[string]error{"not sent": io.ErrClosedPipe, "answer lost": errAnswerLost} {
-		t.Run(name, func(t *testing.T) { testRestoreCut(t, how) })
+		t.Run(name, func(t *testing.T) { t.Parallel(); testRestoreCut(t, how) })
 	}
 }
 
 func testRestoreCut(t *testing.T, how error) {
-	leakcheck.Check(t)
 	seen := map[Outcome]bool{}
 	carriedOut := 0 // of the writes whose outcome is unknown
 	for at, cut := 1, true; cut; at++ {

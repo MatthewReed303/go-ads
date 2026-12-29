@@ -372,6 +372,11 @@ func TestWriteRefused(t *testing.T) {
 	if err := s.Write(&b); !errors.Is(err, ErrFile) || b.Len() > 0 {
 		t.Errorf("%v, %d bytes", err, b.Len())
 	}
+	s = example(t) // a name that is too long for a file
+	s.Types = table(t, append(axisTypes(), adscodec.DataType{Name: strings.Repeat("n", maxName+1), Type: "INT", DataType: 2, Size: 2})...)
+	if err := s.Write(&b); !errors.Is(err, ErrLimit) || b.Len() > 0 {
+		t.Errorf("%v, %d bytes", err, b.Len())
+	}
 	if err := example(t).Write(failing{}); !errors.Is(err, io.ErrShortWrite) {
 		t.Error(err)
 	}
@@ -526,11 +531,11 @@ func wholeValue(elements int) func(string) string {
 
 func TestValuesTakeWorkOfTheirText(t *testing.T) {
 	// The files have a quarter of their elements, 0.5 to 6 MB, when the large files are
-	// not asked for, and a sixteenth with the race detector, which makes the reading of
+	// not asked for, and a thirty-second part with the race detector, which makes the reading of
 	// the whole ones take minutes: the bounds are the same formulas.
 	scale := 4
 	if measure.Race {
-		scale = 16
+		scale = 32
 	}
 	if os.Getenv("ADS_LARGE_FILES_REQUIRED") != "" {
 		scale = 1
@@ -724,16 +729,15 @@ func TestReadMemory(t *testing.T) {
 		variable = `{"name":"%x","type":"X","indexGroup":0,"indexOffset":0,"size":1,"dataType":17,"flags":0,"missing":"x"}`
 		value    = `{"name":"%x","type":"BYTE","indexGroup":0,"indexOffset":0,"size":1,"dataType":17,"flags":0,"hex":"07","value":7}`
 		typ      = `{"name":"%x","size":1,"dataType":65}`
-		parts    = smallParts * MaxTypes
 	)
 	// The files that are decoded have as many of each kind as a file can have. With the
-	// race detector they have an eighth, with the same bounds, unless the large files
-	// are asked for: reading them takes minutes there. Those that are refused for
-	// having too many are the same everywhere.
-	types, variables, small := MaxTypes, MaxVariables, parts
+	// race detector the limits are a sixteenth, and the bounds the same formulas, unless
+	// the large files are asked for: reading them takes minutes there.
+	in := most
 	if measure.Race && os.Getenv("ADS_LARGE_FILES_REQUIRED") == "" {
-		types, variables, small = MaxTypes/8, MaxVariables/8, parts/8
+		in.types, in.variables = MaxTypes/16, MaxVariables/16
 	}
+	types, variables, small := in.types, in.variables, smallParts*in.types
 	long := strings.Repeat("n", maxName-8)
 	for name, tt := range map[string]struct {
 		text                    string
@@ -757,24 +761,24 @@ func TestReadMemory(t *testing.T) {
 		"attributes of a variable":  {content(false, "", strings.Replace(variable, `"missing"`, `"attributes":[`+list(small, `{}`)+`],"missing"`, 1)), nil, 0, 1, small},
 		"programs that wrote":       {file(`{"complete":true,` + strings.Replace(head, `"commands":0`, `"commands":0,"changing":[`+list(small, `""`)+`]`, 1) + `,"types":[],"variables":[]}`), nil, 0, 0, small},
 
-		"too many types":      {content(true, list(MaxTypes+1, typ), ""), ErrLimit, -1, 0, 0},
-		"too many members":    {content(true, `{"members":[`+list(8*MaxTypes, "{}")+`]}`, ""), ErrLimit, -1, 0, 0},
-		"too many variables":  {content(false, "", list(4*MaxVariables, "{}")), ErrLimit, -1, 0, 0},
-		"too many attributes": {content(false, "", `{"attributes":[`+list(2*parts, "{}")+`]}`), ErrLimit, -1, 0, 0},
-		"too many programs":   {file(`{"complete":true,"taken":{"changing":[` + list(2*parts, `""`) + `]},"types":[],"variables":[]}`), ErrLimit, -1, 0, 0},
-		"too deep":            {content(true, strings.Repeat(`{"members":[`, maxDepth+1)+list(MaxTypes/2, "{}")+strings.Repeat(`]}`, maxDepth+1), ""), ErrLimit, -1, 0, 0},
-		"another name":        {file(`{"complete":false,` + head + `,"types":[],"Variables":[` + list(4*MaxVariables, "{}") + `]}`), ErrFile, -1, 0, 0},
-		"a number that is too large, and too many":    {file(`{"complete":false,"program":{"symbolVersion":1e999},` + head[:strings.Index(head, `,"program"`)] + `,"types":[],"variables":[` + list(4*MaxVariables, "{}") + `]}`), ErrLimit, -1, 0, 0},
+		"too many types":      {content(true, list(in.types+1, typ), ""), ErrLimit, -1, 0, 0},
+		"too many members":    {content(true, `{"members":[`+list(8*in.types, "{}")+`]}`, ""), ErrLimit, -1, 0, 0},
+		"too many variables":  {content(false, "", list(4*in.variables, "{}")), ErrLimit, -1, 0, 0},
+		"too many attributes": {content(false, "", `{"attributes":[`+list(2*small, "{}")+`]}`), ErrLimit, -1, 0, 0},
+		"too many programs":   {file(`{"complete":true,"taken":{"changing":[` + list(2*small, `""`) + `]},"types":[],"variables":[]}`), ErrLimit, -1, 0, 0},
+		"too deep":            {content(true, strings.Repeat(`{"members":[`, maxDepth+1)+list(in.types/2, "{}")+strings.Repeat(`]}`, maxDepth+1), ""), ErrLimit, -1, 0, 0},
+		"another name":        {file(`{"complete":false,` + head + `,"types":[],"Variables":[` + list(4*in.variables, "{}") + `]}`), ErrFile, -1, 0, 0},
+		"a number that is too large, and too many":    {file(`{"complete":false,"program":{"symbolVersion":1e999},` + head[:strings.Index(head, `,"program"`)] + `,"types":[],"variables":[` + list(4*in.variables, "{}") + `]}`), ErrLimit, -1, 0, 0},
 		"a number that is too large":                  {content(false, "", list(variables/2, "{}")+`,{"size":1e999},`+list(variables/2-1, "{}")), ErrFile, 0, variables, 0},
-		"no JSON at its end":                          {content(false, "", list(MaxVariables, "{}")) + "}", ErrFile, -1, 0, 0},
+		"no JSON at its end":                          {content(false, "", list(in.variables, "{}")) + "}", ErrFile, -1, 0, 0},
 		"arrays in arrays, deeper than a document is": {strings.Repeat("[", 10_001), ErrFile, -1, 0, 0},
 		"arrays in arrays in a value":                 {content(false, "", `{"name":"x","type":"X","indexGroup":0,"indexOffset":0,"size":1,"dataType":17,"flags":0,"missing":"x","value":`+strings.Repeat("[", 9_990)+strings.Repeat("]", 9_990)+`}`), ErrFile, 0, 1, 0}, // it is decoded: encoding/json takes memory for the depth
 	} {
 		got := taken{}
 		if tt.types < 0 { // one bound for all that is allocated and for what is in use: the file itself
-			got = summing(tt.text)
+			got = readingWithin(in, strings.NewReader(tt.text), measure.Sum)
 		} else {
-			got = reading(tt.text)
+			got = readingWithin(in, strings.NewReader(tt.text), measure.Of)
 		}
 		if err := got.err; !errors.Is(err, tt.want) || (err == nil) != (tt.want == nil) {
 			t.Errorf("%s: %v", name, err)

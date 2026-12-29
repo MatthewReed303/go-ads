@@ -454,7 +454,7 @@ Parsing accepts the canonical text only: no leading zeros, signs or spaces. `Par
 |---|---|
 | `Take`, `Options` | Reads the persistent variables of a device, or those that `Patterns` name, without those of `Except`. `ReadTwice` reads all again and names what changed |
 | `Snapshot`, `Taken`, `Device`, `Program`, `Variable` | What was read, where and when. `Complete` reports whether every variable has its value |
-| `Snapshot.Write`, `Read` | The file: JSON with the types, the values and the bytes, and a SHA-256 |
+| `Snapshot.Write`, `Read` | The file: JSON with the types, the values and the bytes, and a SHA-256. `Write` writes what `ReadWithin` can read, also what is over the default limits of `Read` |
 | `Diff`, `Difference`, `Status` | Compares two snapshots without a device |
 | `TypeDifference` | The first thing in which two types differ, on every level |
 | `Snapshot.Validate`, `Plan`, `Plan.Problems` | Compares a snapshot with a device, and writes nothing |

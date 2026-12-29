@@ -222,16 +222,30 @@ type inFile struct{}
 
 func (*inFile) UnmarshalJSON([]byte) error { return nil }
 
-// Write writes the snapshot as JSON. It refuses one that Read would not take.
-func (s *Snapshot) Write(w io.Writer) error {
-	b, err := json.Marshal(s.content())
-	if err == nil {
-		b, err = json.MarshalIndent(fileJSON{Format: format, Version: version, SHA256: sum(b), Content: b}, "", " ")
+// Write writes the snapshot as JSON. It refuses one that [ReadWithin] would not take with
+// the most that [Limits] can allow, and nothing is written then. A file of more than
+// [DefaultFile] bytes, or with more than the other default limits, is written, and [Read]
+// refuses it: ReadWithin reads it.
+//
+// The file is made in memory, and read there before it is written. That takes what reading
+// the file takes.
+func (s *Snapshot) Write(w io.Writer) error { return most.write(s, w) }
+
+func (l limits) write(s *Snapshot, w io.Writer) error {
+	if s.Types == nil {
+		with := *s
+		with.Types, _ = adscodec.NewTypes(nil, adscodec.TypeLimits{}) // a table with nothing in it is one
+		s = &with
 	}
+	// Before anything is made of the snapshot: a text can have many times its bytes.
+	if err := l.check(s); err != nil {
+		return err
+	}
+	b, err := l.encode(s)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrFile, err)
+		return err
 	}
-	if _, err := Read(bytes.NewReader(b)); err != nil {
+	if _, err := l.decode(b); err != nil {
 		return err
 	}
 	_, err = w.Write(append(b, '\n'))
@@ -243,25 +257,58 @@ func sum(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-func (s *Snapshot) content() contentJSON {
-	c := contentJSON{
-		Complete: s.Complete(), Program: s.Program, Strings: s.Types.StringEncoding(),
-		Taken:  takenJSON{s.Taken.By, s.Taken.Begin, s.Taken.End, s.Taken.Commands, s.Taken.Changing},
-		Device: deviceJSON{s.Device.Addr.String(), s.Device.Name, s.Device.Version},
-	}
-	for _, t := range s.Types.List() {
-		c.Types = append(c.Types, toType(t))
-	}
-	for _, v := range s.Variables {
-		y := v.Symbol
-		out := variableJSON{Name: y.Name, Type: y.Type, Group: y.Group, Offset: y.Offset, Size: y.Size, DataType: y.DataType,
-			Flags: y.Flags &^ undescribed, Attributes: toAttributes(y.Attributes), Hex: hex.EncodeToString(v.Data), Missing: v.Missing}
-		if v.Missing == "" {
-			out.Value = valueJSON(s.Types, y, v.Data)
+// encode makes the file. Types and variables go into it one by one, and values part by
+// part, so there is no second copy of anything large.
+func (l limits) encode(s *Snapshot) ([]byte, error) {
+	o := &indenter{most: l.file - 1} // and the end of the line
+	var content int
+	o.object(fileJSON{Format: format, Version: version, SHA256: sum(nil)}, func() {
+		at := len(o.out)
+		o.name("content")
+		content = len(o.out)
+		o.object(contentJSON{
+			Complete: s.Complete(), Program: s.Program, Strings: s.Types.StringEncoding(),
+			Taken:  takenJSON{s.Taken.By, s.Taken.Begin, s.Taken.End, s.Taken.Commands, s.Taken.Changing},
+			Device: deviceJSON{s.Device.Addr.String(), s.Device.Name, s.Device.Version},
+		}, func() {
+			o.name("types")
+			array(o, s.Types.List(), func(t adscodec.DataType) { o.json(toType(t)) })
+			o.name("variables")
+			array(o, s.Variables, func(v Variable) { o.variable(s.Types, v) })
+		})
+		if o.err == nil {
+			h := sha256.New()
+			exactjson.Compact(o.out[content:], func(p []byte) { h.Write(p) })
+			// The sum has the last place before the content: "..",
+			copy(o.out[bytes.LastIndexByte(o.out[:at], '"')-2*sha256.Size:], hex.EncodeToString(h.Sum(nil)))
 		}
-		c.Variables = append(c.Variables, out)
-	}
-	return c
+	})
+	return o.out, o.err
+}
+
+// variable writes a variable, with its value and its bytes in their places.
+func (o *indenter) variable(types *adscodec.Types, v Variable) {
+	y := v.Symbol
+	o.object(variableJSON{Name: y.Name, Type: y.Type, Group: y.Group, Offset: y.Offset, Size: y.Size, DataType: y.DataType,
+		Flags: y.Flags &^ undescribed, Attributes: toAttributes(y.Attributes)}, func() {
+		if v.Missing != "" {
+			o.name("missing")
+			o.json(v.Missing)
+			return
+		}
+		// No value when no type describes the bytes, which can be known in the middle of it.
+		before := *o
+		o.name("value")
+		text := valueWriter{to: o}
+		if err := types.WalkSymbol(y, v.Data, new(math.MaxInt), &text); o.err == nil && (err != nil || text.noForm) {
+			before.out = o.out[:len(before.out)]
+			*o = before
+		}
+		if len(v.Data) > 0 {
+			o.name("hex")
+			o.hex(v.Data)
+		}
+	})
 }
 
 // These flags announce what the file does not have: it says nothing about a value.
@@ -297,22 +344,12 @@ func toType(t adscodec.DataType) typeJSON {
 	return out
 }
 
-// valueJSON returns the value for people, and nil when no type describes the bytes.
-func valueJSON(types *adscodec.Types, s adscodec.Symbol, b []byte) json.RawMessage {
-	v, err := types.DecodeSymbol(s, b)
-	if err != nil {
-		return nil
-	}
-	out, _ := json.Marshal(plain(v)) // nil for a value that JSON has no form for
-	return out
-}
-
 // converted counts the parts of values that reading files has converted, for the tests
 // that bound the work of a file by its bytes.
 var converted atomic.Int64
 
-// valueWithin reports whether want is the value for people of the bytes b: what valueJSON
-// gives for them. A file from a stranger can say anything, so the work is bounded by the
+// valueWithin reports whether want is the value for people of the bytes b: what Write
+// writes for them. A file from a stranger can say anything, so the work is bounded by the
 // text that is there: a part of a value that is a structure, a list or a value of its own
 // is a byte of the text or more, and the names that types have for other types are parts
 // without one, so a value is walked with eight parts for each byte of its text and 64,
@@ -558,12 +595,17 @@ func (l limits) read(r io.Reader) (*Snapshot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("snapshot: %w", err)
 	}
+	return l.decode(b)
+}
+
+func (l limits) decode(b []byte) (*Snapshot, error) {
 	// Nothing is made of the file before it is known to be JSON with the names of a
 	// snapshot, and to have no more of anything than the limits: until then it costs
 	// its bytes and no more.
 	if err := exact(b, fileNames); err != nil {
 		return nil, err
 	}
+	var err error
 	var f fileJSON // its content stays where it is in b
 	exactjson.Members(b, func(name, value []byte) {
 		switch string(name) {
