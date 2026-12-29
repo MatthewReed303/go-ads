@@ -3,8 +3,10 @@
 package client
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -274,4 +276,98 @@ func TestDefinitionFails(t *testing.T) {
 		_ = c.Close()
 		<-done
 	})
+}
+
+// What the types of one symbol take when they are read one by one, measured with
+// entries that are as large in memory for their bytes as an entry can be: 14,400 names
+// of an enumeration without a letter in an answer of 43 KB. LIMITATIONS.md has the
+// bound: a definition keeps no more than Limits.TypeMemory, 4 MiB by default, and a
+// symbol with more is refused with the entry that is too much, which no answer makes
+// larger than 2 MiB. Measured with go1.27.5 on darwin/arm64: 40 such entries keep
+// 41.7 MB, about 1.0 MB each, where the estimate counts 1.4 MB; with the default the
+// fifth answer is refused, after 173 KB of answers, with 3.1 MB kept.
+func TestDefinitionMemory(t *testing.T) {
+	const entries = 40
+	answers := map[string][]byte{}
+	one := func(name, next string) {
+		e := typeEntry(name, "SINT", 16, 1, typeEntry("m", next, bigType, 4))
+		e.Enum = make([]adscodec.EnumValue, 14400)
+		for j := range e.Enum {
+			e.Enum[j].Value = int64(j % 100)
+		}
+		b, err := e.Append(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answers[name+"\x00"] = counted(b...)
+	}
+	first, _ := typeEntry("ST_X", "", bigType, 4, typeEntry("a", "T_0", bigType, 4)).Append(nil)
+	answers["ST_X\x00"] = counted(first...)
+	for i := range entries {
+		one(fmt.Sprintf("T_%d", i), fmt.Sprintf("T_%d", i+1))
+	}
+	for name, tt := range map[string]struct {
+		memory int   // Limits.TypeMemory
+		want   error // of define
+	}{
+		"the default": {0, ErrLimit},
+		"64 MiB":      {64 << 20, nil},
+		"16 MiB":      {16 << 20, ErrLimit},
+	} {
+		var asked, received int
+		var before, after, later runtime.MemStats
+		var def definition
+		var err error
+		run(t, []Option{WithLimits(Limits{TypeMemory: tt.memory})}, func(t *testing.T, c *Client, d *device) {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for {
+					h, err := d.Next()
+					if err != nil {
+						return
+					}
+					b, _ := d.Body()
+					reply := codeOnly(adscodec.CodeSymbolNotFound)
+					if r, err := adscodec.ParseReadRequest(b); h.Command == adscodec.CmdRead && err == nil && r.Group == adscodec.GroupSymbolVersion {
+						reply = counted(1)
+					}
+					if r, err := adscodec.ParseReadWriteRequest(b); h.Command == adscodec.CmdReadWrite && err == nil && r.Group == adscodec.GroupTypeByName {
+						if a, ok := answers[string(r.Data)]; ok {
+							reply = a
+							asked++
+							received += len(a)
+						}
+					}
+					d.send(answerTo(h), reply)
+				}
+			}()
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			def, err = c.Device(plcAddr).define(t.Context(), structured)
+			runtime.ReadMemStats(&after)
+			_ = c.Close()
+			<-done
+		})
+		runtime.GC()
+		runtime.ReadMemStats(&later)
+		limit := cmp.Or(tt.memory, definitionMemory)
+		made, kept := int(after.TotalAlloc-before.TotalAlloc), max(int(later.HeapAlloc)-int(before.HeapAlloc), 0)
+		t.Logf("%s: %d answers with %d bytes: %d bytes allocated, %d kept in %d types, limit %d: %v", name, asked, received, made, kept, len(def.types), limit, err)
+		if !errors.Is(err, tt.want) || (err == nil) != (tt.want == nil) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if kept > limit || tt.want == nil && len(def.types) != entries+1 {
+			t.Errorf("%s: %d bytes kept in %d types, with a limit of %d", name, kept, len(def.types), limit)
+		}
+		// Refused with the entry that is too much: no more was asked for. All that the
+		// client allocated until then, most of it while it decoded and gone again, is
+		// within 6 times the limit and that entry: the entries here take 5.4 times in
+		// allocations what they keep.
+		const entry = 2 << 20
+		if tt.want != nil && (received > limit/8 || made > 6*(limit+entry)) {
+			t.Errorf("%s: %d bytes of answers and %d bytes allocated before it was refused, with a limit of %d", name, received, made, limit)
+		}
+		runtime.KeepAlive(def)
+	}
 }

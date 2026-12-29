@@ -308,3 +308,54 @@ func TestNamesAreExact(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// What Read takes of memory for the manifest, which is small in an archive: it is
+// compressed there. LIMITATIONS.md has these bounds: a manifest has 32 MiB at most, and
+// all that Read allocates for it is at most 64 times its size, also for one that is
+// refused. Measured with go1.27.5 on darwin/arm64: 37.5 times for 10,000 directories with
+// names of a few letters, 19.8 times for 10,000 files, and 2.3 times for a manifest that
+// is refused for what it has too many of, for a name, or for a name that is there twice.
+func TestReadMemory(t *testing.T) {
+	list := func(n int, form string) string {
+		var b strings.Builder
+		for i := range n {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			if strings.Contains(form, "%") {
+				fmt.Fprintf(&b, form, i)
+			} else {
+				b.WriteString(form)
+			}
+		}
+		return b.String()
+	}
+	const head = `{"format":"` + format + `","version":1,"complete":false,"taken":{"begin":"2026-12-28T10:00:00Z","end":"2026-12-28T10:00:00Z"},"device":{"netId":"192.0.2.10.1.1"},`
+	const missing = `{"path":"%x","size":0,"modified":"2026-12-28T10:00:00Z","missing":"x"}`
+	for name, tt := range map[string]struct {
+		text string
+		want error
+	}{
+		"files":               {head + `"directories":[],"files":[` + list(MaxFiles, missing) + `]}`, nil},
+		"directories":         {strings.Replace(head, "false", "true", 1) + `"directories":[` + list(MaxFiles, `"%x"`) + `],"files":[]}`, nil},
+		"too many files":      {head + `"directories":[],"files":[` + list(100*MaxFiles, "{}") + `]}`, ErrLimit},
+		"another name":        {head + `"directories":[],"Files":[` + list(100*MaxFiles, "{}") + `]}`, ErrArchive},
+		"too many, and twice": {head + `"directories":[]` + strings.Repeat(`,"files":[`+list(MaxFiles, "{}")+`]`, 100) + `}`, ErrArchive},
+	} {
+		b := zipped(t, entry1{manifest, tt.text})
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		a, err := read(b)
+		runtime.ReadMemStats(&after)
+		if !errors.Is(err, tt.want) || (err == nil) != (tt.want == nil) {
+			t.Errorf("%s: %v", name, err)
+		}
+		made, size := after.TotalAlloc-before.TotalAlloc, uint64(len(tt.text))
+		t.Logf("%s: a manifest of %d bytes in an archive of %d: %d bytes allocated (%.1f times the manifest)", name, size, len(b), made, float64(made)/float64(size))
+		if made > 64*size {
+			t.Errorf("%s: %d bytes allocated for a manifest of %d", name, made, size)
+		}
+		runtime.KeepAlive(a)
+	}
+}

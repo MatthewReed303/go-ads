@@ -522,7 +522,7 @@ Two transports are Go modules of their own, each with its version, release notes
 | `Open`, `Read` | Reads a file of up to `MaxFile` bytes. `ErrFormat` is for one that is no recording |
 | `Recording` | The exchanges, the subscriptions, and where logins are |
 | `Quality` (`Complete`) | What is missing in the recording or was not read. Look at it first |
-| `Exchange` (`Answered`, `Failed`, `Operation`), `Item` | A request with its answer, frame numbers, time and error, and the name of the symbol behind a handle. `Item` is a part of a sum command; `MaxItems` parts and subscriptions are kept, both together, and fewer in a small recording: see [LIMITATIONS.md](LIMITATIONS.md#recordings) |
+| `Exchange` (`Answered`, `Failed`, `Operation`), `Item` | A request with its answer, frame numbers, time and error, and the name of the symbol behind a handle. `Item` is a part of a sum command; `MaxItems` parts and subscriptions are kept, both together, and fewer in a small recording: see [LIMITATIONS.md](LIMITATIONS.md#files-and-recordings) |
 | `Subscription` | A notification and how many samples it had |
 | `Recording.Traffic`, `Traffic`, `Times` | Requests, errors, bytes and response times for each client, device and kind of request |
 | `Recorder`: `NewRecorder`, `Recording`, `WriteTo`, `Connection`; `Tap.Record` | The last traffic of running clients, in at most `MaxRecorder` bytes (`DefaultRecorder` when 0), as the same report without values, or with them as a pcapng file that says that it is reconstructed. [ADR 0020](docs/adr/0020-live-tracing.md) |
