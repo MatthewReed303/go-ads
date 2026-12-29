@@ -50,15 +50,16 @@ Every call that asks for a request counts in exactly one of `deviceErrors`, `tim
 | `faults` | Panics of the server itself while it held the lock of what all connections share. After the first one the server closes, as with `Close`: 0 or 1 |
 | `limitsReached` | Refusals because of a limit of connections, handshakes, memory, clients, handles, subscriptions, handlers or learned routes |
 | `firstFrameLate` | Connections closed by `WithFirstFrameTimeout` |
-| `routesForgotten` | Routes from logins that made room for a newer one |
-| `refusedUnlisted` | Refused connections without an event of their own, because more than 32 were refused in that second. The next event has their number |
+| `routesForgotten` | Routes from logins that made room for a newer one. Each has a `RouteForgotten` event |
+| `refusedUnlisted` | Refused connections without an event of their own, because more than 32 were refused in that second. The next event that the queue takes has their number |
 | `eventsDropped` | Events of changes (`ChangeDone`, `ChangeRefused`, `ChangeUnknown`) lost because the function of `WithEvents` was slow, or that came after the last goroutine of the server had ended |
 | `refusedEventsDropped` | The same for `ConnectionRefused` |
 | `requestEventsDropped` | The same for the events of refused requests (`RequestRefused`, `ForwardRefused`, `ProgramRefused`) and for `LimitReached` |
 | `securityEventsDropped` | The same for every other event: connections, routes, programs and devices |
-| `requestsUnlisted` | Refused requests without an event of their own, because more than 32 of that connection were refused in that second. The next such event of the connection has their number |
+| `requestsUnlisted` | Refused requests without an event of their own, because more than 32 of that connection were refused in that second. The next such event of the connection that the queue takes has their number, and its `ConnectionClosed` what is left |
+| `sourceEventsUnlisted` | Events about connections, programs and routes without an event of their own, because 48 of their source address waited in the queue. The next event of that source has their number, or a `LimitReached` with `CauseEventLimit` |
 | `logDropped` | Log records lost because the logger was slow |
-| `connections`, `handlers`, `authorizers`, `memory` | Now |
+| `connections`, `handlers`, `authorizers`, `memory` | Now. `memory` is 0 when no request is under way, no answer waits and no subscription is held: who reserves memory for a frame gives it back by a deferred call, so that holds after a panic on a connection too |
 
 No counter has a label, and no name in it comes from a peer: the set is fixed. A router counts for all its devices.
 
@@ -129,28 +130,33 @@ Each of the records with `suppressed` comes at most once a second. None has the 
 
 ## Events of the server
 
-An event has `Cause`, a value that says why: `server.CauseNoRoute`, `CauseLogin`, `CauseCertificate`, `CauseHandshake`, `CauseConnectionLimit`, `CauseHandshakeLimit`, `CauseRouteLimit`, `CauseFirstFrame`, `CauseMalformed`, `CauseForeignSource`, `CauseTransport`, `CauseClosed`, `CauseAuthorizer`, `CauseAuthorizerFailed`, `CauseFault` and the limits. `Reason` stays a text for people.
+An event has `Cause`, a value that says why: `server.CauseNoRoute`, `CauseLogin`, `CauseCertificate`, `CauseHandshake`, `CauseConnectionLimit`, `CauseHandshakeLimit`, `CauseRouteLimit`, `CauseFirstFrame`, `CauseMalformed`, `CauseForeignSource`, `CauseTransport`, `CauseClosed`, `CauseAuthorizer`, `CauseAuthorizerFailed`, `CauseFault`, `CauseEventLimit` and the limits. `Reason` stays a text for people.
 
 | Event | Says |
 |---|---|
 | `ConnectionAccepted` | `Identity`: how the peer is known. With Secure ADS `Secure` has what was verified: the NetID of its router (also in `Source`), the SHA-256 fingerprint of its certificate, the verified name when a CA was used, and the common name, serial number and end of validity of the certificate. The common name is what the certificate says, and proves nothing by itself |
 | `ConnectionRefused` | `Cause`. After a handshake that got as far as a certificate, `Secure` has what the peer showed, which was not accepted: `Identity` stays empty |
-| `ConnectionClosed` | `Cause` |
-| `RouteAdded` | `Secure`, as above |
+| `ConnectionClosed` | `Cause`. `Suppressed` has the refused requests of the connection that no event told of |
+| `RouteAdded` | `Secure`, as above. It is made in one step with the route: a login that the application accepted has both, also when its connection ended before the answer |
+| `RouteForgotten` | The route of a login, with the NetID in `Source` and the address in `Remote`, made room for a newer one |
 | `RequestRefused` | A request that `WithAuthorizer` refused: `Operation`, `Identity`, the addresses, the command, the index group and offset, the `Code` that the client got, and as `Cause` `CauseAuthorizer` or `CauseAuthorizerFailed` |
-| `LimitReached` | `Cause` names the limit. At most one in a second for each limit, with `Suppressed` |
+| `LimitReached` | `Cause` names the limit. At most one in a second for each limit, with `Suppressed`. With `CauseEventLimit` it says how many events of the source address in `Remote` had no place in the queue |
 
 `adscodec.CommandName` gives the name of the `Command` of an event. Neither an event nor a log record has the certificate itself, a key, a user or a password.
 
 The events have four classes, each with its own room in the queue and its own counter of losses: changes (512), refused connections (128), refused requests and limits (128: `RequestRefused`, `ForwardRefused`, `ProgramRefused`, `LimitReached`), and everything else (384: connections, routes, programs and devices). Refused connections are also limited to 32 events in a second; `Suppressed` of the next one and the counter `refusedUnlisted` have the rest. Refused requests are limited to 32 events in a second for each connection; `Suppressed` of the next such event of that connection and the counter `requestsUnlisted` have the rest. `LimitReached` comes at most once a second for each limit. So somebody without a route cannot push out the events of admitted clients, and a client that was let in cannot push out the events of connections and routes, however many of its requests are refused: what it can lose is events of refused requests, its own and those of others, and `requestEventsDropped` counts them.
 
+In the class of connections, routes, programs and devices one source address has 48 of the 384 places. So an address that makes and ends connections as fast as it can, or a program that takes a port and gives it back, cannot push out the events of other addresses: its own events over that are counted in `sourceEventsUnlisted`, and their number is in `Suppressed` of its next event, or of a `LimitReached` with `CauseEventLimit` that follows its last one.
+
+A number in `Suppressed` is told once and not lost: when the queue has no room for the event that carries it, the number stays with its source, connection or limit for the next event that the queue takes. `Reason` and the names in `Secure` have 256 bytes at most, with escapes for control characters, so the full queue of 1152 events holds 2 MiB at most.
+
 A function of `WithEvents` that panics loses that event and gets the next one; the counter `panics` has it.
 
-A panic of the server itself on the goroutine of a connection ends that connection alone: its `ConnectionClosed` has `CauseFault`, unless the server closed at that moment, and `panics` counts it. Every lock of the server is released by a deferred call, so no panic leaves one held. When the panic came while the server held the lock of what all connections share (the connections, the clients, the programs and the forwardings), nothing can say what that state is worth: the server stops accepting and ends every connection, as `Close` does, `Done` is closed, `faults` is 1, and the log has `fault in the state of the server: it closes`. Start a new server then.
+A panic of the server itself on the goroutine of a connection ends that connection alone: its `ConnectionClosed` has `CauseFault`, unless the server closed at that moment, and `panics` counts it. Every lock of the server is released by a deferred call, so no panic leaves one held; the same holds for `discovery` and for the handshake of Secure ADS, which call functions of the application too. The memory that a request had reserved is given back, and a connection has its `ConnectionClosed` also when the server failed while it ended what the connection had. When the panic came while the server held the lock of what all connections share (the connections, the clients, the programs and the forwardings), nothing can say what that state is worth: the server stops accepting and ends every connection, as `Close` does, `Done` is closed, `faults` is 1, and the log has `fault in the state of the server: it closes`. Start a new server then.
 
-With Secure ADS, a failed handshake is a `ConnectionRefused` event with the reason, and counts in `Refused`. The reason can hold the NetID and the names that an unknown client sent.
+With Secure ADS, a failed handshake is a `ConnectionRefused` event with the reason, and counts in `Refused`. A refusal that the handshake answers is counted, and its event made, before the answer is written: who sees it finds it in `Stats`. The reason can hold the NetID and the names that an unknown client sent.
 
-`server.WithEvents` takes a function that gets the security-relevant facts, in order: `ConnectionAccepted`, `ConnectionRefused`, `ConnectionClosed`, `ChangeDone` and `ChangeRefused`, and for local programs `ProgramRegistered`, `ProgramRefused` and `ClientEnded`. For devices on other machines there are `DeviceConnected`, `DeviceLost`, `ForwardRefused` with the reason, and `ChangeUnknown`: a request that may have changed the device, and was not answered. `RouteAdded` is a peer that `secure.Server.Login` let in. No event, error, log record or counter has a user name or a password. A `server.Router` has the counters and events for all its devices. An event names the connection, the addresses of the client and the device, the command, the index group and offset, and the return code. It never has the data. A method call is a change, also one without inputs; it has the index group 0xF005 and the handle as offset. When its handler returned something that does not fit, the event has a reason. A sum command gives one event for each item that changes something, or one with the index group of the command when it is refused or fails as a whole. A change that a handler finishes after `Close` is reported too: wait for `Done` of the server or router to have every event.
+`server.WithEvents` takes a function that gets the security-relevant facts, in order: `ConnectionAccepted`, `ConnectionRefused`, `ConnectionClosed`, `ChangeDone` and `ChangeRefused`, and for local programs `ProgramRegistered`, `ProgramRefused` and `ClientEnded`. For devices on other machines there are `DeviceConnected`, `DeviceLost`, `ForwardRefused` with the reason, and `ChangeUnknown`: a request that may have changed the device, and was not answered. `RouteAdded` is a peer that `secure.Server.Login` let in, and `RouteForgotten` a route of that kind that made room for a newer one. No event, error, log record or counter has a user name or a password. A `server.Router` has the counters and events for all its devices. An event names the connection, the addresses of the client and the device, the command, the index group and offset, and the return code. It never has the data. A method call is a change, also one without inputs; it has the index group 0xF005 and the handle as offset. When its handler returned something that does not fit, the event has a reason. A sum command gives one event for each item that changes something, or one with the index group of the command when it is refused or fails as a whole. A change that a handler finishes after `Close` is reported too: wait for `Done` of the server or router to have every event.
 
 `Clients` of a server or router lists who holds handles, subscriptions and files, and when each last sent a request.
 

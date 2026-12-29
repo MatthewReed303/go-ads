@@ -15,16 +15,16 @@ import (
 	"strings"
 )
 
-// Report is what Read found in a package.
-type Report struct {
+// Sites is what Read found in a package.
+type Sites struct {
 	Locks    int      // statements that lock a mutex, with Lock or RLock
 	Bare     []string // where those are that have no deferred unlock behind them
 	Recovers int      // calls of recover
 }
 
 // Read reads the Go files of the package in dir, without its tests.
-func Read(dir string) (Report, error) {
-	var r Report
+func Read(dir string) (Sites, error) {
+	var r Sites
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		return r, err
