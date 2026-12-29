@@ -4,6 +4,7 @@ package capture_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -234,5 +236,69 @@ func TestRecorderReportOfManySamples(t *testing.T) {
 	most := (4<<20 + 8*capture.DefaultRecorder) / 512
 	if n := len(all.Subscriptions); n == 0 || n > most || all.Quality.LeftOut == 0 || all.Quality.Complete() {
 		t.Errorf("%d subscriptions, at most %d: %+v", n, most, all.Quality)
+	}
+}
+
+// What a whole Recording keeps goes by the bytes of its ADS messages: 4 MiB and 16 times
+// those bytes at most, as LIMITATIONS.md says. Half of that is for the parts of sum
+// commands and the subscriptions, which have their own count, and half for the
+// exchanges: a request without data has 32 bytes, and its Exchange several times that.
+// The recordings here have what keeps the most of both: requests without data, and
+// samples of subscriptions that nothing asked for. One is the report of a recorder of the
+// default size, the other a file of the largest recorder. All that reading one allocates,
+// most of it in lists that grow, is 4 MiB and 64 times those bytes at most.
+func TestRecordingTakesMemoryOfItsSize(t *testing.T) {
+	const base, factor, all = 4 << 20, 16, 64 // kept, and allocated in all
+	for name, size := range map[string]int{"the default": 0, "the largest": capture.MaxRecorder} {
+		r := capture.NewRecorder(size)
+		tap := r.Connection("TCP")
+		handle, id, sent := uint32(0), uint32(0), 0
+		for sent < cmp.Or(size, capture.DefaultRecorder)*3/4 { // nothing is dropped
+			for range 600 {
+				id++
+				frame := amsFrame(adscodec.CmdReadDeviceInfo, false, id, nil)
+				tap.Record(true, frame)
+				sent += len(frame)
+			}
+			samples := make([]adscodec.Sample, 2000)
+			for i := range samples {
+				handle++
+				samples[i] = adscodec.Sample{Handle: handle, Time: time.Unix(1_800_000_000, 0)}
+			}
+			b, err := adscodec.AppendNotification(nil, samples)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame := amsFrame(adscodec.CmdNotification, false, 0, b)
+			tap.Record(false, frame)
+			sent += len(frame)
+		}
+		var file bytes.Buffer
+		if _, err := r.WriteTo(&file); err != nil {
+			t.Fatal(err)
+		}
+		for from, read := range map[string]func() (*capture.Recording, error){
+			"the recorder": func() (*capture.Recording, error) { return r.Recording(), nil },
+			"its file":     func() (*capture.Recording, error) { return capture.Read(bytes.NewReader(file.Bytes())) },
+		} {
+			var before, after, later runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			got, err := read()
+			runtime.ReadMemStats(&after)
+			runtime.GC()
+			runtime.ReadMemStats(&later)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kept, made, most := int(later.HeapAlloc)-int(before.HeapAlloc), int(after.TotalAlloc-before.TotalAlloc), base+factor*sent
+			t.Logf("%s, from %s: %d bytes of messages in a file of %d: %d exchanges, %d subscriptions, %d left out: %d bytes kept (%.1f times), %d allocated (%.1f times), bound %d",
+				name, from, sent, file.Len(), len(got.Exchanges), len(got.Subscriptions), got.Quality.LeftOut, kept, float64(kept)/float64(sent), made, float64(made)/float64(sent), most)
+			if len(got.Exchanges) != int(id) || len(got.Subscriptions) == 0 || kept > most || made > base+all*sent {
+				t.Errorf("%s, from %s: %d exchanges and %d subscriptions keep %d bytes, of %d allocated, for %d bytes of messages: the bounds are %d and %d",
+					name, from, len(got.Exchanges), len(got.Subscriptions), kept, made, sent, most, base+all*sent)
+			}
+			runtime.KeepAlive(got)
+		}
 	}
 }
