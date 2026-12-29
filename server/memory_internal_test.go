@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"runtime"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/secure"
 )
 
 // While an answer is offered to the client, the request holds no memory any more: only
@@ -355,4 +357,44 @@ func TestFold(t *testing.T) {
 	if fold("next") != "next" || fold("a") == fold("b") || testing.AllocsPerRun(10, func() { fold("main.next") }) != 0 {
 		t.Error("a name in small letters")
 	}
+}
+
+// The queue of events holds what its documented number says when every place of it is
+// taken, by events whose texts are as long as a peer and an application can make them:
+// the text of an event has 256 bytes at most, whatever its source had.
+func TestEventQueueMemory(t *testing.T) {
+	gate := make(chan struct{})
+	defer close(gate)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	s := newTest(t, WithEvents(func(Event) { <-gate }))
+	h := s.host
+	long := func() string { return strings.Repeat("\x00é", 1<<14) } // 48 KiB each, and none can be kept as it is
+	fill := func(kind EventKind, source int) {
+		h.offer(Event{Kind: kind, Remote: netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 0, byte(source >> 8), byte(source)}), 1), Reason: long(),
+			Secure: secure.Connection{Hostname: long(), Name: long(), CommonName: long(), SerialNumber: long()}}, nil)
+	}
+	fill(ConnectionAccepted, 0) // the function has this one, and does not return
+	for class, kind := range map[int]EventKind{classChange: ChangeDone, classRefused: ConnectionRefused, classRequest: RequestRefused, classSecurity: ConnectionAccepted} {
+		for i := range eventRoom[class] + 10 {
+			fill(kind, 1+i/sourceRoom) // no source has more than its share
+		}
+	}
+	places := 0
+	for class, room := range eventRoom {
+		if dropped := h.events.Dropped(class); dropped != 10 {
+			t.Errorf("class %d: %d dropped, want the 10 that had no place", class, dropped)
+		}
+		places += room
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	// Measured: 1,838,088 bytes for the server and the 1152 events: 304 bytes for each place,
+	// and five texts of 256 bytes at most in each event.
+	const limit = 2 << 20
+	if held := int64(after.HeapAlloc) - int64(before.HeapAlloc); places != 1152 || held > limit {
+		t.Errorf("%d places hold %d bytes, want at most %d", places, held, limit)
+	}
+	runtime.KeepAlive(s)
 }

@@ -58,6 +58,7 @@ type link struct {
 
 	refusalMu sync.Mutex
 	refusals  events.Window // of the events of its refused requests
+	owed      uint64        // such events that were left out and not told of: see owe
 
 	// The numbers of the last symbol and notification handle. They go on when a
 	// device leaves and another one comes, so what a client kept from the first
@@ -169,7 +170,7 @@ func (c *link) close(reason error) {
 			d.releaseFiles()
 		}
 		cause := causeOf(reason)
-		c.h.event(Event{Kind: ConnectionClosed, ConnID: c.id, Remote: c.remote, Identity: c.identity, Cause: cause, Reason: reason.Error()})
+		c.h.event(Event{Kind: ConnectionClosed, ConnID: c.id, Remote: c.remote, Identity: c.identity, Cause: cause, Reason: reason.Error(), Suppressed: c.leftOut()})
 		c.h.log(slogInfo, "connection closed", slog.Uint64("conn", c.id), slog.String("remote", c.remote.String()), slog.String("cause", cause.String()))
 	})
 }

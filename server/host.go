@@ -92,12 +92,18 @@ type host struct {
 	shares   map[netip.Addr]*quota // of the places in deciding, for each source address that uses or waits for one
 
 	limitMu sync.Mutex
-	limit   events.Limiter[string] // of the records and events that can come often
-	refusal events.Window          // of the events of refused connections
-	ctx     context.Context
-	cancel  context.CancelFunc
-	done    chan struct{}
-	wg      sync.WaitGroup // what Close waits for
+	owed    map[string]uint64 // events of a kind that were left out and not told of: see owe
+	// The events of the class of connections that wait in the queue, by their source, and
+	// how many were left out for sources that have none in it: see offer.
+	sourceMu sync.Mutex
+	sources  map[netip.Addr]*ofSource
+	unplaced uint64
+	limit    events.Limiter[string] // of the records and events that can come often
+	refusal  events.Window          // of the events of refused connections
+	ctx      context.Context
+	cancel   context.CancelFunc
+	done     chan struct{}
+	wg       sync.WaitGroup // what Close waits for
 
 	mu        guard
 	closed    bool
@@ -361,8 +367,8 @@ func (h *host) refused(e Event) {
 		h.stats.refusedSuppressed.Add(1)
 		return
 	}
-	e.Kind, e.Suppressed = ConnectionRefused, suppressed
-	h.event(e)
+	e.Kind, e.Suppressed = ConnectionRefused, suppressed+h.owedOf("refused")
+	h.offer(e, func(n uint64) { h.owe("refused", n) })
 }
 
 // passes reports whether an event of a kind that is limited may pass now, and how many
@@ -705,13 +711,6 @@ func (h *host) Wait(ctx context.Context) error {
 	}
 }
 
-func (h *host) event(e Event) {
-	if h.events != nil {
-		e.Time = time.Now()
-		h.events.Put(e.Kind.class(), e)
-	}
-}
-
 func (h *host) reserve(n int64) bool {
 	if h.memory.Add(n) > int64(h.cfg.limits.Memory) {
 		h.memory.Add(-n)
@@ -755,6 +754,9 @@ type Stats struct {
 	// RequestsUnlisted counts the refused requests without an event of their own: more
 	// than 32 of one connection in a second.
 	RequestsUnlisted uint64 `json:"requestsUnlisted"`
+	// SourceEventsUnlisted counts the events about connections, programs and routes without
+	// an event of their own: their source had 48 in the queue.
+	SourceEventsUnlisted uint64 `json:"sourceEventsUnlisted"`
 	// What the function of [WithEvents] did not get, for each class of events: the
 	// changes of clients, the refused connections, the refused requests with the limits
 	// that were reached, and all others.
@@ -772,7 +774,7 @@ type Stats struct {
 type counters struct {
 	accepted, refused, requests, malformed, notifications, delayed, unrouted, compatibility, busy, late atomic.Uint64
 	unauthorized, failedDecisions, panics, limits, firstFrame, routesForgotten, refusedSuppressed       atomic.Uint64
-	requestsSuppressed, faults, busyDecisions, waitedDecisions                                          atomic.Uint64
+	requestsSuppressed, faults, busyDecisions, waitedDecisions, sourceSuppressed                        atomic.Uint64
 }
 
 func (h *host) connections() int {
@@ -789,7 +791,7 @@ func (h *host) Stats() Stats {
 		Notifications: h.stats.notifications.Load(), Delayed: h.stats.delayed.Load(), Unrouted: h.stats.unrouted.Load(), Compatibility: h.stats.compatibility.Load(), HandlersBusy: h.stats.busy.Load(), HandlersLate: h.stats.late.Load(),
 		Unauthorized: h.stats.unauthorized.Load(), AuthorizerFailed: h.stats.failedDecisions.Load(), Panics: h.stats.panics.Load() + h.events.Panics(), LimitsReached: h.stats.limits.Load(),
 		FirstFrameLate: h.stats.firstFrame.Load(), RoutesForgotten: h.stats.routesForgotten.Load(), RefusedUnlisted: h.stats.refusedSuppressed.Load(),
-		RequestsUnlisted: h.stats.requestsSuppressed.Load(), Faults: h.stats.faults.Load(),
+		RequestsUnlisted: h.stats.requestsSuppressed.Load(), Faults: h.stats.faults.Load(), SourceEventsUnlisted: h.stats.sourceSuppressed.Load(),
 		AuthorizerBusy: h.stats.busyDecisions.Load(), AuthorizerWaited: h.stats.waitedDecisions.Load(), RequestEventsDropped: h.events.Dropped(classRequest),
 		EventsDropped: h.events.Dropped(classChange), RefusedEventsDropped: h.events.Dropped(classRefused), SecurityEventsDropped: h.events.Dropped(classSecurity), LogDropped: h.logs.Dropped(),
 		Connections: conns, Handlers: len(h.handlers), Authorizers: len(h.deciding), Memory: h.memory.Load(),
