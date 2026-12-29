@@ -329,10 +329,12 @@ func TestCloseStuck(t *testing.T) {
 	}
 	c := dial(t, cfg)
 	on.Store(true)
-	start := time.Now()
-	_ = c.Close()
-	if d := time.Since(start); d > 2*time.Second {
-		t.Error(d)
+	closed := make(chan struct{})
+	go func() { _ = c.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(30 * time.Second): // the broker never takes anything
+		t.Fatal("Close waits for the broker")
 	}
 }
 
@@ -343,7 +345,7 @@ func TestClientQueueLimit(t *testing.T) {
 	seen := new(events)
 	cfg := b.config(clientID)
 	cfg.Events, cfg.Limits.Queue = seen.add, 10
-	c := dial(t, cfg, client.WithRequestTimeout(200*time.Millisecond))
+	c := dial(t, cfg, client.WithRequestTimeout(time.Second))
 	if _, err := c.Device(plc).State(t.Context()); !errors.Is(err, client.ErrTimeout) {
 		t.Error(err)
 	}

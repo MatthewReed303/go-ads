@@ -90,11 +90,19 @@ type Config struct {
 	// Counters, when set, counts: see [Counters].
 	Counters *Counters
 
-	eventsPatience time.Duration // of a test, in place of EventsPatience
-	beforeCall     func()        // of a test: called when a call of the logger or of Events is about to be made
+	eventsPatience time.Duration    // of a test, in place of EventsPatience
+	logClock       func() time.Time // of a test, for what is logged once a second
+	beforeCall     func()           // of a test: called when a call of the logger or of Events is about to be made
 }
 
 func (c Config) patience() time.Duration { return cmp.Or(c.eventsPatience, EventsPatience) }
+
+func (c Config) clock() time.Time {
+	if c.logClock != nil {
+		return c.logClock()
+	}
+	return time.Now()
+}
 
 // TLS says whom to trust as the broker. The name in its certificate is always checked.
 type TLS struct {

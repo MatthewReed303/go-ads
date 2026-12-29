@@ -164,7 +164,7 @@ func TestLoad(t *testing.T) {
 // eventually waits for something that takes real time, for at most 10 s.
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(2 * time.Millisecond) {
+	for end := time.Now().Add(30 * time.Second); !ok(); time.Sleep(2 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("waited in vain for " + what)
 		}
@@ -212,7 +212,7 @@ func TestNotifications(t *testing.T) {
 	for i := range seen {
 		select {
 		case <-seen[i]:
-		case <-time.After(10 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Errorf("client %d did not see the last value", i)
 		}
 	}

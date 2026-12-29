@@ -69,7 +69,12 @@ func TestBroker(t *testing.T) {
 	}
 
 	// The document of the device is retained: somebody who comes later gets it.
-	stations, err := adsmqtt.Discover(t.Context(), cfg, 100*time.Millisecond)
+	var stations []adsmqtt.Station
+	for _, d := range []time.Duration{100 * time.Millisecond, time.Second, 10 * time.Second} { // it takes all the time that it has
+		if stations, err = adsmqtt.Discover(t.Context(), cfg, d); err != nil || len(stations) > 1 {
+			break
+		}
+	}
 	if err != nil || len(stations) != 2 || !stations[0].Online {
 		t.Error(stations, err)
 	}
@@ -78,7 +83,7 @@ func TestBroker(t *testing.T) {
 	b.Mu.Lock()
 	b.Change = func(*packets.PublishPacket) int { return 0 }
 	b.Mu.Unlock()
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	_, err = c.Device(device).State(ctx)
 	cancel()
 	if !errors.Is(err, client.ErrOutcomeUnknown) {

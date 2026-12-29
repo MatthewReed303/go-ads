@@ -54,7 +54,7 @@ func TestNetworkSideOfBoth(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer func() { _ = conn.Close() }()
-				for end := time.Now().Add(10 * time.Second); s.Stats().Accepted != 1; time.Sleep(time.Millisecond) {
+				for end := time.Now().Add(30 * time.Second); s.Stats().Accepted != 1; time.Sleep(time.Millisecond) {
 					if time.Now().After(end) {
 						t.Fatal("the connection is not counted")
 					}

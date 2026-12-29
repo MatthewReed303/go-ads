@@ -186,8 +186,10 @@ func TestEventsAreIsolated(t *testing.T) {
 func TestLogAndMetrics(t *testing.T) {
 	b := startBroker(t)
 	log, m := new(logBuffer), new(adsmqtt.Counters)
+	var passed atomic.Int64 // the time for the log, which moves only here
+	begin := time.Now()
 	with := func(id ams.NetID) adsmqtt.Config {
-		cfg := b.config(id)
+		cfg := b.config(id).WithLogClock(func() time.Time { return begin.Add(time.Duration(passed.Load())) })
 		cfg.Counters, cfg.Logger = m, slog.New(slog.NewJSONHandler(log, nil))
 		cfg.Login = secure.NewLogin("operator", "hunter2")
 		cfg.Limits.Peers = 1
@@ -207,13 +209,13 @@ func TestLogAndMetrics(t *testing.T) {
 	b.Publish(testbroker.Packet(at, frame(from, ams.Addr{NetID: clientID, Port: 851}), false))
 	b.Publish(testbroker.Packet(at, frame(from, plc), false)) // one client at a time
 	eventually(t, "the messages", func() bool { return m.Stats().Dropped == 5 })
-	time.Sleep(1100 * time.Millisecond)
+	passed.Store(int64(time.Second))
 	b.Publish(testbroker.Packet(at, []byte("a text of a peer"), false))
 	eventually(t, "the last message", func() bool { return m.Stats().Dropped == 6 })
 	b.Publish(testbroker.Packet("Line1/"+plcID.String()+"/info", []byte(`<info><online>false</online></info>`), false))
 	select {
 	case <-c.Done():
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the client stays")
 	}
 	_ = c.Close()

@@ -3,7 +3,7 @@
 # A go build that writes a binary uses -o bin/<name>, also from a nested module (GO-013).
 
 .DEFAULT_GOAL := help
-.PHONY: help check fmt fmt-check vet lint lint-ci vuln test test-386 test-large coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt serial mqtt-interop examples
+.PHONY: help check fmt fmt-check vet lint lint-ci vuln test test-386 test-large test-slow coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt serial mqtt-interop examples
 
 help: ## This help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -68,6 +68,16 @@ test-386: ## Tests of the three modules as linux/386 (no race detector there; ne
 	@GOOS=linux GOARCH=386 CGO_ENABLED=0 go test -count=1 ./...
 	@cd adsmqtt && GOOS=linux GOARCH=386 CGO_ENABLED=0 go test -count=1 ./...
 	@cd adsserial && GOOS=linux GOARCH=386 CGO_ENABLED=0 go test -count=1 ./...
+
+# The packages whose tests have a clock or a connection. The others only take longer, and so
+# do the tests that measure memory.
+SLOW_PKGS := ./adscodec ./client ./connect ./discovery ./e2e ./internal/events ./internal/handshake ./internal/transport ./server
+SLOW_TEST := SLOW_ROOT=$(CURDIR) SLOW_MODCACHE=$$(go env GOMODCACHE) GOOS=linux CGO_ENABLED=0 go test -count=1 -p 8 -exec $(CURDIR)/internal/slow/exec.sh
+
+test-slow: ## Tests on a quarter of a processor, to find those that need a fast machine (Docker)
+	@$(SLOW_TEST) -skip 'Memory$$' $(SLOW_PKGS)
+	@cd adsmqtt && $(SLOW_TEST) . ./internal/...
+	@cd adsserial && $(SLOW_TEST) .
 
 e2e: ## Client against server on loopback TCP (part of make test)
 	@go test -count=1 -race ./e2e

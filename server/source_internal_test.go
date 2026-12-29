@@ -203,7 +203,7 @@ func TestPanicEndsWhatItIsOf(t *testing.T) {
 		}()
 		select {
 		case <-s.Done():
-		case <-time.After(10 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatalf("%s: the server did not end", what)
 		}
 		if st := s.Stats(); st.Panics != 1 || st.Faults != 1 {

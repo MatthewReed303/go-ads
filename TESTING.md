@@ -8,6 +8,7 @@
 | `make examples` | Builds the programs of [examples](examples/README.md) and runs their tests, which compare the output of each with a simulated device; part of `make check`. `make mqtt` and `make serial` do the same for theirs | Yes |
 | `make test-386` | The tests of the three modules as linux/386, where `int` has 32 bits, without the race detector; needs a linux/amd64 host | Yes |
 | `make test-large` | The tests of `snapshot` and `bootproject` with `ADS_LARGE_FILES_REQUIRED` set: files with as much as each limit allows, and with one more. Without the race detector; `GOOS` and `GOARCH` are those of the caller; needs 2 GiB of memory | Yes: on amd64, on arm64 and as linux/386 |
+| `make test-slow` | The tests that have a clock or a connection, each package on a quarter of a processor (`SLOW_CPUS`), in Docker. A test does not depend on how fast the machine is: it waits for a signal and not for a time, a step that has to succeed has 30 s or more or is tried again with more time, and work is measured in time of the processor and not by the clock. | Yes |
 | `make fuzz` | Every fuzz target for `FUZZTIME` (10 s by default) | Yes; 5 minutes each in the Nightly workflow |
 | `make coverage-check coverage-pkg-check` | The coverage gates: 90 % in total, 80 % per package | Yes |
 | `make cross` | Compiles for the supported platforms, 32-bit ARM included | Yes |

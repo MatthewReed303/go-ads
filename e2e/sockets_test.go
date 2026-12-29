@@ -240,7 +240,7 @@ func TestForwardingRouter(t *testing.T) {
 					if v != want {
 						t.Errorf("a sample with %d, want %d", v, want)
 					}
-				case <-time.After(10 * time.Second):
+				case <-time.After(30 * time.Second):
 					t.Fatalf("no sample with %d", want)
 				}
 			}

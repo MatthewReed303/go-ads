@@ -253,7 +253,7 @@ func TestPortBeforeRequests(t *testing.T) {
 		}
 	}
 	// The port is free again: nobody is asked, and the router lost no frame on the way.
-	for range 1000 {
+	for range 30_000 {
 		if _, err = asker.Device(helper).State(ctx); errors.Is(err, adscodec.CodeTargetPortNotFound) {
 			break
 		}
