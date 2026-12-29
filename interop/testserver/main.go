@@ -22,6 +22,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -287,10 +288,10 @@ func ask(router string, target ams.Addr) error {
 	if err != nil {
 		return err
 	}
-	for _, want := range []byte{7, 8} {
+	for _, want := range []int16{7, 8} { // Main.watched is an INT
 		select {
 		case got := <-samples:
-			if len(got) != 2 || got[0] != want {
+			if len(got) != 2 || int16(binary.LittleEndian.Uint16(got)) != want {
 				return fmt.Errorf("sample %x, want %d", got, want)
 			}
 		case <-ctx.Done():
