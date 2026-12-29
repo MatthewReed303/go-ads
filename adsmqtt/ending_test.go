@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/otfabric/go-ads/adsmqtt"
+	"github.com/otfabric/go-ads/capture"
+	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/server"
 )
 
 // An end in order has until its context ends, also for a function of Events that does
@@ -116,5 +119,88 @@ func TestNoEventAfterCloseWithALoggerThatIsSlow(t *testing.T) {
 	eventually(t, "the events that were not delivered", func() bool { return m.Stats().EventsDropped == 2 })
 	if n := told.Load(); n != 0 {
 		t.Errorf("the function of Events was called %d times after Close had returned", n)
+	}
+}
+
+// Shutdown of a client and of a server has the time of its context also when the function
+// of Events does not return, and that function may read the counters of the server.
+func TestShutdownWithEventsThatDoNotReturn(t *testing.T) {
+	b := startBroker(t)
+	release := make(chan struct{})
+	const soon = 100 * time.Millisecond
+	ends := func(what string, shutdown func(context.Context) error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), soon)
+		defer cancel()
+		done := make(chan struct{})
+		go func() { defer close(done); _ = shutdown(ctx) }()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Fatalf("Shutdown of %s waits for the function of Events after its context has ended", what)
+		}
+	}
+
+	s, err := server.New(plc, server.WithPeer(clientID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	served, ready := make(chan struct{}), make(chan struct{})
+	cfg := b.config(plcID).WithEventsPatience(time.Hour)
+	cfg.Events = func(e adsmqtt.Event) {
+		_ = s.Stats() // it takes the lock of the server
+		switch e.Kind {
+		case adsmqtt.Connected:
+			close(ready)
+		case adsmqtt.Lost:
+			<-release
+		}
+	}
+	go func() { defer close(served); _ = adsmqtt.Serve(t.Context(), cfg, s) }()
+	<-ready
+
+	of := b.config(clientID).WithEventsPatience(time.Hour)
+	of.Events = func(e adsmqtt.Event) {
+		if e.Kind == adsmqtt.Lost {
+			<-release
+		}
+	}
+	c, err := adsmqtt.Dial(t.Context(), of)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Device(plc).State(t.Context()); err != nil {
+		t.Error(err)
+	}
+	ends("a client", c.Shutdown)
+	ends("a server", s.Shutdown)
+	close(release) // Serve waits for the function as a Close does
+	select {
+	case <-served:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Serve does not end")
+	}
+}
+
+// A recorder has the requests and the answers of a client at a broker.
+func TestRecorder(t *testing.T) {
+	b := startBroker(t)
+	serve(t, b.config(plcID))
+	r := capture.NewRecorder(0)
+	c := dial(t, b.config(clientID), client.WithRecorder(r))
+	if v, err := client.Read[int16](t.Context(), c.Device(plc), "Main.x"); err != nil || v != 7 {
+		t.Errorf("%d, %v", v, err)
+	}
+	if err := c.Shutdown(t.Context()); err != nil {
+		t.Error(err)
+	}
+	all := r.Recording()
+	if len(all.Exchanges) == 0 || !all.Quality.Complete() {
+		t.Errorf("%d exchanges, %+v", len(all.Exchanges), all.Quality)
+	}
+	for _, x := range all.Exchanges {
+		if x.Client.NetID != clientID || x.Device != plc {
+			t.Errorf("%v asked %v", x.Client, x.Device)
+		}
 	}
 }

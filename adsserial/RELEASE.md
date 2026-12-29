@@ -2,6 +2,29 @@
 
 The tags of this module are `adsserial/vX.Y.Z`. It needs the version of go-ads in its `go.mod`.
 
+## v0.2.0
+
+**Date:** 2026-12-29
+**Previous release:** v0.1.0
+
+A hardening round: no new protocol functionality. It needs go-ads v0.28.0. The module is not marked as experimental any longer. No other implementation has ADS over a serial line, and it was **not tested with a TwinCAT device**.
+
+### Added
+
+- **`Config.Logger`**: a `*slog.Logger` with two records, that a port is taken over and that its connection ended, with the kind of the cause. They are written on a goroutine of their own.
+- **`Config.Counters`** (`Counters`, `Counters.Stats`, `Stats`): connections and lost ones, frames sent, sent again and given up, frames received, duplicates, discarded frames and resets. [OBSERVABILITY.md](../OBSERVABILITY.md#the-transports-in-modules-of-their-own) has both.
+- **An example program**, `examples/serial`, with a test.
+
+### Fixed
+
+- **A frame that is sent again is taken once.** The numbers of the frames that came belong to the line: the next connection of a listener or of a `client.Session` on the same line has them, until a reset or the time `Config.Idle` without frames. Before, a new connection could take a repeated frame for a new one, and carry a request out twice. A program that starts again does not know them.
+- A frame is not sent again after a reset of the other end, which then would not know that it has it.
+- `Close` of a listener closes the port without a lock held.
+
+Tested with itself, also over a pseudo-terminal, and with the example of Beckhoff's specification.
+
+---
+
 ## v0.1.0
 
 **Date:** 2026-12-28

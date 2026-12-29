@@ -6,7 +6,7 @@ ADS over a serial line for [go-ads](../README.md), as [Beckhoff specifies it](ht
 go get github.com/otfabric/go-ads/adsserial
 ```
 
-The module requires go-ads v0.25.0 or later, and its tests run on v0.25.0. What go-ads added after that version, such as `client.WithRecorder`, was not tested with this module.
+The module requires go-ads v0.28.0 or later, and its tests run on v0.28.0.
 
 | | |
 |---|---|
