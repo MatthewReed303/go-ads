@@ -232,31 +232,45 @@ func TestNameLookupIsOnePass(t *testing.T) {
 	var n names
 	n.add("a.b[1]", 1)
 	n.add("a.b", 2)
-	if b := n.behind("a").behind(".b"); n.remove("a.x") || n.remove("a.b[1]") || !b.ends || b.only != nil || b.next != nil {
+	if b := n.behind("a").behind(".b"); n.remove("a.x") || n.remove("a.b[1]") || !b.ends || b.only != nil || b.more != nil {
 		t.Error("the longer name")
 	}
-	if !n.remove("a.b") || n.only != nil || n.next != nil {
+	if !n.remove("a.b") || n.only != nil || n.more != nil {
 		t.Error("the shorter name")
 	}
-	// A piece has one piece behind it in itself, and a map from the second on, which goes
-	// with its last one.
-	n.add("a.b", 1)
-	n.add("a.c", 2)
-	n.add("a.d", 3)
-	a := n.behind("a")
-	if len(a.next) != 3 || a.only != nil || n.next != nil || a.behind(".x") != nil || n.behind("b") != nil {
-		t.Errorf("%+v", a)
-	}
-	for i, name := range []string{"a.b", "a.c", "a.d"} {
-		if _, _, found, _ := n.longest(name, "", true); !found {
-			t.Errorf("%s is not found", name)
+	// A piece has one piece behind it in itself, up to fewNames in a list and more in a map,
+	// which go with the last one of them.
+	for _, count := range []int{1, 2, 3, fewNames, fewNames + 1, 3 * fewNames} {
+		all := make([]string, count)
+		for i := range all {
+			all[i] = fmt.Sprint("a.b", i)
+			n.add(all[i], i)
+			n.add(all[i], i) // twice is once
 		}
-		if last := i == 2; n.remove(name) != last {
-			t.Errorf("after %s: nothing left is %t", name, !last)
+		a := n.behind("a")
+		switch {
+		case a.behind(".x") != nil, n.behind("b0") != nil, n.more != nil:
+			t.Errorf("%d: a piece that no name has", count)
+		case count == 1 && (a.only == nil || a.more != nil), count > 1 && (a.only != nil || len(a.more.few)+len(a.more.many) != count),
+			count > 1 && (count > fewNames) != (a.more.few == nil), count > 1 && cap(a.more.few) != len(a.more.few):
+			t.Errorf("%d: %+v, %+v", count, a, a.more)
 		}
-	}
-	if n.only != nil || n.next != nil || a.next != nil {
-		t.Error("something is left")
+		for i, name := range all {
+			if at, end, found, _ := n.longest(name+".x", ".", false); !found || at != i || end != len(name) {
+				t.Errorf("%d: %s is not found", count, name)
+			}
+		}
+		for i, name := range all {
+			if last := i == count-1; n.remove(name) != last {
+				t.Errorf("%d, after %s: nothing left is %t", count, name, !last)
+			}
+			if _, _, found, _ := n.longest(name, "", true); found {
+				t.Errorf("%d: %s is found when it is taken back", count, name)
+			}
+		}
+		if n.only != nil || n.more != nil || a.only != nil || a.more != nil {
+			t.Errorf("%d: something is left", count)
+		}
 	}
 }
 
@@ -584,6 +598,38 @@ func TestNameIndexMemory(t *testing.T) {
 	} {
 		if x.per > x.most || x.per < 16 {
 			t.Errorf("%s: %.0f bytes for each piece, want at most %.0f", shape, x.per, x.most)
+		}
+	}
+	// Names that part at every piece, with so many pieces behind each. A piece with none
+	// behind it takes 48 bytes, and most pieces of such names have none: so what is
+	// measured is also what the pieces behind one take beyond that, for each of them.
+	// Measured, for a piece: 88, 85, 80 and 76 bytes with 2, 3, 4 and 8 behind each, in a
+	// list, where a map of 2 and of 3 made 176 and 133; 107 with 9 and 111 with 16, in a map;
+	// 115 at most, for every number from 2 to 69.
+	for fan := 2; fan < 70; fan++ {
+		var all []string
+		count := 0
+		var grow func(name string, depth int)
+		grow = func(name string, depth int) {
+			if depth == 0 {
+				all = append(all, name)
+				return
+			}
+			for i := range fan {
+				count++
+				grow(name+"."+string(rune('a'+i)), depth-1)
+			}
+		}
+		depth := 1
+		for n := fan; n*fan <= 40_000; n *= fan {
+			depth++
+		}
+		grow("", depth)
+		bytes := held(func(n *names) { add(n, all) })
+		inner := count - len(all) + 1 // the pieces that have pieces behind them, with the first
+		per, beyond := bytes/float64(count), (bytes-48*float64(count))/float64(inner)/float64(fan)
+		if per > 128 || per < 16 || beyond > 80 {
+			t.Errorf("%d behind each piece: %.1f bytes for each of %d pieces, and %.1f beyond its own; want at most 128 and 80", fan, per, count, beyond)
 		}
 	}
 }

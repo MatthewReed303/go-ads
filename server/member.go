@@ -52,55 +52,98 @@ const MaxNameLength = math.MaxUint16
 // symbol that a name begins with is found in one pass over the name, with one step for
 // each piece of it, whatever the names of the symbols are and however long.
 //
-// A piece with one piece behind it has that one in itself, and a map only from the second
-// on: most pieces of long names have one. That makes 48 bytes for such a piece where a map
-// of one made 280; see TestNameIndexMemory for what was measured.
+// A piece with one piece behind it has that one in itself: most pieces of long names have
+// one. Up to fewNames are in a list, and a map has them from there on: a map of two takes
+// more than twice what the two pieces take themselves. See TestNameIndexMemory for what
+// each takes.
 type names struct {
-	key    string            // of only
-	only   *names            // the piece behind this one, while there is one
-	next   map[string]*names // those behind it, from the second on
+	key    string // of only
+	only   *names // the piece behind this one, while there is one
+	more   *several
 	symbol int
 	ends   bool // a symbol has the name up to here
 }
 
+// several is the pieces behind one that has more than one behind it: few of them in a
+// list, which is gone over for a key, or many in a map.
+type several struct {
+	few  []keyed
+	many map[string]*names
+}
+
+type keyed struct {
+	key   string
+	piece *names
+}
+
+// fewNames is how many pieces behind one are in a list.
+const fewNames = 8
+
 // behind returns the piece with a key behind this one, or nil.
 func (n *names) behind(key string) *names {
-	if n.only != nil {
+	switch {
+	case n.only != nil:
 		if n.key == key {
 			return n.only
 		}
-		return nil
+	case n.more == nil:
+	case n.more.many != nil:
+		return n.more.many[key]
+	default:
+		for _, k := range n.more.few {
+			if k.key == key {
+				return k.piece
+			}
+		}
 	}
-	return n.next[key]
+	return nil
 }
 
 // put returns the piece with a key behind this one, which it adds when there is none.
 func (n *names) put(key string) *names {
 	next := n.behind(key)
+	if next != nil {
+		return next
+	}
+	next = new(names)
 	switch {
-	case next != nil:
-	case n.only == nil && n.next == nil:
-		next = new(names)
+	case n.only != nil:
+		n.more = &several{few: []keyed{{n.key, n.only}, {key, next}}}
+		n.key, n.only = "", nil
+	case n.more == nil:
 		n.key, n.only = key, next
+	case n.more.many != nil:
+		n.more.many[key] = next
+	case len(n.more.few) < fewNames:
+		few := make([]keyed, len(n.more.few)+1) // no room for more than it has
+		few[copy(few, n.more.few)] = keyed{key, next}
+		n.more.few = few
 	default:
-		next = new(names)
-		if n.next == nil {
-			n.next = map[string]*names{n.key: n.only}
-			n.key, n.only = "", nil
+		many := make(map[string]*names, len(n.more.few)+1)
+		for _, k := range n.more.few {
+			many[k.key] = k.piece
 		}
-		n.next[key] = next
+		many[key] = next
+		n.more.few, n.more.many = nil, many
 	}
 	return next
 }
 
 // drop takes the piece with a key out.
 func (n *names) drop(key string) {
-	if n.only != nil {
+	switch {
+	case n.only != nil:
 		n.key, n.only = "", nil
 		return
+	case n.more == nil:
+		return
+	case n.more.many != nil:
+		delete(n.more.many, key)
+	default:
+		n.more.few = slices.DeleteFunc(n.more.few, func(k keyed) bool { return k.key == key })
 	}
-	if delete(n.next, key); len(n.next) == 0 {
-		n.next = nil
+	if len(n.more.many)+len(n.more.few) == 0 {
+		n.more = nil
 	}
 }
 
@@ -130,7 +173,7 @@ func (n *names) remove(key string) bool {
 	} else if end := piece(key, 0); n.behind(key[:end]) != nil && n.behind(key[:end]).remove(key[end:]) {
 		n.drop(key[:end])
 	}
-	return !n.ends && n.only == nil && n.next == nil
+	return !n.ends && n.only == nil && n.more == nil
 }
 
 // longest is symbolIn. It also returns how many pieces of the name it looked up: at most
