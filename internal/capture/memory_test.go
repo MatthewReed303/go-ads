@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/otfabric/go-ads/internal/capture"
+	"github.com/otfabric/go-ads/internal/measure"
 )
 
 // readBase and readFactor bound what reading a file allocates in all, with the pairing
@@ -18,6 +19,11 @@ import (
 const (
 	readBase   = 4 << 20
 	readFactor = 24
+	// What is in use at one time: readBase and peakFactor times the bytes of the file.
+	peakFactor = 16
+	// Its work: a step for each stepBytes bytes of the file at most, and 16. A step is
+	// a packet, a segment, a message or a part of one: see capture.Steps.
+	stepBytes = 8
 )
 
 func TestReadTakesMemoryOfTheFile(t *testing.T) {
@@ -82,27 +88,40 @@ func TestReadTakesMemoryOfTheFile(t *testing.T) {
 		"the ADS Monitor, a request in each packet":     monitored(0, inner...),
 		"the ADS Monitor, a request that is cut in two": monitored(0, inner[0][:20]),
 	} {
-		var before, after, later runtime.MemStats
-		runtime.GC()
-		runtime.ReadMemStats(&before)
-		f, err := capture.Read(bytes.NewReader(file))
+		var f *capture.File
+		var all []capture.Exchange
+		var err error
+		steps := capture.Steps()
+		got := measure.Of(func() any {
+			if f, err = capture.Read(bytes.NewReader(file)); err == nil {
+				all, _ = f.Exchanges()
+			}
+			return []any{f, all}
+		})
+		steps = capture.Steps() - steps
 		if err != nil {
 			t.Fatal(name, err)
 		}
-		all, _ := f.Exchanges()
-		runtime.ReadMemStats(&after)
-		runtime.GC()
-		runtime.ReadMemStats(&later)
-		made, kept, bound := int(after.TotalAlloc-before.TotalAlloc), int(later.HeapAlloc)-int(before.HeapAlloc), readBase+readFactor*len(file)
-		t.Logf("%s: a file of %d bytes, %d packets, %d messages, %d exchanges: %d bytes allocated (%.1f times the file, %d %% of the bound), %d kept (%.1f times)",
-			name, len(file), f.Packets, len(f.Messages), len(all), made, float64(made)/float64(len(file)), 100*made/bound, kept, float64(kept)/float64(len(file)))
-		if made > bound {
-			t.Errorf("%s: %d bytes allocated for a file of %d, and the bound is %d", name, made, len(file), bound)
+		bound, atOnce, work := readBase+readFactor*len(file), readBase+peakFactor*len(file), int64(len(file))/stepBytes+16
+		t.Logf("%s: a file of %d bytes, %d packets, %d messages, %d exchanges: %d bytes allocated (%.1f times the file, %d %% of the bound), %d in use at one time (%.1f times, %d %%, %d looks), %d kept (%.1f times), %d steps of %d (%d %%), in %v",
+			name, len(file), f.Packets, len(f.Messages), len(all), got.Allocated, float64(got.Allocated)/float64(len(file)), 100*int64(got.Allocated)/int64(bound),
+			got.Peak, float64(got.Peak)/float64(len(file)), 100*int64(got.Peak)/int64(atOnce), got.Samples, got.Kept, float64(got.Kept)/float64(len(file)), steps, work, 100*steps/work, got.Time)
+		if got.Allocated > bound || got.Peak > atOnce || steps > work {
+			t.Errorf("%s: %d bytes allocated, %d in use at one time and %d steps for a file of %d, and the bounds are %d, %d and %d", name, got.Allocated, got.Peak, steps, len(file), bound, atOnce, work)
 		}
 		if len(file) > size/2 && len(f.Messages) < 1000 && !strings.Contains(name, "a byte") {
 			t.Errorf("%s: only %d messages", name, len(f.Messages))
 		}
-		runtime.KeepAlive(f)
-		runtime.KeepAlive(all)
+		runtime.KeepAlive(file)
 	}
+}
+
+// The figures of LIMITATIONS.md for a file of MaxFile bytes are those of the bounds here.
+func TestWorstCaseIsWhatTheDocumentSays(t *testing.T) {
+	const file int64 = capture.MaxFile
+	measure.Figures(t, "../../LIMITATIONS.md", map[string]string{
+		"allocated in all":   measure.GiB(readBase + readFactor*file),
+		"in use at one time": measure.GiB(readBase + peakFactor*file),
+		"steps":              measure.Count(file/stepBytes+16) + " steps",
+	})
 }

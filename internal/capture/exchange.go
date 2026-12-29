@@ -67,6 +67,7 @@ func (f *File) Exchanges() (all []Exchange, short int) {
 	// its requests that wait, each of which knows the next: nothing grows with a copy,
 	// and no request has memory of its own.
 	requests := 0
+	steps.Add(int64(len(f.Messages)))
 	for i := range f.Messages {
 		if m := &f.Messages[i]; !m.UDP && len(m.Data) >= HeaderLen && !m.Notification() {
 			requests++

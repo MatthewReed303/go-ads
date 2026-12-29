@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/measure"
 )
 
 func typeEntry(name, typ string, id, size uint32, members ...adscodec.DataType) adscodec.DataType {
@@ -315,9 +317,15 @@ func TestDefinitionMemory(t *testing.T) {
 		for _, limit := range []int{0, 16 << 20} {
 			asked := 1 << 30 // as many as it asks for
 			for _, want := range []error{ErrLimit, nil} {
-				got, made, kept, bytes, err := definitionOf(t, entry, asked, limit)
+				got, made, kept, bytes, peak, err := definitionOf(t, entry, asked, limit)
 				most := cmp.Or(limit, definitionMemory)
-				t.Logf("%s, with a limit of %d: %d answers with %d bytes: %d bytes allocated, %d kept: %v", name, most, got, bytes, made, kept, err)
+				// Its work is its requests: one for a type, and a type counts for what
+				// an entry with nothing in it takes at least.
+				steps := most/adscodec.DataType{}.Memory() + 2
+				t.Logf("%s, with a limit of %d: %d answers of %d with %d bytes: %d bytes allocated, %d in use at one time (%d looks), %d kept: %v", name, most, got, steps, bytes, made, peak.most, peak.n, kept, err)
+				if atOnce := most + definitionAnswers*peak.largest + definitionPeak; peak.most > atOnce || got > steps {
+					t.Errorf("%s: %d bytes in use at one time and %d requests, with a limit of %d: the bounds are %d and %d", name, peak.most, got, most, atOnce, steps)
+				}
 				if !errors.Is(err, want) || (err == nil) != (want == nil) {
 					t.Errorf("%s, %d types: %v", name, asked, err)
 				}
@@ -336,7 +344,7 @@ func TestDefinitionMemory(t *testing.T) {
 // definitionOf reads the definition of a symbol whose type names another one, and so
 // on for count types, each made by entry. It returns how many types the client asked
 // for, with how many bytes of answers, what it allocated and what the definition keeps.
-func definitionOf(t *testing.T, entry func(name, next string) adscodec.DataType, count, memory int) (asked, made, kept, bytes int, err error) {
+func definitionOf(t *testing.T, entry func(name, next string) adscodec.DataType, count, memory int) (asked, made, kept, bytes int, peak looks, err error) {
 	t.Helper()
 	var before, after, later runtime.MemStats
 	var def definition
@@ -366,8 +374,10 @@ func definitionOf(t *testing.T, entry func(name, next string) adscodec.DataType,
 							t.Error(err)
 						}
 						reply = counted(e...)
-						asked++
-						bytes += len(reply)
+						if asked++; asked < 64 || asked%16 == 0 {
+							peak.look(&before)
+						}
+						bytes, peak.largest = bytes+len(reply), max(peak.largest, len(reply))
 					}
 				}
 				d.send(answerTo(h), reply)
@@ -383,8 +393,29 @@ func definitionOf(t *testing.T, entry func(name, next string) adscodec.DataType,
 	runtime.GC()
 	runtime.ReadMemStats(&later)
 	runtime.KeepAlive(def)
-	return asked, int(after.TotalAlloc - before.TotalAlloc), max(int(later.HeapAlloc)-int(before.HeapAlloc), 0), bytes, err
+	kept = max(int(later.HeapAlloc)-int(before.HeapAlloc), 0)
+	peak.most = max(peak.most, kept)
+	return asked, int(after.TotalAlloc - before.TotalAlloc), kept, bytes, peak, err
 }
+
+// looks is the most memory that was in use when the device of a test looked: before an
+// answer, after a collection, so it is what was reachable then, beyond what was before
+// the call. The client has all the answers before that one then.
+type looks struct {
+	most, n int
+	largest int // the bytes of the largest answer
+}
+
+func (l *looks) look(before *runtime.MemStats) {
+	var now runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&now)
+	l.most, l.n = max(l.most, int(now.HeapAlloc)-int(before.HeapAlloc)), l.n+1
+}
+
+// definitionPeak is what a definition has in use at one time at most while it is read,
+// in bytes, beyond Limits.TypeMemory and definitionAnswers times its largest answer.
+const definitionPeak = 1 << 20
 
 // The entries that have the most bytes for what is kept of them: comments and methods,
 // which say nothing about the bytes of a value and of which nothing is made. The
@@ -427,7 +458,8 @@ func TestDefinitionOfEntriesThatAreNotKept(t *testing.T) {
 		}
 		for _, count := range []int{len(replies), len(replies) - 2} {
 			var before, after runtime.MemStats
-			bytes := 0
+			var peak looks
+			bytes, largest := 0, 0
 			var err error
 			run(t, []Option{WithLimits(Limits{Types: 1 << 20})}, func(t *testing.T, c *Client, d *device) {
 				done := make(chan struct{})
@@ -459,7 +491,10 @@ func TestDefinitionOfEntriesThatAreNotKept(t *testing.T) {
 						frame := replies[which]
 						h.Length = uint32(len(frame) - ams.HeaderLen)
 						h.Append(frame[:0])
-						bytes += int(h.Length)
+						bytes, largest = bytes+int(h.Length), max(largest, int(h.Length))
+						if which%4 == 0 {
+							peak.look(&before)
+						}
 						if _, err := d.Write(frame); err != nil {
 							return
 						}
@@ -473,7 +508,12 @@ func TestDefinitionOfEntriesThatAreNotKept(t *testing.T) {
 				<-done
 			})
 			made, bound := int(after.TotalAlloc-before.TotalAlloc), definitionAnswers*bytes+8*definitionMemory+8<<20
-			t.Logf("%s: %d answers with %d bytes: %d bytes allocated of %d (%d %%): %v", name, min(count, len(replies)), bytes, made, bound, 100*made/bound, err)
+			t.Logf("%s: %d answers with %d bytes: %d bytes allocated of %d (%d %%), %d in use at one time (%d looks): %v", name, min(count, len(replies)), bytes, made, bound, 100*made/bound, peak.most, peak.n, err)
+			// Its work is the bytes of the answers that it asks for: no more than the
+			// limit of them, and the answer that goes over it.
+			if atOnce := definitionMemory + definitionAnswers*largest + definitionPeak; peak.most > atOnce || bytes > frame+largest {
+				t.Errorf("%s: %d bytes in use at one time and %d bytes of answers: the bounds are %d and %d", name, peak.most, bytes, atOnce, frame+largest)
+			}
 			// The names of numbers are kept, and their memory is over before their bytes.
 			if refused := count == len(replies) || strings.Contains(name, "numbers"); refused != errors.Is(err, ErrLimit) || !refused && err != nil {
 				t.Errorf("%s, %d entries: %v", name, count, err)
@@ -489,3 +529,22 @@ func TestDefinitionOfEntriesThatAreNotKept(t *testing.T) {
 // at most beyond 8 times Limits.TypeMemory and 8 MiB: an answer is read into memory of
 // its own.
 const definitionAnswers = 2
+
+// The figures of LIMITATIONS.md for the types of one symbol with the limits of a client
+// by default are those of the bounds here.
+func TestWorstCaseOfADefinitionIsWhatTheDocumentSays(t *testing.T) {
+	limits, err := Limits{}.withDefaults()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers := int64(limits.FrameData) + maxTypeEntry
+	figures := map[string]string{
+		"bytes of answers":   measure.Count(answers>>10) + " KiB of answers",
+		"allocated in all":   measure.MiB(8*definitionMemory + 8<<20 + definitionAnswers*answers),
+		"in use at one time": strconv.FormatFloat(float64(definitionMemory+definitionAnswers*maxTypeEntry+definitionPeak)/(1<<20), 'f', 1, 64) + " MiB",
+	}
+	if strconv.IntSize == 64 { // an entry is smaller where an address has 32 bits
+		figures["requests"] = measure.Count(int64(definitionMemory/adscodec.DataType{}.Memory()+2)) + " requests"
+	}
+	measure.Figures(t, "../LIMITATIONS.md", figures)
+}

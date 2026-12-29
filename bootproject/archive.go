@@ -260,6 +260,11 @@ func (a *Archive) Write(w io.Writer) error {
 	if err := a.check(); err != nil {
 		return err
 	}
+	return a.write(w)
+}
+
+// write writes an archive that was checked.
+func (a *Archive) write(w io.Writer) error {
 	m := manifestJSON{
 		Format: format, Version: version, Complete: a.Complete(), Directories: a.Directories,
 		Taken:  takenJSON{a.Taken.By, a.Taken.Begin, a.Taken.End, a.Taken.Changed},

@@ -7,6 +7,7 @@
 | `make e2e` | The client against the server on loopback TCP; part of `make test` | Yes |
 | `make examples` | Builds the programs of [examples](examples/README.md) and runs their tests, which compare the output of each with a simulated device; part of `make check`. `make mqtt` and `make serial` do the same for theirs | Yes |
 | `make test-386` | The tests of the three modules as linux/386, where `int` has 32 bits, without the race detector; needs a linux/amd64 host | Yes |
+| `make test-large` | The tests of `snapshot` and `bootproject` with `ADS_LARGE_FILES_REQUIRED` set: files with as much as each limit allows, and with one more. Without the race detector; `GOOS` and `GOARCH` are those of the caller; needs 2 GiB of memory | Yes: on amd64, on arm64 and as linux/386 |
 | `make fuzz` | Every fuzz target for `FUZZTIME` (10 s by default) | Yes; 5 minutes each in the Nightly workflow |
 | `make coverage-check coverage-pkg-check` | The coverage gates: 90 % in total, 80 % per package | Yes |
 | `make cross` | Compiles for the supported platforms, 32-bit ARM included | Yes |
@@ -23,7 +24,7 @@ No test needs hardware.
 Two variables change what a test does when something is missing:
 
 - `INTEROP_REQUIRED`: when it is set, the interoperability tests fail without Docker or without the images. When it is not set, they are skipped. `make interop` and `make mqtt-interop` set it.
-- `ADS_LARGE_FILES_REQUIRED`: when it is set, `TestReadFileNearTheLimit` of `snapshot` reads a file of 248 MB, 92 % of `snapshot.MaxFile`, and holds it to the bounds of [LIMITATIONS.md](LIMITATIONS.md#files-and-recordings); it needs 4 GiB of memory to spare. When it is not set, the test is skipped and says so. Where an address has 32 bits it checks that a file of that size is refused. Measured on darwin/arm64 with Go 1.27.5: 1.68 GB allocated in all, 495 MB in use at one time, 62.5 MB kept, 62.0 M parts converted, 7.3 s.
+- `ADS_LARGE_FILES_REQUIRED`: when it is set, the tests that need the memory of the largest files run, on every platform, also where an address has 32 bits: `TestReadFileNearTheLimit` of `snapshot` reads a file of 248 MB, 92 % of `snapshot.MaxFile`, and holds it to the bounds of [LIMITATIONS.md](LIMITATIONS.md#files-and-recordings); `TestValuesTakeWorkOfTheirText` reads its files whole, and not with a quarter of their elements; and `TestEveryLimitAtItAndOneOver` of `snapshot` and of `bootproject` also read a file of exactly `snapshot.MaxFile` bytes, values of exactly 64 MiB, and an archive whose files have exactly `bootproject.MaxBytes`, each with one byte more as well. They need 2 GiB of memory to spare. When it is not set, these are skipped and say so, and with the race detector, where reading takes many times as long, `TestReadMemory` of `snapshot` reads files with an eighth of what a file can have of each kind, and `TestValuesTakeWorkOfTheirText` with a sixteenth of its elements, against the same bounds; without the race detector `TestReadMemory` reads the whole ones in any case. `make test-large` sets it, and CI runs that on amd64, on arm64 and as linux/386.
 - `ADS_INTEROP_ADAPTERS`: a list of adapters, separated by commas, in place of the references of `make interop` and `make mqtt-interop`. A test that needs one that is not in the list is skipped and says which; that is a choice, and no missing prerequisite, so `INTEROP_REQUIRED` does not make it fail. The adapter `otfabric` is this module in a container (`ads-interop-otfabric`). It has no pinned image: `ADS_INTEROP_OTFABRIC_IMAGE` has to name one, and a run fails without. It serves in place of Beckhoff's .NET image when that is not in the list. **A run of this module against `otfabric` compares the stack with itself. It is internal evidence, and no interoperability with an independent implementation.** The entries of `differences` are for the references; what `otfabric` does otherwise is in `own/go-ads/*.tsv` of ads-interop. The workflow **Self-interop** (`.github/workflows/self-interop.yml`) runs both suites this way against `ads-interop-otfabric:latest`, on amd64 and arm64. It is started by hand, is no required check, and pins nothing.
 - `ADS_CAPTURES`: the directory with the recordings that are not in the repository. `make captures-extended` fetches them and sets it. Only the tests with the build tag `captures` read it, and they fail without the recordings.
 
@@ -110,7 +111,7 @@ Tests of `client`, `server` and `internal/transport` run in a `testing/synctest`
 
 ## Coverage policy
 
-Coverage counts every package except `e2e`, `interop`, `internal/pipe`, `internal/leakcheck`, `internal/testcert`, `internal/simplc` and `internal/cmd`, which are test code and tools for it, and the programs of `examples`. `internal/capture`, which reads the recorded traffic, counts.
+Coverage counts every package except `e2e`, `interop`, `internal/pipe`, `internal/leakcheck`, `internal/measure`, `internal/testcert`, `internal/simplc` and `internal/cmd`, which are test code and tools for it, and the programs of `examples`. `internal/capture`, which reads the recorded traffic, counts.
 
 ## Contract test matrix
 

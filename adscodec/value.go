@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // Errors of the value codec.
@@ -128,11 +129,7 @@ func (t valueType) decode(typ string, b []byte) (any, error) {
 		s, _, _ := bytes.Cut(b, []byte{0})
 		return fromLatin1(s), nil
 	case kindWString:
-		units := make([]uint16, 0, len(b)/2)
-		for ; len(b) > 0 && le.Uint16(b) != 0; b = b[2:] {
-			units = append(units, le.Uint16(b))
-		}
-		return string(utf16.Decode(units)), nil
+		return fromUTF16(b), nil
 	}
 	var raw [8]byte
 	copy(raw[:], b)
@@ -307,6 +304,9 @@ func latin1(s string) ([]byte, error) {
 }
 
 func fromLatin1(b []byte) string {
+	if len(b) == 1 && b[0] < utf8.RuneSelf {
+		return string(b) // which allocates nothing
+	}
 	size := len(b)
 	for _, c := range b {
 		size += int(c >> 7) // two bytes in UTF-8
@@ -317,4 +317,47 @@ func fromLatin1(b []byte) string {
 		out.WriteRune(rune(c))
 	}
 	return out.String()
+}
+
+// fromUTF16 returns the text of UTF-16 in little-endian order up to its first zero, as
+// [utf16.Decode] has it: half of a pair alone is U+FFFD. It allocates the text and no
+// more, and nothing for one letter of ASCII.
+func fromUTF16(b []byte) string {
+	n := 0
+	for n+1 < len(b) && le.Uint16(b[n:]) != 0 {
+		n += 2
+	}
+	b = b[:n]
+	if n == 2 && b[1] == 0 && b[0] < utf8.RuneSelf {
+		return string(b[:1])
+	}
+	size := 0
+	for rest := b; len(rest) > 0; {
+		var r rune
+		r, rest = nextUTF16(rest)
+		size += utf8.RuneLen(r)
+	}
+	var out strings.Builder
+	out.Grow(size)
+	for rest := b; len(rest) > 0; {
+		var r rune
+		r, rest = nextUTF16(rest)
+		out.WriteRune(r)
+	}
+	return out.String()
+}
+
+// nextUTF16 returns the first character of UTF-16 that has one, and what follows it.
+func nextUTF16(b []byte) (rune, []byte) {
+	r := rune(le.Uint16(b))
+	b = b[2:]
+	if !utf16.IsSurrogate(r) {
+		return r, b
+	}
+	if len(b) >= 2 {
+		if pair := utf16.DecodeRune(r, rune(le.Uint16(b))); pair != utf8.RuneError {
+			return pair, b[2:]
+		}
+	}
+	return utf8.RuneError, b
 }

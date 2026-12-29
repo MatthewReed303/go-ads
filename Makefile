@@ -3,7 +3,7 @@
 # A go build that writes a binary uses -o bin/<name>, also from a nested module (GO-013).
 
 .DEFAULT_GOAL := help
-.PHONY: help check fmt fmt-check vet lint lint-ci vuln test test-386 coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt serial mqtt-interop examples
+.PHONY: help check fmt fmt-check vet lint lint-ci vuln test test-386 test-large coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt serial mqtt-interop examples
 
 help: ## This help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -18,7 +18,7 @@ GOFMT_CI = $(shell GOTOOLCHAIN=go$(GO_MOD_VERSION).0 go env GOROOT)/bin/gofmt
 TEST_PKGS := $(shell go list ./... | grep -v '/examples')
 # Coverage counts production packages only. Exclusions are justified in
 # TESTING.md ("Coverage policy"); never exclude production code.
-COVER_PKGS := $(shell go list ./... | grep -v -e '/examples' -e '/internal/cmd' -e '/e2e' -e '/interop' -e '/internal/leakcheck' -e '/internal/pipe' -e '/internal/testcert' -e '/internal/simplc' | paste -sd, -)
+COVER_PKGS := $(shell go list ./... | grep -v -e '/examples' -e '/internal/cmd' -e '/e2e' -e '/interop' -e '/internal/leakcheck' -e '/internal/measure' -e '/internal/pipe' -e '/internal/testcert' -e '/internal/simplc' | paste -sd, -)
 COVER_MIN := 90
 # Per-package floor (TEST-012); needs -coverpkg coverage.out from `make coverage`.
 COVER_PKG_MIN := 80
@@ -59,6 +59,10 @@ test: ## Tests with the race detector
 examples: ## Build the example programs and run their tests
 	@go build -o /dev/null ./examples/...
 	@go test -count=1 -race ./examples/...
+
+# With GOOS and GOARCH as the caller sets them: CI runs it on amd64, on arm64 and as 386.
+test-large: ## Tests with the largest files that the limits allow (ADS_LARGE_FILES_REQUIRED; needs 2 GiB of memory)
+	@ADS_LARGE_FILES_REQUIRED=1 go test -count=1 ./snapshot ./bootproject
 
 test-386: ## Tests of the three modules as linux/386 (no race detector there; needs a linux/amd64 host)
 	@GOOS=linux GOARCH=386 CGO_ENABLED=0 go test -count=1 ./...

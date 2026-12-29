@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -116,12 +117,22 @@ func Open(name string) (*File, error) {
 	return Read(f)
 }
 
+// steps counts the work of reading captures, for the tests that bound it: one for each
+// packet, for each segment of TCP when it is put in its place in the stream, for each
+// message when it is counted and when it is made, for each part of a message in a
+// segment, and for each message when requests and answers are paired.
+var steps atomic.Int64
+
+// Steps is how many steps reading captures has taken so far.
+func Steps() int64 { return steps.Load() }
+
 // Read reads a capture.
 func Read(r io.Reader) (*File, error) {
 	packets, application, err := packets(r)
 	if err != nil {
 		return nil, err
 	}
+	steps.Add(int64(len(packets)))
 	a := &assembler{f: &File{Packets: len(packets), Reconstructed: application == Application, Other: map[string]int{}}, open: map[flow]*direction{}}
 	a.segments = make([]segment, 0, len(packets))
 	for i, p := range packets {
@@ -695,6 +706,7 @@ func (a *assembler) messages(d *direction) {
 		spans[i].start, spans[i].end = at, at+int64(len(spans[i].segment.data))
 	}
 	arrived := arrivals(spans)
+	steps.Add(int64(len(spans)))
 	slices.SortStableFunc(spans, func(x, y span) int { return cmp.Compare(x.start, y.start) })
 	stream := make([]byte, 0, d.bytes) // no more than its segments have
 	for i, s := range spans {
@@ -726,6 +738,7 @@ func (a *assembler) messages(d *direction) {
 			count++
 		}
 	}
+	steps.Add(int64(count))
 	if room := maxMessages - a.made; count > room {
 		count = room // no more are made, and the room can be gone: see ams
 	}
@@ -734,6 +747,7 @@ func (a *assembler) messages(d *direction) {
 	}
 	defer func() {
 		a.made += len(d.messages)
+		steps.Add(int64(len(d.messages)))
 		locate(d.messages, spans)
 	}()
 	for done := 0; done < len(stream); {
@@ -774,9 +788,12 @@ func locate(messages []Message, spans []span) {
 		end += int64(len(m.Data))
 		ends[i] = end
 	}
+	parts := 0
+	defer func() { steps.Add(int64(parts)) }()
 	for _, s := range spans {
 		i, _ := slices.BinarySearch(ends, s.start+1)
 		for ; i < len(messages) && ends[i]-int64(len(messages[i].Data)) < s.end; i++ {
+			parts++
 			start := ends[i] - int64(len(messages[i].Data))
 			from, to := max(start, s.start), min(ends[i], s.end)
 			messages[i].Parts = append(messages[i].Parts, Part{Frame: s.segment.frame, Offset: s.segment.offset + int(from-s.start), At: int(from - start), Len: int(to - from)})

@@ -542,7 +542,9 @@ func (p CodePage) ParseDataTypes(b []byte, count uint32) ([]DataType, error) {
 	if uint64(count)*typeFixed > uint64(len(b)) {
 		return nil, malformed("%d types do not fit %d bytes", count, len(b))
 	}
-	var out []DataType
+	// The list has its size from the count, which the bytes bound: one that grows is
+	// copied again and again, and has twice its size in use at the last time.
+	out := make([]DataType, 0, count)
 	room := parseBudget(len(b))
 	for ; count > 0; count-- {
 		t, rest, err := parseDataType(b, 0, p, room, false)

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+
+	"github.com/otfabric/go-ads/internal/measure"
 )
 
 type node struct {
@@ -209,6 +211,28 @@ func TestOfRefuses(t *testing.T) {
 	}
 }
 
+// keptBeside is what is in use after Read beside the bytes that it returned, at most: its
+// own room for them, and what the measuring leaves. 27 KB is the most that was measured,
+// with the race detector.
+const keptBeside = 64 << 10
+
+// asked counts what is taken from a reader.
+type asked struct {
+	r        io.Reader
+	n, bytes int
+}
+
+func (a *asked) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	a.n, a.bytes = a.n+1, a.bytes+n
+	return n, err
+}
+
+// askedSized is one that says how much the reader has.
+type askedSized struct{ *asked }
+
+func (a askedSized) Len() int { return a.r.(interface{ Len() int }).Len() }
+
 // unsized is a reader that does not say how much it has.
 type unsized struct{ r io.Reader }
 
@@ -233,11 +257,30 @@ func TestRead(t *testing.T) {
 				most = uint64(min(3*size+64<<10, 2*size+4<<20))
 			}
 			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
-			b, err := Read(r, size)
-			runtime.ReadMemStats(&after)
-			if made := after.TotalAlloc - before.TotalAlloc; err != nil || string(b) != text || made > most {
-				t.Errorf("%s, %d bytes: %d bytes read, %d allocated: %v", name, size, len(b), made, err)
+			var b []byte
+			var err error
+			calls := &asked{r: r}
+			var counting io.Reader = calls
+			if tt.sized {
+				counting = askedSized{calls}
+			}
+			// What it has in use at one time is what it allocates in all, when the reader
+			// says how much it has; from another reader, the pieces and all of them in one.
+			measured := measure.Of
+			if tt.sized { // one bound for both, and near: without the looks
+				measured = measure.Sum
+			}
+			got := measured(func() any { b, err = Read(counting, size); return b })
+			if made := uint64(got.Allocated); err != nil || string(b) != text || made > most || uint64(got.Peak) > most || got.Kept > size+keptBeside {
+				t.Errorf("%s, %d bytes: %d bytes read, %d allocated, %d in use at one time, %d kept: %v", name, size, len(b), made, got.Peak, got.Kept, err)
+			}
+			// Its work: every byte is taken from the reader once, and copied once more
+			// when the reader did not say how many there are.
+			if calls.bytes != size || tt.sized && calls.n > 2 {
+				t.Errorf("%s, %d bytes: %d bytes taken from the reader in %d calls", name, size, calls.bytes, calls.n)
+			}
+			if size >= maxPart {
+				t.Logf("%s, %d bytes: %d allocated of %d, %d in use at one time (%d looks), %d kept, %d calls of the reader, in %v", name, size, got.Allocated, most, got.Peak, got.Samples, got.Kept, calls.n, got.Time)
 			}
 			if size == 0 {
 				continue
@@ -371,10 +414,14 @@ func TestDepthTakesNoMemory(t *testing.T) {
 		var before, after runtime.MemStats
 		keys := 0
 		runtime.ReadMemStats(&before)
+		steps := Scanned()
 		err := Elements(tt.b, tt.s, func(k [][]byte) error { keys = max(keys, len(k)); return nil })
+		steps = Scanned() - steps
 		runtime.ReadMemStats(&after)
-		if made := after.TotalAlloc - before.TotalAlloc; !errors.Is(err, tt.want) || (err == nil) != (tt.want == nil) || made > most || keys != tt.keys {
-			t.Errorf("%s: %d bytes allocated for %d, each with %d names at most: %v", name, made, len(tt.b), keys, err)
+		// All that it allocates is most at most, so no more than that is in use at any
+		// one time; and its work is one pass over the bytes.
+		if made := after.TotalAlloc - before.TotalAlloc; !errors.Is(err, tt.want) || (err == nil) != (tt.want == nil) || made > most || keys != tt.keys || steps != int64(len(tt.b)) {
+			t.Errorf("%s: %d bytes allocated for %d, each with %d names at most, %d bytes gone through: %v", name, made, len(tt.b), keys, steps, err)
 		}
 		if got := json.Valid(tt.b); tt.s == nil && got != (err == nil) {
 			t.Errorf("%s: encoding/json says %t", name, got)
@@ -389,3 +436,30 @@ func TestDepthTakesNoMemory(t *testing.T) {
 type short struct{ io.Reader }
 
 func (short) Len() int { return -2 }
+
+// Each gives the elements of an array as they are written, and ends with the first error
+// of its function. It is for a document that was checked: what is no array has no
+// elements, and one that is cut has those before the cut.
+func TestEach(t *testing.T) {
+	for text, want := range map[string][]string{
+		` [ 1 , {"a":[2]} ,"x" ] `: {`1`, `{"a":[2]}`, `"x"`},
+		`[]`:                       nil,
+		`{}`:                       nil,
+		``:                         nil,
+		`7`:                        nil,
+		`[1,"x`:                    {`1`},
+	} {
+		var got []string
+		before := Scanned()
+		if err := Each([]byte(text), func(element []byte) error { got = append(got, string(element)); return nil }); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: %q: %v", text, got, err)
+		}
+		if n := Scanned() - before; n != int64(len(text)) {
+			t.Errorf("%q: %d bytes counted", text, n)
+		}
+	}
+	stop, calls := errors.New("stop"), 0
+	if err := Each([]byte(`[1,2,3]`), func([]byte) error { calls++; return stop }); !errors.Is(err, stop) || calls != 1 {
+		t.Errorf("%d calls: %v", calls, err)
+	}
+}

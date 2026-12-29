@@ -115,14 +115,15 @@ type (
 		SHA256  string          `json:"sha256"` // of content, without white space
 		Content json.RawMessage `json:"content"`
 	}
-	contentJSON struct {
-		Complete  bool           `json:"complete"`
-		Taken     takenJSON      `json:"taken"`
-		Device    deviceJSON     `json:"device"`
-		Program   Program        `json:"program"`
-		Strings   string         `json:"strings"` // how the program stores a STRING
-		Types     []typeJSON     `json:"types"`
-		Variables []variableJSON `json:"variables"`
+	contentJSON      = contentOf[variableJSON]
+	contentOf[V any] struct {
+		Complete  bool       `json:"complete"`
+		Taken     takenJSON  `json:"taken"`
+		Device    deviceJSON `json:"device"`
+		Program   Program    `json:"program"`
+		Strings   string     `json:"strings"` // how the program stores a STRING
+		Types     []typeJSON `json:"types"`
+		Variables []V        `json:"variables"`
 	}
 	takenJSON struct {
 		By       string    `json:"by,omitempty"`
@@ -160,7 +161,11 @@ type (
 	// them, and each is decoded into memory of its size.
 	list[T any] = exactjson.List[T]
 
-	variableJSON struct {
+	// A variable has its bytes as hex, and its value for people: what the bytes convert
+	// to, which is not there when no type of the file describes the bytes, or when the
+	// variable is missing.
+	variableJSON         = variableOf[json.RawMessage, string]
+	variableOf[V, H any] struct {
 		Name       string              `json:"name"`
 		Type       string              `json:"type"`
 		Group      uint32              `json:"indexGroup"`
@@ -169,11 +174,19 @@ type (
 		DataType   uint32              `json:"dataType"`
 		Flags      uint32              `json:"flags"`
 		Attributes list[attributeJSON] `json:"attributes,omitzero"`
-		Value      json.RawMessage     `json:"value,omitempty"`
-		Hex        string              `json:"hex,omitempty"`
+		Value      V                   `json:"value,omitempty"`
+		Hex        H                   `json:"hex,omitempty"`
 		Missing    string              `json:"missing,omitempty"`
 	}
+	// variableRead is a variable of a file that is read: its value and its bytes stay
+	// where they are in the file, which has no copy of them made then.
+	variableRead = variableOf[inFile, inFile]
 )
+
+// inFile is a member that is not decoded with the others: it is read where it is.
+type inFile struct{}
+
+func (*inFile) UnmarshalJSON([]byte) error { return nil }
 
 // Write writes the snapshot as JSON. It refuses one that Read would not take.
 func (s *Snapshot) Write(w io.Writer) error {
@@ -268,65 +281,117 @@ var converted atomic.Int64
 // gives for them. A file from a stranger can say anything, so the work is bounded by the
 // text that is there: a part of a value that is a structure, a list or a value of its own
 // is a byte of the text or more, and the names that types have for other types are parts
-// without one, so a value is converted with eight parts for each byte of its text and 64,
-// and one that needs more is not that text. No text needs no conversion: the value is for
-// people, and a file without it says nothing false.
+// without one, so a value is walked with eight parts for each byte of its text and 64,
+// and one that needs more is not that text. The parts are compared with the text as they
+// come: no value is made of them. No text needs no walk: the value is for people, and a
+// file without it says nothing false.
 func valueWithin(types *adscodec.Types, s adscodec.Symbol, b, want []byte) bool {
 	if len(want) == 0 {
 		return true
 	}
 	parts := 8*len(want) + 64
 	before := parts
-	v, err := types.DecodeSymbolWithin(s, b, &parts)
+	m := matcher{want: want}
+	err := types.WalkSymbol(s, b, &parts, &m)
 	converted.Add(int64(before - parts))
-	if err != nil {
-		return false
-	}
-	got, ok := appendValue(make([]byte, 0, len(want)), v, len(want))
-	return ok && same(want, got)
+	return err == nil && m.matched()
 }
 
-// appendValue appends what encoding/json writes for plain(v), and stops when that is more
-// than most bytes: it makes no copy of the value for it.
-func appendValue(dst []byte, v any, most int) ([]byte, bool) {
-	if len(dst) > most {
-		return dst, false
+// matcher compares the parts of a value with a text: with what encoding/json writes for
+// plain of the value, with white space between the parts of the text allowed. It keeps
+// the text that is left, and nothing of the value.
+type matcher struct {
+	want    []byte
+	differs bool
+	more    bool   // a value before this one in its list or structure
+	scratch []byte // for one number or text
+}
+
+var _ adscodec.ValueWalker = (*matcher)(nil)
+
+// matched says whether the parts were all of the text.
+func (m *matcher) matched() bool {
+	return !m.differs && exactjson.Space(m.want, 0) == len(m.want)
+}
+
+// part takes one part from the text: a sign, a number, a text or a word.
+func (m *matcher) part(p []byte) {
+	if m.differs {
+		return
+	}
+	m.want = m.want[exactjson.Space(m.want, 0):]
+	if m.differs = !bytes.HasPrefix(m.want, p); !m.differs {
+		m.want = m.want[len(p):]
+	}
+}
+
+func (m *matcher) sign(c byte) {
+	m.scratch = append(m.scratch[:0], c)
+	m.part(m.scratch)
+}
+
+// next is before every value: the comma after the one before.
+func (m *matcher) next() {
+	if m.more {
+		m.sign(',')
+	}
+	m.more = true
+}
+
+// Stopped ends the walk at the first part that the text does not have.
+func (m *matcher) Stopped() bool { return m.differs }
+
+func (m *matcher) BeginStruct() { m.next(); m.sign('{'); m.more = false }
+func (m *matcher) EndStruct()   { m.sign('}'); m.more = true }
+func (m *matcher) BeginArray()  { m.next(); m.sign('['); m.more = false }
+func (m *matcher) EndArray()    { m.sign(']'); m.more = true }
+
+func (m *matcher) Member(name string) {
+	m.next()
+	m.scratch = appendText(m.scratch[:0], name)
+	m.part(m.scratch)
+	m.sign(':')
+	m.more = false
+}
+
+func (m *matcher) Value(v any) {
+	m.next()
+	if b, ok := v.([]byte); ok {
+		m.hex(b)
+		return
 	}
 	var ok bool
+	if m.scratch, ok = appendScalar(m.scratch[:0], v); !ok {
+		m.differs = true
+		return
+	}
+	m.part(m.scratch)
+}
+
+// hex takes {"hex":".."} with the bytes b from the text, and makes no text of them.
+func (m *matcher) hex(b []byte) {
+	const digits = "0123456789abcdef"
+	m.sign('{')
+	m.part([]byte(`"hex"`))
+	m.sign(':')
+	m.want = m.want[exactjson.Space(m.want, 0):]
+	if m.differs = m.differs || len(m.want) < 2*len(b)+2 || m.want[0] != '"' || m.want[2*len(b)+1] != '"'; m.differs {
+		return
+	}
+	for i, c := range b {
+		if m.want[2*i+1] != digits[c>>4] || m.want[2*i+2] != digits[c&15] {
+			m.differs = true
+			return
+		}
+	}
+	m.want = m.want[2*len(b)+2:]
+	m.sign('}')
+}
+
+// appendScalar appends what encoding/json writes for plain(v), for a value that is no
+// structure, no list and no bytes. It reports false for one that JSON has no form for.
+func appendScalar(dst []byte, v any) ([]byte, bool) {
 	switch v := v.(type) {
-	case map[string]any:
-		keys := make([]string, 0, len(v))
-		for k := range v {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		dst = append(dst, '{')
-		for i, k := range keys {
-			if i > 0 {
-				dst = append(dst, ',')
-			}
-			dst = append(appendText(dst, k), ':')
-			if dst, ok = appendValue(dst, v[k], most); !ok {
-				return dst, false
-			}
-		}
-		return append(dst, '}'), true
-	case []any:
-		dst = append(dst, '[')
-		for i, x := range v {
-			if i > 0 {
-				dst = append(dst, ',')
-			}
-			if dst, ok = appendValue(dst, x, most); !ok {
-				return dst, false
-			}
-		}
-		return append(dst, ']'), true
-	case []byte:
-		if len(dst)+2*len(v)+len(`{"hex":""}`) > most {
-			return dst, false
-		}
-		return append(hex.AppendEncode(append(dst, `{"hex":"`...), v), `"}`...), true
 	case bool:
 		return strconv.AppendBool(dst, v), true
 	case int8:
@@ -347,9 +412,34 @@ func appendValue(dst []byte, v any, most int) ([]byte, bool) {
 		return strconv.AppendUint(dst, v, 10), true
 	case string:
 		return appendText(dst, v), true
+	case float64:
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			return appendFloat(dst, v), true
+		}
+	case time.Duration:
+		return appendText(dst, v.String()), true
+	case time.Time:
+		if y := v.Year(); y >= 0 && y <= 9999 { // the years that have a form
+			return append(v.AppendFormat(append(dst, '"'), time.RFC3339Nano), '"'), true
+		}
 	}
 	b, err := json.Marshal(plain(v))
 	return append(dst, b...), err == nil
+}
+
+// appendFloat appends a number as encoding/json writes a float64: without an exponent
+// from 1e-6 to 1e21, and with one of the fewest digits otherwise.
+func appendFloat(dst []byte, f float64) []byte {
+	format := byte('f')
+	if abs := math.Abs(f); abs != 0 && (abs < 1e-6 || abs >= 1e21) {
+		format = 'e'
+	}
+	dst = strconv.AppendFloat(dst, f, format, -1, 64)
+	if n := len(dst); format == 'e' && n >= 4 && dst[n-4] == 'e' && dst[n-2] == '0' {
+		dst[n-2] = dst[n-1] // e-09 is e-9
+		dst = dst[:n-1]
+	}
+	return dst
 }
 
 // appendText appends a string as encoding/json writes it.
@@ -361,17 +451,6 @@ func appendText(dst []byte, s string) []byte {
 		}
 	}
 	return append(append(append(dst, '"'), s...), '"')
-}
-
-// same says whether the JSON in b is want, which has no white space.
-func same(b, want []byte) bool {
-	ok := true
-	exactjson.Compact(b, func(p []byte) {
-		if ok = ok && bytes.HasPrefix(want, p); ok {
-			want = want[len(p):]
-		}
-	})
-	return ok && len(want) == 0
 }
 
 // plain returns a value that JSON has a form for.
@@ -411,13 +490,7 @@ func Read(r io.Reader) (*Snapshot, error) {
 	return most.read(r)
 }
 
-var most = limits{maxFile, MaxVariables, MaxTypes, maxBytes}
-
-// maxFile is the limit of a file on this platform: MaxFile, and an eighth of it where
-// an address has 32 bits. Reading a file of MaxFile has more in use at one time than
-// such a program can have: there it is refused for its size, as any file that is too
-// large, and not when its memory is gone.
-const maxFile = MaxFile >> (3 * (1 - ^uint(0)>>63))
+var most = limits{MaxFile, MaxVariables, MaxTypes, maxBytes}
 
 type limits struct{ file, variables, types, bytes int }
 
@@ -467,11 +540,17 @@ func (l limits) read(r io.Reader) (*Snapshot, error) {
 		return nil, err
 	}
 	// The lists have their size from the start: one that grows is allocated several times.
-	c := contentJSON{Types: make([]typeJSON, 0, types), Variables: make([]variableJSON, 0, variables)}
+	c := contentOf[variableRead]{Types: make([]typeJSON, 0, types), Variables: make([]variableRead, 0, variables)}
 	if err := json.Unmarshal(f.Content, &c); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrFile, err)
 	}
-	return c.snapshot(l)
+	var inFile []byte // the variables, for their values and their bytes
+	exactjson.Members(f.Content, func(name, value []byte) {
+		if string(name) == "variables" {
+			inFile = value
+		}
+	})
+	return l.snapshot(c, inFile)
 }
 
 // smallParts is how many enumeration values, attributes and dimensions a file can have for
@@ -534,7 +613,9 @@ func named(err error) error {
 	return err
 }
 
-func (c contentJSON) snapshot(l limits) (*Snapshot, error) {
+// snapshot makes the snapshot of the content of a file. variables is its list of
+// variables as the file has it: the elements of it are those of c, one for one.
+func (l limits) snapshot(c contentOf[variableRead], variables []byte) (*Snapshot, error) {
 	addr, err := ams.ParseAddr(c.Device.Address)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrFile, err)
@@ -562,12 +643,25 @@ func (c contentJSON) snapshot(l limits) (*Snapshot, error) {
 		return nil, fmt.Errorf("%w: strings %q", ErrFile, c.Strings)
 	}
 	s.Variables = make([]Variable, 0, len(c.Variables))
-	for _, v := range c.Variables {
-		out, err := v.variable(s.Types)
-		if err != nil {
-			return nil, err
+	if err := exactjson.Each(variables, func(element []byte) error {
+		var value, bytes []byte
+		exactjson.Members(element, func(name, in []byte) {
+			switch string(name) {
+			case "value":
+				value = in
+			case "hex":
+				bytes = in
+			}
+		})
+		var v variableRead
+		if n := len(s.Variables); n < len(c.Variables) {
+			v = c.Variables[n]
 		}
+		out, err := v.variable(s.Types, value, bytes)
 		s.Variables = append(s.Variables, out)
+		return err
+	}); err != nil {
+		return nil, err
 	}
 	if err := l.values(s); err != nil { // the types were counted before they were made
 		return nil, err
@@ -662,19 +756,45 @@ func fromAttributes(of list[attributeJSON]) []adscodec.Attribute {
 	return out
 }
 
-func (v variableJSON) variable(types *adscodec.Types) (Variable, error) {
+// variable makes the variable of one of a file. value and text are its value for people
+// and its bytes as hex, as the file has them.
+func (v variableOf[V, H]) variable(types *adscodec.Types, value, text []byte) (Variable, error) {
 	out := Variable{Missing: v.Missing, Symbol: adscodec.Symbol{Name: v.Name, Type: v.Type, Group: v.Group, Offset: v.Offset, Size: v.Size,
 		DataType: v.DataType, Flags: v.Flags, Attributes: fromAttributes(v.Attributes)}}
-	b, err := hex.DecodeString(v.Hex)
+	b, err := fromHex(text)
 	if err != nil {
 		return out, fmt.Errorf("%w: %s: %w", ErrFile, v.Name, err)
 	}
-	matches := len(v.Value) == 0 // of a missing one, none
+	matches := len(value) == 0 // of a missing one, none
 	if len(b) > 0 {
-		out.Data, matches = b, valueWithin(types, out.Symbol, b, v.Value)
+		out.Data, matches = b, valueWithin(types, out.Symbol, b, value)
 	}
 	if !matches {
 		return out, fmt.Errorf("%w: the value of %s is not that of its bytes", ErrFile, v.Name)
 	}
 	return out, nil
+}
+
+// fromHex decodes the bytes of a variable from the text that a file has for them: a JSON
+// string of hex digits, null or nothing. The digits are read where they are.
+func fromHex(text []byte) ([]byte, error) {
+	if len(text) == 0 || string(text) == "null" {
+		return nil, nil
+	}
+	if n := len(text); n < 2 || text[0] != '"' || bytes.IndexByte(text, '\\') >= 0 {
+		var s string // another kind of value, or digits that are written with escapes
+		if err := json.Unmarshal(text, &s); err != nil {
+			return nil, err
+		}
+		return hex.DecodeString(s)
+	}
+	text = text[1 : len(text)-1]
+	b := make([]byte, hex.DecodedLen(len(text)))
+	if len(text)%2 != 0 {
+		return nil, hex.ErrLength
+	}
+	if _, err := hex.Decode(b, text); err != nil {
+		return nil, err
+	}
+	return b, nil
 }

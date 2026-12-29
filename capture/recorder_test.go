@@ -12,7 +12,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -21,6 +20,8 @@ import (
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/capture"
 	"github.com/otfabric/go-ads/client"
+	files "github.com/otfabric/go-ads/internal/capture"
+	"github.com/otfabric/go-ads/internal/measure"
 	"github.com/otfabric/go-ads/server"
 )
 
@@ -250,7 +251,7 @@ func TestRecorderReportOfManySamples(t *testing.T) {
 // count, or grow without a copy. TestReadTakesMemoryOfTheFile of the package that reads
 // the files has those of the other formats, with the most packets for their bytes.
 func TestRecordingTakesMemoryOfItsSize(t *testing.T) {
-	const base, factor, all = 4 << 20, 16, 48 // kept for a byte of the messages, and allocated in all for a byte of the file
+	const base, factor, all, peak, stepBytes = recordingBase, recordingKept, recordingFactor, recordingPeak, recordingStep
 	for name, mix := range map[string]struct{ size, requests, samples int }{
 		"the default":                                 {0, 600, 2000},
 		"the default, requests":                       {0, 600, 0},
@@ -294,24 +295,50 @@ func TestRecordingTakesMemoryOfItsSize(t *testing.T) {
 			"the recorder": func() (*capture.Recording, error) { return r.Recording(), nil },
 			"its file":     func() (*capture.Recording, error) { return capture.Read(bytes.NewReader(file.Bytes())) },
 		} {
-			var before, after, later runtime.MemStats
-			runtime.GC()
-			runtime.ReadMemStats(&before)
-			got, err := read()
-			runtime.ReadMemStats(&after)
-			runtime.GC()
-			runtime.ReadMemStats(&later)
+			var got *capture.Recording
+			var err error
+			steps := files.Steps()
+			took := measure.Of(func() any { got, err = read(); return got })
+			steps = files.Steps() - steps
 			if err != nil {
 				t.Fatal(err)
 			}
-			kept, made, most := int(later.HeapAlloc)-int(before.HeapAlloc), int(after.TotalAlloc-before.TotalAlloc), base+factor*sent
-			t.Logf("%s, from %s: %d bytes of messages in a file of %d: %d exchanges, %d subscriptions, %d left out: %d bytes kept (%.1f times), %d allocated (%.1f times the file), bound %d",
-				name, from, sent, file.Len(), len(got.Exchanges), len(got.Subscriptions), got.Quality.LeftOut, kept, float64(kept)/float64(sent), made, float64(made)/float64(file.Len()), most)
+			kept, made, most := took.Kept, took.Allocated, base+factor*sent
+			atOnce, work := base+peak*file.Len(), int64(file.Len())/stepBytes+16
+			t.Logf("%s, from %s: %d bytes of messages in a file of %d: %d exchanges, %d subscriptions, %d left out: %d bytes kept (%.1f times), %d allocated (%.1f times the file), bound %d, %d in use at one time (%.1f times the file, %d looks), %d steps of %d, in %v",
+				name, from, sent, file.Len(), len(got.Exchanges), len(got.Subscriptions), got.Quality.LeftOut, kept, float64(kept)/float64(sent), made, float64(made)/float64(file.Len()), most,
+				took.Peak, float64(took.Peak)/float64(file.Len()), took.Samples, steps, work, took.Time)
 			if len(got.Exchanges) != int(id) || got.Quality.Dropped != 0 || (len(got.Subscriptions) == 0) != (mix.samples == 0) || kept > most || made > base+all*file.Len() {
 				t.Errorf("%s, from %s: %d exchanges and %d subscriptions keep %d bytes, of %d allocated, for %d bytes of messages: the bounds are %d and %d",
 					name, from, len(got.Exchanges), len(got.Subscriptions), kept, made, sent, most, base+all*file.Len())
 			}
-			runtime.KeepAlive(got)
+			if took.Peak > atOnce || steps > work {
+				t.Errorf("%s, from %s: %d bytes in use at one time and %d steps for a file of %d: the bounds are %d and %d", name, from, took.Peak, steps, file.Len(), atOnce, work)
+			}
 		}
 	}
+}
+
+// What a Recording takes, as LIMITATIONS.md has it: recordingBase and recordingKept
+// times the bytes of its messages kept, recordingBase and recordingFactor times the
+// bytes of its file allocated in all, recordingBase and recordingPeak times those in use
+// at one time, and a step of reading for recordingStep bytes of the file, and 16: a
+// packet, a segment, a message or a part of one.
+const (
+	recordingBase   = 4 << 20
+	recordingKept   = 16
+	recordingFactor = 48
+	recordingPeak   = 16
+	recordingStep   = 8
+)
+
+// The figures of LIMITATIONS.md for a recording of MaxFile bytes are those of the
+// bounds here.
+func TestWorstCaseIsWhatTheDocumentSays(t *testing.T) {
+	const file int64 = capture.MaxFile
+	measure.Figures(t, "../LIMITATIONS.md", map[string]string{
+		"allocated in all":           measure.GiB(recordingBase + recordingFactor*file),
+		"kept, and in use at a time": measure.GiB(recordingBase + recordingKept*file),
+		"in use at one time":         measure.GiB(recordingBase + recordingPeak*file),
+	})
 }

@@ -23,7 +23,16 @@ import (
 	"io"
 	"reflect"
 	"strings"
+	"sync/atomic"
 )
+
+// scanned counts the bytes of the documents that this package went through, once for
+// each time: it is what the work of a reader is in steps, for the tests that bound it.
+var scanned atomic.Int64
+
+// Scanned is how many bytes of documents the package has gone through so far, each
+// counted every time that it was gone through.
+func Scanned() int64 { return scanned.Load() }
 
 // ErrName is a member that the type does not have with exactly this name, or that
 // an object has twice.
@@ -167,6 +176,7 @@ func (List[T]) sized() {}
 
 // UnmarshalJSON decodes an array as encoding/json does, and null as no list.
 func (l *List[T]) UnmarshalJSON(b []byte) error {
+	scanned.Add(int64(len(b)))
 	n := 0
 	if i := space(b, 0); i < len(b) && b[i] == '[' {
 		for i = space(b, i+1); i < len(b) && b[i] != ']'; n++ {
@@ -210,6 +220,7 @@ const (
 // escapes: one with an escape is not that name here. A value of another kind than
 // s expects ends nothing: the decoder says what is wrong with it.
 func Elements(b []byte, s *Schema, each func(keys [][]byte) error) error {
+	scanned.Add(int64(len(b)))
 	// All of this has its size from the start, whatever the document is: what a level
 	// needs beyond the first Deep is one bit, for whether it is an array.
 	var (
@@ -332,6 +343,7 @@ func Elements(b []byte, s *Schema, each func(keys [][]byte) error) error {
 // its value as they are in b. It is for a document that Elements took: of another
 // one it says nothing that can be relied on.
 func Members(b []byte, each func(name, value []byte)) {
+	scanned.Add(int64(len(b)))
 	i := space(b, 0)
 	if i == len(b) || b[i] != '{' {
 		return
@@ -350,10 +362,34 @@ func Members(b []byte, each func(name, value []byte)) {
 	}
 }
 
+// Each calls each for every element of the array that b is, as it is in b, and ends with
+// the first error of each. It is for a document that Elements took, as Members is.
+func Each(b []byte, each func(element []byte) error) error {
+	scanned.Add(int64(len(b)))
+	i := space(b, 0)
+	if i == len(b) || b[i] != '[' {
+		return nil
+	}
+	for i = space(b, i+1); i < len(b) && b[i] != ']'; i = space(b, i+1) { // behind the comma
+		end := value(b, i)
+		if end < 0 {
+			return nil
+		}
+		if err := each(b[i:end]); err != nil {
+			return err
+		}
+		if i = space(b, end); i == len(b) || b[i] != ',' {
+			return nil
+		}
+	}
+	return nil
+}
+
 // Compact calls write for the parts of the JSON document in b that are no white
 // space between its values, in their order: together they are what json.Compact
 // makes of it. It is for a document that Elements took.
 func Compact(b []byte, write func([]byte)) {
+	scanned.Add(int64(len(b)))
 	from := 0
 	for i := 0; i < len(b); {
 		switch b[i] {
@@ -381,6 +417,9 @@ func Compact(b []byte, write func([]byte)) {
 func syntax(at int) error {
 	return fmt.Errorf("%w at byte %d", ErrSyntax, at)
 }
+
+// Space is where the white space at i ends, between the values of a document.
+func Space(b []byte, i int) int { return space(b, i) }
 
 // space is where the white space at i ends.
 func space(b []byte, i int) int {

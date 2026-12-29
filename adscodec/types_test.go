@@ -795,7 +795,8 @@ func TestEnumBehindOtherData(t *testing.T) {
 }
 
 // Whatever a device sends, a table that is accepted can decode and encode
-// without a panic, and what is written comes back the same.
+// without a panic, what is written comes back the same, and a walk of a value gives
+// the parts of what it decodes to.
 func FuzzDataTypes(f *testing.F) {
 	for file, n := range map[string]uint32{twincat: 33, dotnet: 16, methods: 11} {
 		b, err := os.ReadFile(file)
@@ -834,6 +835,7 @@ func FuzzDataTypes(f *testing.F) {
 			}
 			value := make([]byte, e.Size)
 			copy(value, data)
+			walkedAs(t, types, Symbol{Name: "v", Type: e.Name, Size: e.Size}, value)
 			v, err := types.Decode(e.Name, value)
 			if err != nil {
 				continue
