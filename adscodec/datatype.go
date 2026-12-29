@@ -306,7 +306,15 @@ func ParseDataType(b []byte) (DataType, []byte, error) { return CodePage(0).Pars
 
 // ParseDataType is the function [ParseDataType] with this code page.
 func (p CodePage) ParseDataType(b []byte) (DataType, []byte, error) {
-	return parseDataType(b, 0, p, parseBudget(len(b)))
+	return parseDataType(b, 0, p, parseBudget(len(b)), false)
+}
+
+// ParseDataTypeLayout is [CodePage.ParseDataType] for a reader that only converts
+// values: the entry comes without its comment and its methods, and without those of
+// its members and of the names of its enumeration. They are passed over by their
+// length and nothing is made of them, so that an entry costs what is kept of it.
+func (p CodePage) ParseDataTypeLayout(b []byte) (DataType, []byte, error) {
+	return parseDataType(b, 0, p, parseBudget(len(b)), true)
 }
 
 // parseBudget is the memory that the entries of a table of n bytes may take.
@@ -315,7 +323,7 @@ func parseBudget(n int) *budget {
 	return &budget{limit, limit}
 }
 
-func parseDataType(b []byte, nesting int, page CodePage, room *budget) (DataType, []byte, error) {
+func parseDataType(b []byte, nesting int, page CodePage, room *budget, layout bool) (DataType, []byte, error) {
 	fail := func(format string, args ...any) (DataType, []byte, error) {
 		return DataType{}, nil, malformed(format, args...)
 	}
@@ -342,6 +350,10 @@ func parseDataType(b []byte, nesting int, page CodePage, room *budget) (DataType
 			return fail("type text %d of %d bytes does not end in the entry", i+1, l)
 		}
 		var err error
+		if layout && dst == &t.Comment {
+			b = b[l+1:]
+			continue
+		}
 		if *dst, err = page.decode(b[:l]); err != nil {
 			return DataType{}, nil, err
 		}
@@ -355,20 +367,26 @@ func parseDataType(b []byte, nesting int, page CodePage, room *budget) (DataType
 		b = b[8:]
 	}
 	for ; members > 0; members-- {
-		m, after, err := parseDataType(b, nesting+1, page, room)
+		m, after, err := parseDataType(b, nesting+1, page, room, layout)
 		if err != nil {
 			return DataType{}, nil, err
 		}
 		t.Members, b = append(t.Members, m), after
 	}
-	c := &cursor{b: b, page: page}
+	c := &cursor{b: b, page: page, layout: layout}
 	if t.Flags&TypeFlagGUID != 0 {
 		copy(t.GUID[:], c.take(16))
 	}
 	if t.Flags&TypeFlagCopyMask != 0 {
 		c.take(uint64(t.Size))
 	}
-	if t.Flags&TypeFlagMethods != 0 {
+	switch {
+	case t.Flags&TypeFlagMethods == 0:
+	case layout:
+		for n := c.uint(2); n > 0 && !c.bad; n-- {
+			c.entry()
+		}
+	default:
 		t.Methods = parseMethods(c)
 	}
 	if t.Flags&TypeFlagAttributes != 0 {
@@ -397,9 +415,21 @@ func parseDataType(b []byte, nesting int, page CodePage, room *budget) (DataType
 
 // cursor reads fields one after the other. Once one does not fit, bad stays set.
 type cursor struct {
-	b    []byte
-	bad  bool
-	page CodePage
+	b      []byte
+	bad    bool
+	page   CodePage
+	layout bool // comments are passed over
+}
+
+// comment takes a comment of n bytes and a zero byte, or passes over it.
+func (c *cursor) comment(n uint32) string {
+	if !c.layout {
+		return c.text(n)
+	}
+	if b := c.take(uint64(n) + 1); len(b) == 0 || b[n] != 0 {
+		c.bad = true
+	}
+	return ""
 }
 
 func (c *cursor) take(n uint64) []byte {
@@ -485,9 +515,9 @@ func parseEnumInfo(c *cursor, names []EnumValue) {
 	infos := make([]EnumValue, len(names))
 	for i := range infos {
 		n := c.uint(2)
-		one := &cursor{b: c.take(uint64(max(n, 2) - 2)), bad: c.bad, page: c.page}
+		one := &cursor{b: c.take(uint64(max(n, 2) - 2)), bad: c.bad, page: c.page, layout: c.layout}
 		comment, attributes := one.uint(1), one.uint(1)
-		infos[i].Comment = one.text(comment)
+		infos[i].Comment = one.comment(comment)
 		for ; attributes > 0 && !one.bad; attributes-- {
 			name, value := one.uint(1), one.uint(1)
 			infos[i].Attributes = append(infos[i].Attributes, Attribute{one.text(name), one.text(value)})
@@ -515,7 +545,7 @@ func (p CodePage) ParseDataTypes(b []byte, count uint32) ([]DataType, error) {
 	var out []DataType
 	room := parseBudget(len(b))
 	for ; count > 0; count-- {
-		t, rest, err := parseDataType(b, 0, p, room)
+		t, rest, err := parseDataType(b, 0, p, room, false)
 		if err != nil {
 			return nil, err
 		}

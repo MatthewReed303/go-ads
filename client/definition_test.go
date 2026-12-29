@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/otfabric/go-ads/adscodec"
+	"github.com/otfabric/go-ads/ams"
 )
 
 func typeEntry(name, typ string, id, size uint32, members ...adscodec.DataType) adscodec.DataType {
@@ -282,7 +283,8 @@ func TestDefinitionFails(t *testing.T) {
 // entries that keep the most for their bytes. LIMITATIONS.md has the bounds: a
 // definition keeps no more than Limits.TypeMemory, 4 MiB by default, whether the symbol
 // is taken or refused, and all that the client allocates until then is at most 8 times
-// that limit and 8 MiB. Each kind of entry is served twice: as more types than the limit
+// that limit, 8 MiB and twice the bytes of the answers: see
+// TestDefinitionOfEntriesThatAreNotKept for entries of which little is kept. Each kind of entry is served twice: as more types than the limit
 // has room for, and as two fewer than were asked for then, which is taken.
 func TestDefinitionMemory(t *testing.T) {
 	numbers := make([]adscodec.EnumValue, 14400)
@@ -319,7 +321,7 @@ func TestDefinitionMemory(t *testing.T) {
 				if !errors.Is(err, want) || (err == nil) != (want == nil) {
 					t.Errorf("%s, %d types: %v", name, asked, err)
 				}
-				if kept > most || made > 8*most+8<<20 {
+				if kept > most || made > 8*most+8<<20+definitionAnswers*bytes {
 					t.Errorf("%s: %d bytes kept and %d allocated, with a limit of %d", name, kept, made, most)
 				}
 				if want == nil && 8*kept < most && got > 100 {
@@ -383,3 +385,107 @@ func definitionOf(t *testing.T, entry func(name, next string) adscodec.DataType,
 	runtime.KeepAlive(def)
 	return asked, int(after.TotalAlloc - before.TotalAlloc), max(int(later.HeapAlloc)-int(before.HeapAlloc), 0), bytes, err
 }
+
+// The entries that have the most bytes for what is kept of them: comments and methods,
+// which say nothing about the bytes of a value and of which nothing is made. The
+// symbol is refused for the bytes of its entries, or taken with two entries fewer, and
+// what the client allocates until then is bounded by the bytes of the answers.
+func TestDefinitionOfEntriesThatAreNotKept(t *testing.T) {
+	method := adscodec.Method{Name: "M", Comment: strings.Repeat("c", 900), Parameters: []adscodec.Parameter{{Name: "p", Type: "INT", Size: 2, Comment: strings.Repeat("d", 900)}}}
+	methods := make([]adscodec.Method, 12)
+	for i := range methods {
+		methods[i] = method
+	}
+	for name, entry := range map[string]func(name, next string) adscodec.DataType{
+		"a comment": func(name, next string) adscodec.DataType {
+			return adscodec.DataType{Name: name, Type: next, Size: 2, Comment: strings.Repeat("c", 30_000)}
+		},
+		"methods with comments": func(name, next string) adscodec.DataType {
+			e := adscodec.DataType{Name: name, Type: next, Size: 2, Comment: strings.Repeat("c", 6_000), Methods: methods}
+			e.Flags |= adscodec.TypeFlagMethods
+			return e
+		},
+		"comments of the names of numbers": func(name, next string) adscodec.DataType {
+			e := typeEntry(name, "SINT", 16, 1, typeEntry("m", next, bigType, 4))
+			e.Enum = make([]adscodec.EnumValue, 120)
+			for i := range e.Enum {
+				e.Enum[i] = adscodec.EnumValue{Name: "n", Value: int64(i), Comment: strings.Repeat("c", 250)}
+			}
+			e.Flags |= adscodec.TypeFlagEnum | adscodec.TypeFlagEnumInfo
+			return e
+		},
+	} {
+		const frame = 16 << 20 // Limits.FrameData by default
+		var replies [][]byte
+		for i, size := 0, 0; size <= frame; i++ {
+			e, err := entry(fmt.Sprintf("T_%d", i), fmt.Sprintf("T_%d", i+1)).Append(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replies = append(replies, append(make([]byte, ams.HeaderLen), counted(e...)...))
+			size += len(e)
+		}
+		for _, count := range []int{len(replies), len(replies) - 2} {
+			var before, after runtime.MemStats
+			bytes := 0
+			var err error
+			run(t, []Option{WithLimits(Limits{Types: 1 << 20})}, func(t *testing.T, c *Client, d *device) {
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					for {
+						h, err := d.Next()
+						if err != nil {
+							return
+						}
+						b, _ := d.Body()
+						reply, which := codeOnly(adscodec.CodeSymbolNotFound), -1
+						if r, err := adscodec.ParseReadRequest(b); h.Command == adscodec.CmdRead && err == nil && r.Group == adscodec.GroupSymbolVersion {
+							reply = counted(1)
+						}
+						if r, err := adscodec.ParseReadWriteRequest(b); h.Command == adscodec.CmdReadWrite && err == nil && r.Group == adscodec.GroupTypeByName {
+							var i int
+							if _, err := fmt.Sscanf(string(r.Data), "T_%d\x00", &i); err == nil && i < count {
+								which = i
+							}
+						}
+						h = answerTo(h)
+						if which < 0 {
+							d.send(h, reply)
+							continue
+						}
+						// The answer has room for its header: the device of the test
+						// makes nothing for it.
+						frame := replies[which]
+						h.Length = uint32(len(frame) - ams.HeaderLen)
+						h.Append(frame[:0])
+						bytes += int(h.Length)
+						if _, err := d.Write(frame); err != nil {
+							return
+						}
+					}
+				}()
+				runtime.GC()
+				runtime.ReadMemStats(&before)
+				_, err = c.Device(plcAddr).define(t.Context(), adscodec.Symbol{Name: "Main.x", Type: "T_0", DataType: bigType, Size: 4})
+				runtime.ReadMemStats(&after)
+				_ = c.Close()
+				<-done
+			})
+			made, bound := int(after.TotalAlloc-before.TotalAlloc), definitionAnswers*bytes+8*definitionMemory+8<<20
+			t.Logf("%s: %d answers with %d bytes: %d bytes allocated of %d (%d %%): %v", name, min(count, len(replies)), bytes, made, bound, 100*made/bound, err)
+			// The names of numbers are kept, and their memory is over before their bytes.
+			if refused := count == len(replies) || strings.Contains(name, "numbers"); refused != errors.Is(err, ErrLimit) || !refused && err != nil {
+				t.Errorf("%s, %d entries: %v", name, count, err)
+			}
+			if made > bound {
+				t.Errorf("%s: %d bytes allocated for %d bytes of answers, and the bound is %d", name, made, bytes, bound)
+			}
+		}
+	}
+}
+
+// definitionAnswers is how many times the bytes of the answers a definition allocates
+// at most beyond 8 times Limits.TypeMemory and 8 MiB: an answer is read into memory of
+// its own.
+const definitionAnswers = 2

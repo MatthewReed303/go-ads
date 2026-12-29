@@ -97,7 +97,9 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 	def.types = map[string]adscodec.DataType{}
 	// The entries of one symbol have no more bytes together than the type table of the
 	// device may have.
-	lookup, room := d.typeEntry, int(d.c.cfg.limits.FrameData)
+	lookup, room := func(ctx context.Context, name string) (adscodec.DataType, int, error) {
+		return d.typeEntry(ctx, name, true)
+	}, int(d.c.cfg.limits.FrameData)
 	// And they take no more memory together than one type table may: an entry can be
 	// many times larger here than in its answer.
 	memory := cmp.Or(d.c.cfg.limits.TypeMemory, definitionMemory)

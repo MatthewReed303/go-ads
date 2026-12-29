@@ -63,10 +63,11 @@ func (t *DataType) own() int {
 
 // Memory is an upper bound of what the entry keeps of memory, in bytes, with all that
 // it points to: its members, its texts and its lists, each with the room that it has
-// and with what the allocator rounds it up to. A caller that keeps entries from several
+// and with what the allocator rounds it up to, as it does the entry itself when that is
+// kept alone. A caller that keeps entries from several
 // answers of a device can bound them together with it. It is more than the estimate
 // that [TypeLimits].Memory goes by, which is for the entries of one table.
-func (t DataType) Memory() int { return sizeOf[DataType]() + t.kept() }
+func (t DataType) Memory() int { return pieceRoom(sizeOf[DataType]()) + t.kept() }
 
 // sizeOf is the size of a T, without what it points to.
 func sizeOf[T any]() int { return int(reflect.TypeFor[T]().Size()) }

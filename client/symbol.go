@@ -165,12 +165,13 @@ func (d *Device) ReadByName(ctx context.Context, name string, length int) ([]byt
 //
 // Not every device has the command: this index group is not published.
 func (d *Device) Type(ctx context.Context, name string) (adscodec.DataType, error) {
-	t, _, err := d.typeEntry(ctx, name)
+	t, _, err := d.typeEntry(ctx, name, false)
 	return t, err
 }
 
-// typeEntry is Type that also says how many bytes the entry has.
-func (d *Device) typeEntry(ctx context.Context, name string) (adscodec.DataType, int, error) {
+// typeEntry is Type that also says how many bytes the entry has. With layout it makes
+// nothing of what says nothing about the bytes of a value: the comments and the methods.
+func (d *Device) typeEntry(ctx context.Context, name string, layout bool) (adscodec.DataType, int, error) {
 	request, err := d.nameData(ctx, name)
 	if err != nil {
 		return adscodec.DataType{}, 0, err
@@ -180,6 +181,10 @@ func (d *Device) typeEntry(ctx context.Context, name string) (adscodec.DataType,
 		return adscodec.DataType{}, 0, fmt.Errorf("type %q: %w", name, err)
 	}
 	t, err := parseText(ctx, d, b, func(page adscodec.CodePage) (adscodec.DataType, error) {
+		if layout {
+			t, _, err := page.ParseDataTypeLayout(b)
+			return t, err
+		}
 		t, _, err := page.ParseDataType(b)
 		return t, err
 	})
