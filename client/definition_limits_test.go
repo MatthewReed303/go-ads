@@ -57,18 +57,26 @@ func TestEveryLimitOfADefinitionAtItAndOneOver(t *testing.T) {
 	// the three, which are not next to each other and so add independently.
 	ofMemory := func(t *testing.T, n int) []adscodec.DataType {
 		names := numbered(n / cost(chain([]string{"T_10000", "T_10001"}, nil)[0]))
-		for cost(chain(numbered(len(names)+1), nil)...) <= n {
-			names = numbered(len(names) + 1)
+		for all := cost(chain(names, nil)...); ; {
+			// One more: the one that was last names it now, and it is the last.
+			more := numbered(len(names) + 1)
+			end := len(names) - 1
+			all += cost(chain(more[end:], nil)...) - cost(chain(names[end:], nil)...)
+			if all > n {
+				break
+			}
+			names = more
 		}
 		const longest = 200
 		// With one type fewer when the rest is too little for a longer name.
 		for _, names := range [][]string{names, numbered(len(names) - 1)} {
 			last := len(names) - 1
 			rest := n - cost(chain(names, nil)...)
-			added := func(at, letters int) int {
-				longer := slices.Clone(names)
-				longer[at] += strings.Repeat("A", letters)
-				return cost(chain(longer, nil)[at-1:at+1]...) - cost(chain(names, nil)[at-1:at+1]...)
+			added := func(at, letters int) int { // to that one, and to the one before that names it
+				near := slices.Clone(names[at-1 : min(at+2, len(names))])
+				before := cost(chain(near, nil)[:2]...)
+				near[1] += strings.Repeat("A", letters)
+				return cost(chain(near, nil)[:2]...) - before
 			}
 			var adds [3][longest]int
 			third := map[int]int{}
