@@ -141,7 +141,7 @@ Rows of the lifecycle and concurrency standards of otfabric/engineering. Long-li
 | C9 Store fails after a commit | n/a: nothing is stored | n/a |
 | C10 Panic, `runtime.Goexit` | `TestHandlers`, `TestSessionHandler` | `TestHandlers`, `TestAuthorizerFails`, `TestEventFunctionPanics`, `TestReaderPanics`, `TestLoginFunctionFails` |
 | C11 Close with an abandoned callback | `TestCloseWithBlockedHandler` | `TestCloseWithHandlers` |
-| C12 Cost without a callback | n/a: there is no earlier version to compare with | n/a |
+| C12 Cost without a callback | `TestRequestAllocations` pins the allocations of a request with no logger and no recorder | `TestRequestAllocations` of package server: no events, no logger, no authorizer |
 
 `discovery.Responder` has no connections, sessions or queues, so only these rows apply:
 

@@ -282,10 +282,15 @@ func classifyApart(h ams.Header, q *apart, length int) AccessRequest {
 // For one that is not, it returns the code of the answer, after the event. It waits on
 // the goroutine that reads the connection, without a lock.
 func (c *link) allows(q AccessRequest) (adscodec.ReturnCode, bool) {
-	h := c.h
-	if h.cfg.authorizer == nil {
-		return adscodec.CodeOK, true
+	if c.h.cfg.authorizer == nil {
+		return adscodec.CodeOK, true // and nothing is allocated for the question
 	}
+	return c.decide(q)
+}
+
+// decide is allows with an authorizer.
+func (c *link) decide(q AccessRequest) (adscodec.ReturnCode, bool) {
+	h := c.h
 	q.ConnID, q.Remote, q.Identity, q.Secure = c.id, c.remote, c.identity, c.secure
 	refuse := func(cause Cause, err error) (adscodec.ReturnCode, bool) {
 		code := adscodec.CodeAccessDenied

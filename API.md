@@ -63,7 +63,7 @@ The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.
 | `ReadOptions`, `WriteOptions`, `AppendOptions`, `RenameOptions` | What a caller permits: a file that grows, replacing a file, checking the size only |
 | `FileReport`, `FileState`, `FileUnchanged`, `FileChanged`, `FileUnknown`, `Verification`, `VerificationNone`, `VerificationSize`, `VerificationSHA256` | What was sent, acknowledged and verified, and what is known about the file |
 | `FileError`, `ErrFileContent`, `ErrFileChanged`, `ErrFileExists`, `ErrDirectory`, `ErrSearchOpen`, `ErrFileOpen` | See [ERRORS.md](ERRORS.md#files) |
-| `Client.Stats` | Counters, see [OBSERVABILITY.md](OBSERVABILITY.md) |
+| `Client.Stats`, `Stats`, `Latency`, `LatencyBounds` | Counters, how requests ended, and a histogram of the time of the answers with fixed buckets; see [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `WithTLS`, `DefaultSecurePort`, `Client.Secure` | **Experimental.** Secure ADS, and what is known about the router at the other end. See [Package `secure`](#package-secure) |
 | `WithRegistration`, `LocalRouterAddress` | **Experimental.** For a program on the machine of an AMS router: it gets a port of that router and needs no route |
 | `RegisterSecure` | **Experimental.** The first route with Secure ADS: sends a user and a password once, after the certificate matched a fingerprint. `Dial` never sends a password |
