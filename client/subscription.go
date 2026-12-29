@@ -498,7 +498,9 @@ func (s *Subscription) Unsubscribe(ctx context.Context) error {
 //
 // The connection is closed in any case, at the latest when ctx ends, and Shutdown
 // returns then: also when the connection was ending before, by itself or by a Close
-// that still waits. A connection
+// that still waits. With [WithRegistration] the port is given back to the router also
+// when ctx has ended: Shutdown returns then as well, and the connection is closed when
+// the router has confirmed, a second later at most. A connection
 // that waits for application code when it closes, as that of package adsmqtt does for
 // its function of events, is closed with ctx and waits no longer than that. An error
 // means that a device may have kept a subscription: it did not confirm a removal,
@@ -522,7 +524,11 @@ func (c *Client) Shutdown(ctx context.Context) error {
 	select {
 	case <-stopped:
 	case <-ctx.Done():
-		_ = transport.CloseContext(ctx, c.conn)
+		// A port of the router is being given back, and that is not cut short: Shutdown
+		// does not wait for it, and it closes the connection itself.
+		if !c.givesBack() {
+			_ = transport.CloseContext(ctx, c.conn)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("shutdown: a device may have kept subscriptions: %w", err)
@@ -632,6 +638,14 @@ func (c *Client) take(s *Subscription, background func()) bool {
 		c.startLocked(true, background)
 	}
 	return true
+}
+
+// givesBack reports whether the end of the connection gives a port back to the router,
+// which closes the connection when that is done or has taken too long.
+func (c *Client) givesBack() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hangUp != nil && !c.broken.Load()
 }
 
 // closeWithin gives a connection that waits for application code when it closes until ctx

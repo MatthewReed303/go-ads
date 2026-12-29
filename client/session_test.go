@@ -1404,6 +1404,12 @@ func TestSessionShutdownTakesNoLongerThanItsContext(t *testing.T) {
 		"the connection has just ended": func(_ *testing.T, p *plant, _ *client.Session, _ chan struct{}) {
 			p.cut(nil)
 		},
+		"a new connection that is not made yet": func(_ *testing.T, p *plant, _ *client.Session, hold chan struct{}) {
+			p.mu.Lock()
+			p.dialed = func() { <-hold }
+			p.mu.Unlock()
+			p.cut(nil)
+		},
 	} {
 		for _, within := range []time.Duration{0, 300 * time.Millisecond} {
 			session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
@@ -1426,5 +1432,33 @@ func TestSessionShutdownTakesNoLongerThanItsContext(t *testing.T) {
 				p.delay.Store(0)
 			})
 		}
+	}
+}
+
+// Shutdown of the connection of a session, too, takes no longer than its context while a
+// handler of a subscription does not return.
+func TestClientShutdownWithAHandlerThatDoesNotReturn(t *testing.T) {
+	for _, within := range []time.Duration{0, 300 * time.Millisecond} {
+		session(t, counter, func(t *testing.T, p *plant, s *client.Session) {
+			hold := make(chan struct{})
+			defer close(hold)
+			if _, err := s.Subscribe(t.Context(), plcAddr, "Main.x", client.SubscribeRequest{}, func(client.Update) { <-hold }); err != nil {
+				t.Fatal(err)
+			}
+			set(t, p.plc, 7)
+			time.Sleep(1500 * time.Millisecond) // the handler has it
+			c, err := s.Client()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), within)
+			defer cancel()
+			start := time.Now()
+			_ = c.Shutdown(ctx)
+			if took := time.Since(start); took > within || c.Err() == nil {
+				t.Errorf("Shutdown with %v took %v, and the connection: %v", within, took, c.Err())
+			}
+			p.cut(errors.New("no route")) // the session makes no other one
+		})
 	}
 }

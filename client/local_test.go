@@ -100,6 +100,42 @@ func TestRegistration(t *testing.T) {
 	})
 }
 
+// Shutdown with a context that has ended returns at once, and the router still gets the
+// port back: the connection is closed when the router has confirmed that, or a second
+// later when it does not.
+func TestShutdownGivesThePortBackWithoutWaiting(t *testing.T) {
+	for _, silent := range []bool{false, true} {
+		withRegistration(t, func(t *testing.T, l *localTest) {
+			l.silent = silent
+			l.ports <- registered
+			c, err := Dial(t.Context(), "127.0.0.1", WithRegistration(0), WithDialer(l.dial))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			start := time.Now()
+			_ = c.Shutdown(ctx)
+			if took := time.Since(start); took > 0 || c.Err() == nil {
+				t.Errorf("Shutdown took %v, and the connection: %v", took, c.Err())
+			}
+			synctest.Wait()
+			select {
+			case port := <-l.back:
+				if port != registered.Port {
+					t.Errorf("port %d", port)
+				}
+			default:
+				t.Error("the router did not get the port back")
+			}
+			<-c.Done()
+			if took, most := time.Since(start), map[bool]time.Duration{false: 0, true: transport.GiveBack}[silent]; took != most {
+				t.Errorf("the connection ended after %v, want %v", took, most)
+			}
+		})
+	}
+}
+
 // The end of a client whose router does not answer any more takes a second.
 func TestRegistrationGiveBackTimeout(t *testing.T) {
 	withRegistration(t, func(t *testing.T, l *localTest) {

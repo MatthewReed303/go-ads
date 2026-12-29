@@ -9,11 +9,13 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"maps"
 	"net"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,11 +98,16 @@ func outcomes(s Stats) uint64 {
 }
 
 // The types of the package with calls that take a context, and are not in the table of
-// [TestEveryCallCountsItsRequests]: each is made by a call that is in it, or is a
-// session, which counts in the clients that it makes.
-var notCalledHere = []string{
-	"MethodHandle", "Session", "SessionSubscription", "Subscription", "Types", "Variable",
-}
+// [TestEveryCallCountsItsRequests]. What only an answer of a device gives, a type table
+// of this connection and what is opened with it, and a subscription, is called by
+// [TestCallsOnWhatADeviceGaveCountTheirRequests], with the calls of a device that take
+// one of them. A session makes its requests with the calls of the client that it has
+// then, and counts in it.
+var (
+	givenByADevice = []string{"MethodHandle", "Subscription", "Types", "Variable"}
+	withADevice    = []string{"Device.OpenMethod", "Device.CallMethod", "Device.SumUnsubscribe"}
+	notCalledHere  = []string{"Session", "SessionSubscription"}
+)
 
 // argument makes a value for a parameter of a call, with which the call asks for a request.
 func argument(t reflect.Type, method string, h *Handle) reflect.Value {
@@ -177,27 +184,24 @@ func argument(t reflect.Type, method string, h *Handle) reflect.Value {
 	}
 }
 
-// Every call of a client, a device and the services of a device that takes a context is
-// made here against a device that answers in one way, and a client in one state. Each
-// request that was sent and did not give the call what it asked for counts in one of the
-// outcomes, and none counts twice; a request that was not sent counts once too. The calls
-// are found in the types, and the types in the source of the package: a new one is
-// called here, or the test fails for it.
-func TestEveryCallCountsItsRequests(t *testing.T) {
-	type state struct {
-		name     string
-		how      answering
-		opts     []Option
-		before   func(c *Client, cancel context.CancelFunc)
-		expected func(t *testing.T, call string, sent uint64, d Stats, err error, asks bool)
-	}
+// counting is a state of a device and a client, and what the counters of a call are in it.
+type counting struct {
+	name     string
+	how      answering
+	opts     []Option
+	before   func(c *Client, cancel context.CancelFunc)
+	expected func(t *testing.T, call string, sent uint64, d Stats, err error, asks bool)
+}
+
+// countingStates are the states that a call is made in, with what it must count there.
+func countingStates() []counting {
 	only := func(t *testing.T, call, name string, got, all uint64) {
 		t.Helper()
 		if got != all {
 			t.Errorf("%s: %d outcomes, of which %d are %s", call, all, got, name)
 		}
 	}
-	states := []state{
+	return []counting{
 		{name: "an answer", how: usable, expected: func(t *testing.T, call string, sent uint64, d Stats, err error, _ bool) {
 			if n := outcomes(d); err == nil && n != 0 || n > sent || err != nil && sent == 1 && n != 1 {
 				t.Errorf("%s: %d requests, %d outcomes, %v", call, sent, n, err)
@@ -247,6 +251,16 @@ func TestEveryCallCountsItsRequests(t *testing.T) {
 			only(t, call, "not sent", d.NotSent, outcomes(d))
 		}},
 	}
+}
+
+// Every call of a client, a device and the services of a device that takes a context is
+// made here against a device that answers in one way, and a client in one state. Each
+// request that was sent and did not give the call what it asked for counts in one of the
+// outcomes, and none counts twice; a request that was not sent counts once too. The calls
+// are found in the types, and the types in the source of the package: a new one is
+// called here, or the test fails for it.
+func TestEveryCallCountsItsRequests(t *testing.T) {
+	states := countingStates()
 	receivers := func(c *Client) []any {
 		d, sys, master := c.Device(plcAddr), c.SystemService(plcAddr.NetID), c.EtherCATMaster(plcAddr.NetID)
 		_, of := d.hold(context.Background())
@@ -257,9 +271,9 @@ func TestEveryCallCountsItsRequests(t *testing.T) {
 			&Handle{d: d, of: of, handle: 1, symbol: adscodec.Symbol{Name: "Main.x", Size: 4}},
 		}
 	}
-	// Those that end the client, or wait for its end, ask for nothing. The others need what
-	// only an answer of a device gives: a type table of this connection, and a subscription.
-	without := []string{"Client.Shutdown", "Client.Wait", "Device.OpenMethod", "Device.CallMethod", "Device.SumUnsubscribe"}
+	// Those that end the client, or wait for its end, ask for nothing. The others are
+	// called by the test of what a device gave.
+	without := append([]string{"Client.Shutdown", "Client.Wait"}, withADevice...)
 	// A message for the log of a device has no answer, and ends when it is sent.
 	oneWay := []string{"Log.Write"}
 	asks := map[string]bool{}
@@ -362,9 +376,144 @@ func TestEveryCallCountsItsRequests(t *testing.T) {
 			if index, ok := recv.(*ast.IndexExpr); ok {
 				recv = index.X
 			}
-			if id, ok := recv.(*ast.Ident); ok && !slices.Contains(types, id.Name) && !slices.Contains(notCalledHere, id.Name) {
+			if id, ok := recv.(*ast.Ident); ok && !slices.Contains(types, id.Name) && !slices.Contains(givenByADevice, id.Name) && !slices.Contains(notCalledHere, id.Name) {
 				t.Errorf("%s.%s is not called by this test", id.Name, fn.Name.Name)
 			}
+		}
+	}
+	for name, asked := range asks {
+		if !asked {
+			t.Errorf("%s asked for no request: the test has no arguments for it", name)
+		}
+	}
+}
+
+// The calls that need what only an answer of a device gives are made here, each against a
+// device that has a type table with a method, a variable and a subscription, and that
+// answers every request after those in one way, with a client in one state: the calls of
+// a type table, of a method that was opened, of a variable that was opened and of a
+// subscription, and those of a device that take one of them. They count as the others
+// do. The calls are found in the types, so a new one is called here. Two states of the
+// other test are not here: an answer that is no answer of its kind is one that this
+// device does not make, and a client without memory for a request cannot ask for what
+// the calls need.
+func TestCallsOnWhatADeviceGaveCountTheirRequests(t *testing.T) {
+	type call struct {
+		name string
+		do   func(ctx context.Context) error
+	}
+	special := map[string][]any{
+		"MethodHandle.Call": {inputs},
+		"Variable.ReadInto": {new(any)},
+		"Variable.Write":    {any(int16(5))},
+	}
+	// It waits for the end of a subscription, and asks for nothing.
+	without := []string{"Subscription.Wait"}
+	asks, called := map[string]bool{}, map[string]bool{}
+	for _, st := range countingStates() {
+		mode, here := map[answering]int32{usable: 0, deviceError: 1, silence: 2}[st.how]
+		if !here || st.name == "no memory for a request" {
+			continue
+		}
+		t.Run(st.name, func(t *testing.T) {
+			for i, total := 0, 1; i < total; i++ {
+				run(t, []Option{WithRequestTimeout(5 * time.Millisecond)}, func(t *testing.T, c *Client, d *device) {
+					p := methodProgram(t)
+					p.around = map[string]adscodec.Symbol{"x": p.entry, "y": {Name: "y", Type: "INT", Size: 2, DataType: 2}}
+					p.vars["y"] = []byte{1, 0}
+					var how atomic.Int32
+					p.fail, p.silent = func(int) bool { return how.Load() == 1 }, func(int) bool { return how.Load() == 2 }
+					go p.run(t, d, nil)
+					dev := c.Device(plcAddr)
+					types, err := dev.Types(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					m, err := dev.OpenMethod(t.Context(), types, "x", "START")
+					if err != nil {
+						t.Fatal(err)
+					}
+					v, err := Open[any](t.Context(), types, "y")
+					if err != nil {
+						t.Fatal(err)
+					}
+					subscription, err := dev.Subscribe(t.Context(), SubscribeRequest{Length: 1}, func(Sample) {})
+					if err != nil {
+						t.Fatal(err)
+					}
+					calls := []call{
+						{"Device.OpenMethod", func(ctx context.Context) error { _, err := dev.OpenMethod(ctx, types, "x", "START"); return err }},
+						{"Device.CallMethod", func(ctx context.Context) error {
+							_, err := dev.CallMethod(ctx, types, "x", "START", inputs)
+							return err
+						}},
+						{"Device.SumUnsubscribe", func(ctx context.Context) error {
+							_, err := dev.SumUnsubscribe(ctx, []*Subscription{subscription})
+							return err
+						}},
+					}
+					for _, r := range []any{types, m, v, subscription} {
+						rv := reflect.ValueOf(r)
+						kind, _, _ := strings.Cut(rv.Type().Elem().Name(), "[")
+						for n := range rv.NumMethod() {
+							method, name := rv.Method(n), kind+"."+rv.Type().Method(n).Name
+							if ft := method.Type(); ft.NumIn() == 0 || ft.In(0) != reflect.TypeFor[context.Context]() || slices.Contains(without, name) {
+								continue
+							}
+							calls = append(calls, call{name, func(ctx context.Context) error {
+								in := []reflect.Value{reflect.ValueOf(ctx)}
+								for _, a := range special[name] {
+									in = append(in, reflect.ValueOf(a))
+								}
+								for p := len(in); p < method.Type().NumIn(); p++ {
+									in = append(in, argument(method.Type().In(p), rv.Type().Method(n).Name, nil))
+								}
+								out := method.Call(in)
+								err, _ := out[len(out)-1].Interface().(error)
+								return err
+							}})
+						}
+					}
+					total = len(calls)
+					one := calls[i]
+					called[one.name] = true
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					how.Store(mode)
+					if st.before != nil {
+						st.before(c, cancel)
+					}
+					before := c.Stats()
+					err = one.do(ctx)
+					after := c.Stats()
+					delta := Stats{
+						DeviceErrors: after.DeviceErrors - before.DeviceErrors, Timeouts: after.Timeouts - before.Timeouts,
+						Cancelled: after.Cancelled - before.Cancelled, ConnectionLost: after.ConnectionLost - before.ConnectionLost,
+						NotSent: after.NotSent - before.NotSent, Invalid: after.Invalid - before.Invalid,
+					}
+					sent := after.Requests - before.Requests
+					if st.before == nil && st.how != silence {
+						asks[one.name] = asks[one.name] || sent > 0
+					}
+					if strings.HasSuffix(one.name, "nsubscribe") && st.name == "a connection that ended" && err == nil && sent+outcomes(delta) == 0 {
+						return // the subscription ended with the connection: there is nothing to ask for
+					}
+					if err != nil && st.before == nil && st.how == usable {
+						t.Errorf("%s: %v", one.name, err)
+					}
+					st.expected(t, one.name, sent, delta, err, asks[one.name])
+				})
+			}
+		})
+	}
+	for _, name := range withADevice {
+		if !called[name] {
+			t.Errorf("%s is not called by this test", name)
+		}
+	}
+	for _, kind := range givenByADevice {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(called)), func(name string) bool { return strings.HasPrefix(name, kind+".") }) {
+			t.Errorf("no call of %s is made by this test", kind)
 		}
 	}
 	for name, asked := range asks {

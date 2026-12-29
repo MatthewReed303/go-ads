@@ -45,6 +45,8 @@ type program struct {
 	silent  func(n int) bool // the device does not answer request n; nil for never
 	result  func() []byte    // the answer to a method call; none when it is empty
 	called  [][]byte         // the inputs of the calls
+
+	subscribed uint32 // subscriptions that were made: the handle of the last
 }
 
 // run serves the program until the connection ends. before is called for each
@@ -165,6 +167,9 @@ func (p *program) answer(t *testing.T, command uint16, b []byte) []byte {
 		if r.Group == adscodec.GroupSumRead || r.Group == adscodec.GroupSumWrite || r.Group == adscodec.GroupSumReadWrite {
 			return p.sum(t, r)
 		}
+		if r.Group == adscodec.GroupSumDeleteNotification {
+			return counted(make([]byte, 4*r.Offset)...) // each has ended
+		}
 		if r.Group == adscodec.GroupValueByHandle {
 			p.called = append(p.called, r.Data)
 			if answer = p.result(); len(answer) == 0 {
@@ -231,6 +236,11 @@ func (p *program) answer(t *testing.T, command uint16, b []byte) []byte {
 		} else {
 			p.written = append(p.written, r.Data)
 		}
+	case adscodec.CmdAddNotification:
+		p.subscribed++
+		answer = ok(number(p.subscribed)...)
+	case adscodec.CmdDeleteNotification:
+		answer = ok()
 	default:
 		t.Errorf("request %d", command)
 	}

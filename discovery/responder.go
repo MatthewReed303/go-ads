@@ -274,7 +274,9 @@ func (r *Responder) stop() {
 // that is being answered get its answer, and then does what Close does. A route
 // request whose handler runs is answered when the handler returns, or after the time
 // of [WithHandlerTimeout]. When ctx ends first, Shutdown closes at once and returns
-// the error of ctx; that request then has no answer.
+// the error of ctx; that request then has no answer. It does not wait then for a Serve
+// to return: one whose connection does not end a read or a write when it is closed
+// returns when the connection lets it.
 //
 // It is safe to call more than once and from multiple goroutines, and together with
 // Close, which wins. A handler must not call it: it would wait for itself.
@@ -289,7 +291,6 @@ func (r *Responder) Shutdown(ctx context.Context) error {
 		err = ctx.Err()
 	}
 	_ = r.Close()
-	<-done
 	return err
 }
 

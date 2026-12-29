@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"runtime"
 	"strings"
 	"sync"
@@ -282,6 +283,70 @@ func TestResponderShutdownCutShort(t *testing.T) {
 	}
 	never, err := NewResponder(info, nil)
 	if err != nil || never.Shutdown(t.Context()) != nil {
+		t.Error(err)
+	}
+}
+
+// stubborn is a connection whose read does not end when it is closed or gets a deadline:
+// it ends when the test lets it.
+type stubborn struct {
+	net.PacketConn
+	reading, release chan struct{}
+}
+
+func (c stubborn) ReadFrom([]byte) (int, net.Addr, error) {
+	close(c.reading)
+	<-c.release
+	return 0, nil, net.ErrClosed
+}
+
+// Shutdown takes no longer than its context, whatever the responder does then: with a
+// handler that does not return, and with a connection whose read does not end.
+func TestResponderShutdownTakesNoLongerThanItsContext(t *testing.T) {
+	leakcheck.Check(t)
+	const patience = 50 * time.Millisecond
+	within := func(r *Responder) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), patience)
+		defer cancel()
+		start, ended := time.Now(), make(chan error, 1)
+		go func() { ended <- r.Shutdown(ctx) }()
+		select {
+		case err := <-ended:
+			if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took < patience {
+				t.Errorf("%v after %v", err, took)
+			}
+		case <-time.After(3 * time.Second):
+			t.Errorf("Shutdown with a context of %v did not return in 3 s", patience)
+		}
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	r, address, done := serve(t, func(context.Context, RouteRequest) error {
+		close(entered)
+		<-release
+		return nil
+	}, WithHandlerTimeout(time.Hour))
+	go func() {
+		_ = AddRoute(context.Background(), address, route, InsecureSendPasswordInClear(), WithTimeout(100*time.Millisecond))
+	}()
+	<-entered
+	within(r)
+	close(release)
+	if err := <-done; !errors.Is(err, ErrClosed) {
+		t.Error(err)
+	}
+
+	r, err := NewResponder(info, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := stubborn{listen(t), make(chan struct{}), make(chan struct{})}
+	served := make(chan error, 1)
+	go func() { served <- r.Serve(conn) }()
+	<-conn.reading
+	within(r)
+	close(conn.release)
+	if err := <-served; !errors.Is(err, ErrClosed) {
 		t.Error(err)
 	}
 }
