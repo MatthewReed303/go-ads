@@ -56,6 +56,7 @@ type Client struct {
 	registered *transport.TCP
 	broken     atomic.Bool
 	hangUp     *time.Timer // closes the connection when the router does not answer; set before dead is closed
+	returned   atomic.Bool // the router has confirmed that it has the port again
 
 	out  chan *call    // to the writer
 	dead chan struct{} // closed when the connection ended
@@ -692,6 +693,7 @@ var errGivenBack = errors.New("the router has the port again")
 func (c *Client) control(kind uint16, data []byte) error {
 	switch kind {
 	case transport.KindPortClose:
+		c.returned.Store(true)
 		return errGivenBack
 	case transport.KindRouterNote:
 		return transport.ParseNote(data)

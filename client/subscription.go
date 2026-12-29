@@ -498,9 +498,12 @@ func (s *Subscription) Unsubscribe(ctx context.Context) error {
 //
 // The connection is closed in any case, at the latest when ctx ends, and Shutdown
 // returns then: also when the connection was ending before, by itself or by a Close
-// that still waits. With [WithRegistration] the port is given back to the router also
-// when ctx has ended: Shutdown returns then as well, and the connection is closed when
-// the router has confirmed, a second later at most. A connection
+// that still waits. With [WithRegistration] the port is given back to the router, and
+// when the router has not confirmed that before ctx ends, or within a second, the
+// connection is closed all the same and the error is [ErrPortKept], with that of ctx
+// in it when ctx ended: nothing of the client is left then, and the router frees the
+// port when it sees the end of the connection. The log of the client has ended with
+// the connection by then: the error is the only place that says it. A connection
 // that waits for application code when it closes, as that of package adsmqtt does for
 // its function of events, is closed with ctx and waits no longer than that. An error
 // means that a device may have kept a subscription: it did not confirm a removal,
@@ -524,16 +527,30 @@ func (c *Client) Shutdown(ctx context.Context) error {
 	select {
 	case <-stopped:
 	case <-ctx.Done():
-		// A port of the router is being given back, and that is not cut short: Shutdown
-		// does not wait for it, and it closes the connection itself.
-		if !c.givesBack() {
-			_ = transport.CloseContext(ctx, c.conn)
-		}
+		// Also when a port is being given back to the router: the time of ctx is all
+		// that Shutdown has, and what the router has not confirmed by then is said below.
+		_ = transport.CloseContext(ctx, c.conn)
 	}
 	if err != nil {
-		return fmt.Errorf("shutdown: a device may have kept subscriptions: %w", err)
+		err = fmt.Errorf("shutdown: a device may have kept subscriptions: %w", err)
 	}
-	return nil
+	if kept := c.portKept(ctx); kept != nil {
+		return errors.Join(err, fmt.Errorf("shutdown: %w", kept))
+	}
+	return err
+}
+
+// portKept returns [ErrPortKept] when the end of the connection asked the router to take
+// a port back and the router did not confirm it: the time was that of ctx, or the second
+// that a router has.
+func (c *Client) portKept(ctx context.Context) error {
+	if !c.askedBack() || c.returned.Load() {
+		return nil
+	}
+	if err := contextError(ctx); err != nil {
+		return fmt.Errorf("%w: port %d: %w", ErrPortKept, c.local.Port, err)
+	}
+	return fmt.Errorf("%w: port %d: the router did not confirm within %v", ErrPortKept, c.local.Port, transport.GiveBack)
 }
 
 // unsubscribeAll removes subscriptions until there are none. It returns the first
@@ -640,12 +657,11 @@ func (c *Client) take(s *Subscription, background func()) bool {
 	return true
 }
 
-// givesBack reports whether the end of the connection gives a port back to the router,
-// which closes the connection when that is done or has taken too long.
-func (c *Client) givesBack() bool {
+// askedBack reports whether the end of the connection asked the router to take a port back.
+func (c *Client) askedBack() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.hangUp != nil && !c.broken.Load()
+	return c.hangUp != nil
 }
 
 // closeWithin gives a connection that waits for application code when it closes until ctx

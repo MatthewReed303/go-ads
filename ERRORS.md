@@ -41,6 +41,7 @@ The reason comes with the first two:
 | Error | Returned when |
 |---|---|
 | `client.ErrPortRefused` | The local router did not give the port, most likely because another program has it. It says no reason |
+| `client.ErrPortKept` | `Client.Shutdown` and `Session.Shutdown`: the router did not confirm that it took the port of `WithRegistration` back before the context ended, or within a second. The connection is closed and nothing of the client is left; the router frees the port when it sees the end of the connection. The error of the context is in it when the context ended first. It can come together with the error for subscriptions that a device may have kept |
 | `client.ErrRouterStopped` | The local router said that it stops. It comes with `client.ErrConnectionLost`. A client whose own write failed first has `client.ErrConnectionLost` alone |
 | `client.ErrNoRestartCounter` | The device does not count its starts, so a restart could not be seen. `Restart` sent nothing then |
 
