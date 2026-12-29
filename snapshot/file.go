@@ -10,6 +10,7 @@ package snapshot
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -140,10 +141,10 @@ type (
 		Offset     uint32               `json:"offset,omitempty"`
 		DataType   uint32               `json:"dataType"`
 		Flags      uint32               `json:"flags,omitempty"`
-		Dimensions []adscodec.Dimension `json:"dimensions,omitempty"`
-		Members    []typeJSON           `json:"members,omitempty"`
-		Enum       []enumJSON           `json:"enum,omitzero"`
-		Attributes []attributeJSON      `json:"attributes,omitzero"`
+		Dimensions list[adscodec.Dimension] `json:"dimensions,omitempty"`
+		Members    []typeJSON               `json:"members,omitempty"`
+		Enum       list[enumJSON]           `json:"enum,omitzero"`
+		Attributes list[attributeJSON]      `json:"attributes,omitzero"`
 	}
 	enumJSON struct {
 		Name  string      `json:"name"`
@@ -153,6 +154,10 @@ type (
 		Name  string `json:"name"`
 		Value string `json:"value,omitempty"`
 	}
+	// list is a list of things that have no lists in them. A file can have many of
+	// them, and each is decoded into memory of its size.
+	list[T any] = exactjson.List[T]
+
 	variableJSON struct {
 		Name       string          `json:"name"`
 		Type       string          `json:"type"`
@@ -161,8 +166,8 @@ type (
 		Size       uint32          `json:"size"`
 		DataType   uint32          `json:"dataType"`
 		Flags      uint32          `json:"flags"`
-		Attributes []attributeJSON `json:"attributes,omitzero"`
-		Value      json.RawMessage `json:"value,omitempty"`
+		Attributes list[attributeJSON] `json:"attributes,omitzero"`
+		Value      json.RawMessage     `json:"value,omitempty"`
 		Hex        string          `json:"hex,omitempty"`
 		Missing    string          `json:"missing,omitempty"`
 	}
@@ -217,12 +222,12 @@ const (
 		adscodec.TypeFlagEnumInfo | adscodec.TypeFlagExtended
 )
 
-func toAttributes(list []adscodec.Attribute) []attributeJSON {
-	if list == nil {
+func toAttributes(of []adscodec.Attribute) list[attributeJSON] {
+	if of == nil {
 		return nil // the device announced some that could not be read, when the flag is set
 	}
-	out := []attributeJSON{}
-	for _, a := range list {
+	out := list[attributeJSON]{}
+	for _, a := range of {
 		out = append(out, attributeJSON(a))
 	}
 	return out
@@ -235,7 +240,7 @@ func toType(t adscodec.DataType) typeJSON {
 		out.Members = append(out.Members, toType(m))
 	}
 	if t.Enum != nil {
-		out.Enum = []enumJSON{}
+		out.Enum = list[enumJSON]{}
 	}
 	for _, e := range t.Enum {
 		out.Enum = append(out.Enum, enumJSON{e.Name, json.Number(fmt.Sprint(e.Value))})
@@ -267,11 +272,15 @@ func valueWithin(types *adscodec.Types, s adscodec.Symbol, b []byte, extra *int)
 	return out
 }
 
-// compact returns JSON without white space, and nil for what is none.
-func compact(b json.RawMessage) []byte {
-	var out bytes.Buffer
-	_ = json.Compact(&out, b) // it writes nothing then
-	return out.Bytes()
+// same says whether the JSON in b is want, which has no white space.
+func same(b, want []byte) bool {
+	ok := true
+	exactjson.Compact(b, func(p []byte) {
+		if ok = ok && bytes.HasPrefix(want, p); ok {
+			want = want[len(p):]
+		}
+	})
+	return ok && len(want) == 0
 }
 
 // plain returns a value that JSON has a form for.
@@ -316,19 +325,34 @@ var most = limits{MaxFile, MaxVariables, MaxTypes, maxBytes}
 type limits struct{ file, variables, types, bytes int }
 
 func (l limits) read(r io.Reader) (*Snapshot, error) {
-	b, err := io.ReadAll(io.LimitReader(r, int64(l.file)+1))
+	b, err := exactjson.Read(r, l.file)
+	if errors.Is(err, exactjson.ErrSize) {
+		return nil, fmt.Errorf("%w: more than %d bytes", ErrLimit, l.file)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("snapshot: %w", err)
 	}
-	if len(b) > l.file {
-		return nil, fmt.Errorf("%w: more than %d bytes", ErrLimit, l.file)
-	}
+	// Nothing is made of the file before it is known to be JSON with the names of a
+	// snapshot, and to have no more of anything than the limits: until then it costs
+	// its bytes and no more.
 	if err := exact(b, fileNames); err != nil {
 		return nil, err
 	}
-	var f fileJSON
-	if err := strict(b, &f); err != nil {
-		return nil, err
+	var f fileJSON // its content stays where it is in b
+	exactjson.Members(b, func(name, value []byte) {
+		switch string(name) {
+		case "format":
+			err = cmp.Or(err, json.Unmarshal(value, &f.Format))
+		case "version":
+			err = cmp.Or(err, json.Unmarshal(value, &f.Version))
+		case "sha256":
+			err = cmp.Or(err, json.Unmarshal(value, &f.SHA256))
+		case "content":
+			f.Content = value
+		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrFile, err)
 	}
 	if f.Format != format {
 		return nil, fmt.Errorf("%w: it is no snapshot", ErrFile)
@@ -336,15 +360,19 @@ func (l limits) read(r io.Reader) (*Snapshot, error) {
 	if f.Version != version {
 		return nil, fmt.Errorf("%w: version %d, and this program reads %d", ErrFile, f.Version, version)
 	}
-	if sum(compact(f.Content)) != f.SHA256 {
+	h := sha256.New()
+	exactjson.Compact(f.Content, func(p []byte) { h.Write(p) })
+	if hex.EncodeToString(h.Sum(nil)) != f.SHA256 {
 		return nil, fmt.Errorf("%w: it was damaged or changed: SHA-256 differs", ErrFile)
 	}
-	if err := l.counted(f.Content); err != nil {
+	variables, types, err := l.counted(f.Content)
+	if err != nil {
 		return nil, err
 	}
-	var c contentJSON
-	if err := strict(f.Content, &c); err != nil {
-		return nil, err
+	// The lists have their size from the start: one that grows is allocated several times.
+	c := contentJSON{Types: make([]typeJSON, 0, types), Variables: make([]variableJSON, 0, variables)}
+	if err := json.Unmarshal(f.Content, &c); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrFile, err)
 	}
 	return c.snapshot(l)
 }
@@ -356,19 +384,28 @@ const smallParts = 16
 // counted refuses a content with more variables, types or members than the limits before
 // anything is made of them: each is small in the file and larger in memory.
 // The names are those of the content letter for letter, so what is counted here is what
-// is decoded afterwards.
-func (l limits) counted(content []byte) error {
-	variables, types, small := 0, 0, 0
-	return named(exactjson.Elements(content, contentNames, func(keys []string) error {
+// is decoded afterwards. It returns how many variables and types the content has.
+func (l limits) counted(content []byte) (variables, listed int, err error) {
+	types, small := 0, 0
+	err = named(exactjson.Elements(content, contentNames, func(keys [][]byte) error {
 		if len(keys) == 0 {
 			return nil
 		}
-		switch last := keys[len(keys)-1]; {
+		if string(keys[0]) == "variables" && string(keys[1%len(keys)]) == "value" {
+			return nil // of a value, which is kept as the bytes that it is in the file
+		}
+		if len(keys) > maxDepth+1 {
+			return fmt.Errorf("%w: members in members, more than %d deep", ErrLimit, maxDepth)
+		}
+		switch first, last := string(keys[0]), string(keys[len(keys)-1]); {
 		case len(keys) == 1 && last == "variables":
 			variables++
-		case keys[0] == "types" && (len(keys) == 1 || last == "members"):
+		case len(keys) == 1 && last == "types":
 			types++
-		case keys[0] == "types", len(keys) == 2 && keys[0] == "variables" && last == "attributes":
+			listed++
+		case first == "types" && last == "members":
+			types++
+		default: // what a type, a variable or the record of the taking has a list of
 			small++
 		}
 		if variables > l.variables || types > l.types || small/smallParts > l.types {
@@ -377,6 +414,7 @@ func (l limits) counted(content []byte) error {
 		}
 		return nil
 	}))
+	return variables, listed, err
 }
 
 // The names of a file, and of its content: a member under another name, in other letters
@@ -386,29 +424,17 @@ var (
 	contentNames = exactjson.Of(reflect.TypeFor[contentJSON]())
 )
 
-// exact refuses a document with a member that names does not have under exactly its name,
-// or twice. encoding/json would take both.
+// exact refuses what is no JSON document, and a document with a member that names does
+// not have under exactly its name, or twice. encoding/json would take both.
 func exact(b []byte, names *exactjson.Schema) error {
-	return named(exactjson.Elements(b, names, func([]string) error { return nil }))
+	return named(exactjson.Elements(b, names, func([][]byte) error { return nil }))
 }
 
 func named(err error) error {
-	if errors.Is(err, exactjson.ErrName) {
+	if errors.Is(err, exactjson.ErrName) || errors.Is(err, exactjson.ErrSyntax) {
 		return fmt.Errorf("%w: %w", ErrFile, err)
 	}
 	return err
-}
-
-func strict(b []byte, into any) error {
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if err := d.Decode(into); err != nil {
-		return fmt.Errorf("%w: %w", ErrFile, err)
-	}
-	if _, err := d.Token(); !errors.Is(err, io.EOF) {
-		return fmt.Errorf("%w: something follows it", ErrFile)
-	}
-	return nil
 }
 
 func (c contentJSON) snapshot(l limits) (*Snapshot, error) {
@@ -439,6 +465,7 @@ func (c contentJSON) snapshot(l limits) (*Snapshot, error) {
 		return nil, fmt.Errorf("%w: strings %q", ErrFile, c.Strings)
 	}
 	extra := maxLooked
+	s.Variables = make([]Variable, 0, len(c.Variables))
 	for _, v := range c.Variables {
 		out, err := v.variable(s.Types, &extra)
 		if err != nil {
@@ -449,7 +476,7 @@ func (c contentJSON) snapshot(l limits) (*Snapshot, error) {
 		}
 		s.Variables = append(s.Variables, out)
 	}
-	if err := l.check(s); err != nil {
+	if err := l.values(s); err != nil { // the types were counted before they were made
 		return nil, err
 	}
 	if s.Complete() != c.Complete {
@@ -467,8 +494,16 @@ func (l limits) check(s *Snapshot) error {
 	for _, t := range s.Types.List() {
 		types += 1 + len(t.Members)
 	}
-	if types > l.types || len(s.Variables) > l.variables {
-		return fmt.Errorf("%w: more than %d variables, or than %d types and members", ErrLimit, l.variables, l.types)
+	if types > l.types {
+		return fmt.Errorf("%w: more than %d types and members", ErrLimit, l.types)
+	}
+	return l.values(s)
+}
+
+// values says what is wrong with the variables of a snapshot.
+func (l limits) values(s *Snapshot) error {
+	if len(s.Variables) > l.variables {
+		return fmt.Errorf("%w: more than %d variables", ErrLimit, l.variables)
 	}
 	seen, total := make(map[string]bool, len(s.Variables)), 0
 	for _, v := range s.Variables {
@@ -496,6 +531,9 @@ func (t typeJSON) entry(left *int, depth int) (adscodec.DataType, error) {
 	}
 	out := adscodec.DataType{Name: t.Name, Type: t.Type, Size: t.Size, Offset: t.Offset, DataType: t.DataType, Flags: t.Flags,
 		Dimensions: t.Dimensions, Attributes: fromAttributes(t.Attributes)}
+	if len(t.Members) > 0 {
+		out.Members = make([]adscodec.DataType, 0, len(t.Members))
+	}
 	for _, m := range t.Members {
 		member, err := m.entry(left, depth+1)
 		if err != nil {
@@ -504,7 +542,7 @@ func (t typeJSON) entry(left *int, depth int) (adscodec.DataType, error) {
 		out.Members = append(out.Members, member)
 	}
 	if t.Enum != nil {
-		out.Enum = []adscodec.EnumValue{}
+		out.Enum = make([]adscodec.EnumValue, 0, len(t.Enum))
 	}
 	for _, e := range t.Enum {
 		var value any
@@ -520,12 +558,12 @@ func (t typeJSON) entry(left *int, depth int) (adscodec.DataType, error) {
 	return out, nil
 }
 
-func fromAttributes(list []attributeJSON) []adscodec.Attribute {
-	if list == nil {
+func fromAttributes(of list[attributeJSON]) []adscodec.Attribute {
+	if of == nil {
 		return nil
 	}
-	out := []adscodec.Attribute{}
-	for _, a := range list {
+	out := make([]adscodec.Attribute, 0, len(of))
+	for _, a := range of {
 		out = append(out, adscodec.Attribute(a))
 	}
 	return out
@@ -542,7 +580,7 @@ func (v variableJSON) variable(types *adscodec.Types, extra *int) (Variable, err
 	if len(b) > 0 {
 		out.Data, value = b, valueWithin(types, out.Symbol, b, extra)
 	}
-	if !bytes.Equal(compact(v.Value), value) {
+	if !same(v.Value, value) {
 		return out, fmt.Errorf("%w: the value of %s is not that of its bytes", ErrFile, v.Name)
 	}
 	return out, nil

@@ -309,12 +309,12 @@ func TestNamesAreExact(t *testing.T) {
 	}
 }
 
-// What Read takes of memory for the manifest, which is small in an archive: it is
-// compressed there. LIMITATIONS.md has these bounds: a manifest has 32 MiB at most, and
-// all that Read allocates for it is at most 64 times its size, also for one that is
-// refused. Measured with go1.27.5 on darwin/arm64: 37.5 times for 10,000 directories with
-// names of a few letters, 19.8 times for 10,000 files, and 2.3 times for a manifest that
-// is refused for what it has too many of, for a name, or for a name that is there twice.
+// What Read takes of memory for the manifest goes by its bytes and by what it has in
+// number, and LIMITATIONS.md has the bounds that this test holds every manifest to. One
+// is refused for what it has too many of, for a name and for what is no JSON before
+// anything is made of it: with what it takes to read it out of the archive, at most twice
+// its bytes and 4 MiB, and 256 KiB. A manifest is small
+// in its archive, where it is compressed, so nothing here goes by the size of the archive.
 func TestReadMemory(t *testing.T) {
 	list := func(n int, form string) string {
 		var b strings.Builder
@@ -330,32 +330,70 @@ func TestReadMemory(t *testing.T) {
 		}
 		return b.String()
 	}
-	const head = `{"format":"` + format + `","version":1,"complete":false,"taken":{"begin":"2026-12-28T10:00:00Z","end":"2026-12-28T10:00:00Z"},"device":{"netId":"192.0.2.10.1.1"},`
+	doc := func(complete bool, changed, directories, files string) string {
+		return fmt.Sprintf(`{"format":"%s","version":1,"complete":%t,"taken":{"begin":"2026-12-28T10:00:00Z","end":"2026-12-28T10:00:00Z","changed":[%s]},"device":{"netId":"192.0.2.10.1.1"},"directories":[%s],"files":[%s]}`,
+			format, complete, changed, directories, files)
+	}
 	const missing = `{"path":"%x","size":0,"modified":"2026-12-28T10:00:00Z","missing":"x"}`
+	long := strings.Repeat("n", 200)
 	for name, tt := range map[string]struct {
-		text string
-		want error
+		text    string
+		want    error
+		entries int // files, directories and files that changed; below zero: it is refused before it is decoded
 	}{
-		"files":               {head + `"directories":[],"files":[` + list(MaxFiles, missing) + `]}`, nil},
-		"directories":         {strings.Replace(head, "false", "true", 1) + `"directories":[` + list(MaxFiles, `"%x"`) + `],"files":[]}`, nil},
-		"too many files":      {head + `"directories":[],"files":[` + list(100*MaxFiles, "{}") + `]}`, ErrLimit},
-		"another name":        {head + `"directories":[],"Files":[` + list(100*MaxFiles, "{}") + `]}`, ErrArchive},
-		"too many, and twice": {head + `"directories":[]` + strings.Repeat(`,"files":[`+list(MaxFiles, "{}")+`]`, 100) + `}`, ErrArchive},
+		"files":                 {doc(false, "", "", list(MaxFiles, missing)), nil, MaxFiles},
+		"files with nothing":    {doc(false, "", "", list(MaxFiles, "{}")), ErrArchive, MaxFiles},
+		"files with long names": {doc(false, "", "", list(MaxFiles, strings.Replace(missing, "%x", long+"%x", 1))), nil, MaxFiles},
+		"directories":           {doc(true, "", list(MaxFiles, `"%x"`), ""), nil, MaxFiles},
+		"files that changed":    {doc(false, list(maxChanged, `""`), "", ""), nil, maxChanged},
+		"all of them":           {doc(false, list(maxChanged, `"%x"`), list(MaxFiles, `"%x"`), list(MaxFiles, missing)), nil, 2*MaxFiles + maxChanged},
+
+		"too many files":                           {doc(false, "", "", list(100*MaxFiles, "{}")), ErrLimit, -1},
+		"too many directories":                     {doc(false, "", list(100*MaxFiles, `""`), ""), ErrLimit, -1},
+		"too many that changed":                    {doc(false, list(100*MaxFiles, `""`), "", ""), ErrLimit, -1},
+		"another name":                             {strings.Replace(doc(false, "", "", list(100*MaxFiles, "{}")), `"files"`, `"Files"`, 1), ErrArchive, -1},
+		"too many, and twice":                      {strings.TrimSuffix(doc(false, "", "", ""), "}") + strings.Repeat(`,"files":[`+list(MaxFiles, "{}")+`]`, 100) + `}`, ErrArchive, -1},
+		"a number that is too large, and too many": {strings.Replace(doc(false, "", "", list(100*MaxFiles, "{}")), `"version":1`, `"version":1e999`, 1), ErrLimit, -1},
+		"no JSON at its end":                       {doc(false, "", "", list(MaxFiles, "{}")) + "]", ErrArchive, -1},
 	} {
 		b := zipped(t, entry1{manifest, tt.text})
-		var before, after runtime.MemStats
+		var before, after, later runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
 		a, err := read(b)
 		runtime.ReadMemStats(&after)
+		runtime.GC()
+		runtime.ReadMemStats(&later)
 		if !errors.Is(err, tt.want) || (err == nil) != (tt.want == nil) {
 			t.Errorf("%s: %v", name, err)
 		}
-		made, size := after.TotalAlloc-before.TotalAlloc, uint64(len(tt.text))
-		t.Logf("%s: a manifest of %d bytes in an archive of %d: %d bytes allocated (%.1f times the manifest)", name, size, len(b), made, float64(made)/float64(size))
-		if made > 64*size {
-			t.Errorf("%s: %d bytes allocated for a manifest of %d", name, made, size)
+		size := len(tt.text)
+		made, kept := int(after.TotalAlloc-before.TotalAlloc), max(int(later.HeapAlloc)-int(before.HeapAlloc), 0)
+		most, keeps := refusedMemory+min(3*size+16<<10, 2*size+4<<20), 0
+		if tt.entries >= 0 {
+			most = readMemory + readFactor*size + entryMemory*tt.entries
+		}
+		if err == nil {
+			keeps = keptFactor*size + keptEntry*tt.entries
+		}
+		t.Logf("%s: a manifest of %d bytes: %d bytes allocated of %d (%.0f %%), %d kept of %d (%.0f %%)", name, size, made, most, 100*float64(made)/float64(most), kept, keeps, 100*float64(kept)/float64(max(keeps, 1)))
+		if made > most {
+			t.Errorf("%s: %d bytes allocated for a manifest of %d, and the bound is %d", name, made, size, most)
+		}
+		if kept > keeps+refusedMemory {
+			t.Errorf("%s: %d bytes kept for a manifest of %d, and the bound is %d", name, kept, size, keeps)
 		}
 		runtime.KeepAlive(a)
 	}
 }
+
+// The bounds of LIMITATIONS.md for the manifest of an archive, in bytes: for all that
+// Read allocates for it, and for what an Archive keeps of it.
+const (
+	refusedMemory = 256 << 10 // and what reading takes: of a manifest that is not decoded
+	readMemory    = 512 << 10
+	readFactor    = 8 // times the bytes of the manifest
+	entryMemory   = 768
+	keptFactor    = 2
+	keptEntry     = 256
+)

@@ -172,6 +172,8 @@ func TestFileRefused(t *testing.T) {
 		"unknown field":   {strings.Replace(good, `"format"`, `"fromat"`, 1), ErrFile},
 		"another format":  {strings.Replace(good, format, "x", 1), ErrFile},
 		"another version": {strings.Replace(good, `"version": 1`, `"version": 2`, 1), ErrFile},
+		"no version":      {strings.Replace(good, `"version": 1`, `"version": "1"`, 1), ErrFile},
+		"no array":        {"[" + good + "]", ErrFile},
 		"no content":      {`{"format":"` + format + `","version":1}`, ErrFile},
 		"changed":         {strings.Replace(good, "Main.x", "Main.y", 1), ErrFile},
 		"field":           {string(change(t, func(c map[string]any) { c["more"] = 1 })), ErrFile},
@@ -352,7 +354,7 @@ func TestNamesAreExact(t *testing.T) {
 	many := func(n int) string { return strings.TrimSuffix(strings.Repeat("{},", n), ",") }
 	const head = `"complete":true,"taken":{"begin":"2026-01-01T00:00:00Z","end":"2026-01-01T00:00:00Z","commands":0},"device":{"address":"192.0.2.10.1.1:851"},"program":{"symbolVersion":0},"strings":"Latin-1"`
 	file := func(content string) string {
-		return `{"format":"` + format + `","version":1,"sha256":"` + sum(compact([]byte(content))) + `","content":` + content + `}`
+		return `{"format":"` + format + `","version":1,"sha256":"` + sum(compacted(content)) + `","content":` + content + `}`
 	}
 	good := file(`{` + head + `,"types":[],"variables":[]}`)
 	if _, err := Read(strings.NewReader(good)); err != nil {
@@ -390,18 +392,16 @@ func TestNamesAreExact(t *testing.T) {
 	}
 }
 
-// What Read takes of memory, measured for the files that take the most for their size:
-// as many types, and as many variables, as a file can have, each as short as it can be
-// written. LIMITATIONS.md has these bounds: all that Read allocates is at most 96 times
-// the size of the file, a Snapshot keeps at most 16 times, and a file that is refused
-// for what it has too many of, or for a name, is refused within 32 times, before anything
-// is decoded. Measured with go1.27.5 on darwin/arm64: types 72.5 and 13.2 times,
-// variables 39.2 and 1.9 times, refused 17.4 times and less; the race detector adds
-// up to a third.
+// What Read takes of memory goes by the bytes of a file and by what it has in number,
+// and LIMITATIONS.md has the bounds that this test holds every file to. A file is
+// refused for what it has too many of, for a name and for what is no JSON with its
+// bytes and 64 KiB allocated: before anything is made of it. The shapes here are the
+// ones that take the most for their bytes: what a file can have at most, each as short
+// as it can be written.
 func TestReadMemory(t *testing.T) {
 	const head = `"taken":{"begin":"2026-01-01T00:00:00Z","end":"2026-01-01T00:00:00Z","commands":0},"device":{"address":"192.0.2.10.1.1:851"},"program":{"symbolVersion":0},"strings":"Latin-1"`
 	file := func(content string) string {
-		return `{"format":"` + format + `","version":1,"sha256":"` + sum(compact([]byte(content))) + `","content":` + content + `}`
+		return `{"format":"` + format + `","version":1,"sha256":"` + sum(compacted(content)) + `","content":` + content + `}`
 	}
 	list := func(n int, form string) string {
 		var b strings.Builder
@@ -417,37 +417,97 @@ func TestReadMemory(t *testing.T) {
 		}
 		return b.String()
 	}
-	const variable, typ = `{"name":"%x","type":"X","indexGroup":0,"indexOffset":0,"size":1,"dataType":17,"flags":0,"missing":"x"}`, `{"name":"%x","size":1,"dataType":65}`
+	content := func(complete bool, types, variables string) string {
+		return file(fmt.Sprintf(`{"complete":%t,%s,"types":[%s],"variables":[%s]}`, complete, head, types, variables))
+	}
+	const (
+		variable = `{"name":"%x","type":"X","indexGroup":0,"indexOffset":0,"size":1,"dataType":17,"flags":0,"missing":"x"}`
+		value    = `{"name":"%x","type":"BYTE","indexGroup":0,"indexOffset":0,"size":1,"dataType":17,"flags":0,"hex":"07","value":7}`
+		typ      = `{"name":"%x","size":1,"dataType":65}`
+		parts    = smallParts * MaxTypes
+	)
+	long := strings.Repeat("n", maxName-8)
 	for name, tt := range map[string]struct {
-		text       string
-		want       error
-		made, kept int // times the size of the file, at most
+		text                    string
+		want                    error
+		types, variables, small int // what the file has of each; below zero: it is refused before it is decoded
 	}{
-		"types":               {file(`{"complete":true,` + head + `,"types":[` + list(MaxTypes, typ) + `],"variables":[]}`), nil, 96, 16},
-		"variables":           {file(`{"complete":false,` + head + `,"types":[],"variables":[` + list(MaxVariables, variable) + `]}`), nil, 96, 16},
-		"too many types":      {file(`{"complete":true,` + head + `,"types":[` + list(MaxTypes+1, typ) + `],"variables":[]}`), ErrLimit, 32, 0},
-		"too many, and short": {file(`{"complete":false,` + head + `,"types":[],"variables":[` + list(4*MaxVariables, "{}") + `]}`), ErrLimit, 32, 0},
-		"another name":        {file(`{"complete":false,` + head + `,"types":[],"Variables":[` + list(4*MaxVariables, "{}") + `]}`), ErrFile, 32, 0},
+		"types":                {content(true, list(MaxTypes, typ), ""), nil, MaxTypes, 0, 0},
+		"types without a name": {content(true, list(MaxTypes, "{}"), ""), nil, MaxTypes, 0, 0},
+		"members":              {content(true, `{"name":"T","size":1,"dataType":65,"members":[`+list(MaxTypes-1, "{}")+`]}`, ""), nil, MaxTypes, 0, 0},
+		"a member each":        {content(true, list(MaxTypes/2, `{"name":"%x","size":1,"dataType":65,"members":[{}]}`), ""), nil, MaxTypes, 0, 0},
+		"long names":           {content(true, list(2000, `{"name":"`+long+`%x","size":1,"dataType":65}`), ""), nil, 2000, 0, 0},
+		"values of enumerations": {content(true, `{"name":"T","type":"DINT","size":4,"dataType":3,"enum":[`+list(MaxTypes, `{"value":0}`)+`]}`+
+			strings.Repeat(`,{"enum":[`+list(MaxTypes, `{"value":0}`)+`]}`, smallParts-1), ""), nil, smallParts, 0, parts},
+		"attributes of a type":      {content(true, `{"name":"T","type":"DINT","size":4,"dataType":3,"attributes":[`+list(parts, `{}`)+`]}`, ""), nil, 1, 0, parts},
+		"dimensions":                {content(true, `{"name":"T","type":"DINT","size":4,"dataType":3,"dimensions":[`+list(parts, `{}`)+`]}`, ""), ErrFile, 1, 0, parts},
+		"variables":                 {content(false, "", list(MaxVariables, variable)), nil, 0, MaxVariables, 0},
+		"variables with a value":    {content(true, "", list(MaxVariables, value)), nil, 0, MaxVariables, 0},
+		"variables with nothing":    {content(false, "", list(MaxVariables, "{}")), ErrFile, 0, MaxVariables, 0},
+		"variables with long names": {content(false, "", list(2000, strings.Replace(variable, "%x", long+"%x", 1))), nil, 0, 2000, 0},
+		"attributes of a variable":  {content(false, "", strings.Replace(variable, `"missing"`, `"attributes":[`+list(parts, `{}`)+`],"missing"`, 1)), nil, 0, 1, parts},
+		"programs that wrote":       {file(`{"complete":true,` + strings.Replace(head, `"commands":0`, `"commands":0,"changing":[`+list(parts, `""`)+`]`, 1) + `,"types":[],"variables":[]}`), nil, 0, 0, parts},
+
+		"too many types":      {content(true, list(MaxTypes+1, typ), ""), ErrLimit, -1, 0, 0},
+		"too many members":    {content(true, `{"members":[`+list(8*MaxTypes, "{}")+`]}`, ""), ErrLimit, -1, 0, 0},
+		"too many variables":  {content(false, "", list(4*MaxVariables, "{}")), ErrLimit, -1, 0, 0},
+		"too many attributes": {content(false, "", `{"attributes":[`+list(2*parts, "{}")+`]}`), ErrLimit, -1, 0, 0},
+		"too many programs":   {file(`{"complete":true,"taken":{"changing":[` + list(2*parts, `""`) + `]},"types":[],"variables":[]}`), ErrLimit, -1, 0, 0},
+		"too deep":            {content(true, strings.Repeat(`{"members":[`, maxDepth+1)+list(MaxTypes/2, "{}")+strings.Repeat(`]}`, maxDepth+1), ""), ErrLimit, -1, 0, 0},
+		"another name":        {file(`{"complete":false,` + head + `,"types":[],"Variables":[` + list(4*MaxVariables, "{}") + `]}`), ErrFile, -1, 0, 0},
+		"a number that is too large, and too many": {file(`{"complete":false,"program":{"symbolVersion":1e999},` + head[:strings.Index(head, `,"program"`)] + `,"types":[],"variables":[` + list(4*MaxVariables, "{}") + `]}`), ErrLimit, -1, 0, 0},
+		"a number that is too large":               {content(false, "", list(MaxVariables/2, "{}")+`,{"size":1e999},`+list(MaxVariables/2-1, "{}")), ErrFile, 0, MaxVariables, 0},
+		"no JSON at its end":                       {content(false, "", list(MaxVariables, "{}")) + "}", ErrFile, -1, 0, 0},
 	} {
 		var before, after, later runtime.MemStats
+		r := strings.NewReader(tt.text)
 		runtime.GC()
 		runtime.ReadMemStats(&before)
-		s, err := Read(strings.NewReader(tt.text))
+		s, err := Read(r)
 		runtime.ReadMemStats(&after)
 		runtime.GC()
 		runtime.ReadMemStats(&later)
 		if !errors.Is(err, tt.want) || (err == nil) != (tt.want == nil) {
 			t.Errorf("%s: %v", name, err)
 		}
-		size := uint64(len(tt.text))
-		made, kept := after.TotalAlloc-before.TotalAlloc, max(int64(later.HeapAlloc)-int64(before.HeapAlloc), 0)
-		t.Logf("%s: a file of %d bytes: %d bytes allocated (%.1f times), %d kept (%.1f times)", name, size, made, float64(made)/float64(size), kept, float64(kept)/float64(size))
-		if made > uint64(tt.made)*size {
-			t.Errorf("%s: %d bytes allocated for a file of %d, more than %d times", name, made, size, tt.made)
+		size := len(tt.text)
+		made, kept := int(after.TotalAlloc-before.TotalAlloc), max(int(later.HeapAlloc)-int(before.HeapAlloc), 0)
+		most, keeps := size+refusedMemory, 0
+		if tt.types >= 0 {
+			most = readMemory + readFactor*size + typeMemory*tt.types + variableMemory*tt.variables + partMemory*tt.small
 		}
-		if tt.want == nil && uint64(kept) > uint64(tt.kept)*size {
-			t.Errorf("%s: %d bytes kept for a file of %d, more than %d times", name, kept, size, tt.kept)
+		if err == nil {
+			keeps = keptMemory + keptFactor*size + keptType*tt.types + keptVariable*tt.variables + keptPart*tt.small
+		}
+		t.Logf("%s: a file of %d bytes: %d bytes allocated of %d (%.0f %%), %d kept of %d (%.0f %%)", name, size, made, most, 100*float64(made)/float64(most), kept, keeps, 100*float64(kept)/float64(max(keeps, 1)))
+		if made > most {
+			t.Errorf("%s: %d bytes allocated for a file of %d, and the bound is %d", name, made, size, most)
+		}
+		if kept > keeps+refusedMemory {
+			t.Errorf("%s: %d bytes kept for a file of %d, and the bound is %d", name, kept, size, keeps)
 		}
 		runtime.KeepAlive(s)
 	}
+}
+
+// The bounds of LIMITATIONS.md for a file that Read decodes, in bytes: for all that it
+// allocates, and for what a Snapshot keeps.
+const (
+	refusedMemory  = 64 << 10 // and the bytes of the file: of one that is not decoded
+	readMemory     = 2 << 20
+	readFactor     = 12 // times the bytes of the file
+	typeMemory     = 1536
+	variableMemory = 512
+	partMemory     = 192
+	keptMemory     = 1 << 20
+	keptFactor     = 3
+	keptType       = 512
+	keptVariable   = 256
+	keptPart       = 128
+)
+
+func compacted(content string) []byte {
+	var out bytes.Buffer
+	_ = json.Compact(&out, []byte(content))
+	return out.Bytes()
 }

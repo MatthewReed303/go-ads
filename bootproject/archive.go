@@ -11,7 +11,6 @@ package bootproject
 
 import (
 	"archive/zip"
-	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
@@ -46,6 +45,9 @@ const (
 	MaxFiles = 10_000    // and as many directories
 	maxDepth = 16
 	maxIndex = 32 << 20 // of manifest.json
+	// maxChanged is how many files can have changed while a backup was taken: each can
+	// be new, gone or different.
+	maxChanged = 2 * MaxFiles
 )
 
 const (
@@ -195,6 +197,9 @@ func (a *Archive) check() error {
 	if len(a.Files) > MaxFiles || len(a.Directories) > MaxFiles {
 		return fmt.Errorf("%w: %d files and %d directories, %d of each at most", ErrLimit, len(a.Files), len(a.Directories), MaxFiles)
 	}
+	if len(a.Taken.Changed) > maxChanged {
+		return fmt.Errorf("%w: %d files that changed, %d at most", ErrLimit, len(a.Taken.Changed), maxChanged)
+	}
 	dirs, seen, missing, total := map[string]bool{"": true}, map[string]bool{}, map[string]bool{}, 0
 	for _, d := range a.Directories {
 		if err := checkPath(d); err != nil {
@@ -305,34 +310,33 @@ func Read(r io.ReaderAt, size int64) (*Archive, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Counted before anything is made of them: an entry is small in the file.
-	files, directories := 0, 0
-	// The names are those of the manifest letter for letter, and none is there twice:
-	// what is counted is what is decoded.
-	if err := exactjson.Elements(index, manifestNames, func(keys []string) error {
-		if len(keys) == 1 && keys[0] == "files" {
+	// Counted before anything is made of them: an entry is small in the file. The names
+	// are those of the manifest letter for letter, and none is there twice: what is
+	// counted is what is decoded. Until then the manifest has cost its bytes and no more.
+	files, directories, changed := 0, 0, 0
+	err = exactjson.Elements(index, manifestNames, func(keys [][]byte) error {
+		switch {
+		case len(keys) == 1 && string(keys[0]) == "files":
 			files++
-		}
-		if len(keys) == 1 && keys[0] == "directories" {
+		case len(keys) == 1 && string(keys[0]) == "directories":
 			directories++
+		case len(keys) == 2 && string(keys[0]) == "taken":
+			changed++
 		}
-		if files > MaxFiles || directories > MaxFiles {
-			return fmt.Errorf("%w: more than %d files or directories", ErrLimit, MaxFiles)
+		if files > MaxFiles || directories > MaxFiles || changed > maxChanged {
+			return fmt.Errorf("%w: more than %d files or directories, or than %d files that changed", ErrLimit, MaxFiles, maxChanged)
 		}
 		return nil
-	}); errors.Is(err, exactjson.ErrName) {
+	})
+	if errors.Is(err, exactjson.ErrName) || errors.Is(err, exactjson.ErrSyntax) {
 		return nil, invalid("%s: %w", manifest, err)
 	} else if err != nil {
 		return nil, err
 	}
-	var m manifestJSON
-	d := json.NewDecoder(bytes.NewReader(index))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&m); err != nil {
+	// The lists have their size from the start: one that grows is allocated several times.
+	m := manifestJSON{Directories: make([]string, 0, directories), Files: make([]fileJSON, 0, files)}
+	if err := json.Unmarshal(index, &m); err != nil {
 		return nil, invalid("%s: %w", manifest, err)
-	}
-	if _, err := d.Token(); !errors.Is(err, io.EOF) {
-		return nil, invalid("%s has something behind its end", manifest)
 	}
 	if m.Format != format || m.Version != version {
 		return nil, invalid("format %q, version %d; want %q, version %d", m.Format, m.Version, format, version)
@@ -342,6 +346,7 @@ func Read(r io.ReaderAt, size int64) (*Archive, error) {
 		return nil, invalid("%w", err)
 	}
 	left := MaxBytes
+	a.Files = make([]File, 0, len(m.Files))
 	for _, j := range m.Files {
 		f := File{Path: j.Path, Modified: j.Modified, Missing: j.Missing}
 		if j.Missing == "" {
@@ -386,12 +391,12 @@ func unpack(entries map[string]*zip.File, name string, limit int) ([]byte, error
 		return nil, invalid("%q: %w", name, err)
 	}
 	defer func() { _ = r.Close() }()
-	b, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	b, err := exactjson.Read(r, limit)
 	switch {
+	case errors.Is(err, exactjson.ErrSize):
+		return nil, invalid("%q has more than %d bytes", name, limit)
 	case err != nil:
 		return nil, invalid("%q: %w", name, err)
-	case len(b) > limit:
-		return nil, invalid("%q has more than %d bytes", name, limit)
 	}
 	return b, nil
 }
