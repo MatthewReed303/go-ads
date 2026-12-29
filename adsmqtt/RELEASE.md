@@ -2,13 +2,34 @@
 
 The tags of this module are `adsmqtt/vX.Y.Z`. It needs the version of go-ads in its `go.mod`.
 
-## Unreleased
+## v0.2.0
 
-For the next release of this module, which needs go-ads v0.28.0. It gets its version and its date when it is tagged.
+**Date:** 2026-12-29
+**Previous release:** v0.1.0
 
-- The module is not marked as experimental any longer. It was not tested with a TwinCAT device.
-- The time that `Close` and `CloseContext` of a connection or a listener have for the function of `Config.Events` is that of the call: a call whose context has ended takes nothing from a `Close` elsewhere, and `Shutdown` of a client or a server of go-ads v0.28.0 closes with its own context.
-- No call of the function of `Config.Events` or of the logger begins after a `Close` has returned, also when the `Close` gave up waiting for one that runs.
+A hardening round: no new protocol functionality. It needs go-ads v0.28.0. The module is not marked as experimental any longer. It was not tested with a TwinCAT device.
+
+### Breaking
+
+- **The function of `Config.Events` no longer runs on the goroutine that receives.** It runs on one goroutine for each connection to the broker, behind a queue of 64 events; the end of the connection has room of its own. A slow function delays events and nothing else, events over the queue are dropped and counted, and a panic in it is recovered and counted. A program that relied on an event being delivered before the next frame has to wait for it.
+- **`Close` of a connection or a listener returns after the function of `Config.Events` has returned for the end of the connection**, and waits 5 seconds for it at most (`EventsPatience`). `Close` of the listener of `Listen` then returns `ErrEventsRunning`. No call of the function or of the logger begins after a `Close` has returned. The function may call `Close` itself: that call does not wait for it.
+
+### Added
+
+- **`CloseContext(ctx)`** of a connection and of a listener waits until its context ends, and no longer. `Shutdown` of a client or a server closes with it. The time is that of the call: one whose context has ended takes nothing from a `Close` elsewhere.
+- **`Config.Logger`**: a `*slog.Logger` with fixed messages and attributes. No record has the login at the broker, a topic, the name of a station or the reason of an event, and those of dropped messages and of peers come once a second for each cause at most.
+- **`Config.Counters`** (`Counters`, `Counters.Stats`, `Stats`): connections and lost ones, frames sent and received, messages dropped and why, stations that left, events dropped and panics. Several configurations can share one. [OBSERVABILITY.md](../OBSERVABILITY.md#the-transports-in-modules-of-their-own) has both.
+- **An example program**, `examples/mqtt`, with a test that runs it against a broker in the same process.
+
+### Changed
+
+- golang.org/x/net v0.65.0.
+
+### Fixed
+
+- While one document of a station waits to be published again, no second one waits behind it, whatever the number of reasons.
+
+Tested with the same references as v0.1.0, in the interoperability suite against the pinned images of ads-interop: [INTEROPERABILITY.md](../INTEROPERABILITY.md#ads-over-mqtt).
 
 ---
 

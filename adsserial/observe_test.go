@@ -10,6 +10,10 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/capture"
+	"github.com/otfabric/go-ads/client"
 )
 
 // The counters and the two records of a connection say what the line did.
@@ -134,5 +138,23 @@ func TestCloseWithLoggerThatDoesNotReturn(t *testing.T) {
 		}
 		close(h.release)
 		<-h.entered // the record of the end comes when the logger is free
+	})
+}
+
+// A recorder has the requests and the answers of a client on a serial line.
+func TestRecorder(t *testing.T) {
+	run(t, Config{Address: 1, Peer: 2}, func(t *testing.T, b *bench) {
+		r := capture.NewRecorder(0)
+		c, err := Dial(t.Context(), b.side(1), Config{Address: 2, Peer: 1}, local, client.WithRecorder(r))
+		works(t, "dial", err)
+		device := ams.Addr{NetID: deviceID, Port: 851}
+		if v, err := client.Read[int16](t.Context(), c.Device(device), "Main.x"); err != nil || v != 7 {
+			t.Errorf("%d, %v", v, err)
+		}
+		works(t, "shutdown", c.Shutdown(t.Context()))
+		all := r.Recording()
+		if len(all.Exchanges) == 0 || !all.Quality.Complete() || all.Exchanges[0].Device != device {
+			t.Errorf("%d exchanges, %+v", len(all.Exchanges), all.Quality)
+		}
 	})
 }
