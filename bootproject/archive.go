@@ -13,6 +13,7 @@ import (
 	"archive/zip"
 	"cmp"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -43,8 +44,14 @@ var (
 const (
 	MaxBytes = 512 << 20 // of all files together
 	MaxFiles = 10_000    // and as many directories
-	maxDepth = 16
-	maxIndex = 32 << 20 // of manifest.json
+	// MaxArchive is how many bytes an archive has as a file: those of its files, which
+	// may not be packed, of its manifest and of its directory.
+	MaxArchive = MaxBytes + 2*maxIndex
+	// maxDirectory is how many bytes the directory of the ZIP has: an entry of it has 46
+	// bytes and its path, and no path of a device comes near the rest.
+	maxDirectory = (MaxFiles + 1) * 512
+	maxDepth     = 16
+	maxIndex     = 32 << 20 // of manifest.json
 	// maxChanged is how many files can have changed while a backup was taken: each can
 	// be new, gone or different.
 	maxChanged = 2 * MaxFiles
@@ -289,9 +296,73 @@ func (a *Archive) Write(w io.Writer) error {
 	return nil
 }
 
+// directory reads what the end of a ZIP says about its directory, as archive/zip finds
+// it, and refuses an archive, a directory or a number of entries that is over the limits
+// before that package reads the directory: it makes a value of every entry, however many
+// the end counts, from where the directory begins. What is no ZIP is left to it.
+func directory(r io.ReaderAt, size int64) error {
+	const (
+		end     = 22 // bytes of the record at the end, without its comment
+		locator = 20 // of the one before it that says where the record of ZIP64 is
+		end64   = 56
+	)
+	if size > MaxArchive {
+		return fmt.Errorf("%w: an archive of %d bytes, %d at most", ErrLimit, size, MaxArchive)
+	}
+	var tail []byte
+	at := int64(-1) // where the record at the end begins
+	for _, n := range []int64{1024, 65 * 1024} {
+		n = min(n, size)
+		tail = make([]byte, n)
+		if _, err := r.ReadAt(tail, size-n); err != nil && err != io.EOF {
+			return invalid("%w", err)
+		}
+		for i := len(tail) - end; i >= 0; i-- {
+			if string(tail[i:i+4]) == "PK\x05\x06" {
+				if comment := int(binary.LittleEndian.Uint16(tail[i+end-2:])); i+end+comment <= len(tail) {
+					at, tail = size-n+int64(i), tail[i:]
+				}
+				break
+			}
+		}
+		if at >= 0 || n == size {
+			break
+		}
+	}
+	if at < 0 {
+		return nil
+	}
+	records := uint64(binary.LittleEndian.Uint16(tail[10:]))
+	length, begin := uint64(binary.LittleEndian.Uint32(tail[12:])), uint64(binary.LittleEndian.Uint32(tail[16:]))
+	if records == 0xFFFF || length == 0xFFFFFFFF || begin == 0xFFFFFFFF {
+		var l [locator]byte
+		if n, _ := r.ReadAt(l[:], max(at-locator, 0)); at >= locator && n == locator && string(l[:4]) == "PK\x06\x07" &&
+			binary.LittleEndian.Uint32(l[4:]) == 0 && binary.LittleEndian.Uint32(l[16:]) == 1 {
+			var e [end64]byte
+			at = int64(min(binary.LittleEndian.Uint64(l[8:]), uint64(size)))
+			if n, _ := r.ReadAt(e[:], at); n < end64 || string(e[:4]) != "PK\x06\x06" {
+				return nil // archive/zip says what is wrong with it
+			}
+			records, length, begin = binary.LittleEndian.Uint64(e[32:]), binary.LittleEndian.Uint64(e[40:]), binary.LittleEndian.Uint64(e[48:])
+		}
+	}
+	// The entries are read from where the directory begins: the place that the end
+	// names, or the one that its length gives when something stands before the ZIP.
+	if begin <= uint64(at) {
+		length = max(length, uint64(at)-begin)
+	}
+	if records > MaxFiles+1 || length > maxDirectory {
+		return fmt.Errorf("%w: %d files in a directory of %d bytes, %d files in %d bytes at most", ErrLimit, records, length, MaxFiles+1, maxDirectory)
+	}
+	return nil
+}
+
 // Read reads an archive, and checks that it is whole and does not contradict itself. It can
 // be from anybody: nothing in it proves who made it. Nothing is written to a disk.
 func Read(r io.ReaderAt, size int64) (*Archive, error) {
+	if err := directory(r, size); err != nil {
+		return nil, err
+	}
 	z, err := zip.NewReader(r, size)
 	if err != nil {
 		return nil, invalid("%w", err)

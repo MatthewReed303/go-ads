@@ -292,7 +292,7 @@ func appendValue(dst []byte, v any, most int) ([]byte, bool) {
 	if len(dst) > most {
 		return dst, false
 	}
-	ok := true
+	var ok bool
 	switch v := v.(type) {
 	case map[string]any:
 		keys := make([]string, 0, len(v))

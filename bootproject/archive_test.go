@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -402,3 +403,98 @@ const (
 	keptFactor    = 2
 	keptEntry     = 256
 )
+
+// never is a file that fails the test when it is read.
+type never struct{ t *testing.T }
+
+func (n never) ReadAt([]byte, int64) (int, error) {
+	n.t.Error("it was read")
+	return 0, io.EOF
+}
+
+// An archive with more bytes, or a directory with more entries or bytes, than an archive
+// can have is refused for what the end of the ZIP says and for where its directory
+// begins, before the directory is read: that costs the last bytes of the file.
+func TestDirectoryIsCountedFirst(t *testing.T) {
+	if _, err := Read(never{t}, MaxArchive+1); !errors.Is(err, ErrLimit) {
+		t.Error("an archive with a byte too many:", err)
+	}
+	if _, err := Read(failingAt{}, 100); !errors.Is(err, ErrArchive) || !errors.Is(err, io.ErrClosedPipe) {
+		t.Error("a file that cannot be read:", err)
+	}
+	empty := func(entries int) []byte {
+		var b bytes.Buffer
+		z := zip.NewWriter(&b)
+		for i := range entries {
+			if _, err := z.CreateHeader(&zip.FileHeader{Name: strconv.Itoa(i), Method: zip.Store}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	// The end of a ZIP of the older kind counts in 16 bits, and archive/zip reads every
+	// entry that follows where the directory begins: 1,000,000 of them here.
+	short := func(b []byte) []byte {
+		b = bytes.Clone(b)
+		end := len(b) - 22
+		long := b[end-20-56 : end-20] // the record of ZIP64, which has the numbers
+		binary.LittleEndian.PutUint16(b[end+8:], uint16(binary.LittleEndian.Uint64(long[24:])))
+		binary.LittleEndian.PutUint16(b[end+10:], uint16(binary.LittleEndian.Uint64(long[32:])))
+		binary.LittleEndian.PutUint32(b[end+12:], uint32(binary.LittleEndian.Uint64(long[40:])))
+		binary.LittleEndian.PutUint32(b[end+16:], uint32(binary.LittleEndian.Uint64(long[48:])))
+		return b
+	}
+	million := empty(1<<20 + 100) // 100, counted in 16 bits
+	cut := empty(1)
+	cut[len(cut)-2] = 5 // bytes of a comment that is not there
+	broken := bytes.Clone(million)
+	broken[len(broken)-22-20-56] = 'p' // the record of ZIP64 is none
+	uncounted := short(empty(1<<16 + 10))
+	for name, tt := range map[string]struct {
+		b    []byte
+		want error
+	}{
+		"as many entries as an archive has":     {empty(MaxFiles + 1), ErrArchive}, // it has no manifest
+		"one more":                              {empty(MaxFiles + 2), ErrLimit},
+		"a million":                             {million, ErrLimit},
+		"a million, counted in 16 bits":         {short(million), ErrLimit},
+		"a comment that is cut":                 {cut, ErrArchive},
+		"an end of the newer kind that is none": {broken, ErrArchive},
+		// Ten entries by the count, and 65,546 in a directory that is not too long: they
+		// are read, and counted then.
+		"more entries than the end counts": {uncounted, ErrLimit},
+		"no ZIP":                           {make([]byte, 100_000), ErrArchive},
+	} {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		_, err := Read(bytes.NewReader(tt.b), int64(len(tt.b)))
+		runtime.ReadMemStats(&after)
+		made := after.TotalAlloc - before.TotalAlloc
+		t.Logf("%s: an archive of %d bytes: %d bytes allocated: %v", name, len(tt.b), made, err)
+		if !errors.Is(err, tt.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if name == "more entries than the end counts" {
+			if made > 8*maxDirectory {
+				t.Errorf("%s: %d bytes allocated, and the directory has %d at most", name, made, maxDirectory)
+			}
+			continue
+		}
+		if errors.Is(tt.want, ErrLimit) && made > refusedArchive {
+			t.Errorf("%s: %d bytes allocated for an archive that is refused for its directory, and the bound is %d", name, made, refusedArchive)
+		}
+	}
+}
+
+// refusedArchive is what Read allocates at most for an archive that it refuses for its
+// size or its directory: the end of the file is looked for in its last 66 KiB.
+const refusedArchive = 96 << 10
+
+// failingAt is a file that cannot be read.
+type failingAt struct{}
+
+func (failingAt) ReadAt([]byte, int64) (int, error) { return 0, io.ErrClosedPipe }
