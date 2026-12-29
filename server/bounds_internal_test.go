@@ -319,8 +319,11 @@ func TestBoundsOfDecisions(t *testing.T) {
 	}
 	body := sum(500)
 	cumulative, wall := allocated(func() { l.rule(c.questions(head, body), nil) })
-	before = live()
-	l.rule(c.questions(head, body), nil)
+	// What the runtime frees of something else meanwhile can hide it: then it is looked at again.
+	for try := 0; try < 10 && peak.Load() == 0; try++ {
+		before = live()
+		l.rule(c.questions(head, body), nil)
+	}
 	t.Logf("a sum of 500 items: %d bytes allocated, %d kept while the last is asked, 500 questions, %v", cumulative, peak.Load(), wall)
 	// Measured: 217,280 bytes allocated, 139,360 kept at most: the 500 questions.
 	if cumulative > 256<<10 || peak.Load() > 256<<10 || peak.Load() == 0 {

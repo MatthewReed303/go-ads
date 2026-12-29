@@ -212,6 +212,7 @@ func TestAuthorizerSweep(t *testing.T) {
 		if v, _ := b.Value("Main.rw"); len(handled) != 0 || !slices.Equal(v, []byte{5, 0}) || b.State().ADS != adscodec.StateRun {
 			t.Errorf("an effect: %v, %v", handled, v)
 		}
+		synctest.Wait() // for what follows the answer
 		after := b.Stats()
 		if n := uint64(len(requests) + 1); after.Unauthorized-before.Unauthorized != n || after.AuthorizerFailed != 0 || after.Authorizers != 0 || after.Handlers != 0 {
 			t.Errorf("%+v", after)
@@ -505,6 +506,7 @@ func TestAuthorizerForwarded(t *testing.T) {
 				t.Errorf("%+v", e)
 			}
 		}
+		synctest.Wait() // for what follows the answer
 		if refused != 2 || g.Stats().Unauthorized != 2 {
 			t.Errorf("%d events, %+v", refused, g.Stats())
 		}

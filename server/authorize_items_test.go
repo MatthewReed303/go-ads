@@ -124,6 +124,7 @@ func TestAuthorizerSumItems(t *testing.T) {
 				t.Errorf("item %d: %+v", i, q)
 			}
 		}
+		synctest.Wait() // for what follows the answer
 		if s := b.Stats(); s.Unauthorized-before.Unauthorized != 4 || s.AuthorizerFailed != 0 || s.Authorizers != 0 {
 			t.Errorf("%+v", s)
 		}
@@ -344,6 +345,7 @@ func TestAuthorizerSumItemsForwarded(t *testing.T) {
 		if x, _ := d.Value("Main.x"); x[0] != 8 || d.Stats().Requests != before {
 			t.Errorf("the device has %v, after %d requests", x, d.Stats().Requests-before)
 		}
+		synctest.Wait() // for what follows the answer
 		if n := g.Stats().Unauthorized; n != 4 || g.count(server.ForwardRefused) != 0 {
 			t.Errorf("%d refused, %v", n, g.all())
 		}
@@ -423,6 +425,7 @@ func TestAuthorizerPlaces(t *testing.T) {
 		for range 200 {
 			must(t, other.Write(ctx, server.SymbolGroup, 2, []byte{7, 7}))
 		}
+		synctest.Wait() // for what follows the answer
 		if s := b.Stats(); time.Since(start) != 0 || s.Authorizers != 8 || s.AuthorizerBusy != 0 || s.Unauthorized != 0 {
 			t.Errorf("after %v: %+v", time.Since(start), s)
 		}
@@ -431,6 +434,7 @@ func TestAuthorizerPlaces(t *testing.T) {
 		for range many {
 			code(t, "slow", <-failed, denied)
 		}
+		synctest.Wait() // for what follows the answer
 		if s := b.Stats(); time.Since(start) != 2*time.Second || s.Authorizers != 8 || s.AuthorizerBusy != many-8 || s.AuthorizerFailed != many || len(a.requests()) != 8+200 {
 			t.Errorf("after %v: %+v", time.Since(start), s)
 		}
@@ -450,6 +454,7 @@ func TestAuthorizerPlaces(t *testing.T) {
 				t.Errorf("request %d waited %v", i, waited)
 			}
 		}
+		synctest.Wait() // for what follows the answer
 		if s := b.Stats(); s.Authorizers != 4 || s.AuthorizerBusy != many-8+1 {
 			t.Errorf("%+v", s)
 		}
@@ -498,6 +503,7 @@ func TestAuthorizerPlacesOfServer(t *testing.T) {
 		// A fifth address waits, and is refused after the time of a decision, with the eight.
 		late, start := from(4), time.Now()
 		code(t, "no place of the server", late.Write(ctx, server.SymbolGroup, 2, []byte{1}), denied)
+		synctest.Wait() // for what follows the answer
 		if s := b.Stats(); time.Since(start) != 2*time.Second || s.AuthorizerWaited != 1 || s.AuthorizerBusy != 1 || s.Authorizers != 8 {
 			t.Errorf("after %v: %+v", time.Since(start), s)
 		}
