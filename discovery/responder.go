@@ -183,20 +183,11 @@ func (r *Responder) ListenAndServe(address string) error {
 // conn. Datagrams that are not valid requests are ignored.
 func (r *Responder) Serve(conn net.PacketConn) error {
 	defer func() { _ = conn.Close() }()
-	r.mu.Lock()
-	if r.closed || r.stopping {
-		r.mu.Unlock()
+	if !r.begin(conn) {
 		return ErrClosed
 	}
-	r.conns[conn] = struct{}{}
-	r.serving.Add(1)
-	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		delete(r.conns, conn)
-		r.mu.Unlock()
-		r.serving.Done()
-	}()
+	defer r.serving.Done()
+	defer r.forget(conn)
 	r.log(slog.LevelInfo, "listening", slog.String("address", conn.LocalAddr().String()))
 	buf := make([]byte, maxDatagram)
 	for {
@@ -218,6 +209,26 @@ func (r *Responder) Serve(conn net.PacketConn) error {
 	}
 }
 
+// begin notes a connection that Serve answers on, unless Close or Shutdown was called.
+// The mutex is released by a deferred call, here and everywhere: a panic of a
+// connection or a handler of the application leaves it free.
+func (r *Responder) begin(conn net.PacketConn) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.stopping {
+		return false
+	}
+	r.conns[conn] = struct{}{}
+	r.serving.Add(1)
+	return true
+}
+
+func (r *Responder) forget(conn net.PacketConn) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.conns, conn)
+}
+
 // ended reports whether Close or Shutdown was called.
 func (r *Responder) ended() bool {
 	r.mu.Lock()
@@ -229,19 +240,34 @@ func (r *Responder) ended() bool {
 // request stays without an answer. It is safe to call more than once and from
 // multiple goroutines, also together with Shutdown.
 func (r *Responder) Close() error {
+	if r.closeConns() {
+		r.log(slog.LevelInfo, "closed")
+		r.logs.Stop()
+	}
+	return nil
+}
+
+// closeConns closes what Serve reads from, and reports whether this was the first time.
+func (r *Responder) closeConns() (first bool) {
 	r.mu.Lock()
-	first := !r.closed
+	defer r.mu.Unlock()
+	first = !r.closed
 	r.closed = true
 	r.cancel()
 	for c := range r.conns {
 		_ = c.Close()
 	}
-	r.mu.Unlock()
-	if first {
-		r.log(slog.LevelInfo, "closed")
-		r.logs.Stop()
+	return first
+}
+
+// stop makes every Serve return when it has answered what it has.
+func (r *Responder) stop() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopping = true
+	for c := range r.conns {
+		_ = c.SetReadDeadline(time.Now()) // wakes the Serve that waits for a datagram
 	}
-	return nil
 }
 
 // Shutdown ends the responder in order: it reads no new datagram, lets the request
@@ -253,12 +279,7 @@ func (r *Responder) Close() error {
 // It is safe to call more than once and from multiple goroutines, and together with
 // Close, which wins. A handler must not call it: it would wait for itself.
 func (r *Responder) Shutdown(ctx context.Context) error {
-	r.mu.Lock()
-	r.stopping = true
-	for c := range r.conns {
-		_ = c.SetReadDeadline(time.Now()) // wakes the Serve that waits for a datagram
-	}
-	r.mu.Unlock()
+	r.stop()
 	done := make(chan struct{})
 	go func() { r.serving.Wait(); close(done) }()
 	var err error
@@ -279,6 +300,13 @@ func (r *Responder) Stats() ResponderStats {
 		HandlerBusy: s.busy.Load(), HandlerLate: s.late.Load(), Panics: s.panics.Load(), LogDropped: r.logs.Dropped()}
 }
 
+// allow reports whether a record of a kind may pass now, and how many did not.
+func (r *Responder) allow(kind string) (bool, uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.limit.Allow(kind, time.Now())
+}
+
 func (r *Responder) log(level slog.Level, msg string, attrs ...slog.Attr) {
 	if r.logs != nil {
 		r.logs.Put(record{level, "ads discovery: " + msg, attrs})
@@ -291,9 +319,7 @@ func (r *Responder) often(level slog.Level, msg, kind string, attrs ...slog.Attr
 	if r.logs == nil {
 		return
 	}
-	r.mu.Lock()
-	ok, suppressed := r.limit.Allow(msg+kind, time.Now())
-	r.mu.Unlock()
+	ok, suppressed := r.allow(msg + kind)
 	if !ok {
 		return
 	}

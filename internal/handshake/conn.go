@@ -43,14 +43,20 @@ const (
 )
 
 func (w *wire) Write(b []byte) (int, error) {
-	w.mu.Lock()
-	if w.users == 0 {
-		_ = w.limit(time.Now().Add(ownWait)) // Write fails too when this does
-	}
-	w.mu.Unlock()
+	w.own()
 	n, err := w.Conn.Write(b)
 	w.sent.Add(int64(n))
 	return n, err
+}
+
+// own gives a write of crypto/tls itself its deadline. The mutex is released by a
+// deferred call, here and everywhere in the package.
+func (w *wire) own() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.users == 0 {
+		_ = w.limit(time.Now().Add(ownWait)) // Write fails too when this does
+	}
 }
 
 // limit sets the deadline of all writes, also of one that waits. w is locked.
@@ -120,13 +126,17 @@ func (c *Conn) SetDeadline(t time.Time) error {
 // Close tells the other side, and closes the connection. crypto/tls first waits for a
 // write of its own, which therefore gets a deadline here.
 func (c *Conn) Close() error {
+	c.ending()
+	return c.tls.Close()
+}
+
+func (c *Conn) ending() {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.end.IsZero() {
 		c.end = time.Now().Add(closeWait)
 		_ = c.limit(c.end) // closing fails too when this does
 	}
-	c.mu.Unlock()
-	return c.tls.Close()
 }
 
 // within runs fn, which has to end before ctx and limit do. After an error the

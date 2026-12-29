@@ -406,6 +406,14 @@ func (s *Server) ask(ctx context.Context, r secure.LoginRequest) string {
 	}
 }
 
+// known returns what is configured for a NetID, and the certificates that logins added.
+func (s *Server) known(id ams.NetID) (p secure.Peer, ok bool, learned []secure.Fingerprint) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok = s.peers[id]
+	return p, ok, slices.Clone(s.learned[id])
+}
+
 // trust adds the certificate of a peer that logged in, and makes it the first of its
 // NetID. It keeps MaxLearned of them: the one that was used longest ago goes.
 func (s *Server) trust(id ams.NetID, f secure.Fingerprint) {
@@ -487,10 +495,7 @@ func (s *Server) identify(request info, chain []*x509.Certificate) (string, erro
 	if request.error != 0 || request.flags&flagAllowed != 0 {
 		return "", malformed("a request has the error %d and the flags %#x", request.error, request.flags)
 	}
-	s.mu.Lock()
-	p, ok := s.peers[request.netID]
-	learned := slices.Clone(s.learned[request.netID])
-	s.mu.Unlock()
+	p, ok, learned := s.known(request.netID)
 	if !ok && len(learned) == 0 {
 		return refuse(secure.RefusedCertificate, fmt.Errorf("AMS NetID %s is no peer", request.netID))
 	}
