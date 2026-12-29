@@ -286,7 +286,7 @@ func (d *Device) typeTable(ctx context.Context) (*adscodec.Types, error) {
 	}
 	l := d.c.cfg.limits
 	if int64(info.Types) > int64(l.Types) || int64(info.TypeBytes) > int64(l.FrameData) {
-		return nil, fmt.Errorf("read types %s: %w: the device has %d types in %d bytes", d.addr, ErrLimit, info.Types, info.TypeBytes)
+		return nil, d.over(fmt.Errorf("read types %s: %w: the device has %d types in %d bytes", d.addr, ErrLimit, info.Types, info.TypeBytes))
 	}
 	var list []adscodec.DataType
 	if info.Types > 0 {

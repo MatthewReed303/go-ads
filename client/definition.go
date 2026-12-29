@@ -118,7 +118,7 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 		}
 		e, size, err := lookup(ctx, use.Type)
 		if room -= size; room < 0 {
-			return def, fmt.Errorf("type %s: %w: its types have more than %d bytes", s.Type, ErrLimit, d.c.cfg.limits.FrameData)
+			return def, d.over(fmt.Errorf("type %s: %w: its types have more than %d bytes", s.Type, ErrLimit, d.c.cfg.limits.FrameData))
 		}
 		if code, ok := errors.AsType[adscodec.ReturnCode](err); ok {
 			switch code {
@@ -152,7 +152,7 @@ func (d *Device) define(ctx context.Context, s adscodec.Symbol) (definition, err
 		// bytes, its name, and its place among the others.
 		kept := meaning(e)
 		if memory -= definitionEntry + len(key) + kept.Memory(); memory < 0 {
-			return def, fmt.Errorf("type %s: %w: its types take more than %d bytes of memory", s.Type, ErrLimit, cmp.Or(d.c.cfg.limits.TypeMemory, definitionMemory))
+			return def, d.over(fmt.Errorf("type %s: %w: its types take more than %d bytes of memory", s.Type, ErrLimit, cmp.Or(d.c.cfg.limits.TypeMemory, definitionMemory)))
 		}
 		def.gap = cmp.Or(def.gap, undescribed(e))
 		def.types[key] = kept

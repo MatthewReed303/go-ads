@@ -56,7 +56,7 @@ func SizedElements(ctx context.Context, from Source, name string) ([]string, err
 		return fail(err)
 	}
 	if most := int64(types.d.c.cfg.limits.TypeValues); n < 0 || n > most {
-		return fail(fmt.Errorf("%w: a length of %d, the limit is %d", ErrLimit, n, most))
+		return fail(types.d.over(fmt.Errorf("%w: a length of %d, the limit is %d", ErrLimit, n, most)))
 	}
 	lower := int64(array.Dimensions[0].Lower)
 	out := make([]string, n)

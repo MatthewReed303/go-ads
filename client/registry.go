@@ -55,10 +55,10 @@ func (r *Registry) list(ctx context.Context, op string, root adscodec.RegistryRo
 			return fmt.Errorf("%s: %w", op, err)
 		}
 		if limit := r.d.c.cfg.limits.FileEntries; int64(i) >= int64(limit) {
-			return fmt.Errorf("%s: %w: more than %d entries", op, ErrLimit, limit)
+			return r.d.over(fmt.Errorf("%s: %w: more than %d entries", op, ErrLimit, limit))
 		}
 		if size += len(b); size > r.d.c.cfg.limits.Memory {
-			return fmt.Errorf("%s: %w: more than %d bytes", op, ErrLimit, r.d.c.cfg.limits.Memory)
+			return r.d.over(fmt.Errorf("%s: %w: more than %d bytes", op, ErrLimit, r.d.c.cfg.limits.Memory))
 		}
 		if err := add(b); err != nil {
 			return r.d.invalid(op, err)

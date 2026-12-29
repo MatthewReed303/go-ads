@@ -95,7 +95,7 @@ func (l *Licenses) List(ctx context.Context) ([]adscodec.License, error) {
 		return nil, err
 	}
 	if n > maxLicenses {
-		return nil, fmt.Errorf("%s: %w: %d, at most %d", op, ErrLimit, n, maxLicenses)
+		return nil, l.d.over(fmt.Errorf("%s: %w: %d, at most %d", op, ErrLimit, n, maxLicenses))
 	}
 	return readAs(ctx, l.d, op, adscodec.GroupLicenses, 0, int(n)*adscodec.LicenseLen, func(b []byte) ([]adscodec.License, error) {
 		all, err := adscodec.ParseLicenses(b)

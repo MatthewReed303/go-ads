@@ -37,7 +37,7 @@ type Stats struct {
 	Cancelled      uint64 `json:"cancelled"`      // ended because the context was cancelled, sent or not
 	ConnectionLost uint64 `json:"connectionLost"` // ended with the connection, by its loss or by Close
 	NotSent        uint64 `json:"notSent"`        // refused here for another reason: a limit, or what the request asks for
-	Invalid        uint64 `json:"invalid"`        // an answer that could not be used, see [ErrInvalidAnswer]
+	Invalid        uint64 `json:"invalid"`        // an answer that could not be used ([ErrInvalidAnswer]), or that has more than a limit of the client takes ([ErrLimit])
 	// AnswerTime is how long the answers took, those with an error code included.
 	AnswerTime Latency `json:"answerTime"`
 

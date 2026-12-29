@@ -435,7 +435,7 @@ func (f *Files) search(ctx context.Context, pattern string) (entries []adscodec.
 		case err != nil:
 			return nil, false, fmt.Errorf("%w: %w", ErrSearchOpen, f.d.invalid("list files", err))
 		case n >= f.d.c.cfg.limits.FileEntries:
-			return nil, false, fmt.Errorf("%w: %w: more than %d entries", ErrSearchOpen, ErrLimit, n)
+			return nil, false, f.d.over(fmt.Errorf("%w: %w: more than %d entries", ErrSearchOpen, ErrLimit, n))
 		}
 		offset, data = e.Handle, nil
 		if s := string(e.Name); s != "." && s != ".." {
@@ -653,7 +653,7 @@ func (f *Files) AppendFile(ctx context.Context, path string, r io.Reader, opts A
 		return fail(err)
 	}
 	if before.Size > uint64(f.limit()) {
-		return fail(fmt.Errorf("%w: the file has %d bytes", ErrLimit, before.Size))
+		return fail(f.d.over(fmt.Errorf("%w: the file has %d bytes", ErrLimit, before.Size)))
 	}
 	// look finds out after an error whether the file is another one now.
 	look := func(err error) (FileReport, error) {
