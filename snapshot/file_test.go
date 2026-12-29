@@ -320,56 +320,58 @@ func TestFileCountedFirst(t *testing.T) {
 // The values of a file cost what their text has in bytes, whatever its types say that
 // its bytes are: a value is converted only for a text, with parts for the bytes of the
 // text, once. The parts that were converted are counted, as what the work is in steps.
+const valuesHead = `"taken":{"begin":"2026-01-01T00:00:00Z","end":"2026-01-01T00:00:00Z","commands":0},"device":{"address":"192.0.2.10.1.1:851"},"program":{"symbolVersion":0},"strings":"Latin-1"`
+
+// levels structures of one member around a byte, elements of them in an array, and a
+// structure around that with a member after it: tail is its type, of which "S0" has
+// no room in the bytes, so that no value is that of them.
+func valuesFile(levels, elements, variables int, tail string, value func(element string) string) (text string, types, values int) {
+	var list []string
+	inner, kind, element := "USINT", 17, "0"
+	for i := range levels {
+		list = append(list, fmt.Sprintf(`{"name":"S%d","size":1,"dataType":65,"members":[{"name":"a","type":%q,"size":1,"dataType":%d}]}`, i, inner, kind))
+		inner, kind, element = fmt.Sprintf("S%d", i), 65, `{"a":`+element+`}`
+	}
+	array := fmt.Sprintf("ARRAY [0..%d] OF %s", elements-1, inner)
+	list = append(list, fmt.Sprintf(`{"name":%q,"type":%q,"size":%d,"dataType":%d,"dimensions":[{"Lower":0,"Length":%d}]}`, array, inner, elements, kind, elements))
+	list = append(list, fmt.Sprintf(`{"name":"TOP","size":%d,"dataType":65,"members":[{"name":"a","type":%q,"size":%d,"dataType":%d},{"name":"b","type":%q,"size":1,"dataType":17,"offset":%d}]}`,
+		elements+1, array, elements, kind, tail, elements))
+	said := ""
+	if value != nil {
+		said = `,"value":` + value(element)
+	}
+	one := fmt.Sprintf(`"type":"TOP","indexGroup":0,"indexOffset":0,"size":%d,"dataType":65,"flags":0,"hex":%q%s}`, elements+1, strings.Repeat("00", elements+1), said)
+	var vars strings.Builder
+	for i := range variables {
+		fmt.Fprintf(&vars, `%s{"name":"v%d",%s`, strings.Repeat(",", min(i, 1)), i, one)
+	}
+	content := fmt.Sprintf(`{"complete":true,%s,"types":[%s],"variables":[%s]}`, valuesHead, strings.Join(list, ","), vars.String())
+	return `{"format":"` + format + `","version":1,"sha256":"` + sum(compacted(content)) + `","content":` + content + `}`, levels + 4, variables * len(said)
+}
+func wholeValue(elements int) func(string) string {
+	return func(element string) string {
+		return `{"a":[` + strings.TrimSuffix(strings.Repeat(element+",", elements), ",") + `],"b":0}`
+	}
+}
+
 func TestValuesTakeWorkOfTheirText(t *testing.T) {
-	const head = `"taken":{"begin":"2026-01-01T00:00:00Z","end":"2026-01-01T00:00:00Z","commands":0},"device":{"address":"192.0.2.10.1.1:851"},"program":{"symbolVersion":0},"strings":"Latin-1"`
-	// levels structures of one member around a byte, elements of them in an array, and a
-	// structure around that with a member after it: tail is its type, of which "S0" has
-	// no room in the bytes, so that no value is that of them.
-	file := func(levels, elements, variables int, tail string, value func(element string) string) (text string, types, values int) {
-		var list []string
-		inner, kind, element := "USINT", 17, "0"
-		for i := range levels {
-			list = append(list, fmt.Sprintf(`{"name":"S%d","size":1,"dataType":65,"members":[{"name":"a","type":%q,"size":1,"dataType":%d}]}`, i, inner, kind))
-			inner, kind, element = fmt.Sprintf("S%d", i), 65, `{"a":`+element+`}`
-		}
-		array := fmt.Sprintf("ARRAY [0..%d] OF %s", elements-1, inner)
-		list = append(list, fmt.Sprintf(`{"name":%q,"type":%q,"size":%d,"dataType":%d,"dimensions":[{"Lower":0,"Length":%d}]}`, array, inner, elements, kind, elements))
-		list = append(list, fmt.Sprintf(`{"name":"TOP","size":%d,"dataType":65,"members":[{"name":"a","type":%q,"size":%d,"dataType":%d},{"name":"b","type":%q,"size":1,"dataType":17,"offset":%d}]}`,
-			elements+1, array, elements, kind, tail, elements))
-		said := ""
-		if value != nil {
-			said = `,"value":` + value(element)
-		}
-		one := fmt.Sprintf(`"type":"TOP","indexGroup":0,"indexOffset":0,"size":%d,"dataType":65,"flags":0,"hex":%q%s}`, elements+1, strings.Repeat("00", elements+1), said)
-		var vars strings.Builder
-		for i := range variables {
-			fmt.Fprintf(&vars, `%s{"name":"v%d",%s`, strings.Repeat(",", min(i, 1)), i, one)
-		}
-		content := fmt.Sprintf(`{"complete":true,%s,"types":[%s],"variables":[%s]}`, head, strings.Join(list, ","), vars.String())
-		return `{"format":"` + format + `","version":1,"sha256":"` + sum(compacted(content)) + `","content":` + content + `}`, levels + 4, variables * len(said)
-	}
-	whole := func(elements int) func(string) string {
-		return func(element string) string {
-			return `{"a":[` + strings.TrimSuffix(strings.Repeat(element+",", elements), ",") + `],"b":0}`
-		}
-	}
 	for name, tt := range map[string]struct {
 		levels, elements, variables int
 		tail                        string
 		value                       func(string) string
 		want                        error
 	}{
-		"bytes":                               {0, 500_000, 4, "USINT", whole(500_000), nil},
-		"structures of a byte":                {1, 400_000, 4, "USINT", whole(400_000), nil},
-		"the same in many variables":          {1, 4_000, 400, "USINT", whole(4_000), nil},
-		"structures in structures":            {7, 120_000, 4, "USINT", whole(120_000), nil},
+		"bytes":                               {0, 500_000, 4, "USINT", wholeValue(500_000), nil},
+		"structures of a byte":                {1, 400_000, 4, "USINT", wholeValue(400_000), nil},
+		"the same in many variables":          {1, 4_000, 400, "USINT", wholeValue(4_000), nil},
+		"structures in structures":            {7, 120_000, 4, "USINT", wholeValue(120_000), nil},
 		"no text":                             {7, 120_000, 8, "USINT", nil, nil},
 		"no text, and no value for the bytes": {7, 120_000, 8, "S0", nil, nil},
-		"a text, and no value for the bytes":  {7, 120_000, 2, "S0", whole(120_000), ErrFile},
+		"a text, and no value for the bytes":  {7, 120_000, 2, "S0", wholeValue(120_000), ErrFile},
 		"a short text for many bytes":         {7, 120_000, 8, "USINT", func(string) string { return "0" }, ErrFile},
-		"another text":                        {1, 400_000, 4, "USINT", func(e string) string { return strings.Replace(whole(400_000)(e), `"b":0`, `"b":1`, 1) }, ErrFile},
+		"another text":                        {1, 400_000, 4, "USINT", func(e string) string { return strings.Replace(wholeValue(400_000)(e), `"b":0`, `"b":1`, 1) }, ErrFile},
 	} {
-		text, types, values := file(tt.levels, tt.elements, tt.variables, tt.tail, tt.value)
+		text, types, values := valuesFile(tt.levels, tt.elements, tt.variables, tt.tail, tt.value)
 		var before, after, later runtime.MemStats
 		r := strings.NewReader(text)
 		runtime.GC()
@@ -698,4 +700,55 @@ func TestWorstCaseIsWhatTheDocumentSays(t *testing.T) {
 			t.Errorf("%s: LIMITATIONS.md does not have %q", what, figure)
 		}
 	}
+}
+
+// A file near the limit of a file, with as many bytes of values as a file can have and
+// the text of each: what reading it allocates in all, has in use at one time and keeps,
+// and its work, are within the bounds of the smaller files. It makes a file of 250 MB
+// and needs 4 GiB of memory, so it runs when ADS_LARGE_FILES_REQUIRED is set, and says
+// so when it is not. Where an address has 32 bits such a file is refused for its size.
+func TestReadFileNearTheLimit(t *testing.T) {
+	if os.Getenv("ADS_LARGE_FILES_REQUIRED") == "" {
+		t.Skip("not run: set ADS_LARGE_FILES_REQUIRED=1 on a machine with 4 GiB of memory to spare")
+	}
+	if strconv.IntSize == 32 {
+		if _, err := Read(sized{MaxFile}); !errors.Is(err, ErrLimit) {
+			t.Fatal(err)
+		}
+		return
+	}
+	const elements, variables = 999_990, 62 // a value has a million parts at most, and all values 64 MiB
+	text, types, values := valuesFile(0, elements, variables, "USINT", wholeValue(elements))
+	if len(text) < MaxFile*9/10 || len(text) > MaxFile {
+		t.Fatalf("a file of %d bytes", len(text))
+	}
+	var before, after, later runtime.MemStats
+	r := strings.NewReader(text)
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	steps, start := converted.Load(), time.Now()
+	var s *Snapshot
+	var err error
+	peak := inUse(func() { s, err = Read(r) })
+	took := time.Since(start)
+	steps = converted.Load() - steps
+	runtime.ReadMemStats(&after)
+	runtime.GC()
+	runtime.ReadMemStats(&later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := len(text)
+	made, kept := int(after.TotalAlloc-before.TotalAlloc), max(int(later.HeapAlloc)-int(before.HeapAlloc), 0)
+	most := readMemory + readFactor*size + typeMemory*types + variableMemory*variables + valueMemory*values
+	keeps := keptMemory + keptFactor*size + keptType*types + keptVariable*variables
+	atOnce := keeps + peakFactor*size + partInUse*min(maxParts, 8*values/variables+64)
+	work := int64(8*values + 64*variables)
+	t.Logf("a file of %d bytes, %d of them the text of values: %d bytes allocated of %d, %d in use at one time of %d, %d kept of %d, %d parts converted of %d, in %v",
+		size, values, made, most, peak, atOnce, kept, keeps, steps, work, took)
+	if made > most || peak > atOnce || kept > keeps || steps > work {
+		t.Errorf("over a bound")
+	}
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(text)
 }
