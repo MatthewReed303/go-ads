@@ -255,12 +255,12 @@ func (m *move) streams() {
 	for key, v := range m.from.streams {
 		if m.online {
 			if e, ok := m.to.findLocked(key); ok && m.to.types.IsVariant(e.Type) && m.to.types.CheckVariant(v.value) == nil {
-				if now := m.to.plc.streams[key]; now != nil {
+				if now := m.to.streams[key]; now != nil {
 					v.refusal = now.refusal
 				} else {
 					v.refusal = m.to.mayWrite(e.region())
 				}
-				m.to.plc.streams[key] = v
+				m.to.streams[key] = v
 				longer(&m.to.longest.symbol, adscodec.VariantName(key))
 				continue
 			}

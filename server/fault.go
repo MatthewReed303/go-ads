@@ -255,7 +255,7 @@ func (c *conn) send(f outFrame) {
 	f.of = c
 	switch to := c.fateOf(f); to.after {
 	case answerLost:
-		c.link.drop(f)
+		c.drop(f)
 		if f.starts != nil {
 			c.start(f.starts)
 		}
@@ -283,7 +283,7 @@ func (c *conn) sendLater(f outFrame, delay time.Duration) {
 		case <-timer.C:
 			c.link.send(f)
 		case <-c.ctx.Done():
-			c.link.drop(f)
+			c.drop(f)
 		}
 	})
 }

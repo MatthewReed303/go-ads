@@ -58,6 +58,9 @@ type Options struct {
 	Writable bool
 	// Scenario is behaviour without Go code; nil is none.
 	Scenario *Scenario
+	// Persistent are names and patterns of the symbols that keep their value in
+	// [Twin.Restart], as for [adscodec.Types.Find]. The project does not say which are.
+	Persistent []string
 	// Simulated lets time pass in [Twin.Advance] only.
 	Simulated bool
 	// Budget is how long a step can take in real time; [DefaultBudget] when it is 0.
@@ -138,15 +141,17 @@ type Report struct {
 	Omitted []string
 	// Incomplete are the types without a layout, see [tmc.File].
 	Incomplete []string
-	// Scenario are the values of the scenario that do not fit the project since
-	// [Twin.OnlineChange], with the reason. [New] does not accept one.
-	Scenario []error
+	// Misfits are the values of the scenario that do not fit the project since
+	// [Twin.OnlineChange], and the names of persistent symbols that it does not have.
+	// [New] refuses them.
+	Misfits []error
 }
 
 // Twin is a simulated device with tasks. Its methods may be called by several goroutines.
 type Twin struct {
 	srv       *server.Server
 	writable  bool
+	keeps     []string // names and patterns of persistent symbols
 	scenario  *Scenario
 	simulated bool
 	budget    time.Duration
@@ -191,7 +196,10 @@ func New(f *tmc.File, o Options) (*Twin, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Twin{srv: s, writable: o.Writable, scenario: o.Scenario, simulated: o.Simulated, budget: o.Budget, limits: l, began: time.Now(), names: map[string]bool{}, advancing: make(chan struct{}, 1), idle: make(chan struct{})}
+	t := &Twin{srv: s, writable: o.Writable, keeps: slices.Clone(o.Persistent), scenario: o.Scenario, simulated: o.Simulated, budget: o.Budget, limits: l, began: time.Now(), names: map[string]bool{}, advancing: make(chan struct{}, 1), idle: make(chan struct{})}
+	if o.Scenario != nil {
+		t.keeps = append(t.keeps, o.Scenario.doc.Persistent...)
+	}
 	if err := t.load(f); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
@@ -209,9 +217,10 @@ func New(f *tmc.File, o Options) (*Twin, error) {
 // the scenario over them.
 func (t *Twin) load(f *tmc.File) error {
 	p, r, err := t.read(f)
-	if err != nil {
+	if err := errors.Join(append(r.Misfits, err)...); err != nil {
 		return err
 	}
+	r.Misfits = nil
 	if _, err := t.srv.OnlineChange(p); err != nil {
 		return err
 	}
@@ -244,6 +253,7 @@ func (t *Twin) read(f *tmc.File) (server.Program, Report, error) {
 			p.Symbols = append(p.Symbols, s)
 		}
 	}
+	r.Misfits = persist(p.Symbols, t.keeps)
 	starts, unused, err := f.StartValues(t.limits.StartMemory)
 	if err != nil {
 		return p, r, err
@@ -257,6 +267,31 @@ func (t *Twin) read(f *tmc.File) (server.Program, Report, error) {
 	return p, r, nil
 }
 
+// persist marks the symbols that a pattern finds, and returns an error for each pattern that
+// finds none.
+func persist(symbols []adscodec.Symbol, patterns []string) (missing []error) {
+	if len(patterns) == 0 {
+		return nil
+	}
+	at := make(map[string]int, len(symbols))
+	for i, s := range symbols {
+		at[s.Name] = i
+	}
+	for _, p := range patterns {
+		found := false
+		for v, err := range (*adscodec.Types)(nil).Find(symbols, p) { // without types: no members
+			if i, ok := at[v.Name]; ok && err == nil {
+				symbols[i].Flags |= adscodec.SymbolFlagPersistent
+				found = true
+			}
+		}
+		if !found {
+			missing = append(missing, fmt.Errorf("twin: persistent symbol %s: %w", events.Text(p), adscodec.CodeSymbolNotFound))
+		}
+	}
+	return missing
+}
+
 // Server returns the device: serve it with [server.Server.Serve] or
 // [server.Server.ListenAndServe], and answer methods with [server.Server.HandleMethod].
 func (t *Twin) Server() *server.Server { return t.srv }
@@ -267,7 +302,7 @@ func (t *Twin) Report() Report {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	r := t.report
-	return Report{slices.Clone(r.Unused), slices.Clone(r.Omitted), slices.Clone(r.Incomplete), slices.Clone(r.Scenario)}
+	return Report{slices.Clone(r.Unused), slices.Clone(r.Omitted), slices.Clone(r.Incomplete), slices.Clone(r.Misfits)}
 }
 
 // Now returns the time since the start, or since the last [Twin.Restart].

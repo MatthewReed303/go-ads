@@ -127,7 +127,8 @@ func TestRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := &diary{}
 		w := start(t, twin.Options{Simulated: true, Events: l.add, Writable: true, Server: []server.Option{route},
-			Scenario: scenario(t, `{"version":1,"values":{"Main.sName":"Press 1"},"signals":[{"symbol":"Main.fTemp","form":"ramp","from":0,"to":1,"over":"1s"}]}`)})
+			Persistent: []string{"Main.nBig"},
+			Scenario:   scenario(t, `{"version":1,"persistent":["Main.st*"],"values":{"Main.sName":"Press 1"},"signals":[{"symbol":"Main.fTemp","form":"ramp","from":0,"to":1,"over":"1s"}]}`)})
 		d := connect(t, w)
 		k, err := w.Every("count", 10*time.Millisecond, count)
 		done(t, err)
@@ -144,7 +145,7 @@ func TestRestart(t *testing.T) {
 		if err := w.Advance(t.Context(), 1005*time.Millisecond); err == nil {
 			t.Error("no mistake")
 		}
-		done(t, client.Write(t.Context(), d, "Main.sName", "x"), client.Write(t.Context(), d, "Main.nBig", uint64(5)), w.Stop())
+		done(t, client.Write(t.Context(), d, "Main.sName", "x"), client.Write(t.Context(), d, "Main.nBig", uint64(5)), client.Write(t.Context(), d, "Main.stLimits.fLow", 4.0), client.Write(t.Context(), d, "Main.nCopy", int16(4)), w.Stop())
 		h, err := d.Open(t.Context(), "Main.nParts")
 		done(t, err)
 		if r, err := w.Restart(); err != nil || r.Handles != 1 {
@@ -154,7 +155,9 @@ func TestRestart(t *testing.T) {
 			t.Error(w.Now())
 		}
 		want(t, w, "Main.sName", "Press 1")
-		want(t, w, "Main.nBig", uint64(0))
+		want(t, w, "Main.nBig", uint64(5))
+		want(t, w, "Main.stLimits.fLow", 4.0)
+		want(t, w, "Main.nCopy", int16(7))
 		want(t, w, "Main.nParts", int16(7))
 		if _, err := h.Read(t.Context()); err == nil {
 			t.Error("the connection is still there")
@@ -207,7 +210,7 @@ func TestStepThatRestarts(t *testing.T) {
 func TestOnlineChange(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := &diary{}
-		w := start(t, twin.Options{Simulated: true, Events: l.add, Server: []server.Option{route},
+		w := start(t, twin.Options{Simulated: true, Events: l.add, Server: []server.Option{route}, Persistent: []string{"Main.nCopy"},
 			Scenario: scenario(t, `{"version":1,"values":{"Main.sName":"Press 1","Main.nCopy":4,"Main.rTemp":2},
 				"methods":[{"symbol":"Main.fbPress","method":"Reset","return":true}],
 				"signals":[{"symbol":"Main.fTemp","form":"ramp","from":0,"to":1,"over":"1s"},{"symbol":"Main.bOn","form":"toggle","every":"1s"}]}`)})
@@ -251,7 +254,7 @@ func TestOnlineChange(t *testing.T) {
 		if err != nil || now.OnlineChanges != revision.OnlineChanges+1 || now.Timestamp <= revision.Timestamp || now.SymbolVersion != revision.SymbolVersion {
 			t.Errorf("%+v, before %+v, %v", now, revision, err)
 		}
-		if report := w.Report(); len(report.Scenario) != 1 || !strings.Contains(report.Scenario[0].Error(), "Main.nCopy") {
+		if report := w.Report(); len(report.Misfits) != 2 || !strings.Contains(report.Misfits[0].Error(), "Main.nCopy") || !strings.Contains(report.Misfits[1].Error(), "Main.nCopy") {
 			t.Errorf("%+v", report)
 		}
 		if err := w.Advance(t.Context(), 100*time.Millisecond); !errors.Is(err, adscodec.CodeSymbolNotFound) || copies.Stats().Running {

@@ -243,6 +243,10 @@ What TwinCAT has besides the PLC. Beckhoff documents only a part of the requests
 | `Publish` | The value that clients subscribed to an address in such an index group get |
 | `HandleMethod`, `MethodHandler`, `Call`, `Result` | Application code for a method of a symbol whose type lists it |
 | `SetState`, `State` | The ADS state |
+| `Restart`, `OnlineChange`, `Program`, `ProgramStart`, `Replaced` | Gives the device another program at once, as a download with a restart or as an online change: what keeps its value, its handles and its subscriptions is in their documentation. Nothing changes when the program is not valid |
+| `SetFaults`, `Fault`, `FaultKind`, `FaultRequest`, `MaxDelayed` | A function of a test that lets something go wrong with a request: `FaultRefuse`, `FaultDelay`, `FaultSilence`, `FaultLoseAnswer`, `FaultDisconnect`, `FaultCutAnswer` |
+| `Scope`, `Select`, `Selection` | Which requests a fault is for: those about some symbols, of some operations, or of one client |
+| `HoldSamples` | Sends no samples to subscriptions for a time |
 | `ListenAndServe`, `Serve`, `Close`, `Done`, `Wait` | Lifecycle; `DefaultAddress` is on loopback |
 | `Shutdown` | Takes no new connection and no new request, lets the requests that run have their answers until its context ends, and then closes. `Close` stays immediate. Both can be called more than once, and together |
 | `WithAuthorizer`, `Authorizer`, `AccessRequest`, `Operation`, `Identity`, `WithAuthorizerTimeout` | A function of the application that can refuse a request before the server acts on it, by its class (`OperationRead`, `OperationWrite`, `OperationControl`, `OperationSubscribe`, `OperationFile`, `OperationMethod`, `OperationRoute`) and by who sent it. `Identity` says what the source is worth: `IdentityClaimed` on plain ADS, `IdentityVerified` with Secure ADS, `IdentityTransport`, `IdentityLocal`. It only restricts, and a call that fails refuses. A sum command is decided item by item: it is asked about each item as if the item had been sent alone, with the index group of the sum in `AccessRequest.Sum`, and an item that it refuses has the code in its place in the answer. See [SECURITY.md](SECURITY.md#access-decisions) |
@@ -466,9 +470,13 @@ A simulated device from the `.tmc` file of a TwinCAT project. It has the start v
 | `Step`, `Get[T]`, `Set[T]`, `Do` | One run of it, or a single one. `Time` and `Count` say which one, and `Context` ends with it. What it sets is applied at its end, all of it or nothing. A `Get` or `Set` that fails makes the step fail |
 | `Options.Simulated`, `Advance`, `Now` | Time that passes only when a test says so. The values and events are then the same in every run |
 | `ParseScenario`, `Scenario`, `ScenarioLimits`, `DefaultCycle` | Values over time and results of methods from a JSON file, without Go code |
-| `Event`, `EventKind`, `TaskFailed`, `EventsDropped` | What happened in the twin, for `Options.Events` |
+| `Fault`, `SetFault`, `EndFault`, `FaultCount` | Requests that are refused, late or not answered, and connections that end: for all, or for symbols, operations, a client, a time, or a number of requests. The kinds are those of `server.FaultKind` |
+| `Twin.Stop`, `Twin.Start` | The state of the PLC. Tasks and time stand still in between |
+| `Restart`, `Options.Persistent` | Start values, but for persistent symbols; connections end, and the time begins at zero |
+| `OnlineChange` | Another project. What has the same name and type keeps its value, handles and subscriptions. `server.Replaced` says what ended |
+| `Event`, `EventKind`, `TaskFailed`, `EventsDropped`, `FaultHappened`, `DeviceStopped`, `DeviceStarted`, `DeviceRestarted`, `ProgramChanged` | What happened in the twin, for `Options.Events` |
 | `Limits`, `DefaultBudget` | Bounds. A step has a budget in real time only: in simulated time the context of `Advance` ends it |
-| `ErrClosed`, `ErrLimit`, `ErrTask`, `ErrBudget`, `ErrStopped`, `ErrPanic`, `ErrScenario` | Errors |
+| `ErrClosed`, `ErrLimit`, `ErrTask`, `ErrBudget`, `ErrStopped`, `ErrPanic`, `ErrScenario`, `ErrFault`, `ErrReplaced` | Errors |
 
 ## Package `ams`
 

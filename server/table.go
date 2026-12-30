@@ -175,7 +175,8 @@ func (s *Server) AddSymbol(sym Symbol) error {
 // package tmc or of the symbol table of another device, after their types with
 // [Server.AddTypes]. All are added, or none. It takes the name, type, size, comment
 // and attributes, and from the flags whether a symbol is persistent. The addresses are
-// those of this server, and the values are zeros. A symbol without a size is refused. A
+// those of this server, and the values are zeros: File.StartValues of package tmc has those
+// of a project, for [Server.SetValues]. A symbol without a size is refused. A
 // .tmc file can have one, for a variable of a structure without members: leave it out.
 //
 // A symbol that is a part of another one has its bytes there, in any order of the list: see

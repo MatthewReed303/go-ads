@@ -34,4 +34,16 @@
 // With [Options].Simulated, time passes only in [Twin.Advance], and the values and
 // events are the same in every run. Otherwise it is the time since [New], and which of the
 // values a client sees depends on when it asks.
+//
+// # What goes wrong
+//
+// A [Fault] happens to requests of clients: they are refused, late or not answered, or
+// their connection ends. [Twin.Stop] and [Twin.Start] change the state of the PLC, and the
+// tasks and the time of the twin stand still in between. [Twin.Restart] gives it the start
+// values again, but for the symbols in [Options].Persistent, ends the connections and
+// begins the time at zero. [Twin.OnlineChange] gives it another project; what has the same
+// name and type keeps its value. A scenario can do all but the last.
+//
+// The symbols and types that a program added to [Twin.Server] itself are gone after a
+// restart or an online change: add them again. Handlers stay.
 package twin

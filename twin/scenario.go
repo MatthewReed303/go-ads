@@ -30,17 +30,23 @@ import (
 //	  "version": 1,
 //	  "cycle": "100ms",
 //	  "values": {"Main.sName": "Press 1", "Main.stLimits": {"fLow": 10, "fHigh": 80}},
+//	  "persistent": ["Main.nTotal"],
 //	  "signals": [
 //	    {"symbol": "Main.fTemperature", "form": "sine", "min": 20, "max": 60, "period": "30s"},
 //	    {"symbol": "Main.nParts", "form": "counter", "from": 0, "to": 9999, "step": 1, "every": "2s"},
 //	    {"symbol": "Main.eState", "form": "steps", "points": [{"at": "0s", "value": "Idle"}, {"at": "5s", "value": "Run"}], "repeat": "60s"}
 //	  ],
+//	  "methods": [{"symbol": "Main.fbPress", "method": "Reset", "return": true}],
+//	  "faults": [
+//	    {"name": "busy", "kind": "refuse", "code": "0x708", "symbols": ["Main.fbPress"], "from": "10s", "until": "20s"},
+//	    {"name": "lost", "kind": "lose answer", "operations": ["write"], "after": 5, "times": 1},
+//	    {"name": "power", "kind": "restart", "from": "5m"}
+//	  ]
+//	}
 //
-// X
-//
-// "values" are set once, over the start values of the project. A signal is set again in
-// each cycle, also after a client wrote the symbol. Its value depends on the time since the
-// start and on nothing else:
+// "values" are set once, over the start values of the project. "persistent" is as
+// [Options].Persistent. A signal is set again in each cycle, also after a client wrote the
+// symbol. Its value depends on the time since the start and on nothing else:
 //
 //	constant  "value"
 //	steps     "points" with "at" and "value", the first at 0s; "repeat" begins again after that time
@@ -86,7 +92,7 @@ type ScenarioLimits struct {
 	Points  int // of all signals together; 50,000
 	Methods int // 1000
 	Faults  int // 1000
-	Names   int // in "symbols" of all faults together; 1000
+	Names   int // in "persistent" and in "symbols" of all faults together; 1000
 }
 
 // DefaultCycle is how often a scenario sets its signals when it does not say so.
@@ -95,12 +101,13 @@ const DefaultCycle = 100 * time.Millisecond
 const scenarioTask = "scenario"
 
 type document struct {
-	Version int             `json:"version"`
-	Cycle   duration        `json:"cycle"`
-	Values  json.RawMessage `json:"values"`
-	Signals []signal        `json:"signals"`
-	Methods []results       `json:"methods"`
-	Faults  []fault         `json:"faults"`
+	Version    int             `json:"version"`
+	Cycle      duration        `json:"cycle"`
+	Values     json.RawMessage `json:"values"`
+	Persistent []string        `json:"persistent"`
+	Signals    []signal        `json:"signals"`
+	Methods    []results       `json:"methods"`
+	Faults     []fault         `json:"faults"`
 }
 
 type signal struct {
@@ -176,8 +183,10 @@ func ParseScenario(b []byte, l ScenarioLimits) (*Scenario, error) {
 			return count(&methods, "methods")
 		case len(keys) == 1 && string(keys[0]) == "faults":
 			return count(&faults, "faults")
+		case len(keys) == 1 && string(keys[0]) == "persistent":
+			return count(&names, "names")
 		case len(keys) == 2 && string(keys[0]) == "faults" && string(keys[1]) == "symbols":
-			return count(&names, "symbols of faults")
+			return count(&names, "names")
 		case len(keys) == 2 && string(keys[0]) == "signals" && string(keys[1]) == "points":
 			return count(&points, "points")
 		}

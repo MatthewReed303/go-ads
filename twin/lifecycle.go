@@ -91,9 +91,9 @@ func (t *Twin) OnlineChange(f *tmc.File) (server.Replaced, error) {
 		return server.Replaced{}, err
 	}
 	if t.scenario != nil {
-		var values []server.Value
-		values, report.Scenario = t.scenario.values(device{trial}, t.limits)
+		values, misfits := t.scenario.values(device{trial}, t.limits)
 		p.Values = append(p.Values, values...)
+		report.Misfits = append(report.Misfits, misfits...)
 	}
 	changed := p
 	for _, name := range []string{changesName, stampName} {

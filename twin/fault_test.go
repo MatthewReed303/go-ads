@@ -3,9 +3,9 @@
 package twin_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -71,7 +71,7 @@ func TestFaultsOfATwin(t *testing.T) {
 		}
 		time.Sleep(time.Second)
 		done(t, s.Unsubscribe(t.Context()))
-		if fmt.Sprint(got) != "[1 9]" {
+		if !bytes.Equal(got, []byte{1, 9}) {
 			t.Error(got)
 		}
 	})
@@ -156,10 +156,10 @@ func TestFaultErrors(t *testing.T) {
 		}
 	}
 	for text, want := range map[string]string{
-		`"name":"a"`:                                                   `"" is not known`,
-		`"name":"a","kind":"stop","code":"1"`:                          "only times",
-		`"kind":"stop"`:                                                "a name",
-		`"name":"a","kind":"restart"`:                                  "some time after",
+		`"name":"a"`:                          `"" is not known`,
+		`"name":"a","kind":"stop","code":"1"`: "only times",
+		`"kind":"stop"`:                       "a name",
+		`"name":"a","kind":"restart"`:         "some time after",
 		`"name":"a","kind":"restart","from":"1s","until":"2s"`:         "some time after",
 		`"name":"a","kind":"stop","from":"1s","until":"1s"`:            "ends before",
 		`"name":"a","kind":"refuse"`:                                   "code",
@@ -171,6 +171,9 @@ func TestFaultErrors(t *testing.T) {
 		if _, err := twin.New(project(t), twin.Options{Scenario: s}); !errors.Is(err, twin.ErrScenario) || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", text, err)
 		}
+	}
+	if _, err := twin.New(project(t), twin.Options{Persistent: []string{"Main.stLimits.fLow", "Main.*"}}); !errors.Is(err, adscodec.CodeSymbolNotFound) || !strings.Contains(err.Error(), "fLow") || strings.Contains(err.Error(), "*") {
+		t.Error(err)
 	}
 	two := scenario(t, `{"version":1,"faults":[{"name":"a","kind":"silence"},{"name":"b","kind":"silence"}]}`)
 	if _, err := twin.New(project(t), twin.Options{Scenario: two, Limits: twin.Limits{Faults: 1}}); !errors.Is(err, twin.ErrLimit) {

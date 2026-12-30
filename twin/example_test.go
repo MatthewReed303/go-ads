@@ -21,13 +21,13 @@ func Example() {
 		log.Fatal(err)
 	}
 	ctx := context.Background()
-	tank, err := twin.New(project, twin.Options{Simulated: true})
+	device, err := twin.New(project, twin.Options{Simulated: true})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer func() { _ = tank.Close(ctx) }()
+	defer func() { _ = device.Close(ctx) }()
 
-	if _, err := tank.Every("tank", 100*time.Millisecond, func(s *twin.Step) error {
+	if _, err := device.Every("tank", 100*time.Millisecond, func(s *twin.Step) error {
 		level := twin.Get[float64](s, "Main.fLevel")
 		if twin.Get[bool](s, "Main.bFill") {
 			level += 0.5
@@ -39,11 +39,11 @@ func Example() {
 		log.Fatal(err)
 	}
 	for range 3 {
-		if err := tank.Advance(ctx, 300*time.Millisecond); err != nil {
+		if err := device.Advance(ctx, 300*time.Millisecond); err != nil {
 			log.Fatal(err)
 		}
-		_ = tank.Do(ctx, func(s *twin.Step) error {
-			fmt.Println(tank.Now(), twin.Get[float64](s, "Main.fLevel"), twin.Get[bool](s, "Main.bFill"))
+		_ = device.Do(ctx, func(s *twin.Step) error {
+			fmt.Println(device.Now(), twin.Get[float64](s, "Main.fLevel"), twin.Get[bool](s, "Main.bFill"))
 			return nil
 		})
 	}

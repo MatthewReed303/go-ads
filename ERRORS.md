@@ -173,7 +173,8 @@ A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to t
 | `tmcgen.ErrName`, `tmcgen.ErrPattern`, `tmcgen.ErrLimit` | Two names that are one in Go, or a name that Go does not have; a pattern that no symbol fits; more code than `Options.Size` |
 | `twin.ErrScenario` | A scenario that is not valid, or does not fit the project: from `ParseScenario` or `New`, before anything runs |
 | `twin.ErrTask`, `twin.ErrLimit`, `twin.ErrClosed` | A task that cannot be added or started; more than `Limits` allows; a twin after `Close` |
-| `twin.ErrPanic`, `twin.ErrBudget`, `twin.ErrStopped` | Why a step did not end: a panic or `runtime.Goexit`; too long; `Stop` or `Close`. Nothing of it was applied |
+| `twin.ErrFault` | A fault that is not valid, or whose symbols nothing fits: from `SetFault`, `ParseScenario` or `New` |
+| `twin.ErrPanic`, `twin.ErrBudget`, `twin.ErrStopped`, `twin.ErrReplaced` | Why a step did not end: a panic or `runtime.Goexit`; too long; `Stop` or `Close`; a restart or an online change of the twin during it. Nothing of it was applied |
 | `adscodec.ErrMalformed` | The data does not have the layout it should have, or a `.tmc` file for `tmc.Parse` is not valid |
 | `adscodec.ErrUnsupportedType` | The type cannot be converted: it is not described, extends a type that is not, or `Types.Encode` cannot write it safely. Also a `STRING` that is not ASCII when its encoding is not clear |
 | `adscodec.ErrValue` | The value does not fit the type or is outside its subrange, or a member or an element is missing |

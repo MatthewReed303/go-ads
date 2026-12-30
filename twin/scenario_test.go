@@ -264,7 +264,7 @@ func TestScenarioLimits(t *testing.T) {
 		"methods": {1000, func(n int) string { return `{"version":1,"methods":[` + list(n, method) + `]}` }, twin.ScenarioLimits{Methods: 100}},
 		"faults":  {1000, func(n int) string { return `{"version":1,"faults":[` + list(n, `{"name":"a"}`) + `]}` }, twin.ScenarioLimits{Faults: 100}},
 		"names": {1000, func(n int) string {
-			return `{"version":1,"faults":[{"symbols":[` + list(n/2, `"a"`) + `]},{"symbols":[` + list(n-n/2, `"a"`) + `]}]}`
+			return `{"version":1,"persistent":["a"],"faults":[{"symbols":[` + list(n/2-1, `"a"`) + `]},{"symbols":[` + list(n-n/2, `"a"`) + `]}]}`
 		}, twin.ScenarioLimits{Names: 100}},
 	} {
 		for _, l := range []struct {

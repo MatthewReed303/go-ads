@@ -49,9 +49,9 @@ The maintainer set this order on 2026-12-28, and changed it on 2026-12-30:
 | | | Status |
 |---|---|---|
 | P1 | Analysis of recordings, and live tracing: W4 and W5 | Done in v0.26.0 and v0.27.0 |
-| P2 | Digital twins, simulation from a project (O4), and Go code from the same `.tmc` file (O2) | **Current work**, for v0.30.0. A server from a `.tmc` file exists since v0.21.0. Open: start values, values that change, methods, errors and restarts on demand, a container, and the generator |
+| P2 | Digital twins, simulation from a project (O4), and Go code from the same `.tmc` file (O2) | **Current work**, for v0.30.0. A server from a `.tmc` file exists since v0.21.0. Start values, values that change, methods, faults, restarts and the generator are in v0.30.0. Open: the container and the commands in adsctl, and tests with the clients in ads-interop |
 | P4 | Metrics: a hook (O9) | Open. Counters, events and the recorder are there |
-| P5 | Guides, and examples from real systems: O8 | Open, and written beside P2 where they need it |
+| P5 | Guides, and examples from real systems: O8 | Three [guides](guides/test-without-a-plc.md) in v0.30.0, beside P2. Open: more of them |
 
 P3, benchmarks against the other implementations (O13), was dropped by the maintainer. The numbers keep their gaps, so that older documents stay right.
 
