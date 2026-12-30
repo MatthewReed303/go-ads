@@ -3,7 +3,7 @@
 # A go build that writes a binary uses -o bin/<name>, also from a nested module (GO-013).
 
 .DEFAULT_GOAL := help
-.PHONY: help check fmt fmt-check vet lint lint-ci vuln test test-386 test-large test-slow soak coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt serial mqtt-interop examples
+.PHONY: help check fmt fmt-check vet lint lint-ci vuln test test-386 test-large test-slow soak coverage coverage-check coverage-pkg-check coverpkg-check fuzz bench generate generate-check adsdef-upstream captures-verify captures-extended captures-generate cross docs-check e2e interop core-deps-check mqtt serial mqtt-interop examples
 
 help: ## This help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -26,7 +26,7 @@ FUZZTIME ?= 10s
 # docsync release of docs-check (DOC-008).
 DOCSYNC_VERSION := v0.4.0
 
-check: fmt-check vet lint lint-ci vuln test coverage-check coverage-pkg-check coverpkg-check core-deps-check docs-check examples mqtt ## Everything CI's PR gate runs
+check: fmt-check vet lint lint-ci vuln test coverage-check coverage-pkg-check coverpkg-check core-deps-check generate-check docs-check examples mqtt ## Everything CI's PR gate runs
 
 fmt: ## Format with the go.mod Go version's gofmt
 	@$(GOFMT_CI) -w .
@@ -119,6 +119,12 @@ coverage-pkg-check: coverage ## Fail when a package is below COVER_PKG_MIN
 coverpkg-check: ## Fail if CI's coverpkg differs from COVER_PKGS
 	@ci=$$(sed -nE 's/^ *coverpkg: *"?([^"]*)"?/\1/p' .github/workflows/ci.yml | head -1); \
 	[ "$$ci" = "$(COVER_PKGS)" ] || { echo "ci.yml coverpkg differs from COVER_PKGS"; exit 1; }
+
+generate: ## Write the Go code of tmcgen for the projects in tmc/testdata again
+	@go test -count=1 -run '^TestGeneratedCode$$' ./e2e -update
+
+generate-check: generate ## Fail if that changes a file
+	@out="$$(git status --porcelain -- e2e/generated)"; if [ -n "$$out" ]; then echo "e2e/generated is not what tmcgen writes:"; echo "$$out"; git --no-pager diff -- e2e/generated; exit 1; fi
 
 fuzz: ## Run every Fuzz target for FUZZTIME (targets discovered, never listed)
 	@for pkg in $(TEST_PKGS); do \

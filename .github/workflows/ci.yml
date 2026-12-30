@@ -64,7 +64,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: make core-deps-check coverpkg-check coverage-pkg-check cross
+      - run: make core-deps-check coverpkg-check coverage-pkg-check generate-check cross
       - run: go vet -tags captures ./...
       # The files with as much as each limit allows, and with one more, on amd64.
       - run: make test-large
