@@ -17,6 +17,7 @@ ignore:
   - "adsmqtt/internal/testbroker/**"
   - "internal/simplc/**"
   - "interop/**"
+  - "internal/interop/**"
   - "internal/cmd/**"
   - "internal/pipe/**"
   - "internal/leakcheck/**"

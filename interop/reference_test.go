@@ -24,6 +24,7 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/internal/interop"
 	"github.com/otfabric/go-ads/server"
 )
 
@@ -41,9 +42,9 @@ var limits = []struct{ symbol, value string }{
 	{"inners", `[{"small":3,"large":9223372036854775807},{"small":4,"large":-9223372036854775808}]`},
 }
 
-func (f Fixture) symbol(t *testing.T, name string) Symbol {
+func symbolOf(t *testing.T, f interop.Fixture, name string) interop.Symbol {
 	t.Helper()
-	i := slices.IndexFunc(f.Symbols, func(s Symbol) bool { return strings.EqualFold(s.Name, name) })
+	i := slices.IndexFunc(f.Symbols, func(s interop.Symbol) bool { return strings.EqualFold(s.Name, name) })
 	if i < 0 {
 		t.Fatalf("the fixture has no %s", name)
 	}
@@ -183,7 +184,7 @@ func asGoType[T any](t *testing.T, ctx context.Context, types *client.Types, nam
 	}
 }
 
-func testTypesClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
+func testTypesClient(t *testing.T, net lan, f interop.Fixture, target ams.Addr) {
 	local := ams.NetID{192, 0, 2, 34, 1, 1}
 	id := net.serve(t, net.subnet+"15", "beckhoff-dotnet", "--fixture", "types", "--route", local.String()+"="+net.subnet+"1")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -196,7 +197,7 @@ func testTypesClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 	}
 	for _, l := range limits {
 		t.Run(l.symbol, func(t *testing.T) {
-			s := f.symbol(t, "Types."+l.symbol)
+			s := symbolOf(t, f, "Types."+l.symbol)
 			before, err := f.Data(s)
 			if err != nil {
 				t.Fatal(err)
@@ -308,7 +309,7 @@ type peer struct {
 	tls     []string
 }
 
-func newPeer(t *testing.T, net lan, adapter string, ip int, local, host string, f Fixture) peer {
+func newPeer(t *testing.T, net lan, adapter string, ip int, local, host string, f interop.Fixture) peer {
 	t.Helper()
 	clientOf(t, adapter)
 	p := peer{tls: net.clientFlags(), target: []string{"--host", host, "--target-netid", f.NetID, "--target-port", fmt.Sprint(f.Port), "--local-netid", local}}
@@ -501,7 +502,7 @@ func TestDifferences(t *testing.T) {
 // testTypesServer has every reference client read and write the types on package
 // server, and use the other operations. Package client reads the bytes that
 // arrived.
-func testTypesServer(t *testing.T, net lan, f Fixture, raw []byte, target ams.Addr) {
+func testTypesServer(t *testing.T, net lan, f interop.Fixture, raw []byte, target ams.Addr) {
 	args := serverArgs(t, net, raw)
 	host := ams.NetID{192, 0, 2, 35, 1, 1}
 	for i, adapter := range net.only(t, references, secureClients) {
@@ -568,9 +569,9 @@ func changes(before, after []byte, from, to int) string {
 // the time.
 const parts = 3
 
-func testValues(t *testing.T, r *report, p peer, can capabilities, d *client.Device, f Fixture, part int) {
+func testValues(t *testing.T, r *report, p peer, can capabilities, d *client.Device, f interop.Fixture, part int) {
 	// The memory of all variables, to see what else a write changes.
-	last := f.symbol(t, limitName(len(limits)-1))
+	last := symbolOf(t, f, limitName(len(limits)-1))
 	e, err := d.Symbol(t.Context(), last.Name)
 	if err != nil {
 		t.Fatal(err)
@@ -587,7 +588,7 @@ func testValues(t *testing.T, r *report, p peer, can capabilities, d *client.Dev
 		if i%parts != part {
 			continue
 		}
-		s := f.symbol(t, limitName(i))
+		s := symbolOf(t, f, limitName(i))
 		entry, err := d.Symbol(t.Context(), s.Name)
 		if err != nil {
 			t.Fatal(err)
@@ -634,7 +635,7 @@ func testValues(t *testing.T, r *report, p peer, can capabilities, d *client.Dev
 func limitName(i int) string { return "Types." + limits[i].symbol }
 
 // testOperations uses the operations of a client that have no values.
-func testOperations(t *testing.T, r *report, p peer, can capabilities, d *client.Device, f Fixture, udp bool) {
+func testOperations(t *testing.T, r *report, p peer, can capabilities, d *client.Device, f interop.Fixture, udp bool) {
 	e, err := d.Symbol(t.Context(), "Types.int")
 	if err != nil {
 		t.Fatal(err)

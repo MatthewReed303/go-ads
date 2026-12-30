@@ -128,7 +128,7 @@ generate: ## Write the Go code of tmcgen for the projects in tmc/testdata again
 	@go test -count=1 -run '^TestGeneratedCode$$' ./e2e -update
 
 generate-check: generate ## Fail if that changes a file
-	@out="$$(git status --porcelain -- e2e/generated)"; if [ -n "$$out" ]; then echo "e2e/generated is not what tmcgen writes:"; echo "$$out"; git --no-pager diff -- e2e/generated; exit 1; fi
+	@out="$$(git status --porcelain -- e2e/internal/generated)"; if [ -n "$$out" ]; then echo "e2e/internal/generated is not what tmcgen writes:"; echo "$$out"; git --no-pager diff -- e2e/internal/generated; exit 1; fi
 
 fuzz: ## Run every Fuzz target for FUZZTIME (targets discovered, never listed)
 	@for pkg in $(TEST_PKGS); do \

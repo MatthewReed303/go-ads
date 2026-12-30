@@ -22,7 +22,7 @@ import (
 // simulate serves the tank until the end of the test, and connects to it.
 func simulate(t *testing.T) (*twin.Twin, *client.Session) {
 	t.Helper()
-	b, err := os.ReadFile("../twin/Tank.tmc")
+	b, err := os.ReadFile("../../twin/Tank.tmc")
 	if err != nil {
 		t.Fatal(err)
 	}

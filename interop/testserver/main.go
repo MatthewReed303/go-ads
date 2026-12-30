@@ -39,7 +39,7 @@ import (
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/discovery"
-	"github.com/otfabric/go-ads/interop"
+	"github.com/otfabric/go-ads/internal/interop"
 	"github.com/otfabric/go-ads/secure"
 	"github.com/otfabric/go-ads/server"
 	"github.com/otfabric/go-ads/tmc"

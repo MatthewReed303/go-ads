@@ -54,7 +54,7 @@ Several of them write. Do not point them at a machine that runs.
 
 | [twin](twin/README.md) | A PLC from a small project and a scenario, for clients in any language: values that change, a method, faults and restarts, and a clock that the program moves | nothing; with `-serve` it runs until it is interrupted | own tests | It runs no PLC code. The project was written by hand |
 | [typed](typed/main.go) | Go code that `go generate` made from the project of `twin`: typed names, and a refusal when the device has other types | nothing | own tests | It says that the types fit, and not which build runs |
-| [recovery](recovery/recovery.go) | A write that finds out what became of it, and [its test](recovery/recovery_test.go) against a PLC that refuses, is silent, loses answers and connections, and restarts. It is a package and no program | nothing | own tests | The faults are ours, and not those of a device |
+| [recovery](internal/recovery/recovery.go) | A write that finds out what became of it, and [its test](internal/recovery/recovery_test.go) against a PLC that refuses, is silent, loses answers and connections, and restarts. It is a package and no program | nothing | own tests | The faults are ours, and not those of a device |
 
 The guides explain these three: [Test without a PLC](../docs/guides/test-without-a-plc.md), [Generate type-safe Go code from TwinCAT projects](../docs/guides/generate-go-code.md) and [Test connection failures and recovery](../docs/guides/test-failures-and-recovery.md).
 

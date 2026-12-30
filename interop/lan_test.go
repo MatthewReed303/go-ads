@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/internal/interop"
 	"github.com/otfabric/go-ads/internal/testcert"
 	"github.com/otfabric/go-ads/secure"
 )
@@ -85,7 +86,7 @@ func (n lan) only(t testing.TB, adapters, able []string) []string {
 	t.Helper()
 	selected := chosen.Of(adapters, false)
 	if len(selected) == 0 && chosen.Set() {
-		t.Skipf("needs one of the adapters %s, and %s is %s", strings.Join(adapters, ", "), AdaptersVariable, chosen)
+		t.Skipf("needs one of the adapters %s, and %s is %s", strings.Join(adapters, ", "), interop.AdaptersVariable, chosen)
 	}
 	if n.tls == nil {
 		return selected

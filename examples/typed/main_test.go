@@ -58,11 +58,11 @@ func TestUpToDate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(filepath.Join("tank", "tank.go"))
+	b, err := os.ReadFile(filepath.Join("internal", "tank", "tank.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(b, code.Source) {
-		t.Error("tank/tank.go is not the code of the project: run go generate")
+		t.Error("internal/tank/tank.go is not the code of the project: run go generate")
 	}
 }
