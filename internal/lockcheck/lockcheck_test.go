@@ -26,6 +26,7 @@ var byDefer = []string{
 	"server",
 	"adsmqtt",
 	"client",
+	"twin",
 }
 
 // withoutRecover are the packages that release a mutex without defer somewhere, and

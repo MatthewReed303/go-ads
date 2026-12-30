@@ -36,6 +36,7 @@ Levels: **tested** (in this repository), **independently verified** (against an 
 | A server with the symbol table of another device (`Server.AddSymbols`) | n/a | tested |
 | Types and symbols from a `.tmc` file | tested, with files of three projects | independently verified for one project, with .NET and ads-client: names, types and sizes of all symbols, and values of some |
 | Start values and callable methods from a `.tmc` file | tested; the start values of two projects of Beckhoff agree with their PLC sources | n/a |
+| A simulated device with tasks and scenarios (`twin`) | n/a | tested: the same values in 100 runs in simulated time, and whole steps for reads, sums and subscriptions under contention |
 | Go code from a `.tmc` file (`tmcgen`) | tested: every symbol of three projects read and written back, against the server of this module | n/a |
 | Subscriptions to an address in an index group of the application | independently verified, as any other | tested |
 | Search for symbols, members and elements by pattern | independently verified for a member | n/a |

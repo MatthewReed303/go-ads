@@ -21,6 +21,7 @@ A Go implementation of ADS (Automation Device Specification) and AMS, the protoc
 - `secure`: who is trusted with Secure ADS, for the client and the server
 - `tmc`: reads the types, symbols, start values and callable methods of a TwinCAT project from its `.tmc` file
 - `tmcgen`: writes Go code from that file: structures, enumerations, and a typed name for each symbol
+- `twin`: a simulated device from that file, with values that change over time, by Go functions or by a scenario in JSON, and with a clock that a test can move
 - `snapshot`: keeps the persistent variables of a device in a file, compares them, and restores them
 - `bootproject`: keeps the boot project of a device in an archive with checksums, compares it, and puts it back
 - `capture`: says what a recording of ADS traffic has in it: who asked what, how long it took, and what failed. Its recorder does that for a running client, and writes a file for Wireshark

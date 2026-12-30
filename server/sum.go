@@ -141,7 +141,12 @@ func (c *conn) sumRequest(h ams.Header, r adscodec.ReadWriteRequest, verdicts []
 		return true
 	}
 	if !external {
-		_, data := c.sum(c.ctx, r.Group, head, item, items, int(length), verdicts)
+		data := func() []byte {
+			c.s.table.together.RLock()
+			defer c.s.table.together.RUnlock()
+			_, data := c.sum(c.ctx, r.Group, head, item, items, int(length), verdicts)
+			return data
+		}()
 		c.counted(h, data, r.ReadLength)
 	}
 	return false
