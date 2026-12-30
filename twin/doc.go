@@ -38,8 +38,8 @@
 // # What goes wrong
 //
 // A [Fault] happens to requests of clients: they are refused, late or not answered, or
-// their connection ends. [Twin.Stop] and [Twin.Start] change the state of the PLC, and the
-// tasks and the time of the twin stand still in between. [Twin.Restart] gives it the start
+// their connection ends. [Twin.Stop] and [Twin.Start] change the state of the PLC, and no
+// task runs in between, while the time goes on. [Twin.Restart] gives it the start
 // values again, but for the symbols in [Options].Persistent, ends the connections and
 // begins the time at zero. [Twin.OnlineChange] gives it another project; what has the same
 // name and type keeps its value. A scenario can do all but the last.

@@ -471,7 +471,7 @@ A simulated device from the `.tmc` file of a TwinCAT project. It has the start v
 | `Options.Simulated`, `Advance`, `Now` | Time that passes only when a test says so. The values and events are then the same in every run |
 | `ParseScenario`, `Scenario`, `ScenarioLimits`, `DefaultCycle` | Values over time and results of methods from a JSON file, without Go code |
 | `Fault`, `SetFault`, `EndFault`, `FaultCount` | Requests that are refused, late or not answered, and connections that end: for all, or for symbols, operations, a client, a time, or a number of requests. The kinds are those of `server.FaultKind` |
-| `Twin.Stop`, `Twin.Start` | The state of the PLC. Tasks and time stand still in between |
+| `Twin.Stop`, `Twin.Start` | The state of the PLC. No task runs in between, and the time goes on |
 | `Restart`, `Options.Persistent` | Start values, but for persistent symbols; connections end, and the time begins at zero |
 | `OnlineChange` | Another project. What has the same name and type keeps its value, handles and subscriptions. `server.Replaced` says what ended |
 | `Event`, `EventKind`, `TaskFailed`, `EventsDropped`, `FaultHappened`, `DeviceStopped`, `DeviceStarted`, `DeviceRestarted`, `ProgramChanged` | What happened in the twin, for `Options.Events` |

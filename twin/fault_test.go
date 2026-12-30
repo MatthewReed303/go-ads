@@ -53,7 +53,7 @@ func TestFaultsOfATwin(t *testing.T) {
 			advance(t, w, time.Second)
 		}
 		synctest.Wait()
-		if n := len(l.lines); n < 3 || l.lines[0] != "0s fault happened busy" || l.lines[n-1] != "2s fault happened busy" {
+		if n := len(l.lines); n < 3 || l.lines[0] != "0s FaultHappened busy" || l.lines[n-1] != "2s FaultHappened busy" {
 			t.Errorf("%q", l.lines)
 		}
 		// Samples stop when nothing answers, and come again.
@@ -210,6 +210,6 @@ func TestFaultsOfAScenario(t *testing.T) {
 		want(t, w, "Main.nParts", int16(7))
 		advance(t, w, 4*time.Second)
 		want(t, w, "Main.nParts", int16(1))
-		l.want(t, "1s fault happened busy", "2s fault happened lost", "4s device stopped", "6s device started", "10s device restarted")
+		l.want(t, "1s FaultHappened busy", "2s FaultHappened lost", "4s DeviceStopped", "6s DeviceStarted", "10s DeviceRestarted")
 	})
 }

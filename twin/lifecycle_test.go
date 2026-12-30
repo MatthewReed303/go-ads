@@ -118,7 +118,7 @@ func TestStopAndStart(t *testing.T) {
 			if k.Stats().Running || !late.Stats().Running {
 				t.Error(k.Stats(), late.Stats())
 			}
-			l.want(t, "25ms device stopped", "55ms device started", "61ms device stopped", "61ms device started")
+			l.want(t, "25ms DeviceStopped", "55ms DeviceStarted", "61ms DeviceStopped", "61ms DeviceStarted")
 		})
 	}
 }
@@ -171,7 +171,7 @@ func TestRestart(t *testing.T) {
 		if s := k.Stats(); s.Steps != 101+51 || s.Missed != 0 {
 			t.Errorf("%+v", s)
 		}
-		l.want(t, "1s task failed bad", "1.005s device stopped", "1.005s device restarted")
+		l.want(t, "1s TaskFailed bad", "1.005s DeviceStopped", "1.005s DeviceRestarted")
 	})
 }
 
@@ -262,7 +262,7 @@ func TestOnlineChange(t *testing.T) {
 		}
 		want(t, w, "Main.fTemp", 0.2)
 		want(t, w, "Main.nParts", int16(20))
-		l.want(t, "100ms program changed", "110ms task failed copy")
+		l.want(t, "100ms ProgramChanged", "110ms TaskFailed copy")
 
 		// A restart keeps the new program, and the client can tell it from the first one.
 		_, err = w.Restart()
@@ -355,7 +355,7 @@ func TestRestartInRealTime(t *testing.T) {
 		if s := k.Stats(); !s.Running || s.Steps != 12 || s.Missed != 2 || w.Now() != 15*time.Millisecond {
 			t.Errorf("%+v at %v", s, w.Now())
 		}
-		l.want(t, "25ms device stopped", "35ms device started", "55ms device restarted", "25ms device stopped", "35ms device started", "55ms device restarted")
+		l.want(t, "25ms DeviceStopped", "35ms DeviceStarted", "55ms DeviceRestarted", "25ms DeviceStopped", "35ms DeviceStarted", "55ms DeviceRestarted")
 	})
 }
 

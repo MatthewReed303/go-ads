@@ -124,7 +124,7 @@ const (
 	ProgramChanged
 )
 
-var eventNames = [...]string{"?", "task failed", "fault happened", "device stopped", "device started", "device restarted", "program changed"}
+var eventNames = [...]string{"?", "TaskFailed", "FaultHappened", "DeviceStopped", "DeviceStarted", "DeviceRestarted", "ProgramChanged"}
 
 func (k EventKind) String() string {
 	if k < 1 || int(k) >= len(eventNames) {
