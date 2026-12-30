@@ -38,24 +38,26 @@ What each release since the third edition of the gap analysis delivered. [RELEAS
 
 With v0.23.0 to v0.25.0 go-ads has the union of the references as far as public evidence allows. The [generated comparison](https://github.com/otfabric/ads-interop/blob/main/docs/FUNCTIONALITY.md#against-all-references-together) of ads-interop has the current numbers. **No gap that can be implemented is open.** Those that wait for protocol evidence, and those left out on purpose, remain in the gap inventory of the [gap analysis](GAP-ANALYSIS.md). They are not unfinished release commitments, and are no condition for a release.
 
-## Now: a hardening round
+## The hardening round
 
-Before the next feature, the maintainer asked for a hardening round. It covers the documentation, static analysis (SAST), a security review, end-to-end tests, examples, the engineering policy, and the container with our own stack for ads-interop. It adds no feature and changes no priority below. What it finds is repaired first, and comes out in ordinary releases.
+Done with v0.28.0 and v0.29.0: documentation, static analysis, a security review, end-to-end tests, examples, the engineering policy, limits, a soak test, and a container with our own stack in ads-interop. What it built runs in CI and at night from now on.
 
 ## Next
 
-**After parity**, the maintainer set this order on 2026-12-28:
+The maintainer set this order on 2026-12-28, and changed it on 2026-12-30:
 
 | | | Status |
 |---|---|---|
 | P1 | Analysis of recordings, and live tracing: W4 and W5 | Done in v0.26.0 and v0.27.0 |
-| | The hardening round above | Current work |
-| P2 | Digital twins, and simulation from a project: O4 | Next. A server from a `.tmc` file exists since v0.21.0. Open: values that change, methods, errors and restarts on demand, and a container |
-| P3 | Benchmarks for speed and scale, against the other implementations: O13 | Open |
-| P4 | Diagnostics in production, metrics and observability: O9 | Open. Counters, events and the recorder are there. No metrics hook and no module for OpenTelemetry |
-| P5 | Guides, and examples from real systems: O8 | Open. Examples are a part of the hardening round |
+| P2 | Digital twins, simulation from a project (O4), and Go code from the same `.tmc` file (O2) | **Current work**, for v0.30.0. A server from a `.tmc` file exists since v0.21.0. Open: start values, values that change, methods, errors and restarts on demand, a container, and the generator |
+| P4 | Metrics: a hook (O9) | Open. Counters, events and the recorder are there |
+| P5 | Guides, and examples from real systems: O8 | Open, and written beside P2 where they need it |
 
-Open beside these, in no fixed order: O2, Go code from a `.tmc` file. O7, a recording replayed as a server. O5, groups of values. None of them exists in the code.
+P3, benchmarks against the other implementations (O13), was dropped by the maintainer. The numbers keep their gaps, so that older documents stay right.
+
+**go-ads has a hook for metrics and no exporter.** What a program does with the numbers, and with which system, is the choice of that program. There is no module for OpenTelemetry or another such system, and none is planned.
+
+Open beside these, in no fixed order: O7, a recording replayed as a server. O5, groups of values. Neither exists in the code.
 
 | | |
 |---|---|
