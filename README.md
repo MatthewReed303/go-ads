@@ -19,7 +19,7 @@ A Go implementation of ADS (Automation Device Specification) and AMS, the protoc
 - `connect`: reaches a device by its address alone, and adds a route when you permit it
 - `server`: one or several devices, a program on a local router, or a router that forwards to devices on other machines, with symbols, handlers for index groups and methods, files of a directory, services of the system that the application enables, notifications, and an allow list of clients
 - `secure`: who is trusted with Secure ADS, for the client and the server
-- `tmc`: reads the types and symbols of a TwinCAT project from its `.tmc` file
+- `tmc`: reads the types, symbols, start values and callable methods of a TwinCAT project from its `.tmc` file
 - `snapshot`: keeps the persistent variables of a device in a file, compares them, and restores them
 - `bootproject`: keeps the boot project of a device in an archive with checksums, compares it, and puts it back
 - `capture`: says what a recording of ADS traffic has in it: who asked what, how long it took, and what failed. Its recorder does that for a running client, and writes a file for Wireshark

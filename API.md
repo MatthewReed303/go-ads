@@ -423,12 +423,14 @@ Reads the `.tmc` file that TwinCAT writes when it builds a PLC project. It needs
 |---|---|
 | `Parse`, `Options` | Reads a file. `Options.PointerSize` chooses between 32 and 64 bits when the file has both |
 | `File`, `Module` | Its types, for `adscodec.NewTypes`, and the symbols of each module |
+| `File.StartValues`, `StartValue`, `Unused` | What each symbol is when the PLC starts, as bytes for `Server.SetValue`, and what the file says that was not used |
 | `File.Incomplete` | The types whose layout the file does not give, or not clearly. Code that needs every type should refuse a file that has any it uses |
 
 ```go
 f, err := tmc.Parse(b, tmc.Options{})
 types, err := adscodec.NewTypes(f.Types, adscodec.TypeLimits{})
 v, err := types.Decode("ST_Motor", data)
+start, unused, err := f.StartValues(0)
 ```
 
 The file describes a build, and nothing in it tells whether the device runs that build. The client writes structures only with the types of the device (`Device.Types`).

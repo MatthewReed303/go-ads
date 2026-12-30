@@ -589,6 +589,17 @@ func kept(f *File) int {
 		for _, m := range e.Members {
 			entry(m)
 		}
+		for _, m := range e.Methods {
+			n += int(unsafe.Sizeof(m))
+			text(m.Name)
+			text(m.Comment)
+			for _, p := range m.Parameters {
+				n += int(unsafe.Sizeof(p))
+				text(p.Name)
+				text(p.Type)
+				text(p.Comment)
+			}
+		}
 	}
 	for _, e := range f.Types {
 		entry(e)
@@ -617,6 +628,8 @@ func TestBudget(t *testing.T) {
 		"dimensions":  doc("<DataType><Name>T</Name><BitSize>16</BitSize><BaseType>INT</BaseType>"+strings.Repeat("<ArrayInfo><LBound>0</LBound><Elements>1</Elements></ArrayInfo>", 100)+"</DataType>", ""),
 		"symbols":     doc("", `<Module><DataAreas><DataArea><AreaNo CreateSymbols="1"/>`+many("<Symbol><Name>s</Name><BaseType>INT</BaseType><BitSize>16</BitSize></Symbol>")+"</DataArea></DataAreas></Module>"),
 		"modules":     doc("", many("<Module/>")),
+		"methods":     doc("<DataType><Name>T</Name><BitSize>32</BitSize>"+many(`<Method><Name RpcEnable="plc">m</Name><Parameter><Name>p</Name><Type>INT</Type></Parameter></Method>`)+"</DataType>", ""),
+		"inherited":   doc(`<DataType><Name>T</Name><BitSize>32</BitSize>`+many(`<Method><Name RpcEnable="plc">m</Name><Parameter><Name>p</Name><Type>INT</Type></Parameter></Method>`)+"</DataType><DataType><Name>U</Name><BitSize>32</BitSize><ExtendsType>T</ExtendsType></DataType>", ""),
 	}
 	names, _ := filepath.Glob("testdata/*.tmc")
 	for _, name := range names {
@@ -688,6 +701,8 @@ func FuzzParse(f *testing.F) {
 	}
 	f.Add(doc("<DataType><Name>E</Name><BitSize>16</BitSize><BaseType>INT</BaseType><EnumInfo><Text>A</Text><Enum>#x1</Enum></EnumInfo></DataType>", ""), false)
 	f.Add(doc("", `<Module TargetPlatform="TwinCAT RT (x64)"><DataAreas><DataArea><AreaNo CreateSymbols="1"/><Symbol><Name>s</Name><BaseType>T</BaseType><BitSize>8</BitSize></Symbol></DataArea></DataAreas></Module>`), false)
+	f.Add(started(), true)
+	f.Add(doc(`<DataType><Name>F</Name><BitSize>32</BitSize><Method><Name RpcEnable="plc" VTableIndex="4">m</Name><ReturnType>INT</ReturnType><ReturnBitSize>16</ReturnBitSize><Parameter><Name>p</Name><Type RpcDirection="in">INT</Type><BitSize>16</BitSize></Parameter></Method></DataType>`, ""), false)
 	f.Fuzz(func(t *testing.T, b []byte, x64 bool) {
 		o := Options{PointerSize: 4}
 		if x64 {
@@ -702,6 +717,15 @@ func FuzzParse(f *testing.F) {
 		}
 		if n := kept(file); made < n {
 			t.Errorf("%d bytes counted, %d kept", made, n)
+		}
+		if values, _, err := file.StartValues(1 << 16); err == nil {
+			size := 0
+			for _, v := range values {
+				size += len(v.Data)
+			}
+			if size > 1<<16 {
+				t.Errorf("%d bytes of start values", size)
+			}
 		}
 		types, err := adscodec.NewTypes(file.Types, adscodec.TypeLimits{Values: 10_000, Bytes: 1 << 16})
 		if err != nil {

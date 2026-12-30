@@ -11,6 +11,12 @@ Each release gets a section here before it is made. The Release workflow publish
 ### Breaking
 
 - **Subscriptions have a share of `Limits.Memory`:** one connection a quarter, one source (an IPv4 address or an IPv6 network of 64 bits) a half, at least one subscription each. One more is refused with `CodeNoMemory`. They counted against the limit before, but one client could take all of it. At the defaults a connection has room for 1024 subscriptions, the limit for their number, to values of 16,000 bytes. Connections without an address, as over MQTT, are one source.
+- **`tmc` gives function blocks their methods** that a client may call. `Types.Encode` refuses the bytes of such a block as a whole, as it does with the type table of a device. Write its members one by one.
+
+### Added
+
+- **Start values of a project:** `tmc.File.StartValues` has what each symbol is when the PLC starts, from the symbol, the member or the type that says it. What the file says in a way that is not understood is listed, and never a silent zero. Compared with the PLC sources of two projects of Beckhoff.
+- `tmc` reads the methods with `TcRpcEnable`, for `Server.HandleMethod` and `Types.MethodCodec`.
 
 ---
 

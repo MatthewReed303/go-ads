@@ -45,6 +45,8 @@ const (
 	enumSize      = int(unsafe.Sizeof(adscodec.EnumValue{})) + 8 // and the number
 	attributeSize = int(unsafe.Sizeof(adscodec.Attribute{}))
 	dimensionSize = int(unsafe.Sizeof(adscodec.Dimension{}))
+	methodSize    = int(unsafe.Sizeof(adscodec.Method{}))
+	parameterSize = int(unsafe.Sizeof(adscodec.Parameter{}))
 )
 
 // File is what a .tmc file says about types and symbols.
@@ -55,7 +57,9 @@ type File struct {
 	// Types are the types of the file, and the arrays, pointers and types of
 	// TwinCAT that its members and symbols have, for [adscodec.NewTypes]. A type
 	// that extends another one has the members of both. Elementary types are not
-	// among them. Of the attributes, they have only TcEncoding.
+	// among them. Of the attributes, they have only TcEncoding, and of the methods
+	// those that a client may call (RpcEnable). The file does not say how the values
+	// of a method are aligned, so Align and ReturnAlign are 0.
 	Types []adscodec.DataType
 	// Incomplete has the names of types without a usable layout: the file uses
 	// one without describing it, gives no size or offsets, has two different
@@ -65,6 +69,24 @@ type File struct {
 	// name of its own here, such as "<unclear: ST_Motor {GUID}>".
 	Incomplete []string
 	Modules    []Module
+
+	starts [][]*start           // of the symbols, by module
+	within map[string]typeStart // by key, of the types
+	places map[string]int       // by key, in Types
+}
+
+// typeStart has the start values that the description of a type has.
+type typeStart struct {
+	whole   *start
+	members []*start // as DataType.Members; nil for one without
+}
+
+// entry returns a type of the file with its start values.
+func (f *File) entry(k string) (*adscodec.DataType, typeStart) {
+	if i, ok := f.places[k]; ok && i < len(f.Types) {
+		return &f.Types[i], f.within[k]
+	}
+	return nil, typeStart{}
 }
 
 // Module is one module of the file. A PLC project has one.
@@ -96,7 +118,9 @@ func Parse(b []byte, o Options) (*File, error) {
 }
 
 // read also returns how much of maxMetadata the file took.
-func read(b []byte, o Options) (*File, int, error) {
+func read(b []byte, o Options) (*File, int, error) { return readWithin(b, o, maxMetadata) }
+
+func readWithin(b []byte, o Options, most int) (*File, int, error) {
 	if o.PointerSize != 0 && o.PointerSize != 4 && o.PointerSize != 8 {
 		return nil, 0, fmt.Errorf("tmc: pointer size %d, want 4 or 8", o.PointerSize)
 	}
@@ -109,7 +133,7 @@ func read(b []byte, o Options) (*File, int, error) {
 	if err := d.Decode(&x); err != nil {
 		return nil, 0, fmt.Errorf("%w: tmc: %w", adscodec.ErrMalformed, err)
 	}
-	r := reader{pointer: o.PointerSize, guids: map[string]guid{}, named: map[string]bool{}, types: map[string]*typ{}, arrays: map[string]adscodec.DataType{}, usedAt: map[string]int{}, ids: map[string]uint32{}}
+	r := reader{pointer: o.PointerSize, most: most, guids: map[string]guid{}, named: map[string]bool{}, types: map[string]*typ{}, arrays: map[string]adscodec.DataType{}, usedAt: map[string]int{}, ids: map[string]uint32{}}
 	for _, m := range x.Modules {
 		if r.pointer != 0 {
 			break
@@ -152,7 +176,7 @@ func limit(what string) error { return fmt.Errorf("%w: tmc: %s", adscodec.ErrTyp
 
 // parts are the elements that Parse makes something of.
 var parts = map[string]bool{
-	"DataType": true, "SubItem": true, "EnumInfo": true, "ArrayInfo": true, "ExtendsType": true, "Module": true, "DataArea": true, "Symbol": true, "Property": true,
+	"DataType": true, "SubItem": true, "EnumInfo": true, "ArrayInfo": true, "ExtendsType": true, "Module": true, "DataArea": true, "Symbol": true, "Property": true, "Method": true, "Parameter": true,
 }
 
 // checkSize runs before anything is allocated for the elements of the file. It
@@ -212,14 +236,16 @@ type xmlFile struct {
 }
 
 type xmlType struct {
-	Name    xmlRef     `xml:"Name"`
-	Comment string     `xml:"Comment"`
-	Size    *xmlNumber `xml:"BitSize"`
-	Base    *xmlRef    `xml:"BaseType"`
-	Extends []xmlRef   `xml:"ExtendsType"`
-	Arrays  []xmlArray `xml:"ArrayInfo"`
-	Items   []xmlItem  `xml:"SubItem"`
-	Enum    []xmlEnum  `xml:"EnumInfo"`
+	Name    xmlRef      `xml:"Name"`
+	Comment string      `xml:"Comment"`
+	Size    *xmlNumber  `xml:"BitSize"`
+	Base    *xmlRef     `xml:"BaseType"`
+	Extends []xmlRef    `xml:"ExtendsType"`
+	Arrays  []xmlArray  `xml:"ArrayInfo"`
+	Items   []xmlItem   `xml:"SubItem"`
+	Enum    []xmlEnum   `xml:"EnumInfo"`
+	Methods []xmlMethod `xml:"Method"`
+	Default *xmlDefault `xml:"Default"`
 	xmlProperties
 }
 
@@ -261,11 +287,36 @@ type xmlItem struct {
 		Text   string `xml:",chardata"`
 		Static string `xml:"Static,attr"`
 	} `xml:"Name"`
-	Type    xmlRef     `xml:"Type"`
+	Type    xmlRef      `xml:"Type"`
+	Arrays  []xmlArray  `xml:"ArrayInfo"`
+	Comment string      `xml:"Comment"`
+	Size    *xmlNumber  `xml:"BitSize"`
+	Offset  *xmlNumber  `xml:"BitOffs"`
+	Default *xmlDefault `xml:"Default"`
+	xmlProperties
+}
+
+type xmlMethod struct {
+	Name struct {
+		Text   string `xml:",chardata"`
+		Enable string `xml:"RpcEnable,attr"`
+		Index  string `xml:"VTableIndex,attr"`
+	} `xml:"Name"`
+	Comment    string         `xml:"Comment"`
+	Return     *xmlRef        `xml:"ReturnType"`
+	ReturnSize *xmlNumber     `xml:"ReturnBitSize"`
+	Parameters []xmlParameter `xml:"Parameter"`
+}
+
+type xmlParameter struct {
+	Name string `xml:"Name"`
+	Type struct {
+		xmlRef
+		Direction string `xml:"RpcDirection,attr"`
+	} `xml:"Type"`
 	Arrays  []xmlArray `xml:"ArrayInfo"`
 	Comment string     `xml:"Comment"`
 	Size    *xmlNumber `xml:"BitSize"`
-	Offset  *xmlNumber `xml:"BitOffs"`
 	xmlProperties
 }
 
@@ -288,13 +339,14 @@ type xmlArea struct {
 }
 
 type xmlSymbol struct {
-	Create  string     `xml:"CreateSymbol,attr"`
-	Name    string     `xml:"Name"`
-	Type    xmlRef     `xml:"BaseType"`
-	Arrays  []xmlArray `xml:"ArrayInfo"`
-	Comment string     `xml:"Comment"`
-	Size    *xmlNumber `xml:"BitSize"`
-	Offset  *xmlNumber `xml:"BitOffs"`
+	Create  string      `xml:"CreateSymbol,attr"`
+	Name    string      `xml:"Name"`
+	Type    xmlRef      `xml:"BaseType"`
+	Arrays  []xmlArray  `xml:"ArrayInfo"`
+	Comment string      `xml:"Comment"`
+	Size    *xmlNumber  `xml:"BitSize"`
+	Offset  *xmlNumber  `xml:"BitOffs"`
+	Default *xmlDefault `xml:"Default"`
 	xmlProperties
 }
 
@@ -302,6 +354,7 @@ type xmlSymbol struct {
 type typ struct {
 	adscodec.DataType
 	extends string
+	start   typeStart
 	known   bool // it has a size
 	state   state
 }
@@ -333,7 +386,8 @@ type reader struct {
 	used    []use    // other types that a member, a symbol or an array has
 	usedAt  map[string]int
 	ids     map[string]uint32 // by name: what id has found
-	made    int               // of maxMetadata
+	made    int               // of most
+	most    int
 }
 
 // guid is what the GUID of a type stands for.
@@ -344,7 +398,7 @@ type guid struct {
 
 // charge notes n bytes that are about to be made out of the file.
 func (r *reader) charge(n int) error {
-	if r.made += n; r.made > maxMetadata {
+	if r.made += n; r.made > r.most {
 		return limit("a file that takes too much memory")
 	}
 	return nil
@@ -397,13 +451,13 @@ func (r *reader) file(x *xmlFile) (*File, error) {
 			r.types[k] = nil
 		}
 	}
-	f := &File{PointerSize: r.pointer}
+	f := &File{PointerSize: r.pointer, within: map[string]typeStart{}, places: map[string]int{}}
 	for i := range x.Modules {
-		m, err := r.module(&x.Modules[i])
+		m, starts, err := r.module(&x.Modules[i])
 		if err != nil {
 			return nil, fmt.Errorf("module %.100q: %w", m.Name, err)
 		}
-		f.Modules = append(f.Modules, m)
+		f.Modules, f.starts = append(f.Modules, m), append(f.starts, starts)
 	}
 	for _, k := range r.order {
 		t := r.types[k]
@@ -417,9 +471,13 @@ func (r *reader) file(x *xmlFile) (*File, error) {
 		if t.state == incomplete {
 			f.Incomplete = append(f.Incomplete, t.Name)
 			t.DataType = adscodec.DataType{Name: t.Name, Comment: t.Comment, Size: t.Size}
+			t.start = typeStart{}
 		}
 		if t.known {
 			f.Types = append(f.Types, t.DataType)
+			if t.start.whole != nil || t.start.members != nil {
+				f.within[k] = t.start
+			}
 		}
 	}
 	for _, name := range r.added {
@@ -429,6 +487,14 @@ func (r *reader) file(x *xmlFile) (*File, error) {
 	}
 	r.undescribed(f)
 	r.identify(f)
+	for i := range f.Types {
+		if k := key(f.Types[i].Name); f.places[k] == 0 {
+			f.places[k] = i + 1
+		}
+	}
+	for k := range f.places {
+		f.places[k]--
+	}
 	return f, nil
 }
 
@@ -513,6 +579,15 @@ func (r *reader) identify(f *File) {
 		t.Enum = enumOf(t.Enum, t.DataType)
 		for j := range t.Members {
 			t.Members[j].DataType = r.id(t.Members[j].Type)
+		}
+		for j := range t.Methods {
+			m := &t.Methods[j]
+			if m.ReturnType != "" {
+				m.ReturnDataType = r.id(m.ReturnType)
+			}
+			for n := range m.Parameters {
+				m.Parameters[n].DataType = r.id(m.Parameters[n].Type)
+			}
 		}
 	}
 	for _, m := range f.Modules {
@@ -636,9 +711,100 @@ func (r *reader) dataType(name string, x *xmlType) (*typ, error) {
 		if !ok {
 			t.state = incomplete
 		}
+		s, err := r.start(x.Items[i].Default)
+		if err != nil {
+			return nil, err
+		}
 		t.Members = append(t.Members, m)
+		if s != nil && t.start.members == nil {
+			t.start.members = make([]*start, i, len(x.Items))
+		}
+		if t.start.members != nil {
+			t.start.members = append(t.start.members, s)
+		}
+	}
+	if t.start.whole, err = r.start(x.Default); err != nil {
+		return nil, err
+	}
+	for i := range x.Methods {
+		if err := r.method(t, &x.Methods[i]); err != nil {
+			return nil, fmt.Errorf("method %.100q: %w", x.Methods[i].Name.Text, err)
+		}
 	}
 	return t, nil
+}
+
+// method adds a method that clients may call.
+func (r *reader) method(t *typ, x *xmlMethod) error {
+	enable := strings.TrimSpace(x.Name.Enable)
+	if enable == "" || enable == "0" || strings.EqualFold(enable, "false") {
+		return nil
+	}
+	m := adscodec.Method{Name: strings.TrimSpace(x.Name.Text), Comment: strings.TrimSpace(x.Comment)}
+	if err := r.checkName(len(m.Name)); err != nil {
+		return err
+	}
+	if err := r.entry(methodSize, m.Comment); err != nil {
+		return err
+	}
+	if strings.EqualFold(enable, "plc") {
+		m.Flags = adscodec.MethodFlagPLCCall
+	}
+	if x.Name.Index != "" {
+		n, err := number(x.Name.Index)
+		if err != nil || n < 0 || n > math.MaxUint32 {
+			return malformed("index %.100q", x.Name.Index)
+		}
+		m.VTableIndex = uint32(n)
+	}
+	var err error
+	if x.Return != nil {
+		if m.ReturnType, m.ReturnSize, err = r.sized(x.Return, nil, x.ReturnSize); err != nil {
+			return err
+		}
+	}
+	for i := range x.Parameters {
+		p := &x.Parameters[i]
+		out := adscodec.Parameter{Name: strings.TrimSpace(p.Name), Comment: strings.TrimSpace(p.Comment)}
+		if err := r.checkName(len(out.Name)); err != nil {
+			return err
+		}
+		if err := r.entry(parameterSize, out.Comment); err != nil {
+			return err
+		}
+		if out.Attributes, err = r.attributes(p.Properties); err != nil {
+			return err
+		}
+		if len(out.Attributes) > 0 {
+			out.Flags |= adscodec.ParameterFlagAttributes
+		}
+		switch p.Type.Direction { // with another one, no client can call the method
+		case "in":
+			out.Flags |= adscodec.ParameterFlagIn
+		case "out":
+			out.Flags |= adscodec.ParameterFlagOut
+		}
+		if out.Type, out.Size, err = r.sized(&p.Type.xmlRef, p.Arrays, p.Size); err != nil {
+			return err
+		}
+		m.Parameters = append(m.Parameters, out)
+	}
+	t.Methods, t.Flags = append(t.Methods, m), t.Flags|adscodec.TypeFlagMethods
+	return nil
+}
+
+// sized returns the name of a type and its size in bytes, for a value of a method.
+func (r *reader) sized(x *xmlRef, arrays []xmlArray, size *xmlNumber) (string, uint32, error) {
+	bits, ok, err := r.bits(size)
+	if err != nil {
+		return "", 0, err
+	}
+	name, err := r.name(x)
+	if err != nil {
+		return "", 0, err
+	}
+	name, err = r.array(name, arrays, bytesOf(bits), ok)
+	return name, bytesOf(bits), err
 }
 
 // attributes returns the encoding of a STRING. The other properties are not needed
@@ -721,13 +887,14 @@ func (r *reader) member(x *xmlItem) (adscodec.DataType, bool, error) {
 	return m, true, nil
 }
 
-func (r *reader) module(x *xmlModule) (Module, error) {
+func (r *reader) module(x *xmlModule) (Module, []*start, error) {
 	m := Module{Name: strings.TrimSpace(x.Name)}
+	var starts []*start
 	if err := r.checkName(len(m.Name)); err != nil {
-		return m, err
+		return m, nil, err
 	}
 	if err := r.charge(moduleSize); err != nil {
-		return m, err
+		return m, nil, err
 	}
 	for i := range x.Areas {
 		if !isTrue(x.Areas[i].Number.Symbols) {
@@ -740,12 +907,16 @@ func (r *reader) module(x *xmlModule) (Module, error) {
 			}
 			v, err := r.symbol(s)
 			if err != nil {
-				return m, fmt.Errorf("symbol %.100q: %w", s.Name, err)
+				return m, nil, fmt.Errorf("symbol %.100q: %w", s.Name, err)
 			}
-			m.Symbols = append(m.Symbols, v)
+			own, err := r.start(s.Default)
+			if err != nil {
+				return m, nil, err
+			}
+			m.Symbols, starts = append(m.Symbols, v), append(starts, own)
 		}
 	}
-	return m, nil
+	return m, starts, nil
 }
 
 func (r *reader) symbol(x *xmlSymbol) (adscodec.Symbol, error) {
@@ -803,7 +974,16 @@ func (r *reader) inherit(k string) error {
 				if err := r.charge(len(base.Members) * entrySize); err != nil {
 					return err
 				}
+				if base.start.members != nil || t.start.members != nil {
+					all := make([]*start, len(base.Members)+len(t.Members))
+					copy(all, base.start.members)
+					copy(all[len(base.Members):], t.start.members)
+					t.start.members = all
+				}
 				t.Members = append(slices.Clone(base.Members), t.Members...)
+				if err := r.methods(t, base); err != nil {
+					return err
+				}
 			case len(t.Members) > 0 || int(t.Size) != r.pointer:
 				t.state = incomplete
 				continue
@@ -812,6 +992,30 @@ func (r *reader) inherit(k string) error {
 		}
 		t.state = complete
 	}
+	return nil
+}
+
+// methods adds those of the type that t extends, but not one that t has itself.
+func (r *reader) methods(t, base *typ) error {
+	if len(base.Methods) == 0 {
+		return nil
+	}
+	own := make(map[string]bool, len(t.Methods))
+	for _, m := range t.Methods {
+		own[key(m.Name)] = true
+	}
+	var all []adscodec.Method
+	for _, m := range base.Methods {
+		if own[key(m.Name)] {
+			continue
+		}
+		if err := r.charge(methodSize + len(m.Parameters)*parameterSize); err != nil {
+			return err
+		}
+		m.Parameters = slices.Clone(m.Parameters)
+		all = append(all, m)
+	}
+	t.Methods, t.Flags = append(all, t.Methods...), t.Flags|adscodec.TypeFlagMethods
 	return nil
 }
 
