@@ -1,6 +1,6 @@
 # Roadmap
 
-**go-ads has what it set out to have, and its feature set is frozen since v0.31.0** ([ADR 0023](adr/0023-api-freeze.md)). From now on it is kept correct, secure and current. What is new comes from people who need it.
+**go-ads has what it set out to have, and its feature set is frozen since v0.31.0** ([ADR 0023](adr/0023-api-freeze.md)). v1.0.0 is that API with a promise. From now on it is kept correct, secure and current. What is new comes from people who need it.
 
 [GAP-ANALYSIS.md](GAP-ANALYSIS.md) has the content of each gap (G, T), and [OPPORTUNITIES.md](OPPORTUNITIES.md) the ideas behind the numbers with O.
 
@@ -12,7 +12,6 @@
 | Corrections | Whatever contradicts a device, the documentation of Beckhoff or an independent implementation is a defect |
 | Dependencies | Go, the libraries of the nested modules, and the pinned references of ads-interop, which are checked every day |
 | Contributions | Issues and pull requests get an answer. [Recordings and reports](../CONTRIBUTING.md#recordings-and-reports) from devices are the most valuable |
-| v1.0.0 | The API of today with a promise, and no new function. [ADR 0023](adr/0023-api-freeze.md#conditions) has what is met and what is left |
 
 ## Backlog
 
@@ -65,6 +64,7 @@ What each release since the third edition of the gap analysis delivered. [RELEAS
 | v0.27.0 | 2026-12-28 | Released | The traffic of a running client (W5, O18, P1): `capture.Recorder` and `client.WithRecorder`, [ADR 0020](adr/0020-live-tracing.md) |
 | v0.30.0 | 2026-12-30 | Released | A device from a project and Go code for it (O2, O4 in part, P2): packages `twin` and `tmcgen`, faults on demand, three guides. [ADR 0021](adr/0021-digital-twins-and-generated-code.md) |
 | v0.31.0 | 2026-12-30 | Released | The counters for any metrics system (O9, P4): package `metrics`, with examples for Prometheus and OpenTelemetry. [ADR 0022](adr/0022-metrics.md) |
+| v1.0.0 | 2026-12-30 | Released | The API as it stays, and no new function. [ADR 0023](adr/0023-api-freeze.md) |
 
 With v0.23.0 to v0.25.0 go-ads has the union of the references as far as public evidence allows. The [generated comparison](https://github.com/otfabric/ads-interop/blob/main/docs/FUNCTIONALITY.md#against-all-references-together) of ads-interop has the current numbers. **No gap that can be implemented is open.** Those that wait for protocol evidence, and those left out on purpose, remain in the gap inventory of the [gap analysis](GAP-ANALYSIS.md). They are no unfinished work, and no condition for a release.
 

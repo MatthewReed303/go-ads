@@ -2,7 +2,7 @@
 
 What to change in your code for each release that broke something, newest first. It is taken from the "Breaking" parts of [RELEASE.md](../RELEASE.md), which has the full notes and the reasons. A release that is not here needs no change.
 
-The API is frozen since v0.31.0 ([ADR 0023](adr/0023-api-freeze.md)), so nothing more is expected here before v1.0.0. A name in the column "Before" is gone from the code: do not look for it in [API.md](../API.md).
+Since v1.0.0 the API stays compatible ([ADR 0023](adr/0023-api-freeze.md#what-v100-promises)). A program on v0.30.0 or v0.31.0 needs no change for it. A name in the column "Before" is gone from the code: do not look for it in [API.md](../API.md).
 
 Nested modules: `adsmqtt` v0.1.0 and `adsserial` v0.1.0 are the first releases of these modules, so nothing is to migrate.
 

@@ -1,6 +1,6 @@
 # API
 
-The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.com/otfabric/go-ads). It is frozen since v0.31.0 and becomes v1.0.0: [ADR 0023](docs/adr/0023-api-freeze.md) has what that promises. Until then only a repair may change it; [RELEASE.md](RELEASE.md) says how to migrate.
+The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.com/otfabric/go-ads). Since v1.0.0 it stays compatible: [ADR 0023](docs/adr/0023-api-freeze.md#what-v100-promises) has what that covers and what not.
 
 ## Names
 

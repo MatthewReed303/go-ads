@@ -1,6 +1,6 @@
 # ADR 0023: The feature set and the API are frozen, on the way to v1.0.0
 
-- Status: Accepted (maintainer, 2026-12-30) for the freeze. The two proposals under "Conditions" wait for the maintainer
+- Status: Accepted (maintainer, 2026-12-30), with the two changes under "Conditions"
 - Date: 2026-12-30
 
 ## Context
@@ -44,7 +44,7 @@ Done on 2026-12-30. All names were reviewed for v0.28.0, where three were change
 
 ## Conditions
 
-The roadmap had five conditions for v1.0.0. This is where they stand:
+The roadmap had five conditions for v1.0.0. This is where they stood on 2026-12-30:
 
 | Condition | State |
 |---|---|
@@ -54,7 +54,7 @@ The roadmap had five conditions for v1.0.0. This is where they stand:
 | A run of eight hours with 100 connections and 10,000 subscriptions | **Not met.** The soak test has other numbers: some clients in each round, for two hours each night |
 | What is known about each feature is said | **Met** in [FEATURE-STATUS.md](../FEATURE-STATUS.md) |
 
-**Proposed**, since the third and the fourth say how much was tried, and not whether the API stays:
+The third and the fourth say how much was tried, and not whether the API stays. **So the maintainer changed both on 2026-12-30:**
 
-- The third is no condition any longer. The 60 stay visible in the matrix, and are closed when a test is written for another reason.
-- The fourth is replaced by the nightly soak test of two hours, passed on the commit that is released, in all three modules.
+- The third is no condition any longer. The 60 features stay visible in the matrix as tested here only, and are closed when a test is written for another reason.
+- The fourth is replaced by the soak test of two hours, which has to pass in all three modules on the commit that is released. The eight hours with that load were not tried.
