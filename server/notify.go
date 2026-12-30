@@ -462,6 +462,8 @@ func (c *conn) takeDue(now time.Time) (wait time.Duration, over []adscodec.Sampl
 	next := now.Add(time.Hour)
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
+	c.s.table.together.RLock()
+	defer c.s.table.together.RUnlock()
 	for _, sub := range c.subs {
 		if !sub.started {
 			continue

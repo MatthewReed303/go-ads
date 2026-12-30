@@ -80,9 +80,13 @@ const maxMemory = math.MaxUint32 / 8
 
 // table holds the symbols and their memory.
 type table struct {
-	mu    sync.RWMutex
-	probe func(where string) // see host.at; nil in a table without a server
-	frame int                // the limit of the server or its router
+	// together is held by a sum and by the samples of one moment, and exclusively by
+	// SetValues: they see all of its values or none. It is locked before mu, once in a
+	// goroutine, and never while a handler or other code of the application runs.
+	together sync.RWMutex
+	mu       sync.RWMutex
+	probe    func(where string) // see host.at; nil in a table without a server
+	frame    int                // the limit of the server or its router
 	symbols
 	byName   map[string]int  // lower case
 	names    names           // the keys of byName, for the symbol that a name begins with
@@ -468,6 +472,21 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 	return nil
 }
 
+// Lookup returns what clients are told about a symbol, or about a part of one such as
+// "Main.motors[1].speed". It does not find a symbol of [Server.HandleSymbol].
+func (s *Server) Lookup(name string) (adscodec.Symbol, bool) {
+	e, ok := s.table.find(name)
+	e.Attributes = slices.Clone(e.Attributes)
+	return e.Symbol, ok
+}
+
+// Types returns the types of [Server.AddTypes] as they are now.
+func (s *Server) Types() *adscodec.Types {
+	s.table.mu.RLock()
+	defer s.table.mu.RUnlock()
+	return s.table.types
+}
+
 // Value returns a copy of the bytes of a symbol, or of a part of one, such as
 // "Main.motors[1].speed". A bit is a byte with 0 or 1.
 func (s *Server) Value(name string) ([]byte, error) {
@@ -491,6 +510,40 @@ func (s *Server) SetValue(name string, data []byte) error {
 	s.table.mu.Lock()
 	defer s.table.mu.Unlock()
 	s.table.setLocked(e.region(), data)
+	return nil
+}
+
+// Value is the name of a symbol, or of a part of one, with its bytes.
+type Value struct {
+	Name string
+	Data []byte
+}
+
+// SetValues sets several values as [Server.SetValue] does, all of them or none. No client
+// sees a part of them: a read, a sum of reads and the samples of one moment have either the
+// values before or those after. A sum with an index group, method or symbol of the
+// application is no such moment, because handlers run in it. Where two values share bytes,
+// the later one counts.
+func (s *Server) SetValues(values ...Value) error {
+	t := &s.table
+	t.together.Lock()
+	defer t.together.Unlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	to := make([]region, len(values))
+	for i, v := range values {
+		e, ok := t.findLocked(v.Name)
+		if !ok {
+			return fmt.Errorf("%w %q: not found", ErrSymbol, v.Name)
+		}
+		if uint64(len(v.Data)) != uint64(e.Size) {
+			return fmt.Errorf("%w %q: %d bytes, want %d", ErrSymbol, v.Name, len(v.Data), e.Size)
+		}
+		to[i] = e.region()
+	}
+	for i, v := range values {
+		t.setLocked(to[i], v.Data)
+	}
 	return nil
 }
 

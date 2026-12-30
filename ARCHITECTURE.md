@@ -9,6 +9,7 @@ go-ads/
 ├── secure/               who is trusted with Secure ADS: settings and errors, no I/O
 ├── tmc/                  types, symbols and start values from the .tmc file of a TwinCAT project
 ├── tmcgen/               Go code from what tmc reads
+├── twin/                 a device from a project: a server with tasks, scenarios and a clock
 ├── snapshot/             values of a device in a file: taken, compared, restored
 ├── bootproject/          the boot directory of a device in a ZIP: taken, compared, restored
 ├── capture/              a recording of ADS traffic explained: exchanges, names, times, errors

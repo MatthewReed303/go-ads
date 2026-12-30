@@ -231,7 +231,7 @@ What TwinCAT has besides the PLC. Beckhoff documents only a part of the requests
 | `New`, `Server` | One ADS device |
 | `WithRoute`, `InsecureAllowAnyClient` | Who may connect; without either, nobody |
 | `PeerConn` (`PeerNetID`), `WithPeer` | The same for a transport without IP addresses, whose listener says who is at the other end, such as [adsmqtt](adsmqtt/README.md) or [adsserial](adsserial/README.md) |
-| `AddSymbol`, `Symbol`, `SymbolGroup`, `Value`, `SetValue` | Symbols, all in one index group; a client can write those with `Writable` only. A write to another one is answered with `Symbol.Refusal`, such as `adscodec.CodeAccessDenied`, and with `adscodec.CodeInvalidAccess` without one. One that is a part of another symbol has its bytes there |
+| `AddSymbol`, `Symbol`, `SymbolGroup`, `Value`, `SetValue`, `SetValues`, `Lookup`, `Types` | Symbols, all in one index group; a client can write those with `Writable` only. A write to another one is answered with `Symbol.Refusal`, such as `adscodec.CodeAccessDenied`, and with `adscodec.CodeInvalidAccess` without one. One that is a part of another symbol has its bytes there |
 | `AddSymbols` | The symbols of a description, such as a `.tmc` file or the symbol table of another device: all, or none |
 | `AddArea`, `ValueAt`, `SetValueAt` | Memory and process image by address: `%M`, `%I`, `%Q` and the retain and data areas. Clients reach the bits too |
 | `HandleSymbol` | A symbol whose value the application gives, without bytes in the memory: a property, or the element of an oversampling array that stands for all samples |
@@ -454,6 +454,21 @@ err = plc.MainMotorSpeed.Write(ctx, types, 12.5)
 ```
 
 Before a value is read or written, the client compares the type with the one of the device: the members, and what a Go type cannot say, such as the length of a text, the bounds of an array or a range, and the names of an enumeration. `adscodec.Types.TypeText` has the text for that, and `Types.CheckType` compares it with a symbol. A tag has it as `ads:"sName,type=STRING(80)"`, also in a struct of your own, and a Go type can give it with `ADSType` (`adscodec.TypeTexter`). Another type is `adscodec.ErrMapping`. That it fits does not say that the device runs the same project.
+
+## Package `twin`
+
+A simulated device from the `.tmc` file of a TwinCAT project. It has the start values of the project, and runs no PLC code.
+
+| Identifier | Purpose |
+|---|---|
+| `New`, `Options`, `Twin`, `DefaultAddr`, `Name` | The device. `Twin.Server` is the `server.Server` to serve and to give method handlers. `Report` lists what of the project it does not have; `Close` waits for the tasks |
+| `Every`, `Task`, `TaskStats`, `MinPeriod` | A Go function that runs in a cycle. `Start` begins again after a failed step, `Stop` ends it |
+| `Step`, `Get[T]`, `Set[T]`, `Do` | One run of it, or a single one. `Time` and `Count` say which one, and `Context` ends with it. What it sets is applied at its end, all of it or nothing. A `Get` or `Set` that fails makes the step fail |
+| `Options.Simulated`, `Advance`, `Now` | Time that passes only when a test says so. The values and events are then the same in every run |
+| `ParseScenario`, `Scenario`, `ScenarioLimits`, `DefaultCycle` | Values over time and results of methods from a JSON file, without Go code |
+| `Event`, `EventKind`, `TaskFailed`, `EventsDropped` | What happened in the twin, for `Options.Events` |
+| `Limits`, `DefaultBudget` | Bounds. A step has a budget in real time only: in simulated time the context of `Advance` ends it |
+| `ErrClosed`, `ErrLimit`, `ErrTask`, `ErrBudget`, `ErrStopped`, `ErrPanic`, `ErrScenario` | Errors |
 
 ## Package `ams`
 

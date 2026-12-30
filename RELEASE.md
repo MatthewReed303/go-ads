@@ -18,6 +18,8 @@ Each release gets a section here before it is made. The Release workflow publish
 - **Start values of a project:** `tmc.File.StartValues` has what each symbol is when the PLC starts, from the symbol, the member or the type that says it. What the file says in a way that is not understood is listed, and never a silent zero. Compared with the PLC sources of two projects of Beckhoff.
 - `tmc` reads the methods with `TcRpcEnable`, for `Server.HandleMethod` and `Types.MethodCodec`.
 - **Go code from a TwinCAT project:** package `tmcgen` writes a struct for each structure, a type with constants for each enumeration, and a typed name for each symbol: `plc.MainMotor.Read(ctx, types)`. What cannot be written has no `Write`.
+- **A digital twin:** package `twin` makes a simulated device from a `.tmc` file, with its start values. `Every` runs a Go function in a cycle, and a scenario in JSON does simple things without Go: ramps, sines, counters, steps, noise, and results of methods. In simulated time a test moves the clock, and gets the same values in every run.
+- `server.Server.SetValues` sets several values together: a read, a sum of reads and the samples of one moment have all of them or none. `Lookup` and `Types` say what clients are told.
 - `client.Symbol[T]` and `client.ReadOnlySymbol[T]`: a name and its Go type in one value.
 - A tag can say which type of the PLC a field is for, `ads:"sName,type=STRING(80)"`, and a Go type can with `ADSType`. A device with another length, bound, range, encoding or other names of an enumeration is then refused, where the Go type alone fits. `adscodec.Types.TypeText` has the text.
 

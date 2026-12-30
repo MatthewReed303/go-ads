@@ -72,7 +72,7 @@ After the last two, look at the state of the machine before you call again. `Dev
 
 ### Files
 
-An error of `Files.WriteFile`, `AppendFile`, `DeleteFile` and `RenameFile` is a `*client.FileError`. Its `Report.Target` is about the file that you named, and more than one request can stand behind it:
+An error of `Files.WriteFile`, `AppendFile`, `DeleteFile` and `RenameFile` is a `*client.FileError`. Its `FileReport.Target` is about the file that you named, and more than one request can stand behind it:
 
 | Target | What is known |
 |---|---|
@@ -80,7 +80,7 @@ An error of `Files.WriteFile`, `AppendFile`, `DeleteFile` and `RenameFile` is a 
 | `client.FileChanged` | The file was changed, by this operation or at the same time |
 | `client.FileUnknown` | A request that can change the file was sent, and its effect is not known. **An ADS error does not prove that nothing happened** |
 
-So go by `Report.Target` here, and not by `client.ErrNotSent`: that is about the last request only. Nothing is repeated. After `FileUnknown`, look at the file before you try again.
+So go by `FileReport.Target` here, and not by `client.ErrNotSent`: that is about the last request only. Nothing is repeated. After `FileUnknown`, look at the file before you try again.
 
 | Error | Returned when |
 |---|---|
@@ -171,6 +171,9 @@ A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to t
 |---|---|
 | `tmc.ErrStartForm`, `tmc.ErrStartPlace`, `tmc.ErrStartValue` | Why a start value of a `.tmc` file is not used: in `Unused.Err`, and not an error of the call |
 | `tmcgen.ErrName`, `tmcgen.ErrPattern`, `tmcgen.ErrLimit` | Two names that are one in Go, or a name that Go does not have; a pattern that no symbol fits; more code than `Options.Size` |
+| `twin.ErrScenario` | A scenario that is not valid, or does not fit the project: from `ParseScenario` or `New`, before anything runs |
+| `twin.ErrTask`, `twin.ErrLimit`, `twin.ErrClosed` | A task that cannot be added or started; more than `Limits` allows; a twin after `Close` |
+| `twin.ErrPanic`, `twin.ErrBudget`, `twin.ErrStopped` | Why a step did not end: a panic or `runtime.Goexit`; too long; `Stop` or `Close`. Nothing of it was applied |
 | `adscodec.ErrMalformed` | The data does not have the layout it should have, or a `.tmc` file for `tmc.Parse` is not valid |
 | `adscodec.ErrUnsupportedType` | The type cannot be converted: it is not described, extends a type that is not, or `Types.Encode` cannot write it safely. Also a `STRING` that is not ASCII when its encoding is not clear |
 | `adscodec.ErrValue` | The value does not fit the type or is outside its subrange, or a member or an element is missing |

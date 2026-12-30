@@ -246,7 +246,9 @@ func (s site) config(id ams.NetID) adsmqtt.Config {
 // reference starts the server of Beckhoff's .NET packages.
 func (s site) reference(t *testing.T, fixture string) string {
 	t.Helper()
-	id := container(t, "--network", s.network, image(serverOf(t)), "server", "--fixture", fixture, "--mqtt", "broker:"+s.port, "--mqtt-network", line)
+	// With --init the daemon can kill it while it is paused: see testLost. Without, the first
+	// process of the container was left as a zombie once, and nothing could remove it.
+	id := container(t, "--init", "--network", s.network, image(serverOf(t)), "server", "--fixture", fixture, "--mqtt", "broker:"+s.port, "--mqtt-network", line)
 	eventually(t, "the server is healthy", func() bool { return docker(t, "inspect", "-f", "{{.State.Health.Status}}", id) == "healthy" })
 	return id
 }
