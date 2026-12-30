@@ -169,6 +169,8 @@ A `Handler` that returns an `adscodec.ReturnCode`, wrapped or not, sends it to t
 
 | Error | Returned when |
 |---|---|
+| `tmc.ErrStartForm`, `tmc.ErrStartPlace`, `tmc.ErrStartValue` | Why a start value of a `.tmc` file is not used: in `Unused.Err`, and not an error of the call |
+| `tmcgen.ErrName`, `tmcgen.ErrPattern`, `tmcgen.ErrLimit` | Two names that are one in Go, or a name that Go does not have; a pattern that no symbol fits; more code than `Options.Size` |
 | `adscodec.ErrMalformed` | The data does not have the layout it should have, or a `.tmc` file for `tmc.Parse` is not valid |
 | `adscodec.ErrUnsupportedType` | The type cannot be converted: it is not described, extends a type that is not, or `Types.Encode` cannot write it safely. Also a `STRING` that is not ASCII when its encoding is not clear |
 | `adscodec.ErrValue` | The value does not fit the type or is outside its subrange, or a member or an element is missing |

@@ -91,7 +91,7 @@ func ReadMembers(ctx context.Context, from Source, name string) (any, error) {
 // its own, such as "Main.p^", and a reference has the name of the variable: use [Read] and
 // [Write] for these.
 func WritePointer(ctx context.Context, from Source, name string, address uint64) error {
-	v, err := open[any](ctx, from, name)
+	v, err := open[any](ctx, from, name, "")
 	if err != nil {
 		return &notDone{writes(name), "open the symbol", err}
 	}

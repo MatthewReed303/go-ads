@@ -256,6 +256,11 @@ func (t *table) contextOf(r region) int {
 // the type table have nothing else to go by.
 func describe(types *adscodec.Types, typ string) (size int, id, flags uint32, err error) {
 	size, err = types.SizeOf(typ)
+	if err != nil && strings.EqualFold(typ, "BIT") {
+		// A variable at an address such as %MX1.0. No type table has the type, and
+		// adscodec.Types.TypeOf takes it for a BOOL because of the ID.
+		return 1, 33, adscodec.SymbolFlagBitValue, nil
+	}
 	return size, typeID(types, typ), types.AddressFlags(adscodec.DataType{Type: typ}), err
 }
 

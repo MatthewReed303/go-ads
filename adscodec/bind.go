@@ -57,6 +57,10 @@ type Binding[T any] struct {
 // Every field needs a member, and every member a field. A struct with a field
 // _ struct{} `ads:",partial"` may leave members out, and cannot be written: the bytes of
 // the others are not known.
+//
+// A Go type does not say everything: a string has no length, and a number no names. A tag
+// can add it, `ads:"sName,type=STRING(80)"`, with the text of [Types.TypeText], and so can
+// a type that is a [TypeTexter]. A type that means something else does not fit then.
 func Bind[T any](t *Types, s Symbol) (*Binding[T], error) {
 	b := &Binding[T]{types: t, symbol: s}
 	g := reflect.TypeFor[T]()
@@ -213,7 +217,8 @@ type field struct {
 // binder is one call of Bind.
 type binder struct {
 	*conversion
-	noWrite error // why a value cannot be encoded
+	noWrite error          // why a value cannot be encoded
+	texts   map[int]string // of the entries that a TypeTexter was compared with
 }
 
 func (b *binder) refuse(err error) {
@@ -239,8 +244,15 @@ func mapping(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrMapping, fmt.Sprintf(format, args...))
 }
 
-// value follows the types as conversion.decode does. NewTypes has checked that they end.
 func (b *binder) value(typ string, id uint32, enc encoding, size int, g reflect.Type) (*node, error) {
+	if err := b.texter(typ, id, enc, size, g); err != nil {
+		return nil, err
+	}
+	return b.convert(typ, id, enc, size, g)
+}
+
+// convert follows the types as conversion.decode does. NewTypes has checked that they end.
+func (b *binder) convert(typ string, id uint32, enc encoding, size int, g reflect.Type) (*node, error) {
 	if err := b.count(); err != nil {
 		return nil, err
 	}
@@ -280,7 +292,7 @@ func (b *binder) value(typ string, id uint32, enc encoding, size int, g reflect.
 	case len(e.Members) > 0:
 		return n, b.structure(n, r.entry, g)
 	case ok:
-		if n, err = b.value(under, e.DataType, enc, size, g); err != nil {
+		if n, err = b.convert(under, e.DataType, enc, size, g); err != nil {
 			return nil, err
 		}
 		if err = b.add(n, 1, 1, 0); err != nil { // the alias
@@ -303,6 +315,27 @@ func (b *binder) value(typ string, id uint32, enc encoding, size int, g reflect.
 		n.bounds = append(n.bounds, bounds{r.bounds, typ})
 	}
 	return n, nil
+}
+
+// texter compares the text of a [TypeTexter]. That of an entry is made once: many
+// members can have the same long enumeration.
+func (b *binder) texter(typ string, id uint32, enc encoding, size int, g reflect.Type) error {
+	if g.Kind() == reflect.Interface || !g.Implements(reflect.TypeFor[TypeTexter]()) {
+		return nil
+	}
+	entry := b.resolve(typ).entry
+	got, ok := b.texts[entry]
+	if !ok || entry < 0 {
+		var err error
+		if got, err = b.typeText(typ, id, enc, int64(size), false); err != nil {
+			return err
+		}
+		if b.texts == nil {
+			b.texts = map[int]string{}
+		}
+		b.texts[entry] = got
+	}
+	return sameText(got, reflect.Zero(g).Interface().(TypeTexter).ADSType())
 }
 
 // leaf is an elementary type. name is what the codec calls it, or empty when nothing
@@ -465,6 +498,16 @@ func (b *binder) structure(n *node, index int, g reflect.Type) error {
 			add(m.Name, unsupported("it is not in the bytes of %s", e.Name))
 			continue
 		}
+		if f.text != "" {
+			got, err := b.itemText(m, b.memberEncodings[index][i])
+			if err == nil {
+				err = sameText(got, f.text)
+			}
+			if err != nil {
+				add(m.Name, err)
+				continue
+			}
+		}
 		bound := field{index: f.index, name: m.Name, offset: int(m.Offset)}
 		var err error
 		if m.Flags&TypeFlagBitValues != 0 {
@@ -520,6 +563,7 @@ type goField struct {
 	name  string
 	index []int
 	typ   reflect.Type
+	text  string // of the tag: which type the field is for
 	taken string // the member
 }
 
@@ -538,9 +582,10 @@ func (l *goFields) add(g reflect.Type, prefix []int) error {
 			l.partial = true
 			continue
 		}
+		text, typed := strings.CutPrefix(option, "type=")
 		index := append(append(make([]int, 0, len(prefix)+1), prefix...), i)
 		switch {
-		case option != "":
+		case option != "" && !typed, typed && text == "":
 			return mapping("field %s of %s: unknown option %q", f.Name, g, option)
 		case f.Anonymous && name == "" && f.Type.Kind() == reflect.Struct && f.Type != reflect.TypeFor[time.Time]():
 			if err := l.add(f.Type, index); err != nil {
@@ -559,7 +604,7 @@ func (l *goFields) add(g reflect.Type, prefix []int) error {
 			return mapping("%s has two fields for %s", g, name)
 		}
 		l.byName[key] = len(l.list)
-		l.list = append(l.list, goField{name: name, index: index, typ: f.Type})
+		l.list = append(l.list, goField{name: name, index: index, typ: f.Type, text: text})
 	}
 	return nil
 }

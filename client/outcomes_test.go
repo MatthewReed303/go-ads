@@ -106,7 +106,7 @@ func outcomes(s Stats) uint64 {
 // one of them. A session makes its requests with the calls of the client that it has
 // then, and counts in it.
 var (
-	givenByADevice = []string{"MethodHandle", "Subscription", "Types", "Variable"}
+	givenByADevice = []string{"MethodHandle", "Subscription", "Types", "Variable", "Symbol", "ReadOnlySymbol", "ReadOnlyVariable"}
 	withADevice    = []string{"Device.OpenMethod", "Device.CallMethod", "Device.SumUnsubscribe"}
 	notCalledHere  = []string{"Session", "SessionSubscription"}
 )
@@ -421,9 +421,11 @@ func TestCallsOnWhatADeviceGaveCountTheirRequests(t *testing.T) {
 		do   func(ctx context.Context) error
 	}
 	special := map[string][]any{
-		"MethodHandle.Call": {inputs},
-		"Variable.ReadInto": {new(any)},
-		"Variable.Write":    {any(int16(5))},
+		"MethodHandle.Call":         {inputs},
+		"Variable.ReadInto":         {new(any)},
+		"Variable.Write":            {any(int16(5))},
+		"Symbol.Write":              {any(int16(5))},
+		"ReadOnlyVariable.ReadInto": {new(any)},
 	}
 	// It waits for the end of a subscription, and asks for nothing.
 	without := []string{"Subscription.Wait"}
@@ -470,7 +472,13 @@ func TestCallsOnWhatADeviceGaveCountTheirRequests(t *testing.T) {
 							return err
 						}},
 					}
-					for _, r := range []any{types, m, v, subscription} {
+					symbol := NewSymbol[any]("y", "INT")
+					readOnly := symbol.ReadOnly()
+					fixed, err := readOnly.Open(t.Context(), types)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, r := range []any{types, m, v, subscription, &symbol, &readOnly, fixed} {
 						rv := reflect.ValueOf(r)
 						kind, _, _ := strings.Cut(rv.Type().Elem().Name(), "[")
 						for n := range rv.NumMethod() {
@@ -480,6 +488,9 @@ func TestCallsOnWhatADeviceGaveCountTheirRequests(t *testing.T) {
 							}
 							calls = append(calls, call{name, func(ctx context.Context) error {
 								in := []reflect.Value{reflect.ValueOf(ctx)}
+								if method.Type().NumIn() > 1 && method.Type().In(1) == reflect.TypeFor[Source]() {
+									in = append(in, reflect.ValueOf(types))
+								}
 								for _, a := range special[name] {
 									in = append(in, reflect.ValueOf(a))
 								}
