@@ -30,6 +30,7 @@ import (
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/discovery"
+	"github.com/otfabric/go-ads/internal/interop"
 	"github.com/otfabric/go-ads/server"
 )
 
@@ -45,7 +46,7 @@ var (
 // chosen is what ADS_INTEROP_ADAPTERS selects in place of these lists. With the adapter
 // otfabric, which is this module in a container, a run compares the stack with itself:
 // that is internal evidence, and no interoperability with another implementation.
-var chosen, chosenErr = ParseSelection(os.Getenv(AdaptersVariable), pinnedReferences)
+var chosen, chosenErr = interop.ParseSelection(os.Getenv(interop.AdaptersVariable), pinnedReferences)
 
 var clients = chosen.Of(pinnedClients, true)
 
@@ -68,7 +69,7 @@ var images = map[string]string{
 // ADS_INTEROP_<ADAPTER>_IMAGE names another. The adapter otfabric has that one only, and
 // require fails without it.
 func image(adapter string) string {
-	v, _ := Image(adapter, images, os.Getenv)
+	v, _ := interop.Image(adapter, images, os.Getenv)
 	return v
 }
 
@@ -86,7 +87,7 @@ func serverOf(t testing.TB, adapter string) string {
 
 // ownStand reports whether the adapter otfabric serves in place of the .NET one. It has none
 // of the known deviations of that server, so the tests of them expect what is right instead.
-func ownStand() bool { return !chosen.Has(stand) && chosen.Has(Own) }
+func ownStand() bool { return !chosen.Has(stand) && chosen.Has(interop.Own) }
 
 // clientOf skips a test whose client was not selected.
 func clientOf(t testing.TB, adapter string) string {
@@ -117,7 +118,7 @@ func require(t *testing.T) {
 		t.Fatal(chosenErr)
 	}
 	for _, a := range references {
-		if _, err := Image(a, images, os.Getenv); err != nil { // a selection without its image is a mistake, and no missing prerequisite
+		if _, err := interop.Image(a, images, os.Getenv); err != nil { // a selection without its image is a mistake, and no missing prerequisite
 			t.Fatal(err)
 		}
 		if exec.Command("docker", "image", "inspect", image(a)).Run() == nil {
@@ -160,10 +161,10 @@ func container(t *testing.T, args ...string) string {
 	return id
 }
 
-func fixture(t *testing.T, name string) (Fixture, []byte) {
+func fixture(t *testing.T, name string) (interop.Fixture, []byte) {
 	t.Helper()
 	b := []byte(docker(t, "run", "--rm", image(chosen.Any(stand)), "print-fixture", name)) // every image has the fixtures
-	f, err := ParseFixture(b)
+	f, err := interop.ParseFixture(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +295,7 @@ func capabilitiesOf(t *testing.T, adapter string) (c capabilities) {
 // testUDP runs package discovery in both directions: its functions against the
 // server of ads-rs, and three reference clients against its Responder. The
 // servers have the user Administrator with the password 1.
-func testUDP(t *testing.T, net lan, f Fixture, target ams.Addr, raw []byte) {
+func testUDP(t *testing.T, net lan, f interop.Fixture, target ams.Addr, raw []byte) {
 	v := f.DeviceVersion
 	t.Run("client", func(t *testing.T) {
 		t.Parallel()
@@ -386,7 +387,7 @@ func dialAnd(made func(io.Closer)) func(context.Context, string, string) (net.Co
 	}
 }
 
-func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
+func testClient(t *testing.T, net lan, f interop.Fixture, target ams.Addr) {
 	local := ams.Addr{NetID: ams.NetID{192, 0, 2, 30, 1, 1}, Port: 33000}
 	id := net.serve(t, net.subnet+"10", "beckhoff-dotnet", "--route", local.NetID.String()+"="+net.subnet+"1")
 	address := net.address(t, id)
@@ -724,7 +725,7 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 		updates := make(chan client.Update, 1000)
 		// Not the variable of the other tests: while the server has a subscription of
 		// a connection before, it sends the samples of all that have its variable.
-		want, err := f.Data(f.symbol(t, "Main.int1"))
+		want, err := f.Data(symbolOf(t, f, "Main.int1"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -826,7 +827,7 @@ func testClient(t *testing.T, net lan, f Fixture, target ams.Addr) {
 
 // testSum runs the sum commands of package client against the servers that have
 // them: ads-async has 0xF080, ads-rs the others and 0xF083.
-func testSum(t *testing.T, net lan, f Fixture, target ams.Addr) {
+func testSum(t *testing.T, net lan, f interop.Fixture, target ams.Addr) {
 	serve := func(t *testing.T, adapter string, n int) (*client.Client, *client.Device, context.Context) {
 		t.Helper()
 		local := ams.Addr{NetID: ams.NetID{192, 0, 2, 31, 1, 1}, Port: 33000}
@@ -886,7 +887,7 @@ func testSum(t *testing.T, net lan, f Fixture, target ams.Addr) {
 		t.Parallel()
 		c, d, ctx := serve(t, "pyads", 16)
 		entry := func(name string) adscodec.Symbol {
-			i := slices.IndexFunc(f.Symbols, func(s Symbol) bool { return s.Name == name })
+			i := slices.IndexFunc(f.Symbols, func(s interop.Symbol) bool { return s.Name == name })
 			data, err := f.Data(f.Symbols[i])
 			if err != nil {
 				t.Fatal(err)
@@ -1108,7 +1109,7 @@ func testMethods(t *testing.T, net lan) {
 		t.Fatal(err)
 	}
 	// calls runs fn for each call as a subtest, and returns how many there are.
-	calls := func(t *testing.T, fn func(t *testing.T, m Method, c Call)) int {
+	calls := func(t *testing.T, fn func(t *testing.T, m interop.Method, c interop.Call)) int {
 		t.Helper()
 		n := 0
 		for _, typ := range f.Types {
@@ -1163,7 +1164,7 @@ func testMethods(t *testing.T, net lan) {
 			t.Error(err)
 		}
 		allow := client.AllowUndetectedOnlineChange()
-		calls(t, func(t *testing.T, m Method, call Call) {
+		calls(t, func(t *testing.T, m interop.Method, call interop.Call) {
 			h, err := d.OpenMethod(ctx, types, block, strings.ToUpper(m.Name), allow)
 			if err != nil {
 				t.Fatal(err)
@@ -1205,7 +1206,7 @@ func testMethods(t *testing.T, net lan) {
 					}
 					return a
 				}
-				n := calls(t, func(t *testing.T, m Method, call Call) {
+				n := calls(t, func(t *testing.T, m interop.Method, call interop.Call) {
 					a := run(m.Name, call.ArgumentsJSON)
 					var got, want any
 					_ = json.Unmarshal(a.Result, &got)
@@ -1279,7 +1280,7 @@ func serverArgs(t *testing.T, net lan, raw []byte) []string {
 }
 
 // testServer runs every reference client against package server.
-func testServer(t *testing.T, net lan, f Fixture, raw []byte) {
+func testServer(t *testing.T, net lan, f interop.Fixture, raw []byte) {
 	args := serverArgs(t, net, raw)
 	netID := func(i int) string { return fmt.Sprintf("192.0.2.%d.1.1", 40+i) }
 	clients := net.only(t, clients, secureClients)

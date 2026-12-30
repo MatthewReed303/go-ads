@@ -1,6 +1,32 @@
 # Release notes
 
-Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Until v1.0.0 a minor version may change the API; its notes then say how to migrate.
+Each release gets a section here before it is made. The Release workflow publishes that section as the notes of the GitHub release, and stops when it is missing. Before v1.0.0 a minor version could change the API; its notes say how to migrate.
+
+## v1.0.0
+
+**Date:** 2026-12-30
+
+**Previous release:** v0.31.0
+
+The API of go-ads as it stays. There is no new function, and a program on v0.31.0 needs no change.
+
+**v1.0.0 is a promise about the API, and not about devices.** Nothing was tested with a TwinCAT runtime or a Beckhoff controller. [FEATURE-STATUS.md](docs/FEATURE-STATUS.md) says for each feature what it was tested with, and [LIMITATIONS.md](LIMITATIONS.md) what is not known. For 25 features of the client and 35 of the server there are tests of our own only, although another implementation has at least a part of the other side.
+
+### What stays
+
+- Every exported name, the errors that `errors.Is` finds, the JSON names of the counters, the names of the metrics, and the files that `snapshot`, `bootproject` and `twin` read. [ADR 0023](docs/adr/0023-api-freeze.md#what-v100-promises) has the whole list, and what may change.
+- What a device does differently is a defect here. Its repair can change behaviour, and is then listed under "Breaking".
+- `adsmqtt` and `adsserial` keep versions of their own, below v1. Their releases work with this one.
+
+### What comes
+
+The feature set is frozen. Repairs, security fixes and newer dependencies go on, and new features come when somebody needs them: [how to ask](CONTRIBUTING.md#features).
+
+### Changed
+
+- Code of tests and examples is in `internal` packages, so that it is no part of the API: `e2e/generated`, `examples/recovery`, `examples/typed/tank`, and the helpers in `interop`. They were never documented as something to import. Copy the code if you did.
+
+---
 
 ## v0.31.0
 

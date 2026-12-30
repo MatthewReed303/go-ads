@@ -14,6 +14,12 @@ You need Go 1.26 or later, [golangci-lint](https://golangci-lint.run/) and [govu
 - Every decoder of untrusted input has a fuzz target.
 - Update the document that owns the topic in the same change.
 
+## Features
+
+The feature set is frozen, and the [backlog](docs/ROADMAP.md#backlog) waits for people who need something in it. Open an issue that says what you want to do with it, with which device or software, and what you do today without it. If there is an issue already, add your case: that counts more than a vote. Whoever wants to write it, says so there before starting, so that the API can be agreed on.
+
+A repair, a correction of the documentation, or a test for behaviour that you saw needs no such issue.
+
 ## Recordings and reports
 
 The project has no TwinCAT device. What yours does is worth a lot, also when it only confirms something:

@@ -18,13 +18,13 @@ import (
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
 	"github.com/otfabric/go-ads/examples/internal/cli"
-	"github.com/otfabric/go-ads/examples/typed/tank"
+	"github.com/otfabric/go-ads/examples/typed/internal/tank"
 	"github.com/otfabric/go-ads/server"
 	"github.com/otfabric/go-ads/tmc"
 	"github.com/otfabric/go-ads/twin"
 )
 
-//go:generate go run ./gen -in ../twin/Tank.tmc -package tank -out tank/tank.go
+//go:generate go run ./gen -in ../twin/Tank.tmc -package tank -out internal/tank/tank.go
 
 var local = ams.Addr{NetID: ams.NetID{192, 0, 2, 20, 1, 1}, Port: 33000}
 

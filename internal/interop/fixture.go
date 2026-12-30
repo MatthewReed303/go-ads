@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-// Package interop tests this module against the independent implementations of
-// otfabric/ads-interop, in containers. The tests have the build tag interop.
+// Package interop reads the fixtures of otfabric/ads-interop and says which of its
+// adapters a run uses, for the tests in the directory interop and their server.
 package interop
 
 import (

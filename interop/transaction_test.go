@@ -19,6 +19,7 @@ import (
 
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/internal/interop"
 	"github.com/otfabric/go-ads/internal/transaction"
 	"github.com/otfabric/go-ads/internal/transaction/contract"
 	"github.com/otfabric/go-ads/internal/transaction/model"
@@ -130,7 +131,7 @@ func testTransactions(t *testing.T, net lan) {
 		t.Helper()
 		// ParseFixture takes the types apart for tests of values, and has no
 		// arrays in structures.
-		var f Fixture
+		var f interop.Fixture
 		if err := json.Unmarshal([]byte(docker(t, "run", "--rm", image(chosen.Any(stand)), "print-fixture", name)), &f); err != nil {
 			t.Fatal(err)
 		}

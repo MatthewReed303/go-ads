@@ -22,7 +22,7 @@ How a client behaves when the PLC refuses, is silent, or goes away in the middle
 
 This part of a client sets a number, and tries until it is set. When it does not know, it reads before it writes again:
 
-<!-- examples/recovery/recovery.go -->
+<!-- examples/internal/recovery/recovery.go -->
 ```go
 		switch {
 		case err == nil:
@@ -43,7 +43,7 @@ A `client.Session` connects again by itself. It never sends a request again: tha
 
 It makes the PLC in the same process, from the project in [examples/twin](../../examples/twin/README.md), and gives it one fault at a time:
 
-<!-- examples/recovery/recovery_test.go -->
+<!-- examples/internal/recovery/recovery_test.go -->
 ```go
 	faults := []twin.Fault{
 		{Name: "busy", Kind: server.FaultRefuse, Code: adscodec.CodeBusy, Times: 2},
@@ -57,7 +57,7 @@ It makes the PLC in the same process, from the project in [examples/twin](../../
 
 After it, the test asks the PLC and not the client what the value is:
 
-<!-- examples/recovery/recovery_test.go -->
+<!-- examples/internal/recovery/recovery_test.go -->
 ```go
 			if n := inPLC(t, plc); n != 7 {
 				t.Errorf("the PLC has %d", n)
@@ -69,7 +69,7 @@ After it, the test asks the PLC and not the client what the value is:
 
 The second check matters as much as the first. A fault that never happened, because of a name or an operation that does not fit, gives a green test.
 
-[The whole test](../../examples/recovery/recovery_test.go) also has a restart, and a refusal that must not be tried again.
+[The whole test](../../examples/internal/recovery/recovery_test.go) also has a restart, and a refusal that must not be tried again.
 
 ## Which requests
 

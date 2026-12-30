@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/otfabric/go-ads/internal/interop"
 )
 
 // machine is a container with a router. Programs that share its network and its
@@ -139,7 +141,7 @@ func volume(t *testing.T, name string) []string {
 
 // testLogin has clients of others that present a user and a password to package server.
 // No server of others takes one, so package client is not tested this way.
-func testLogin(t *testing.T, net lan, f Fixture, raw []byte) {
+func testLogin(t *testing.T, net lan, f interop.Fixture, raw []byte) {
 	plain := lan{name: net.name, subnet: net.subnet}
 	args := serverArgs(t, plain, raw)
 	i := slices.Index(args, "-listen")

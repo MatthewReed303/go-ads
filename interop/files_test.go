@@ -19,6 +19,7 @@ import (
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/internal/interop"
 )
 
 // everyByte has all values, line ends and zeros among them, and takes more than
@@ -34,7 +35,7 @@ var everyByte = func() []byte {
 // testFiles has the reference clients use the files of package server, and
 // package client those of the reference server. It looks at the directory
 // itself, and not only at the answers.
-func testFiles(t *testing.T, net lan, f Fixture, target ams.Addr, raw []byte) {
+func testFiles(t *testing.T, net lan, f interop.Fixture, target ams.Addr, raw []byte) {
 	t.Run("server", func(t *testing.T) {
 		t.Parallel()
 		args := serverArgs(t, net, raw)
@@ -176,7 +177,7 @@ func testFiles(t *testing.T, net lan, f Fixture, target ams.Addr, raw []byte) {
 // testStore has package client change the files of the reference server that
 // keeps them, and a second library look at what is there. The state, the target
 // description and the routes come from the same server.
-func testStore(t *testing.T, net lan, f Fixture, target ams.Addr) {
+func testStore(t *testing.T, net lan, f interop.Fixture, target ams.Addr) {
 	host, local, second := net.subnet+"19", ams.NetID{192, 0, 2, 34, 1, 1}, "192.0.2.134.1.1"
 	id := net.serve(t, host, "beckhoff-dotnet", "--fixture", "files", "--route", local.String()+"="+net.subnet+"1", "--route", second+"="+net.subnet+"134")
 	f.Port = adscodec.PortSystemService

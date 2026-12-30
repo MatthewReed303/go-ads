@@ -15,6 +15,7 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/ams"
+	"github.com/otfabric/go-ads/internal/interop"
 )
 
 // testServices has adstool, the program of AdsLib as Beckhoff has it, and ads-async use the
@@ -28,7 +29,7 @@ func testServices(t *testing.T, net lan, raw []byte, target ams.Addr) {
 	id := container(t, append(args, "-services")...)
 	bus := target.NetID
 	bus[4]++
-	p := newPeer(t, net, "adslib", 135, local, host, Fixture{})
+	p := newPeer(t, net, "adslib", 135, local, host, interop.Fixture{})
 	tool := func(at ams.NetID, port uint16, input string, command ...string) (exit int, output, messages string) {
 		t.Helper()
 		flags := []string{"--target-netid", at.String(), "--target-port", fmt.Sprint(port)}
@@ -139,7 +140,7 @@ func testServices(t *testing.T, net lan, raw []byte, target ams.Addr) {
 	testRoutes(t, net, host, target.NetID, changed)
 
 	// The messages are numbered, so that one that is lost or comes twice is seen.
-	q := newPeer(t, net, "ads-async", 136, "192.0.2.136.1.1", host, Fixture{NetID: target.NetID.String(), Port: adscodec.PortLog})
+	q := newPeer(t, net, "ads-async", 136, "192.0.2.136.1.1", host, interop.Fixture{NetID: target.NetID.String(), Port: adscodec.PortLog})
 	var log struct {
 		Messages []struct {
 			Timestamp, Sender, Text string
@@ -164,7 +165,7 @@ func testServices(t *testing.T, net lan, raw []byte, target ams.Addr) {
 // testRoutes has aioads disable and enable routes over MQTT: each of the four switches, a route
 // by its broker and topic, and one by its name.
 func testRoutes(t *testing.T, net lan, host string, id ams.NetID, changed func(...string)) {
-	p := newPeer(t, net, "aioads", 138, "192.0.2.138.1.1", host, Fixture{NetID: id.String(), Port: adscodec.PortSystemService})
+	p := newPeer(t, net, "aioads", 138, "192.0.2.138.1.1", host, interop.Fixture{NetID: id.String(), Port: adscodec.PortSystemService})
 	for to, route := range []string{"MQTT:broker.example:Line1", "MQTT:broker.example:Line1", "MQTT:MyBroker", "MQTT:MyBroker"} {
 		if a := p.run(t, "switch-route", "--route", route, "--switch", fmt.Sprint(to+1)); !a.OK {
 			t.Errorf("switch %d of %s: %s", to+1, route, a)
@@ -181,7 +182,7 @@ func testRoutes(t *testing.T, net lan, host string, id ams.NetID, changed func(.
 func testNoServices(t *testing.T, net lan, raw []byte, target ams.Addr) {
 	host, local := net.subnet+"125", "192.0.2.137.1.1"
 	id := container(t, slices.Concat([]string{"--ip", host, "--tmpfs", "/data:mode=1777"}, serverArgs(t, net, raw), []string{"-files", "/data", "-route", local + "=" + net.subnet + "137"})...)
-	p := newPeer(t, net, "adslib", 137, local, host, Fixture{NetID: target.NetID.String()})
+	p := newPeer(t, net, "adslib", 137, local, host, interop.Fixture{NetID: target.NetID.String()})
 	for _, command := range []string{"license systemid", "rtime read-latency", "pciscan 1", "ecat list-masters", "startprocess a.exe", `registry export HKEY_LOCAL_MACHINE\A`} {
 		port := map[string]uint16{"l": adscodec.PortLicense, "r": adscodec.PortRealtime, "p": adscodec.PortRouter, "e": adscodec.PortIO}[command[:1]]
 		if port == 0 || strings.HasPrefix(command, "registry") {

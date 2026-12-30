@@ -18,9 +18,9 @@ import (
 
 	"github.com/otfabric/go-ads/adscodec"
 	"github.com/otfabric/go-ads/client"
-	"github.com/otfabric/go-ads/e2e/generated/dotnet"
-	"github.com/otfabric/go-ads/e2e/generated/java"
-	"github.com/otfabric/go-ads/e2e/generated/strategy"
+	"github.com/otfabric/go-ads/e2e/internal/generated/dotnet"
+	"github.com/otfabric/go-ads/e2e/internal/generated/java"
+	"github.com/otfabric/go-ads/e2e/internal/generated/strategy"
 	"github.com/otfabric/go-ads/server"
 	"github.com/otfabric/go-ads/tmc"
 	"github.com/otfabric/go-ads/tmcgen"
@@ -60,7 +60,7 @@ func project(t testing.TB, file string, change ...string) *tmc.File {
 	return f
 }
 
-// TestGeneratedCode compares the code with the copy in e2e/generated. After a change of
+// TestGeneratedCode compares the code with the copy in e2e/internal/generated. After a change of
 // the generator, run it with -update and read the difference.
 func TestGeneratedCode(t *testing.T) {
 	for _, p := range generated {
@@ -89,7 +89,7 @@ func TestGeneratedCode(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, want := range map[string][]byte{"plc.go": code.Source, "all.go": list} {
-			path := filepath.Join("generated", p.name, name)
+			path := filepath.Join("internal", "generated", p.name, name)
 			if *update {
 				must(t, "write", os.MkdirAll(filepath.Dir(path), 0o755))
 				must(t, "write", os.WriteFile(path, want, 0o644))

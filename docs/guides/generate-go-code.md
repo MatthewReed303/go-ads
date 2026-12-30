@@ -6,7 +6,7 @@ Go code for the types and symbols of a PLC project, from the `.tmc` file that Tw
 
 For a structure and a symbol of it, the code has this:
 
-<!-- examples/typed/tank/tank.go -->
+<!-- examples/typed/internal/tank/tank.go -->
 ```go
 // STTankSettings is ST_TankSettings.
 type STTankSettings struct {
@@ -17,7 +17,7 @@ type STTankSettings struct {
 }
 ```
 
-<!-- examples/typed/tank/tank.go -->
+<!-- examples/typed/internal/tank/tank.go -->
 ```go
 	MainStSettings                  = client.NewSymbol[STTankSettings]("Main.stSettings", "STRUCT")
 ```
@@ -50,7 +50,7 @@ Without it, a program of your own does the same. [examples/typed/gen](../../exam
 
 <!-- examples/typed/main.go -->
 ```go
-//go:generate go run ./gen -in ../twin/Tank.tmc -package tank -out tank/tank.go
+//go:generate go run ./gen -in ../twin/Tank.tmc -package tank -out internal/tank/tank.go
 ```
 
 The same file gives the same code, byte for byte. Keep the code in your repository, and let a test say when it is old:
@@ -58,7 +58,7 @@ The same file gives the same code, byte for byte. Keep the code in your reposito
 <!-- examples/typed/main_test.go -->
 ```go
 	if !bytes.Equal(b, code.Source) {
-		t.Error("tank/tank.go is not the code of the project: run go generate")
+		t.Error("internal/tank/tank.go is not the code of the project: run go generate")
 	}
 ```
 

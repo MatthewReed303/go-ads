@@ -323,9 +323,9 @@ func TestResponderShutdownTakesNoLongerThanItsContext(t *testing.T) {
 	const patience = 50 * time.Millisecond
 	within := func(r *Responder) {
 		t.Helper()
+		start, ended := time.Now(), make(chan error, 1) // before the context, whose time runs from here at the earliest
 		ctx, cancel := context.WithTimeout(t.Context(), patience)
 		defer cancel()
-		start, ended := time.Now(), make(chan error, 1)
 		go func() { ended <- r.Shutdown(ctx) }()
 		select {
 		case err := <-ended:
