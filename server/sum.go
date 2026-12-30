@@ -185,10 +185,10 @@ func (c *conn) sum(ctx context.Context, group uint32, head int, h ams.Header, it
 
 // verdict returns what was decided about item n of a sum: CodeOK for one that is
 // carried out. With an authorizer, a sum whose items were not all decided has none
-// that is.
+// that is. Without one, there are verdicts of a [Fault] only.
 func (c *conn) verdict(verdicts []adscodec.ReturnCode, n, items int) adscodec.ReturnCode {
 	switch {
-	case c.h.cfg.authorizer == nil:
+	case c.h.cfg.authorizer == nil && verdicts == nil:
 		return adscodec.CodeOK
 	case len(verdicts) != items:
 		return adscodec.CodeAccessDenied

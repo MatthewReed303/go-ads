@@ -262,6 +262,10 @@ func TestScenarioLimits(t *testing.T) {
 		"signals": {10_000, func(n int) string { return signals(list(n, signal)) }, twin.ScenarioLimits{Signals: 100}},
 		"points":  {50_000, points, twin.ScenarioLimits{Points: 100}},
 		"methods": {1000, func(n int) string { return `{"version":1,"methods":[` + list(n, method) + `]}` }, twin.ScenarioLimits{Methods: 100}},
+		"faults":  {1000, func(n int) string { return `{"version":1,"faults":[` + list(n, `{"name":"a"}`) + `]}` }, twin.ScenarioLimits{Faults: 100}},
+		"names": {1000, func(n int) string {
+			return `{"version":1,"persistent":["a"],"faults":[{"symbols":[` + list(n/2-1, `"a"`) + `]},{"symbols":[` + list(n-n/2, `"a"`) + `]}]}`
+		}, twin.ScenarioLimits{Names: 100}},
 	} {
 		for _, l := range []struct {
 			most int
@@ -299,6 +303,10 @@ func FuzzScenario(f *testing.F) {
 		f.Add(signals(`{"symbol":"Main.rTemp",` + s + `}`))
 	}
 	f.Add(signals(`{"symbol":"Main.bOn","form":"toggle","every":"1s"}`))
+	for _, s := range []string{`"kind":"refuse","code":"0x745","symbols":["Main.*"],"operations":["read","method"],"from":"1s","until":"2s","after":1,"times":2`, `"kind":"delay","delay":"1s"`, `"kind":"lose answer"`,
+		`"kind":"stop","from":"1ms","until":"5ms"`, `"kind":"restart","from":"300ms"`} {
+		f.Add(`{"version":1,"signals":[{"symbol":"Main.bOn","form":"toggle","every":"1s"}],"faults":[{"name":"a",` + s + `}]}`)
+	}
 	f.Fuzz(func(t *testing.T, text string) {
 		s, err := twin.ParseScenario([]byte(text), twin.ScenarioLimits{Size: 1 << 12})
 		if err != nil {

@@ -6,6 +6,11 @@ Until v1.0.0 a minor version may change the API. A name in the column "Before" i
 
 Nested modules: `adsmqtt` v0.1.0 and `adsserial` v0.1.0 are the first releases of these modules, so nothing is to migrate.
 
+## v0.30.0
+
+- One connection holds at most a quarter of `server.Limits.Memory` for its subscriptions, and one source at most a half. One more is refused with `CodeNoMemory`. A device with few clients that subscribe to large values may need a higher limit.
+- `tmc.Parse` gives a function block its methods that a client may call. `Types.Encode` refuses such a block as a whole, as it does with the types of a device: write its members one by one.
+
 ## v0.21.0
 
 The server changed how it behaves. No signature changed.

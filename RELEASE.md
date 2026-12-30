@@ -4,9 +4,11 @@ Each release gets a section here before it is made. The Release workflow publish
 
 ## v0.30.0
 
-**Status:** draft
+**Date:** 2026-12-30
 
 **Previous release:** v0.29.0
+
+A simulated PLC from a TwinCAT project, whose values change and that fails on demand, and Go code for the same project. [ADR 0021](docs/adr/0021-digital-twins-and-generated-code.md) has the design. It runs no PLC program, and nothing here was validated on a TwinCAT device.
 
 ### Breaking
 
@@ -19,6 +21,8 @@ Each release gets a section here before it is made. The Release workflow publish
 - `tmc` reads the methods with `TcRpcEnable`, for `Server.HandleMethod` and `Types.MethodCodec`.
 - **Go code from a TwinCAT project:** package `tmcgen` writes a struct for each structure, a type with constants for each enumeration, and a typed name for each symbol: `plc.MainMotor.Read(ctx, types)`. What cannot be written has no `Write`.
 - **A digital twin:** package `twin` makes a simulated device from a `.tmc` file, with its start values. `Every` runs a Go function in a cycle, and a scenario in JSON does simple things without Go: ramps, sines, counters, steps, noise, and results of methods. In simulated time a test moves the clock, and gets the same values in every run.
+- **Things that go wrong, on demand:** a twin refuses requests, answers late or never, does something without an answer, and ends connections, for the symbols, operations, clients, times and numbers of requests that you name. `Twin.Restart` gives the start values back, but for persistent symbols, and `Twin.OnlineChange` gives another project while clients stay connected. A scenario has the faults and restarts too. A server without a twin has the same in `SetFaults`, `Restart` and `OnlineChange`.
+- **Three guides**, with a small project and a scenario to start from: [Test without a PLC](docs/guides/test-without-a-plc.md), [Generate type-safe Go code from TwinCAT projects](docs/guides/generate-go-code.md) and [Test connection failures and recovery](docs/guides/test-failures-and-recovery.md). None needs TwinCAT or a controller.
 - `server.Server.SetValues` sets several values together: a read, a sum of reads and the samples of one moment have all of them or none. `Lookup` and `Types` say what clients are told.
 - `client.Symbol[T]` and `client.ReadOnlySymbol[T]`: a name and its Go type in one value.
 - A tag can say which type of the PLC a field is for, `ads:"sName,type=STRING(80)"`, and a Go type can with `ADSType`. A device with another length, bound, range, encoding or other names of an enumeration is then refused, where the Go type alone fits. `adscodec.Types.TypeText` has the text.

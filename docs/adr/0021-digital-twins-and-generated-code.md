@@ -93,10 +93,12 @@ One start value of an `LREAL` is written `1,23`, with a comma.
 | Other values | Start values | Stay, when name and type are the same; otherwise the start values of the new project |
 | Handles | Gone | Those of symbols that are the same stay; the others are refused as invalid |
 | Subscriptions | Gone, and so is the connection | As the handles. One that ends tells its client |
-| Version of the symbol table | Another | Another |
+| Version of the symbol table | Another | The same; `OnlineChangeCnt` of `_AppInfo` counts (corrected, see below) |
 | Tasks | Begin again, with the clock at zero | Go on. One whose symbols are gone or have another type stops, with an event |
 | Methods | Handlers stay | Handlers stay where the signature is the same; the others are refused |
 | Faults | Those that a program set stay | Stay |
+
+Correction of 2026-12-30: this table had another version of the symbol table after an online change. Beckhoff documents that the version (index group 0xF008) stays, and that `TwinCAT_SystemInfoVarList._AppInfo.OnlineChangeCnt` tells the change. The twin does that.
 
 "The same type" means the same layout and the same meaning, as in point 13. No type is converted. What the pinned references and recordings show of a real online change goes before this table where they differ, and it is a model of the twin and no claim about TwinCAT.
 

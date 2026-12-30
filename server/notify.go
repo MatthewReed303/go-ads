@@ -25,6 +25,7 @@ type subscription struct {
 	delay    time.Duration // how long a sample can wait for others
 	started  bool          // the client was sent the handle
 	told     bool          // and that it ended
+	gone     bool          // its symbol is: the program was replaced
 	due      time.Time
 	last     []byte // the value sampled last; nil before the first
 	reserved int64
@@ -147,6 +148,8 @@ func (c *conn) sumFits(h ams.Header, r adscodec.ReadWriteRequest, size uint64) b
 // newSubscription makes a subscription that has not started: write starts it
 // behind the answer. It returns nil and a code when the server refuses it.
 func (c *conn) newSubscription(r adscodec.AddNotificationRequest) (*subscription, adscodec.ReturnCode) {
+	c.s.swapping.RLock()
+	defer c.s.swapping.RUnlock()
 	reg, own, messages, code := c.watched(r)
 	if code != adscodec.CodeOK {
 		return nil, code
@@ -188,7 +191,7 @@ func (c *conn) watched(r adscodec.AddNotificationRequest) (reg region, own func(
 		reg = full
 		reg.size = r.Length
 		if !ok {
-			code = adscodec.CodeSymbolNotFound
+			code = c.noHandle(r.Offset)
 		} else if r.Length == 0 || r.Length > full.size {
 			code = adscodec.CodeInvalidSize
 		}
@@ -367,6 +370,7 @@ func (c *conn) left() bool {
 // end releases what the subscriptions and the handles hold.
 func (c *conn) end() {
 	c.endSubs()
+	c.endFates()
 	c.handleMu.Lock()
 	defer c.handleMu.Unlock()
 	for _, to := range c.handles {
@@ -460,6 +464,8 @@ func (c *conn) sendDue(now time.Time) time.Duration {
 // for each that ended, to send when nothing is locked.
 func (c *conn) takeDue(now time.Time) (wait time.Duration, over []adscodec.Sample) {
 	next := now.Add(time.Hour)
+	hold := c.s.holding.Load()
+	held := hold != nil && (*hold)()
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
 	c.s.table.together.RLock()
@@ -470,7 +476,9 @@ func (c *conn) takeDue(now time.Time) (wait time.Duration, over []adscodec.Sampl
 		}
 		if !sub.due.After(now) {
 			sub.due = now.Add(sub.cycle)
-			if sub.log == nil {
+			if held && !sub.gone {
+				// It is late, and not left out.
+			} else if sub.log == nil {
 				if !c.sample(sub, now) && len(over) < batchSize/adscodec.NotificationOverhead {
 					delete(c.subs, sub.handle)
 					c.link.subs.Add(-1)
@@ -516,6 +524,9 @@ func (c *conn) sample(sub *subscription, now time.Time) (there bool) {
 			value := sub.own()
 			there = value != nil
 			return value
+		}
+		if there = !sub.gone; !there {
+			return nil
 		}
 		return c.s.table.appendTo(make([]byte, 0, sub.reg.size), sub.reg)
 	})

@@ -5,6 +5,7 @@ package server
 import (
 	"fmt"
 	"math"
+	"math/bits"
 
 	"github.com/otfabric/go-ads/adscodec"
 )
@@ -51,6 +52,18 @@ type region struct {
 	offset, size uint32
 	mask         byte // of a bit, which is read and written as a byte with 0 or 1
 	area         int  // in areaKinds
+	// of is the program whose symbols these bytes are. It is nil for another area, and in
+	// a region that is used at once, under the lock.
+	of *plc
+}
+
+// span returns where the region begins and ends.
+func (r region) span() (from, to uint64) {
+	if r.mask != 0 {
+		from = 8*uint64(r.offset) + uint64(bits.TrailingZeros8(r.mask))
+		return from, from + 1
+	}
+	return 8 * uint64(r.offset), 8 * (uint64(r.offset) + uint64(r.size))
 }
 
 func areaOf(group uint32) (kind int, ok bool) {
@@ -107,17 +120,18 @@ func (s *Server) ValueAt(a adscodec.Address) ([]byte, error) {
 // SetValueAt sets the bytes at an address, writable or not. Subscribed clients get the
 // change with their next cycle.
 func (s *Server) SetValueAt(a adscodec.Address, data []byte) error {
-	r, err := s.table.address(a)
-	if err != nil {
-		return err
-	}
 	if len(data) != a.Size {
 		return fmt.Errorf("ads: %d bytes for an address of %d", len(data), a.Size)
 	}
-	s.table.mu.Lock()
-	defer s.table.mu.Unlock()
-	s.table.setLocked(r, data)
-	return nil
+	for {
+		r, err := s.table.address(a)
+		if err != nil {
+			return err
+		}
+		if s.table.setAt(r, data) {
+			return nil
+		}
+	}
 }
 
 func (t *table) address(a adscodec.Address) (region, error) {
@@ -132,6 +146,17 @@ func (t *table) address(a adscodec.Address) (region, error) {
 		return region{}, fmt.Errorf("ads: %d bytes at %#x:%#x: %w", a.Size, a.Group, a.Offset, code)
 	}
 	return r, nil
+}
+
+// setAt sets the bytes of a region, unless its program was replaced.
+func (t *table) setAt(r region, data []byte) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if r.of != nil && r.of != t.plc {
+		return false
+	}
+	t.setLocked(r, data)
+	return true
 }
 
 func (t *table) memLocked(kind int) []byte {
@@ -155,6 +180,9 @@ func (t *table) at(group, offset, n uint32) (region, adscodec.ReturnCode, bool) 
 		return region{}, 0, false
 	}
 	r := region{offset: offset, size: n, area: kind}
+	if kind == 0 {
+		r.of = t.plc
+	}
 	at, mask, bits := areaKinds[kind].bit(group, offset)
 	if bits {
 		r.offset, r.mask = at, mask
@@ -194,6 +222,9 @@ func (t *table) appendTo(b []byte, r region) []byte {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	mem := t.memLocked(r.area)
+	if r.of != nil {
+		mem = r.of.mem // also of a program that was replaced since
+	}
 	if r.mask != 0 && r.size != 0 {
 		if mem[r.offset]&r.mask != 0 {
 			return append(b, 1)

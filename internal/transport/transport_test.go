@@ -175,6 +175,27 @@ func TestBare(t *testing.T) {
 	})
 }
 
+func TestWriteCut(t *testing.T) {
+	a, b := net.Pipe()
+	sent := frame(t, []byte{1, 2})
+	for bare, c := range map[bool]*TCP{false: NewTCP(a, 100, time.Second), true: NewBare(a, 100, time.Second)} {
+		want := sent
+		if !bare {
+			want = append([]byte{0, 0, byte(len(sent)), 0, 0, 0}, sent...)
+		}
+		want = want[:len(want)/2]
+		go func() { _ = c.WriteCut(sent) }()
+		got := make([]byte, 100)
+		if n, err := b.Read(got); err != nil || !bytes.Equal(got[:n], want) {
+			t.Errorf("% x, %v, want % x", got[:n], err, want)
+		}
+	}
+	_ = a.Close()
+	if err := NewTCP(a, 100, time.Second).WriteCut(sent); err == nil {
+		t.Error("a closed connection took it")
+	}
+}
+
 // slow is a connection that takes a second to close.
 type slow struct{}
 

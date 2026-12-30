@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 // Command tmc makes a simulated device from the .tmc file of a TwinCAT project: the
-// types and the symbols of the project, with zeros as values. Programs can be tested
-// against it before the machine exists. With -serve it stays up for other clients.
+// types and the symbols of the project, with zeros as values. Package twin has more: start
+// values, and values that change. Programs can be tested against both before the machine exists. With -serve it stays up for other clients.
 //
-// The file has no addresses and no values, and nothing in it says which build a
+// The file has no addresses, and nothing in it says which build a
 // device runs. The simulated device is the project as it was built, not the PLC.
 package main
 

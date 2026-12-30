@@ -248,7 +248,7 @@ func TestTasks(t *testing.T) {
 	if err := w.Advance(over, time.Hour); !errors.Is(err, context.Canceled) || w.Now() != 35*time.Millisecond {
 		t.Error(err, w.Now())
 	}
-	if twin.TaskFailed.String() != "task failed" || twin.EventKind(9).String() != "EventKind(9)" {
+	if twin.TaskFailed.String() != "TaskFailed" || twin.EventKind(9).String() != "EventKind(9)" {
 		t.Error("the names of the kinds")
 	}
 	if err := w.Close(t.Context()); err != nil {

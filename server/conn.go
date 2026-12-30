@@ -95,6 +95,10 @@ type conn struct {
 	subMu   sync.Mutex
 	subs    map[uint32]*subscription
 	batch   *batch // of samples to send; nil without
+
+	fateMu   sync.Mutex
+	fates    map[uint32]fate // of the answers that a [Fault] is for, by the ID of the request
+	fateless bool            // the client has ended
 }
 
 // target is what a handle stands for: the bytes of a symbol, or a method.
@@ -104,6 +108,7 @@ type target struct {
 	stream   *stream   // of a VARIANT, instead of the region
 	supplied *supplied // by the application, instead of the region
 	reserved int64     // of the memory limit, for the name of a method
+	gone     bool      // the program that has it was replaced
 }
 
 type outFrame struct {
@@ -115,6 +120,7 @@ type outFrame struct {
 	starts       []*subscription // of which this is the answer
 	slot         *slot           // of the handler that this is the answer for
 	counted      bool            // in unsent of its connection
+	cut          bool            // only half of it is sent, and then the connection ends
 }
 
 // ender is a client or a program, which can end before its connection.
@@ -247,6 +253,12 @@ func (c *link) wire(f outFrame) error {
 	if f.control != 0 {
 		return c.local.t.WriteControl(f.control, f.b)
 	}
+	if f.cut {
+		if t, ok := c.t.(interface{ WriteCut(frame []byte) error }); ok {
+			_ = t.WriteCut(c.fit(f.b)) // the connection ends anyway
+		}
+		return errFault
+	}
 	_, err := c.t.Write(c.fit(f.b))
 	return err
 }
@@ -311,13 +323,6 @@ func (c *link) send(f outFrame) {
 	case <-c.ctx.Done():
 		c.drop(f)
 	}
-}
-
-// send is that of the connection, for a frame that is of no use when the client
-// has ended.
-func (c *conn) send(f outFrame) {
-	f.of = c
-	c.link.send(f)
 }
 
 // answer sends the answer to a request: a return code, and data after it for
@@ -498,6 +503,10 @@ func (c *link) route(h ams.Header, from *program) error {
 			return nil
 		}
 		verdicts = r.items
+	}
+	verdicts, over, err := d.disturb(h, body, verdicts)
+	if over || err != nil {
+		return err
 	}
 	c.h.at("command")
 	if d.command(h, body, verdicts) { // a handler has the body now, and gives its memory back
@@ -739,7 +748,7 @@ func (c *conn) readOwn(r adscodec.ReadRequest) (outcome, bool) {
 		}
 		reg, ok := c.byHandle(r.Offset)
 		if !ok {
-			return failed(adscodec.CodeSymbolNotFound), true
+			return failed(c.noHandle(r.Offset)), true
 		}
 		reg.size = min(reg.size, r.Length)
 		return c.regionOutcome(reg), true
@@ -773,7 +782,18 @@ func (c *conn) byHandle(handle uint32) (region, bool) {
 	c.handleMu.Lock()
 	defer c.handleMu.Unlock()
 	r, ok := c.handles[handle]
-	return r.region, ok && r.method == nil && r.stream == nil && r.supplied == nil
+	return r.region, ok && !r.gone && r.method == nil && r.stream == nil && r.supplied == nil
+}
+
+// noHandle is the code for a handle that byHandle does not have: it is not known, or its
+// symbol is not there any more since the program was replaced.
+func (c *conn) noHandle(handle uint32) adscodec.ReturnCode {
+	c.handleMu.Lock()
+	defer c.handleMu.Unlock()
+	if c.handles[handle].gone {
+		return adscodec.CodeSymbolVersionInvalid
+	}
+	return adscodec.CodeSymbolNotFound
 }
 
 // external returns the handler for a request, and the code to answer without one. b has the
@@ -844,6 +864,8 @@ func (c *conn) writeOwn(h ams.Header, r adscodec.WriteRequest) (adscodec.ReturnC
 			if uint64(len(r.Data)) <= uint64(reg.size) {
 				code = c.s.table.write(reg, r.Data)
 			}
+		} else {
+			code = c.noHandle(r.Offset)
 		}
 	case adscodec.GroupReleaseHandle:
 		handle, err := adscodec.ParseHandle(r.Data)
@@ -913,6 +935,11 @@ func (c *conn) readWriteRequest(h ams.Header, r adscodec.ReadWriteRequest, verdi
 		if to := c.methodOf(r.Offset); to != nil {
 			return c.call(h, r, to)
 		}
+		if code := c.noHandle(r.Offset); code == adscodec.CodeSymbolVersionInvalid {
+			c.changeEvent(h, r.Group, r.Offset, code, "")
+			c.answer(h, code, nil)
+			return false
+		}
 	}
 	if f := c.s.filesOf(r.Group); f != nil {
 		return c.fileRequest(h, f, r)
@@ -933,6 +960,8 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 	default:
 		return outcome{}, false
 	}
+	c.s.swapping.RLock()
+	defer c.s.swapping.RUnlock()
 	page := c.s.table.page
 	if r.Group == adscodec.GroupTypeByName {
 		name, ok := c.s.table.typeNameOf(r.Data)
@@ -1026,7 +1055,7 @@ func (c *conn) readWriteOwn(r adscodec.ReadWriteRequest) (outcome, bool) {
 		return failed(adscodec.CodeNoMoreHandles), true
 	}
 	handle := unused(&c.lastHandle, c.handles)
-	c.handles[handle] = target{e.region(), method, value, external, held.pass()}
+	c.handles[handle] = target{region: e.region(), method: method, stream: value, supplied: external, reserved: held.pass()}
 	binary.LittleEndian.PutUint32(info, handle)
 	return bytesOutcome(info), true
 }

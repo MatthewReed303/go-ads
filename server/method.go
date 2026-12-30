@@ -140,9 +140,16 @@ func (s *Server) HandleMethod(symbol, name string, fn MethodHandler) error {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if err := t.handleLocked(address, fn, s.cfg.limits); err != nil {
+		return fail(err)
+	}
+	return nil
+}
+
+func (t *table) handleLocked(address string, fn MethodHandler, limits Limits) error {
 	to, m, err := t.calleeLocked(address)
 	if err != nil {
-		return fail(err)
+		return err
 	}
 	if fn == nil {
 		delete(t.methods, to.key())
@@ -150,14 +157,13 @@ func (s *Server) HandleMethod(symbol, name string, fn MethodHandler) error {
 	}
 	codec, err := t.types.MethodCodec(m)
 	if err != nil {
-		return fail(err)
+		return err
 	}
-	limits := s.cfg.limits
 	if n := limits.FrameData / 2; codec.InputSize() > n || codec.ResultSize() > n {
-		return fail(fmt.Errorf("%w: the values are too large for a frame", adscodec.ErrTypeLimit))
+		return fmt.Errorf("%w: the values are too large for a frame", adscodec.ErrTypeLimit)
 	}
 	if need := codec.Memory() + 2*int64(codec.InputSize()+codec.ResultSize()); need > int64(limits.Memory) {
-		return fail(fmt.Errorf("%w: a call can take %d bytes of memory, the limit is %d", adscodec.ErrTypeLimit, need, limits.Memory))
+		return fmt.Errorf("%w: a call can take %d bytes of memory, the limit is %d", adscodec.ErrTypeLimit, need, limits.Memory)
 	}
 	if t.methods == nil {
 		t.methods = map[methodKey]method{}

@@ -512,6 +512,7 @@ func TestNameWithoutPointerIsFoundOnce(t *testing.T) {
 			want, wantFound = s.table.entries[direct], true
 		}
 		got, gotFound := s.table.find(name)
+		got.of = nil // which program it is of
 		if gotFound != wantFound || wantFound && !reflect.DeepEqual(got, want) || !exact && (found != wantFound || found && !reflect.DeepEqual(e, want)) {
 			t.Errorf("%q: found %t, %+v; without pointers %t, %+v", name, gotFound, got, wantFound, want)
 		}

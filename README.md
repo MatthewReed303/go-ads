@@ -21,7 +21,7 @@ A Go implementation of ADS (Automation Device Specification) and AMS, the protoc
 - `secure`: who is trusted with Secure ADS, for the client and the server
 - `tmc`: reads the types, symbols, start values and callable methods of a TwinCAT project from its `.tmc` file
 - `tmcgen`: writes Go code from that file: structures, enumerations, and a typed name for each symbol
-- `twin`: a simulated device from that file, with values that change over time, by Go functions or by a scenario in JSON, and with a clock that a test can move
+- `twin`: a simulated device from that file, with values that change over time, by Go functions or by a scenario in JSON, with faults, restarts and online changes on demand, and with a clock that a test can move
 - `snapshot`: keeps the persistent variables of a device in a file, compares them, and restores them
 - `bootproject`: keeps the boot project of a device in an archive with checksums, compares it, and puts it back
 - `capture`: says what a recording of ADS traffic has in it: who asked what, how long it took, and what failed. Its recorder does that for a running client, and writes a file for Wireshark
@@ -30,6 +30,12 @@ A Go implementation of ADS (Automation Device Specification) and AMS, the protoc
 - [`adsserial`](adsserial/README.md): ADS over a serial line, a module of its own on [go-serial](https://github.com/otfabric/go-serial)
 
 New to ADS? Start with [PROTOCOL.md](PROTOCOL.md).
+
+Guides, for which you need neither TwinCAT nor a controller:
+
+- [Test without a PLC](docs/guides/test-without-a-plc.md): a simulated PLC for a client in any language
+- [Generate type-safe Go code from TwinCAT projects](docs/guides/generate-go-code.md)
+- [Test connection failures and recovery](docs/guides/test-failures-and-recovery.md)
 
 ADS has no encryption and no authentication. Use it on a protected network, and read [SECURITY.md](SECURITY.md). Secure ADS, which is ADS over TLS, encrypts and proves both sides, but **a TwinCAT router with its default settings cannot be reached with it**: see [LIMITATIONS.md](LIMITATIONS.md#secure-ads).
 

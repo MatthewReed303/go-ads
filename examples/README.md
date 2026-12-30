@@ -1,6 +1,6 @@
 # Examples
 
-Programs that show how to use go-ads. Each one is a `main` package with a `run` function, and a test that calls `run` and compares all of its output. Nothing here needs a device: without flags, a program starts a simulated one in its own process and talks to it.
+Programs that show how to use go-ads. Each one but `recovery` is a `main` package with a `run` function, and a test that calls `run` and compares all of its output. Nothing here needs a device: without flags, a program starts a simulated one in its own process and talks to it.
 
 ```
 go run ./examples/quickstart
@@ -50,6 +50,12 @@ Several of them write. Do not point them at a machine that runs.
 | [server](server/main.go) | A device: symbols, an index group that the application answers, the state of the device, events for every change | nothing; it serves until it is interrupted | independent | A server keeps the bytes of a value. The application converts them |
 | [tmc](tmc/main.go) | A simulated device from the `.tmc` file of a TwinCAT project: every type and symbol of the file, with zero values | a `.tmc` file; the default is one of the repository | own tests with files of three projects; independent for one of them | It has the names, types and sizes of the project, and none of its logic. Symbols without a size in the file are left out |
 | [router](router/main.go) | Forward requests to a device on another machine, with a rule for each client: one may write, one may only read | nothing | independent | A request for a NetID that the router does not know gets an error and no event |
+
+| [twin](twin/README.md) | A PLC from a small project and a scenario, for clients in any language: values that change, a method, faults and restarts, and a clock that the program moves | nothing; with `-serve` it runs until it is interrupted | own tests | It runs no PLC code. The project was written by hand |
+| [typed](typed/main.go) | Go code that `go generate` made from the project of `twin`: typed names, and a refusal when the device has other types | nothing | own tests | It says that the types fit, and not which build runs |
+| [recovery](recovery/recovery.go) | A write that finds out what became of it, and [its test](recovery/recovery_test.go) against a PLC that refuses, is silent, loses answers and connections, and restarts. It is a package and no program | nothing | own tests | The faults are ours, and not those of a device |
+
+The guides explain these three: [Test without a PLC](../docs/guides/test-without-a-plc.md), [Generate type-safe Go code from TwinCAT projects](../docs/guides/generate-go-code.md) and [Test connection failures and recovery](../docs/guides/test-failures-and-recovery.md).
 
 ## Access and security
 
