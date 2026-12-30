@@ -7,11 +7,12 @@ package interop
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/otfabric/go-ads/internal/interop"
 	"os/exec"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/otfabric/go-ads/internal/interop"
 )
 
 // machine is a container with a router. Programs that share its network and its

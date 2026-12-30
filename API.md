@@ -1,6 +1,6 @@
 # API
 
-The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.com/otfabric/go-ads). Until v1.0.0 a minor version may change it; [RELEASE.md](RELEASE.md) says how to migrate.
+The reference with every signature is on [pkg.go.dev](https://pkg.go.dev/github.com/otfabric/go-ads). It is frozen since v0.31.0 and becomes v1.0.0: [ADR 0023](docs/adr/0023-api-freeze.md) has what that promises. Until then only a repair may change it; [RELEASE.md](RELEASE.md) says how to migrate.
 
 ## Names
 
@@ -15,11 +15,12 @@ The packages use one word for one thing:
 | Waiting for the end of something | the method `Wait(ctx)`, with `Done` | `Client.Wait`, `Server.Wait` |
 | Bounds on memory and counts | a type `Limits`, set with `WithLimits` or a field `Limits` | `client.Limits`, `server.Limits`, `adsmqtt.Limits`, `adscodec.TypeLimits` |
 | A snapshot of counters | a type that ends in `Stats`, from a method `Stats` | `client.Stats`, `SessionStats`, `server.Stats`, `discovery.ResponderStats`, `adsmqtt.Stats` |
-| What counts for a transport that has no value of its own to ask | `Counters` in its configuration | `adsmqtt.Counters`, `adsserial.Counters`. `Metrics` is not used: in other libraries of OT Fabric it names an interface that the application implements, and this one has none |
+| What counts for a transport that has no value of its own to ask | `Counters` in its configuration | `adsmqtt.Counters`, `adsserial.Counters`. |
+| Counters for a metrics system | the method `Metrics` of a `Stats`, with the types of package `metrics` | `client.Stats.Metrics`. No interface has this name: in other libraries of OT Fabric it is one that the application implements |
 | A logger | `WithLogger`, or a field `Logger` | `client`, `server`, `discovery`, `adsmqtt`, `adsserial` |
 | What an operator may want to know | `WithEvents` or a field `Events`, with a type `Event` | `server`, `adsmqtt` |
 | What one value is in now | a type that ends in `State`; `Status` is a struct with a state and more | `SubscriptionState`, `SessionState`, `Session.Status` |
-| An end in order, and an end at once | `Shutdown(ctx)` and `Close` | `Server.Shutdown`, `Responder.Shutdown`, `Session.Shutdown`. `ShutDown` in two words is the computer of a device being shut down |
+| An end in order, and an end at once | `Shutdown(ctx)` and `Close` | `Server.Shutdown`, `Responder.Shutdown`, `Session.Shutdown`. The exception is `Twin.Close(ctx)`, which also waits. `ShutDown` in two words is the computer of a device being shut down |
 | Something that is unsafe | `Insecure` in front | `InsecureAllowAnyClient`, `InsecureSendPasswordInClear`, `adsmqtt.Config.InsecurePlain` |
 
 `client`, `server` and `discovery` take options as functions; `adsmqtt`, `adsserial`, `connect`, `secure` and `server.Forwarding` take a struct, whose zero value is the default. Options that both sides of a connection have carry the same name in `client` and `server`: `WithTLS`, `WithLimits`, `WithLogger`, `WithFrameTimeout`, `WithCompatibility`, `WithUTF8Strings`.

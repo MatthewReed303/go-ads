@@ -1,21 +1,49 @@
 # Roadmap
 
-go-ads is to be the reference for ADS in the open: everything that any other implementation can do, in client and server, with evidence, and easier to use than any of them.
+**go-ads has what it set out to have, and its feature set is frozen since v0.31.0** ([ADR 0023](adr/0023-api-freeze.md)). From now on it is kept correct, secure and current. What is new comes from people who need it.
 
-Planned, not promised. The first part says what is released, the second what is worked on now, and the third what comes after it. [GAP-ANALYSIS.md](GAP-ANALYSIS.md) has the content of each gap (G, T), and [OPPORTUNITIES.md](OPPORTUNITIES.md) why some work comes early that closes no gap (O).
+[GAP-ANALYSIS.md](GAP-ANALYSIS.md) has the content of each gap (G, T), and [OPPORTUNITIES.md](OPPORTUNITIES.md) the ideas behind the numbers with O.
+
+## Now
+
+| | |
+|---|---|
+| Security fixes | Always, and first. [SECURITY.md](../SECURITY.md) says how to report a problem |
+| Corrections | Whatever contradicts a device, the documentation of Beckhoff or an independent implementation is a defect |
+| Dependencies | Go, the libraries of the nested modules, and the pinned references of ads-interop, which are checked every day |
+| Contributions | Issues and pull requests get an answer. [Recordings and reports](../CONTRIBUTING.md#recordings-and-reports) from devices are the most valuable |
+| v1.0.0 | The API of today with a promise, and no new function. [ADR 0023](adr/0023-api-freeze.md#conditions) has what is met and what is left |
+
+## Backlog
+
+Ideas, and no plans. None has a date or an order, and none is begun before somebody needs it: [how to ask for one](../CONTRIBUTING.md#features).
+
+| | What | What is there today |
+|---|---|---|
+| O8 | Guides for those who come from pyads, AdsLib and Beckhoff's .NET packages, and more examples from real systems | [Three guides](guides/test-without-a-plc.md), and the [examples](../examples/README.md) |
+| O11 | A plugin for Telegraf or Redpanda Connect, and a gateway to MQTT and OPC UA | The library, and JSON lines of `adsctl watch` |
+| O7 | A recording replayed as a server | `capture` reads recordings. A simulated device comes from a `.tmc` file |
+| O5 | Groups of values: names with a rate each, from which sums and subscriptions are planned | `ReadMany`, `ReadAll`, subscriptions for each name |
+| O14 | go-otfp recognises ADS devices with go-ads | |
+| W6 | Sequences of commands with conditions | A Go program or a shell script |
+| | tcads-rs and kevinherron/beckhoff-secure-ads as references in ads-interop | Eight other implementations |
+
+Two things wait for evidence and not for demand: what [the gap analysis](GAP-ANALYSIS.md#3-what-the-evidence-does-not-allow) lists as unknown in the protocol, and W7, the traffic inside a router. A recording or a description would open them.
+
+**Not planned:** benchmarks against other implementations (O13), a module for OpenTelemetry or another metrics system, and the items under [Out of scope](#out-of-scope).
 
 ## Every release
 
-A release is ready when all of this holds. The lists below only add to it.
+A release is ready when all of this holds.
 
 1. `make check` and the interoperability suite pass on amd64 and arm64, without a skipped test.
 2. Every changed line that can run is covered, and the thresholds are not lowered.
 3. Each new wire format has its source in [STANDARDS.md](STANDARDS.md), a decoder with a fuzz target and limits, and a client and a server side.
 4. Each new feature was tested with an independent implementation in every direction that one offers. Where none has it, the documentation says so.
-5. The matrix of ads-interop is up to date, and "Lacks" in its [comparison](https://github.com/otfabric/ads-interop/blob/main/docs/FUNCTIONALITY.md#against-all-references-together) is shorter by what the release closed.
+5. The matrix of ads-interop is up to date, and "Lacks" in its [comparison](https://github.com/otfabric/ads-interop/blob/main/docs/FUNCTIONALITY.md#against-all-references-together) is not longer than before.
 6. No refusal turned into a guess, no repetition that the caller did not ask for.
 
-adsctl follows each release of the library with the commands for it. ads-interop comes before, when a release needs a new operation or fixture.
+adsctl gets a release when something in the library matters to its users. The nested modules get one when something in them changed.
 
 ## Released
 
@@ -38,76 +66,9 @@ What each release since the third edition of the gap analysis delivered. [RELEAS
 | v0.30.0 | 2026-12-30 | Released | A device from a project and Go code for it (O2, O4 in part, P2): packages `twin` and `tmcgen`, faults on demand, three guides. [ADR 0021](adr/0021-digital-twins-and-generated-code.md) |
 | v0.31.0 | 2026-12-30 | Released | The counters for any metrics system (O9, P4): package `metrics`, with examples for Prometheus and OpenTelemetry. [ADR 0022](adr/0022-metrics.md) |
 
-With v0.23.0 to v0.25.0 go-ads has the union of the references as far as public evidence allows. The [generated comparison](https://github.com/otfabric/ads-interop/blob/main/docs/FUNCTIONALITY.md#against-all-references-together) of ads-interop has the current numbers. **No gap that can be implemented is open.** Those that wait for protocol evidence, and those left out on purpose, remain in the gap inventory of the [gap analysis](GAP-ANALYSIS.md). They are not unfinished release commitments, and are no condition for a release.
+With v0.23.0 to v0.25.0 go-ads has the union of the references as far as public evidence allows. The [generated comparison](https://github.com/otfabric/ads-interop/blob/main/docs/FUNCTIONALITY.md#against-all-references-together) of ads-interop has the current numbers. **No gap that can be implemented is open.** Those that wait for protocol evidence, and those left out on purpose, remain in the gap inventory of the [gap analysis](GAP-ANALYSIS.md). They are no unfinished work, and no condition for a release.
 
-## The hardening round
-
-Done with v0.28.0 and v0.29.0: documentation, static analysis, a security review, end-to-end tests, examples, the engineering policy, limits, a soak test, and a container with our own stack in ads-interop. What it built runs in CI and at night from now on.
-
-## Next
-
-The maintainer set this order on 2026-12-28, and changed it on 2026-12-30:
-
-| | | Status |
-|---|---|---|
-| P1 | Analysis of recordings, and live tracing: W4 and W5 | Done in v0.26.0 and v0.27.0 |
-| P2 | Digital twins, simulation from a project (O4), and Go code from the same `.tmc` file (O2) | Delivered on 2026-12-30: v0.30.0, and adsctl v0.24.0 with `serve --scenario`, `generate go` and the public container. Seven other clients are tested against it |
-| P4 | Metrics (O9) | Done in v0.31.0: the counters for any metrics system, with examples for Prometheus and OpenTelemetry. [ADR 0022](adr/0022-metrics.md) |
-| P5 | Guides, and examples from real systems: O8 | Three [guides](guides/test-without-a-plc.md) in v0.30.0, beside P2. Open: more of them |
-
-P3, benchmarks against the other implementations (O13), was dropped by the maintainer. The numbers keep their gaps, so that older documents stay right.
-
-**go-ads gives its counters to any metrics system, and has no exporter.** What a program does with the numbers, and with which system, is the choice of that program. There is no module for OpenTelemetry or another such system, and none is planned.
-
-Open beside these, in no fixed order: O7, a recording replayed as a server. O5, groups of values. Neither exists in the code.
-
-| | |
-|---|---|
-| Done when | Generated code compiles and is the same each time, for every `.tmc` file in the tests. Every client in ads-interop reads and subscribes to symbols of a server that was made from a `.tmc` file. A recording gives the same result in each of 100 replays. Each guide is code that CI runs |
-
-### The workflows of engineering tools
-
-[Section 6](GAP-ANALYSIS.md#6-workflows-of-engineering-tools) of the gap analysis has their content. In the library:
-
-| | | Status |
-|---|---|---|
-| W1 | Persistent variables: save, inspect, compare, validate and restore | Done in v0.22.0 |
-| W2 | Boot project: back up, inspect, compare, validate and restore | Done in v0.24.0 |
-| W3 | What adsctl still lacked of adstool | The library has the services since v0.20.0. The rest is work in adsctl |
-| W4 | A recording explained | Done in v0.26.0 |
-| W5 | A trace of one's own traffic | Done in v0.27.0 |
-| W6 | Sequences of commands | Open. Any Go program or shell script does it today |
-
-W7, the traffic inside a router, stays open until something public says how a router hands it out.
-
-### v1.0.0: the API as it stays
-
-| Condition | Measured by |
-|---|---|
-| go-ads has the union of the references | The audit that was planned for v0.23.0, done and recorded: the sources of all references read again in their newest version, with the date and the versions |
-| The API is the one to keep | Every exported name was read once, and what is there twice is gone. At least one release before in which nothing had to change |
-| It is confirmed by others | Every feature that at least one reference has in the other role is tested with one |
-| It holds for long | A run of eight hours with 100 connections, forced losses and 10,000 subscriptions ends with the goroutines, memory and handles that it had after the first ten minutes |
-| What is known about each feature is said | The four answers below, in [FEATURE-STATUS.md](FEATURE-STATUS.md) |
-
-**Method calls, files and Secure ADS get a stable API with it**, like everything else that is mature. That no TwinCAT device was used is a fact beside the API, and says nothing against its use. Four questions, which have nothing to do with each other:
-
-| Question | Answered by |
-|---|---|
-| Will the API stay? | The version: from v1.0.0 on, yes |
-| Is the implementation mature? | Tests, limits, fuzzing, the outcomes of failures |
-| Does it work with the software of others? | ads-interop, for each feature and direction |
-| Was it seen with a device? | Recordings and reports. Reports of users answer it over time |
-
-Until v1.0.0 any API of this module may still change in a minor version. No part of it has a mark of its own for that since v0.28.0: what each was tested with stands in [FEATURE-STATUS.md](FEATURE-STATUS.md), also for the services of the system.
-
-## References to add
-
-tcads-rs and kevinherron/beckhoff-secure-ads, each with an adapter in ads-interop and its results in the matrix. aioads and Beckhoff's pair for MQTT, which were named here before, are in: they run in the tests of this repository since v0.24.0 and `adsmqtt` v0.1.0.
-
-## After v1.0.0
-
-Persistent data (G24), when its request is known. A gateway to MQTT and OPC UA, and plugins for Telegraf or Redpanda Connect (O11).
+Between them, v0.28.0 and v0.29.0 were the hardening round: documentation, static analysis, a security review, end-to-end tests, limits and a soak test. What it built runs in CI and at night.
 
 ## Evidence
 
