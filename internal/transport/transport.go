@@ -191,6 +191,20 @@ func (t *TCP) Write(frame []byte) (int, error) {
 	return int(n), err
 }
 
+// WriteCut sends the first half of a frame, as a connection that breaks does.
+func (t *TCP) WriteCut(frame []byte) error {
+	b := make([]byte, t.head, t.head+len(frame))
+	if t.head > 0 {
+		binary.LittleEndian.PutUint32(b[2:], uint32(len(frame)))
+	}
+	if err := t.conn.SetWriteDeadline(time.Now().Add(t.timeout)); err != nil {
+		return err
+	}
+	b = append(b, frame...)
+	_, err := t.conn.Write(b[:len(b)/2])
+	return err
+}
+
 // MaxData implements [Conn].
 func (t *TCP) MaxData() int { return int(t.max) }
 

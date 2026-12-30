@@ -60,6 +60,8 @@ func (r *Router) Add(s *Server) error {
 	if len(s.cfg.ofHost) > 0 {
 		return fail("%s: give it to the router", strings.Join(s.cfg.ofHost, ", "))
 	}
+	s.replacing.Lock() // a program has to fit the frames of the router
+	defer s.replacing.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch {
@@ -76,6 +78,7 @@ func (r *Router) Add(s *Server) error {
 		return fail("%v", err)
 	}
 	r.devices[s.addr] = s
+	s.router.Store(r.host)
 	return nil
 }
 
@@ -138,6 +141,7 @@ func (r *Router) remove(addr ams.Addr) (left []*conn, err error) {
 			}
 		}
 	}
+	s.router.Store(nil)
 	s.left()
 	return left, nil
 }

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"math/bits"
 	"slices"
 	"sort"
 	"strings"
@@ -85,22 +84,29 @@ type table struct {
 	// goroutine, and never while a handler or other code of the application runs.
 	together sync.RWMutex
 	mu       sync.RWMutex
-	probe    func(where string) // see host.at; nil in a table without a server
-	frame    int                // the limit of the server or its router
+	probe    func(where string)   // see host.at; nil in a table without a server
+	frame    int                  // the limit of the server or its router
+	areas    [len(areaKinds)]area // the first is that of the symbols, and not used
+	noMemory atomic.Bool          // clients see no %M, because an NC has its index groups
+	utf8     bool                 // every STRING is
+	page     adscodec.CodePage
+	version  uint8
+	*plc     // what [Server.Restart] and [Server.OnlineChange] replace
+}
+
+// plc is the program of a PLC: the symbols, the types and the values of a table. A region, and with it a
+// handle and a subscription, belongs to one program. When that was replaced it is never
+// written again, so a request that began before reads what was there then.
+type plc struct {
 	symbols
 	byName   map[string]int  // lower case
 	names    names           // the keys of byName, for the symbol that a name begins with
 	begins   map[string]bool // what the names of symbols begin with; see beginsLocked
 	parts    map[int][]int   // the symbols with their bytes in another one, by its index
 	mem      []byte
-	areas    [len(areaKinds)]area // the first is that of the symbols, and not used
 	streams  map[string]*stream   // of each VARIANT; by its name in lower case
 	supplied map[string]*supplied // symbols of the application; by name in lower case
-	noMemory atomic.Bool          // clients see no %M, because an NC has its index groups
 	longest  lengths
-	utf8     bool // every STRING is
-	page     adscodec.CodePage
-	version  uint8
 
 	types      *adscodec.Types
 	shapes     shapes // of types: see setTypes
@@ -111,6 +117,7 @@ type table struct {
 	typeServed []byte
 	methods    map[methodKey]method // with a handler
 	points     bool                 // SetPointer was called
+	targets    map[string]string    // what it set, by the name in lower case
 }
 
 // symbols is what grows with each symbol, at the end only.
@@ -126,14 +133,15 @@ type entry struct {
 	refusal   adscodec.ReturnCode // for a write when it is not writable
 	whole     int                 // the entry that it is a part of, or less than 0
 	inherited uint32              // flags for being a part
+	of        *plc                // of an entry that was looked up
 }
 
 // region returns where the bytes of the symbol are.
 func (e *entry) region() region {
 	if e.Group == adscodec.GroupMemoryBit {
-		return region{offset: e.Offset / 8, size: 1, mask: 1 << (e.Offset % 8)}
+		return region{offset: e.Offset / 8, size: 1, mask: 1 << (e.Offset % 8), of: e.of}
 	}
-	return region{offset: e.Offset, size: e.Size}
+	return region{offset: e.Offset, size: e.Size, of: e.of}
 }
 
 // reserved are the characters that no name may have: one ends a name on the
@@ -180,18 +188,22 @@ func (s *Server) AddSymbols(list []adscodec.Symbol, writable bool) error {
 	t := &s.table
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	all := make([]Symbol, len(list))
-	for i, v := range list {
-		all[i] = Symbol{Name: v.Name, Type: v.Type, Comment: v.Comment, Size: int(v.Size), Attributes: v.Attributes,
-			Writable: writable && v.Flags&adscodec.SymbolFlagReadOnly == 0, Persistent: v.Flags&adscodec.SymbolFlagPersistent != 0, Flags: v.Flags & toldFlags}
-	}
-	if err := t.addLocked(all); err != nil {
+	if err := t.addListLocked(list, writable); err != nil {
 		return err
 	}
 	if len(list) != 0 {
 		t.version++
 	}
 	return nil
+}
+
+func (t *table) addListLocked(list []adscodec.Symbol, writable bool) error {
+	all := make([]Symbol, len(list))
+	for i, v := range list {
+		all[i] = Symbol{Name: v.Name, Type: v.Type, Comment: v.Comment, Size: int(v.Size), Attributes: v.Attributes,
+			Writable: writable && v.Flags&adscodec.SymbolFlagReadOnly == 0, Persistent: v.Flags&adscodec.SymbolFlagPersistent != 0, Flags: v.Flags & toldFlags}
+	}
+	return t.addLocked(all)
 }
 
 // entry checks a symbol, and returns it without its address.
@@ -389,6 +401,14 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 	t := &s.table
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if err := t.addTypesLocked(types); err != nil {
+		return err
+	}
+	t.version++
+	return nil
+}
+
+func (t *table) addTypesLocked(types []adscodec.DataType) error {
 	upload := t.typeUpload
 	for _, e := range types {
 		fail := func(format string, args ...any) error {
@@ -468,7 +488,6 @@ func (s *Server) AddTypes(types ...adscodec.DataType) error {
 		return fmt.Errorf("%w: %w", ErrType, err)
 	}
 	t.typeUpload, t.implied, t.typeServed = upload, implied, served
-	t.version++
 	return nil
 }
 
@@ -500,17 +519,9 @@ func (s *Server) Value(name string) ([]byte, error) {
 // SetValue sets the bytes of a symbol or of a part of one, Writable or not.
 // Subscribed clients get the change with their next cycle.
 func (s *Server) SetValue(name string, data []byte) error {
-	e, ok := s.table.find(name)
-	if !ok {
-		return fmt.Errorf("%w %q: not found", ErrSymbol, name)
-	}
-	if uint64(len(data)) != uint64(e.Size) {
-		return fmt.Errorf("%w %q: %d bytes, want %d", ErrSymbol, name, len(data), e.Size)
-	}
 	s.table.mu.Lock()
 	defer s.table.mu.Unlock()
-	s.table.setLocked(e.region(), data)
-	return nil
+	return s.table.setValuesLocked([]Value{{name, data}})
 }
 
 // Value is the name of a symbol, or of a part of one, with its bytes.
@@ -530,6 +541,10 @@ func (s *Server) SetValues(values ...Value) error {
 	defer t.together.Unlock()
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	return t.setValuesLocked(values)
+}
+
+func (t *table) setValuesLocked(values []Value) error {
 	to := make([]region, len(values))
 	for i, v := range values {
 		e, ok := t.findLocked(v.Name)
@@ -565,6 +580,14 @@ func (t *table) findLocked(name string) (entry, bool) {
 }
 
 func (t *table) findNamedLocked(a named) (entry, bool) {
+	e, ok := t.lookUp(a)
+	if ok {
+		e.of = t.plc
+	}
+	return e, ok
+}
+
+func (t *table) lookUp(a named) (entry, bool) {
 	i, ok := t.byName[a.lower]
 	// The small letters are looked up from here on, so that no piece is made of them again.
 	// They name the same, but for one character: the small letter of the capital I with a
@@ -602,6 +625,9 @@ func (t *table) write(r region, data []byte) adscodec.ReturnCode {
 		t.setLocked(r, data)
 		return adscodec.CodeOK
 	}
+	if r.of != t.plc { // it was looked up before the program was replaced
+		return adscodec.CodeSymbolVersionInvalid
+	}
 	r.size = count32(len(data))
 	if code := t.mayWrite(r); code != adscodec.CodeOK {
 		return code
@@ -613,11 +639,7 @@ func (t *table) write(r region, data []byte) adscodec.ReturnCode {
 // mayWrite returns CodeOK when clients may write to a region of the symbols, and
 // otherwise the code of the first symbol there that refuses it.
 func (t *table) mayWrite(r region) adscodec.ReturnCode {
-	from, to := 8*uint64(r.offset), 8*(uint64(r.offset)+uint64(r.size))
-	if r.mask != 0 {
-		from += uint64(bits.TrailingZeros8(r.mask))
-		to = from + 1
-	}
+	from, to := r.span()
 	first := sort.Search(len(t.owners), func(i int) bool { return t.entries[t.owners[i]].Offset > r.offset }) - 1
 	for _, i := range t.owners[max(first, 0):] { // an owner is at offset 0 whenever there is one
 		a, b := t.entries[i].bits()

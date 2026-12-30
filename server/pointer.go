@@ -33,6 +33,10 @@ func (s *Server) SetPointer(name, target string) error {
 	t := &s.table
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	return t.pointLocked(name, target)
+}
+
+func (t *table) pointLocked(name, target string) error {
 	fail := func(err error) error { return fmt.Errorf("%w %q: %w", ErrSymbol, name, err) }
 	at, ok := t.pointer(name)
 	if !ok {
@@ -59,6 +63,10 @@ func (s *Server) SetPointer(name, target string) error {
 	}
 	t.setLocked(at.region(), binary.LittleEndian.AppendUint64(nil, address)[:at.Size])
 	t.points = true
+	if t.targets == nil {
+		t.targets = map[string]string{}
+	}
+	t.targets[strings.ToLower(name)] = target
 	return nil
 }
 

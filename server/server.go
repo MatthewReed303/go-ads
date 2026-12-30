@@ -34,6 +34,15 @@ type Server struct {
 	*host // the network side, not used while the server is in a Router
 	addr  ams.Addr
 
+	router    atomic.Pointer[host] // that it is in; nil without
+	replacing sync.Mutex           // one Restart or OnlineChange at a time
+	// A client holds it from looking a symbol up until its handle or subscription is there.
+	swapping sync.RWMutex
+
+	faults  atomic.Pointer[func(FaultRequest) (Fault, bool)]
+	holding atomic.Bool  // no samples: see HoldSamples
+	delayed atomic.Int32 // answers of [FaultDelay]
+
 	state atomic.Uint32 // ADS state in the low half, device state in the high one
 
 	deviceMu sync.Mutex
@@ -62,6 +71,7 @@ func New(addr ams.Addr, opts ...Option) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{host: h, addr: addr, groups: map[uint32]group{}}
+	s.table.plc = &plc{}
 	s.table.frame, s.table.utf8, s.table.page, s.table.probe = h.cfg.limits.FrameData, h.cfg.utf8, h.cfg.page, h.at
 	h.devices[addr] = s
 	s.SetState(adscodec.DeviceState{ADS: adscodec.StateRun})
@@ -159,14 +169,19 @@ func (s *Server) HandleSymbol(name, typ string, read, change Handler) error {
 			return nil, err
 		}
 	}
+	t.supplyLocked(v)
+	return nil
+}
+
+func (t *table) supplyLocked(v *supplied) {
 	if t.supplied == nil {
 		t.supplied = map[string]*supplied{}
 	}
+	key := strings.ToLower(v.entry.Name)
 	t.supplied[key] = v
-	longer(&t.longest.symbol, name)
-	longer(&t.longest.supplied, name)
+	longer(&t.longest.symbol, v.entry.Name)
+	longer(&t.longest.supplied, v.entry.Name)
 	t.beginsLocked(key)
-	return nil
 }
 
 // jsonGroup reports whether an index group is one of JSON. Beckhoff does not document enough
