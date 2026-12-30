@@ -56,7 +56,7 @@ jobs:
 
   # go-ci gates the total; this gates each package (COVER_PKG_MIN).
   gates:
-    name: Per-package coverage, cross-compilation
+    name: Per-package coverage
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -64,7 +64,19 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: make core-deps-check coverpkg-check coverage-pkg-check generate-check cross
+      - run: make core-deps-check coverpkg-check coverage-pkg-check
+
+  # Apart from the coverage, which takes most of its time limit.
+  builds:
+    name: Cross-compilation, large files, examples
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make generate-check cross
       - run: go vet -tags captures ./...
       # The files with as much as each limit allows, and with one more, on amd64.
       - run: make test-large
@@ -99,7 +111,7 @@ jobs:
       - run: make test-slow
 
   # int has 32 bits here: sizes and counts from the wire that only fit in 64.
-  # Run, and not only compiled: cross-compilation is in the gates job.
+  # Run, and not only compiled: cross-compilation is in the builds job.
   bits32:
     name: Tests on 32 bits (linux/386)
     runs-on: ubuntu-latest
