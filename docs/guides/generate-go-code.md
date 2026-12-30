@@ -40,7 +40,13 @@ An enumeration is a type with a constant for each name. A function block can be 
 
 ## Make it
 
-[examples/typed/gen](../../examples/typed/gen/main.go) is a short program that reads the file, calls `tmcgen.Generate`, and writes the code. Copy it, and let `go generate` run it:
+With [adsctl](https://github.com/otfabric/adsctl/blob/main/docs/commands.md#generate-go) v0.24.0 or later it is one command, and nothing to copy:
+
+```bash
+adsctl generate go --project Plc.tmc --out plc/plc.go
+```
+
+Without it, a program of your own does the same. [examples/typed/gen](../../examples/typed/gen/main.go) reads the file, calls `tmcgen.Generate`, and writes the code. Copy it, and let `go generate` run it:
 
 <!-- examples/typed/main.go -->
 ```go
