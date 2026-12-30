@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/eclipse/paho.mqtt.golang v1.5.2
-	github.com/otfabric/go-ads v0.29.0
+	github.com/otfabric/go-ads v1.0.0
 )
 
 require (

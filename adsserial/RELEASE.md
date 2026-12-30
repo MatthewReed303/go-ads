@@ -2,6 +2,18 @@
 
 The tags of this module are `adsserial/vX.Y.Z`. It needs the version of go-ads in its `go.mod`.
 
+## v0.2.2
+
+**Status:** draft
+
+**Previous release:** v0.2.1
+
+### Changed
+
+- Requires go-ads v1.0.0, whose API stays compatible. A program that already uses go-ads v0.31.0 needs no change; from v0.29.0, [its notes](../RELEASE.md) for v0.30.0 have what changed.
+
+---
+
 ## v0.2.1
 
 **Date:** 2026-12-30
