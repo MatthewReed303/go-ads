@@ -215,6 +215,7 @@ func TestSameNames(t *testing.T) {
 		"symbols":          {file(nil, variable("a.b", "INT", 2), variable("a_b", "INT", 2)), [2]string{"a.b", "a_b"}, map[string]string{"A_B": "Other"}},
 		"members":          {file([]adscodec.DataType{motor("a_b", "ab_", "aB")}, variable("m", "ST_Motor", 6)), [2]string{"ST_Motor.a_b", "ST_Motor.aB"}, map[string]string{"st_motor.aB": "Other"}},
 		"types":            {file([]adscodec.DataType{motor("x"), enumOf("STMotor", adscodec.EnumValue{Name: "On", Value: int64(1)})}, variable("m", "ST_Motor", 2), variable("n", "STMotor", 2)), [2]string{"ST_Motor", "STMotor"}, map[string]string{"ST_Motor": "Motor"}},
+		"types, other way": {file([]adscodec.DataType{motor("x"), enumOf("STMotor", adscodec.EnumValue{Name: "On", Value: int64(1)})}, variable("m", "STMotor", 2), variable("n", "ST_Motor", 2)), [2]string{"STMotor", "ST_Motor"}, map[string]string{"ST_Motor": "Motor"}},
 		"values":           {file([]adscodec.DataType{enumOf("E", adscodec.EnumValue{Name: "a_b", Value: int64(1)}, adscodec.EnumValue{Name: "aB", Value: int64(2)})}, variable("m", "E", 2)), [2]string{"E.a_b", "E.aB"}, map[string]string{"E.aB": "EOther"}},
 		"value inside":     {file([]adscodec.DataType{enumOf("E", adscodec.EnumValue{Name: "a_b", Value: int64(1)}, adscodec.EnumValue{Name: "aB", Value: int64(2)}), {Name: "S", DataType: 65, Size: 4, Members: []adscodec.DataType{number("list", "E", 2, 4, 0, adscodec.Dimension{Length: 2})}}}, variable("m", "S", 4)), [2]string{"E.a_b", "E.aB"}, map[string]string{"E.aB": "EOther"}},
 		"value and symbol": {file([]adscodec.DataType{enumOf("E", adscodec.EnumValue{Name: "a", Value: int64(1)})}, variable("m", "E", 2), variable("z", "E", 2), variable("EA", "INT", 2)), [2]string{"E.a", "EA"}, map[string]string{"EA": "Other"}},
@@ -305,6 +306,21 @@ func TestSizeOfManyParts(t *testing.T) {
 	}
 	if took.Allocated > 100<<20 {
 		t.Errorf("%d bytes allocated for a limit of 1 MiB", took.Allocated)
+	}
+}
+
+// A mistake of the generator is an error, and no file that does not compile.
+func TestNoGo(t *testing.T) {
+	g := &generator{done: map[string]*goType{"X": {name: "X", source: "type X struct {"}}}
+	if got, err := g.source(Options{Package: "plc", Size: 1 << 20}, ""); err == nil || got != nil {
+		t.Errorf("%s, %v", got, err)
+	}
+}
+
+func TestArrayWithoutElements(t *testing.T) {
+	code, _ := generate(t, file([]adscodec.DataType{{Name: "None", Type: "INT", DataType: 2, Dimensions: []adscodec.Dimension{{}}}}, adscodec.Symbol{Name: "Main.x", Type: "None", DataType: 2, Size: 2}), Options{})
+	if len(code.Omitted) != 1 || !strings.Contains(fmt.Sprint(code.Omitted), "without elements") {
+		t.Errorf("%+v", code.Omitted)
 	}
 }
 

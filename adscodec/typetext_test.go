@@ -167,3 +167,10 @@ func TestBindTypeText(t *testing.T) {
 		t.Errorf("a tag without a type: %v", err)
 	}
 }
+
+// A type that nothing describes is no match for a Go type that says what it was made for.
+func TestBindWithoutText(t *testing.T) {
+	if _, err := Bind[power](texts(t), Symbol{Name: "x", Type: "Raw", DataType: 65, Size: 7}); !errors.Is(err, ErrUnsupportedType) {
+		t.Error(err)
+	}
+}
