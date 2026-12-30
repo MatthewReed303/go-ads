@@ -4,9 +4,11 @@ Each release gets a section here before it is made. The Release workflow publish
 
 ## v0.30.0
 
-**Status:** draft
+**Date:** 2026-12-30
 
 **Previous release:** v0.29.0
+
+A simulated PLC from a TwinCAT project, whose values change and that fails on demand, and Go code for the same project. [ADR 0021](docs/adr/0021-digital-twins-and-generated-code.md) has the design. It runs no PLC program, and nothing here was validated on a TwinCAT device.
 
 ### Breaking
 
