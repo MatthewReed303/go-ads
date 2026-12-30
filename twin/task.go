@@ -29,16 +29,24 @@ type Task struct {
 	next    time.Duration // when the next step is due
 	quit    chan struct{} // of the goroutine in real time; nil when the task does not run
 	running bool
-	busy    bool  // a step has not returned, also one that is given up
-	step    *Step // the last one
-	stats   TaskStats
+	off     bool   // stopped by Stop, or by a step that failed
+	failed  bool   // by a step that failed
+	again   bool   // it runs again when its last step has ended
+	first   uint64 // the steps before the last restart
+	// A plan runs once at its time, also while the device is stopped, and again after a
+	// restart. Its step is not ended by what it does to the device.
+	plan  bool
+	at    time.Duration
+	busy  bool  // a step has not returned, also one that is given up
+	step  *Step // the last one
+	stats TaskStats
 }
 
 // TaskStats says what a task did.
 type TaskStats struct {
 	Steps   uint64 // that began
-	Missed  uint64 // periods that were left out because a step took too long
-	Running bool   // false after a failed step and after Stop
+	Missed  uint64 // periods that were left out: a step took too long, or the device was stopped
+	Running bool   // false after a failed step, after Stop, and while the device is stopped
 	Err     error  // of the step that failed last
 }
 
@@ -72,13 +80,43 @@ func (t *Twin) Every(name string, period time.Duration, fn func(*Step) error) (*
 	k := &Task{t: t, name: name, period: period, fn: fn, next: t.nowLocked()}
 	t.names[name] = true
 	t.tasks = append(t.tasks, k)
-	k.startLocked()
+	k.beginAgainLocked(false)
 	return k, nil
+}
+
+// plan adds what is to happen to the device at a time.
+func (t *Twin) plan(name string, at time.Duration, fn func() error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	k := &Task{t: t, name: name, period: MinPeriod, fn: func(*Step) error { return fn() }, next: at, plan: true, at: at}
+	t.tasks = append(t.tasks, k)
+	k.beginAgainLocked(false)
+}
+
+// beginAgainLocked lets a task run that was not stopped, when the device and its last step
+// allow it. stopped is true when the device was stopped until now: no period of that time
+// has a step.
+func (k *Task) beginAgainLocked(stopped bool) {
+	switch {
+	case k.t.closed || k.off || k.running || k.t.stopped && !k.plan:
+	case k.busy:
+		k.again = true
+	default:
+		k.again = false
+		// In real time, loop has its own way for a step that is only late.
+		if late := k.t.nowLocked() - k.next; late > 0 && !k.plan && (stopped || k.t.simulated) {
+			missed := (late + k.period - 1) / k.period
+			k.stats.Missed += uint64(missed)
+			k.next += missed * k.period
+		}
+		k.startLocked()
+	}
 }
 
 // Start starts a task that stopped. Its next step comes a period after the last one, or
 // now when that has passed. It fails while a step that was given up still runs. It does
-// nothing for a task that runs.
+// nothing for a task that runs. While the device is stopped, the task waits for
+// [Twin.Start].
 func (k *Task) Start() error {
 	k.t.mu.Lock()
 	defer k.t.mu.Unlock()
@@ -90,15 +128,18 @@ func (k *Task) Start() error {
 	case k.busy:
 		return fmt.Errorf("%w %q: its last step still runs", ErrTask, k.name)
 	}
+	k.off, k.failed = false, false
 	k.next = max(k.next, k.t.nowLocked())
-	k.startLocked()
+	k.beginAgainLocked(false)
 	return nil
 }
 
-// Stop stops a task. A step that runs is cancelled, and nothing of it is applied.
+// Stop stops a task. A step that runs is cancelled, and nothing of it is applied. The task
+// stays stopped after a [Twin.Restart] too.
 func (k *Task) Stop() {
 	k.t.mu.Lock()
 	defer k.t.mu.Unlock()
+	k.off, k.failed, k.again = true, false, false
 	k.haltLocked()
 }
 
@@ -121,23 +162,27 @@ func (k *Task) startLocked() {
 }
 
 func (k *Task) haltLocked() {
-	if !k.running {
-		return
+	if k.running {
+		k.restLocked()
+		if k.step != nil {
+			k.step.end(ErrStopped)
+		}
 	}
+}
+
+// restLocked stops the task without a word to its step.
+func (k *Task) restLocked() {
 	k.running = false
 	if k.quit != nil {
 		close(k.quit)
 		k.quit = nil
-	}
-	if k.step != nil {
-		k.step.end(ErrStopped)
 	}
 }
 
 // failLocked stops the task because of a step.
 func (k *Task) failLocked(at time.Duration, err error) {
 	k.haltLocked()
-	k.stats.Err = err
+	k.off, k.failed, k.stats.Err = true, true, err
 	k.t.events.add(Event{Time: at, Kind: TaskFailed, Task: k.name, Err: err})
 }
 
@@ -157,6 +202,9 @@ func (k *Task) loop(quit chan struct{}) {
 		if s == nil {
 			timer.Reset(wait)
 			continue
+		}
+		if k.plan {
+			return
 		}
 		budget := time.NewTimer(k.t.budget)
 		select {
@@ -190,17 +238,23 @@ func (k *Task) due(quit chan struct{}) (s *Step, wait time.Duration, ok bool) {
 // beginLocked starts the step that is due.
 func (k *Task) beginLocked() *Step {
 	s := k.t.newStep(k.next)
-	s.count = k.stats.Steps
+	s.count = k.stats.Steps - k.first
 	k.stats.Steps++
 	k.next += k.period
 	k.step, k.busy = s, true
+	if k.plan {
+		k.restLocked()
+	}
 	k.t.spawnLocked(func() {
 		s.run(k.fn, func(err error) {
 			k.t.mu.Lock()
 			defer k.t.mu.Unlock()
 			k.busy = false
-			if err != nil && k.running && k.step == s {
+			if err != nil && !errors.Is(err, ErrReplaced) && (k.running || k.plan) && k.step == s {
 				k.failLocked(s.time, err)
+			}
+			if k.again {
+				k.beginAgainLocked(false)
 			}
 		})
 	})
@@ -236,7 +290,7 @@ func (t *Twin) Advance(ctx context.Context, d time.Duration) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	until := t.Now()
+	until := t.elapsed()
 	if d > math.MaxInt64/2-until {
 		return fmt.Errorf("%w: too much time", ErrLimit)
 	}
@@ -255,7 +309,7 @@ func (t *Twin) Advance(ctx context.Context, d time.Duration) error {
 		case <-ctx.Done():
 			k.giveUp(s, ErrBudget)
 		}
-		if err := s.failure(); err != nil && !errors.Is(err, ErrStopped) {
+		if err := s.failure(); err != nil && !errors.Is(err, ErrStopped) && !errors.Is(err, ErrReplaced) {
 			failed = append(failed, fmt.Errorf("task %q at %v: %w", k.name, s.time, err))
 			if err := t.events.flush(ctx); err != nil {
 				return errors.Join(append(failed, err)...)
@@ -272,6 +326,7 @@ func (t *Twin) nextStep(until time.Duration) (*Task, *Step, error) {
 	if t.closed {
 		return nil, nil, ErrClosed
 	}
+	until -= t.past // it counts from the first start
 	var first *Task
 	for _, k := range t.tasks {
 		if k.running && k.next <= until && (first == nil || k.next < first.next) {
@@ -316,6 +371,13 @@ func (t *Twin) once(fn func(*Step) error) *Step {
 	return s
 }
 
+// elapsed returns the simulated time since the first start.
+func (t *Twin) elapsed() time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.past + t.now
+}
+
 // Step is one run of a task. It is for the function that got it, until that returns.
 type Step struct {
 	t      *Twin
@@ -323,17 +385,19 @@ type Step struct {
 	cancel context.CancelFunc
 	time   time.Duration
 	count  uint64
+	epoch  uint64        // of the program that it began with
 	ended  chan struct{} // closed when the step was applied or refused
 
 	mu     sync.Mutex
 	over   bool // nothing is applied any more
+	void   bool // over, and ended is closed when the function returns
 	values []server.Value
 	bytes  int
 	err    error // the first
 }
 
 func (t *Twin) newStep(at time.Duration) *Step {
-	s := &Step{t: t, time: at, ended: make(chan struct{})}
+	s := &Step{t: t, time: at, epoch: t.epochNow(), ended: make(chan struct{})}
 	s.ctx, s.cancel = context.WithCancel(t.ctx)
 	return s
 }
@@ -376,7 +440,7 @@ func (s *Step) apply(err error) (result error, first bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.over {
-		return s.err, false
+		return s.err, s.void
 	}
 	s.over = true
 	// What Get and Set found comes first: a panic can come from a zero that they gave.
@@ -385,11 +449,28 @@ func (s *Step) apply(err error) (result error, first bool) {
 	} else if s.err != nil {
 		err = s.err
 	}
-	if err == nil && len(s.values) > 0 {
-		err = s.t.srv.SetValues(s.values...)
+	s.err, s.values = s.t.applied(s.epoch, s.values, err), nil
+	return s.err, true
+}
+
+// applied sets the values of a step that did not fail, unless the program of the device is
+// another one than the step began with. That is why such a step has failed, if it has.
+func (t *Twin) applied(epoch uint64, values []server.Value, err error) error {
+	t.changing.RLock()
+	defer t.changing.RUnlock()
+	if t.epoch != epoch {
+		return ErrReplaced
 	}
-	s.err, s.values = err, nil
-	return err, true
+	if err != nil || len(values) == 0 {
+		return err
+	}
+	return t.srv.SetValues(values...)
+}
+
+func (t *Twin) epochNow() uint64 {
+	t.changing.RLock()
+	defer t.changing.RUnlock()
+	return t.epoch
 }
 
 // end gives a step up, and reports whether it still ran.
@@ -403,6 +484,17 @@ func (s *Step) end(why error) bool {
 	s.cancel()
 	close(s.ended)
 	return true
+}
+
+// cancelled gives a step up because of the device. Whoever waits for the step waits until
+// its function has returned, so that nothing goes on at the same time as the next step.
+func (s *Step) cancelled() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.over {
+		s.over, s.void, s.values, s.err = true, true, nil, ErrStopped
+		s.cancel()
+	}
 }
 
 func (s *Step) failure() error {
@@ -419,10 +511,17 @@ func (s *Step) fail(name string, err error) {
 	}
 }
 
-// find returns a symbol with the types that it belongs to.
 func (s *Step) find(name string) (*adscodec.Types, adscodec.Symbol, error) {
-	types := s.t.srv.Types()
-	v, ok := s.t.srv.Lookup(name)
+	return device{s.t.srv}.find(name)
+}
+
+// device is a server whose symbols are looked up.
+type device struct{ *server.Server }
+
+// find returns a symbol with the types that it belongs to.
+func (d device) find(name string) (*adscodec.Types, adscodec.Symbol, error) {
+	types := d.Types()
+	v, ok := d.Lookup(name)
 	if !ok {
 		return nil, v, adscodec.CodeSymbolNotFound
 	}

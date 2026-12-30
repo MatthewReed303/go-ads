@@ -271,12 +271,12 @@ func TestFaultOfSubscription(t *testing.T) {
 		s, err := d.Subscribe(ctx, client.SubscribeRequest{Group: adscodec.GroupMemory, Offset: placeOf(t, b, "Main.rw"), Length: 2, Cycle: 10 * time.Millisecond}, func(s client.Sample) { got = append(got, s.Data[0]) })
 		must(t, err)
 		time.Sleep(time.Second)
-		b.HoldSamples(true)
+		b.HoldSamples(func() bool { return true })
 		for i := range byte(3) {
 			must(t, b.SetValue("Main.rw", []byte{i + 1, 0}))
 			time.Sleep(time.Second)
 		}
-		b.HoldSamples(false)
+		b.HoldSamples(nil)
 		time.Sleep(time.Second)
 		must(t, s.Unsubscribe(ctx))
 		if !slices.Equal(got, []byte{0, 3}) {

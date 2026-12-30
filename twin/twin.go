@@ -39,6 +39,11 @@ var (
 	ErrPanic = errors.New("twin: the step did not return")
 	// ErrScenario is a scenario that is not valid, or does not fit the project.
 	ErrScenario = errors.New("twin: scenario")
+	// ErrReplaced is a step during which the device got another program: see
+	// [Twin.OnlineChange].
+	ErrReplaced = errors.New("twin: the program was replaced during the step")
+	// ErrFault is a fault that is not valid.
+	ErrFault = errors.New("twin: fault")
 )
 
 // Options say how a twin is made. The zero value is a device in real time that clients
@@ -73,13 +78,14 @@ type Limits struct {
 	Values      int // that one step sets; 100,000
 	Bytes       int // of these values together; 64 MiB
 	Events      int // that wait for Options.Events; 1024
+	Faults      int // 1000
 }
 
 func (l Limits) filled() Limits {
 	for _, f := range []struct {
 		field *int
 		usual int
-	}{{&l.StartMemory, tmc.DefaultStartMemory}, {&l.Tasks, 1000}, {&l.Values, 100_000}, {&l.Bytes, 64 << 20}, {&l.Events, 1024}} {
+	}{{&l.StartMemory, tmc.DefaultStartMemory}, {&l.Tasks, 1000}, {&l.Values, 100_000}, {&l.Bytes, 64 << 20}, {&l.Events, 1024}, {&l.Faults, 1000}} {
 		if *f.field <= 0 {
 			*f.field = f.usual
 		}
@@ -89,23 +95,39 @@ func (l Limits) filled() Limits {
 
 // Event is something that happened in the twin.
 type Event struct {
-	Time time.Duration // since the start
-	Kind EventKind
-	Task string // the name of the task
-	Err  error  // why
+	Time   time.Duration // since the start
+	Kind   EventKind
+	Task   string   // the name of the task
+	Fault  string   // the name of the fault
+	Client ams.Addr // to whom the fault happened
+	Err    error    // why
 }
 
 // EventKind says what happened.
 type EventKind int
 
-// TaskFailed is a step that failed: nothing of it was applied, and the task stopped.
-const TaskFailed EventKind = 1
+// The kinds of events.
+const (
+	// TaskFailed is a step that failed: nothing of it was applied, and the task stopped.
+	TaskFailed EventKind = iota + 1
+	// FaultHappened is one request that a [Fault] happened to.
+	FaultHappened
+	// DeviceStopped and DeviceStarted are [Twin.Stop] and [Twin.Start].
+	DeviceStopped
+	DeviceStarted
+	// DeviceRestarted is [Twin.Restart]. Its time is that of the start before.
+	DeviceRestarted
+	// ProgramChanged is [Twin.OnlineChange].
+	ProgramChanged
+)
+
+var eventNames = [...]string{"?", "task failed", "fault happened", "device stopped", "device started", "device restarted", "program changed"}
 
 func (k EventKind) String() string {
-	if k == TaskFailed {
-		return "task failed"
+	if k < 1 || int(k) >= len(eventNames) {
+		return fmt.Sprintf("EventKind(%d)", int(k))
 	}
-	return fmt.Sprintf("EventKind(%d)", int(k))
+	return eventNames[k]
 }
 
 // Report says what of a project the twin does not have.
@@ -116,28 +138,42 @@ type Report struct {
 	Omitted []string
 	// Incomplete are the types without a layout, see [tmc.File].
 	Incomplete []string
+	// Scenario are the values of the scenario that do not fit the project since
+	// [Twin.OnlineChange], with the reason. [New] does not accept one.
+	Scenario []error
 }
 
 // Twin is a simulated device with tasks. Its methods may be called by several goroutines.
 type Twin struct {
 	srv       *server.Server
-	report    Report
+	writable  bool
+	scenario  *Scenario
 	simulated bool
 	budget    time.Duration
 	limits    Limits
-	began     time.Time // in real time
 	ctx       context.Context
 	cancel    context.CancelFunc
 	advancing chan struct{} // holds a token while Advance runs
 	events    *deliverer
+	faults    faults
 
-	mu     sync.Mutex
-	now    time.Duration // in simulated time
-	tasks  []*Task
-	names  map[string]bool
-	closed bool
-	active int           // goroutines
-	idle   chan struct{} // closed when the twin is, and active is 0
+	control sync.Mutex     // one Stop, Start, Restart or OnlineChange at a time
+	program server.Program // guarded by control, as what a restart begins with
+
+	changing sync.RWMutex // held by a step from the check of epoch until it is applied
+	epoch    uint64       // the number of the program
+
+	mu      sync.Mutex
+	report  Report
+	began   time.Time     // in real time
+	now     time.Duration // in simulated time
+	past    time.Duration // simulated time before the last restart
+	stopped bool
+	tasks   []*Task
+	names   map[string]bool
+	closed  bool
+	active  int           // goroutines
+	idle    chan struct{} // closed when the twin is, and active is 0
 }
 
 // New makes a device from a project, with its start values and the scenario. Nothing
@@ -155,8 +191,8 @@ func New(f *tmc.File, o Options) (*Twin, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Twin{srv: s, simulated: o.Simulated, budget: o.Budget, limits: l, began: time.Now(), names: map[string]bool{}, advancing: make(chan struct{}, 1), idle: make(chan struct{})}
-	if err := t.load(f, o.Writable); err != nil {
+	t := &Twin{srv: s, writable: o.Writable, scenario: o.Scenario, simulated: o.Simulated, budget: o.Budget, limits: l, began: time.Now(), names: map[string]bool{}, advancing: make(chan struct{}, 1), idle: make(chan struct{})}
+	if err := t.load(f); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
 	t.ctx, t.cancel = context.WithCancel(context.Background())
@@ -169,39 +205,56 @@ func New(f *tmc.File, o Options) (*Twin, error) {
 	return t, nil
 }
 
-// load gives the server the types, symbols and start values of the project.
-func (t *Twin) load(f *tmc.File, writable bool) error {
-	t.report.Incomplete = slices.Clone(f.Incomplete)
-	if err := t.srv.AddTypes(f.Types...); err != nil {
+// load gives the server the types, symbols and start values of the project, with those of
+// the scenario over them.
+func (t *Twin) load(f *tmc.File) error {
+	p, r, err := t.read(f)
+	if err != nil {
 		return err
 	}
+	if _, err := t.srv.OnlineChange(p); err != nil {
+		return err
+	}
+	if t.scenario != nil {
+		values, errs := t.scenario.values(device{t.srv}, t.limits)
+		err := errors.Join(errs...)
+		if err == nil {
+			err = t.srv.SetValues(values...)
+		}
+		if err != nil {
+			return err
+		}
+		p.Values = append(p.Values, values...)
+	}
+	t.program, t.report = p, r
+	return nil
+}
+
+// read makes a program of a project.
+func (t *Twin) read(f *tmc.File) (server.Program, Report, error) {
+	p, r := server.Program{Types: f.Types, Writable: t.writable}, Report{Incomplete: slices.Clone(f.Incomplete)}
 	omitted := map[string]bool{}
 	for _, m := range f.Modules {
-		symbols := make([]adscodec.Symbol, 0, len(m.Symbols))
 		for _, s := range m.Symbols {
 			if s.Size == 0 {
 				omitted[s.Name] = true
-				t.report.Omitted = append(t.report.Omitted, s.Name)
+				r.Omitted = append(r.Omitted, s.Name)
 				continue
 			}
-			symbols = append(symbols, s)
-		}
-		if err := t.srv.AddSymbols(symbols, writable); err != nil {
-			return err
+			p.Symbols = append(p.Symbols, s)
 		}
 	}
 	starts, unused, err := f.StartValues(t.limits.StartMemory)
 	if err != nil {
-		return err
+		return p, r, err
 	}
-	t.report.Unused = unused
-	values := make([]server.Value, 0, len(starts))
+	r.Unused = unused
 	for _, v := range starts {
 		if !omitted[v.Name] {
-			values = append(values, server.Value{Name: v.Name, Data: v.Data})
+			p.Values = append(p.Values, server.Value{Name: v.Name, Data: v.Data})
 		}
 	}
-	return t.srv.SetValues(values...)
+	return p, r, nil
 }
 
 // Server returns the device: serve it with [server.Server.Serve] or
@@ -211,10 +264,13 @@ func (t *Twin) Server() *server.Server { return t.srv }
 // Report says what of the project the twin does not have. Look at it before you rely on
 // the values.
 func (t *Twin) Report() Report {
-	return Report{slices.Clone(t.report.Unused), slices.Clone(t.report.Omitted), slices.Clone(t.report.Incomplete)}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	r := t.report
+	return Report{slices.Clone(r.Unused), slices.Clone(r.Omitted), slices.Clone(r.Incomplete), slices.Clone(r.Scenario)}
 }
 
-// Now returns the time since the start.
+// Now returns the time since the start, or since the last [Twin.Restart].
 func (t *Twin) Now() time.Duration {
 	t.mu.Lock()
 	defer t.mu.Unlock()

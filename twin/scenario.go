@@ -35,8 +35,8 @@ import (
 //	    {"symbol": "Main.nParts", "form": "counter", "from": 0, "to": 9999, "step": 1, "every": "2s"},
 //	    {"symbol": "Main.eState", "form": "steps", "points": [{"at": "0s", "value": "Idle"}, {"at": "5s", "value": "Run"}], "repeat": "60s"}
 //	  ],
-//	  "methods": [{"symbol": "Main.fbPress", "method": "Reset", "return": true}]
-//	}
+//
+// X
 //
 // "values" are set once, over the start values of the project. A signal is set again in
 // each cycle, also after a client wrote the symbol. Its value depends on the time since the
@@ -57,6 +57,24 @@ import (
 // A method returns the same for each call: "return", and "outputs" with a value for each
 // output. One without an entry here and without a handler is refused, as
 // [server.Server.HandleMethod] says.
+//
+// A fault is a [Fault]. Its kind is one of these:
+//
+//	refuse       "code" is the answer
+//	delay        the answer comes "delay" later
+//	silence      no answer, and nothing is done
+//	lose answer  what the client asked for is done, and no answer
+//	disconnect   the connection ends, and nothing is done
+//	cut answer   it is done, and the connection ends in the middle of the answer
+//	stop         [Twin.Stop] at "from", and [Twin.Start] at "until"
+//	restart      [Twin.Restart] at "from"
+//
+// "symbols" are names and patterns, and "operations" are read, write, control, subscribe,
+// file, method and route. "from" and "until" are times since the start, "after" and "times"
+// numbers of requests of one client. The last two kinds have only times.
+//
+// The time begins at zero with a restart, and the scenario from its start: a restart at 5m
+// comes every five minutes.
 type Scenario struct {
 	doc document
 }
@@ -67,6 +85,8 @@ type ScenarioLimits struct {
 	Signals int // 10,000
 	Points  int // of all signals together; 50,000
 	Methods int // 1000
+	Faults  int // 1000
+	Names   int // in "symbols" of all faults together; 1000
 }
 
 // DefaultCycle is how often a scenario sets its signals when it does not say so.
@@ -80,6 +100,7 @@ type document struct {
 	Values  json.RawMessage `json:"values"`
 	Signals []signal        `json:"signals"`
 	Methods []results       `json:"methods"`
+	Faults  []fault         `json:"faults"`
 }
 
 type signal struct {
@@ -136,7 +157,7 @@ var scenarioSchema = exactjson.Of(reflect.TypeFor[document]())
 // ParseScenario reads a scenario. A member that is not known, or that comes twice, is an
 // error. Whether it fits a project is checked by [New].
 func ParseScenario(b []byte, l ScenarioLimits) (*Scenario, error) {
-	size, signals, points, methods := cmp.Or(l.Size, 1<<20), cmp.Or(l.Signals, 10_000), cmp.Or(l.Points, 50_000), cmp.Or(l.Methods, 1000)
+	size, signals, points, methods, faults, names := cmp.Or(l.Size, 1<<20), cmp.Or(l.Signals, 10_000), cmp.Or(l.Points, 50_000), cmp.Or(l.Methods, 1000), cmp.Or(l.Faults, 1000), cmp.Or(l.Names, 1000)
 	if len(b) > size {
 		return nil, fmt.Errorf("%w: a scenario of more than %d bytes", ErrLimit, size)
 	}
@@ -153,6 +174,10 @@ func ParseScenario(b []byte, l ScenarioLimits) (*Scenario, error) {
 			return count(&signals, "signals")
 		case len(keys) == 1 && string(keys[0]) == "methods":
 			return count(&methods, "methods")
+		case len(keys) == 1 && string(keys[0]) == "faults":
+			return count(&faults, "faults")
+		case len(keys) == 2 && string(keys[0]) == "faults" && string(keys[1]) == "symbols":
+			return count(&names, "symbols of faults")
 		case len(keys) == 2 && string(keys[0]) == "signals" && string(keys[1]) == "points":
 			return count(&points, "points")
 		}
@@ -180,59 +205,65 @@ func ParseScenario(b []byte, l ScenarioLimits) (*Scenario, error) {
 	return s, nil
 }
 
-// play compares the scenario with the twin, and adds what it does. A mistake is found here,
-// and not when its time comes.
-func (s *Scenario) play(t *Twin) error {
-	bad := func(what, name string, err error) error {
-		return fmt.Errorf("%w: %s %s: %w", ErrScenario, what, events.Text(name), err)
-	}
-	values, err := members(s.doc.Values)
+func misfit(what, name string, err error) error {
+	return fmt.Errorf("%w: %s %s: %w", ErrScenario, what, events.Text(name), err)
+}
+
+// values returns what "values" sets on a device, and why some of it does not fit.
+func (s *Scenario) values(d device, l Limits) (list []server.Value, errs []error) {
+	all, err := members(s.doc.Values)
 	if err != nil {
-		return bad("the", "values", err)
+		return nil, []error{misfit("the", "values", err)}
 	}
-	err = t.Do(context.Background(), func(step *Step) error {
-		for _, name := range slices.Sorted(maps.Keys(values)) {
-			data, err := constant(step, name, values[name])
-			if err != nil {
-				return bad("value of", name, err)
-			}
-			if err := step.set(name, data); err != nil {
-				return err
-			}
+	set := &Step{t: &Twin{limits: l}} // for its limits
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		data, err := constant(d, name, all[name])
+		if err != nil {
+			errs = append(errs, misfit("value of", name, err))
+		} else if err := set.set(name, data); err != nil {
+			return nil, append(errs, err)
 		}
-		return nil
-	})
-	if err != nil {
-		return err
 	}
+	return set.values, errs
+}
+
+// play compares the rest of the scenario with the twin, and adds what it does. A mistake is
+// found here, and not when its time comes.
+func (s *Scenario) play(t *Twin) error {
 	for _, m := range s.doc.Methods {
 		if err := m.add(t); err != nil {
-			return bad("method", m.Symbol+"#"+m.Method, err)
+			return misfit("method", m.Symbol+"#"+m.Method, err)
+		}
+	}
+	names := map[string]bool{}
+	for _, f := range s.doc.Faults {
+		err := errors.New("there are two with that name")
+		if !names[f.Name] {
+			names[f.Name] = true
+			err = f.add(t)
+		}
+		if errors.Is(err, ErrLimit) {
+			return err
+		}
+		if err != nil {
+			return misfit("fault", f.Name, err)
 		}
 	}
 	if len(s.doc.Signals) == 0 {
 		return nil
 	}
-	seen := map[string]bool{}
-	forms := make([]form, len(s.doc.Signals))
-	err = t.Do(context.Background(), func(step *Step) error {
-		for i, v := range s.doc.Signals {
-			key := strings.ToLower(v.Symbol)
-			if seen[key] {
-				return bad("signal", v.Symbol, errors.New("there are two for it"))
-			}
-			seen[key] = true
-			var err error
-			if forms[i], err = v.form(step); err != nil {
-				return bad("signal", v.Symbol, err)
-			}
-		}
-		return nil
-	})
+	forms, err := s.forms(device{t.srv})
 	if err != nil {
 		return err
 	}
+	made := t.epochNow()
 	_, err = t.Every(scenarioTask, time.Duration(s.doc.Cycle), func(step *Step) error {
+		if step.epoch != made { // the symbols can have another type now
+			if forms, err = s.forms(device{t.srv}); err != nil {
+				return err
+			}
+			made = step.epoch
+		}
 		for i, f := range forms {
 			if err := step.set(s.doc.Signals[i].Symbol, f(step.time)); err != nil {
 				return err
@@ -241,6 +272,93 @@ func (s *Scenario) play(t *Twin) error {
 		return nil
 	})
 	return err
+}
+
+func (s *Scenario) forms(d device) ([]form, error) {
+	seen := map[string]bool{}
+	forms := make([]form, len(s.doc.Signals))
+	for i, v := range s.doc.Signals {
+		key := strings.ToLower(v.Symbol)
+		if seen[key] {
+			return nil, misfit("signal", v.Symbol, errors.New("there are two for it"))
+		}
+		seen[key] = true
+		var err error
+		if forms[i], err = v.form(d); err != nil {
+			return nil, misfit("signal", v.Symbol, err)
+		}
+	}
+	return forms, nil
+}
+
+// fault is a [Fault], or something that happens to the device.
+type fault struct {
+	Name       string    `json:"name"`
+	Kind       string    `json:"kind"`
+	Code       string    `json:"code"`
+	Delay      duration  `json:"delay"`
+	Symbols    []string  `json:"symbols"`
+	Operations []string  `json:"operations"`
+	From       duration  `json:"from"`
+	Until      *duration `json:"until"`
+	After      int       `json:"after"`
+	Times      int       `json:"times"`
+}
+
+var (
+	faultKinds = map[string]server.FaultKind{"refuse": server.FaultRefuse, "delay": server.FaultDelay, "silence": server.FaultSilence,
+		"lose answer": server.FaultLoseAnswer, "disconnect": server.FaultDisconnect, "cut answer": server.FaultCutAnswer}
+	operations = map[string]server.Operation{"read": server.OperationRead, "write": server.OperationWrite, "control": server.OperationControl,
+		"subscribe": server.OperationSubscribe, "file": server.OperationFile, "method": server.OperationMethod, "route": server.OperationRoute}
+)
+
+func (f fault) add(t *Twin) error {
+	from, until := time.Duration(f.From), time.Duration(0)
+	if f.Until != nil {
+		if until = time.Duration(*f.Until); until <= from {
+			return errors.New("it ends before it begins")
+		}
+	}
+	if f.Kind == "stop" || f.Kind == "restart" {
+		if f.Code != "" || f.Delay != 0 || len(f.Symbols)+len(f.Operations) > 0 || f.After != 0 || f.Times != 0 {
+			return fmt.Errorf("a %s is for the whole device, and has only times", f.Kind)
+		}
+		if f.Name == "" {
+			return errors.New("it needs a name")
+		}
+		if f.Kind == "restart" {
+			if from < MinPeriod || until != 0 {
+				return errors.New("a restart comes at \"from\", some time after the start, and has no \"until\"")
+			}
+			t.plan(f.Name, from, func() error { _, err := t.Restart(); return err })
+			return nil
+		}
+		t.plan(f.Name, from, t.Stop)
+		if until != 0 {
+			t.plan(f.Name, until, t.Start)
+		}
+		return nil
+	}
+	kind, ok := faultKinds[f.Kind]
+	if !ok {
+		return fmt.Errorf("the kind %q is not known", events.Text(f.Kind))
+	}
+	v := Fault{Name: f.Name, Kind: kind, Delay: time.Duration(f.Delay), Symbols: f.Symbols, From: from, Until: until, After: f.After, Times: f.Times}
+	if f.Code != "" {
+		n, err := strconv.ParseUint(f.Code, 0, 32)
+		if err != nil {
+			return fmt.Errorf("the code %q is no number such as \"0x745\"", events.Text(f.Code))
+		}
+		v.Code = adscodec.ReturnCode(n)
+	}
+	for _, name := range f.Operations {
+		o, ok := operations[name]
+		if !ok {
+			return fmt.Errorf("the operation %q is not known", events.Text(name))
+		}
+		v.Operations = append(v.Operations, o)
+	}
+	return t.SetFault(v)
 }
 
 // add answers a method with the same result each time.
@@ -397,7 +515,7 @@ func timed(v, like any) (any, error) {
 }
 
 // written returns the bytes of a value that is written in the scenario for a symbol.
-func written(s *Step, name string, b json.RawMessage) ([]byte, error) {
+func written(d device, name string, b json.RawMessage) ([]byte, error) {
 	if b == nil {
 		return nil, errors.New("it has no value")
 	}
@@ -405,15 +523,15 @@ func written(s *Step, name string, b json.RawMessage) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return constant(s, name, v)
+	return constant(d, name, v)
 }
 
 // constant returns the bytes of a value of the scenario for a symbol.
-func constant(s *Step, name string, value any) ([]byte, error) {
+func constant(d device, name string, value any) ([]byte, error) {
 	if value == nil {
 		return nil, errors.New("it has no value")
 	}
-	types, symbol, err := s.find(name)
+	types, symbol, err := d.find(name)
 	if err != nil {
 		return nil, err
 	}
@@ -436,7 +554,7 @@ var fields = map[string]string{
 }
 
 // form checks the signal, and every value that it can have.
-func (g signal) form(s *Step) (form, error) {
+func (g signal) form(d device) (form, error) {
 	want, ok := fields[g.Form]
 	if !ok {
 		return nil, fmt.Errorf("the form %q is not known", events.Text(g.Form))
@@ -457,16 +575,16 @@ func (g signal) form(s *Step) (form, error) {
 	}
 	switch g.Form {
 	case "constant":
-		data, err := written(s, g.Symbol, g.Value)
+		data, err := written(d, g.Symbol, g.Value)
 		return func(time.Duration) []byte { return data }, err
 	case "steps":
-		return g.steps(s)
+		return g.steps(d)
 	case "toggle":
-		off, err := constant(s, g.Symbol, false)
+		off, err := constant(d, g.Symbol, false)
 		if err != nil {
 			return nil, err
 		}
-		on, err := constant(s, g.Symbol, true)
+		on, err := constant(d, g.Symbol, true)
 		return func(at time.Duration) []byte {
 			if at/time.Duration(g.Every)%2 == 0 {
 				return off
@@ -474,10 +592,10 @@ func (g signal) form(s *Step) (form, error) {
 			return on
 		}, err
 	}
-	return g.wave(s)
+	return g.wave(d)
 }
 
-func (g signal) steps(s *Step) (form, error) {
+func (g signal) steps(d device) (form, error) {
 	repeat := time.Duration(0)
 	if g.Repeat != nil {
 		text, _ := g.Repeat.(string)
@@ -497,7 +615,7 @@ func (g signal) steps(s *Step) (form, error) {
 			return nil, fmt.Errorf("point %d: the times begin with 0s, grow, and end before \"repeat\"", i+1)
 		}
 		var err error
-		if data[i], err = written(s, g.Symbol, p.Value); err != nil {
+		if data[i], err = written(d, g.Symbol, p.Value); err != nil {
 			return nil, fmt.Errorf("point %d: %w", i+1, err)
 		}
 	}
@@ -517,8 +635,8 @@ func (g signal) steps(s *Step) (form, error) {
 }
 
 // wave is a signal of numbers.
-func (g signal) wave(s *Step) (form, error) {
-	types, symbol, err := s.find(g.Symbol)
+func (g signal) wave(d device) (form, error) {
+	types, symbol, err := d.find(g.Symbol)
 	if err != nil {
 		return nil, err
 	}

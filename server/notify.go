@@ -464,6 +464,8 @@ func (c *conn) sendDue(now time.Time) time.Duration {
 // for each that ended, to send when nothing is locked.
 func (c *conn) takeDue(now time.Time) (wait time.Duration, over []adscodec.Sample) {
 	next := now.Add(time.Hour)
+	hold := c.s.holding.Load()
+	held := hold != nil && (*hold)()
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
 	c.s.table.together.RLock()
@@ -474,7 +476,7 @@ func (c *conn) takeDue(now time.Time) (wait time.Duration, over []adscodec.Sampl
 		}
 		if !sub.due.After(now) {
 			sub.due = now.Add(sub.cycle)
-			if c.s.holding.Load() && !sub.gone {
+			if held && !sub.gone {
 				// It is late, and not left out.
 			} else if sub.log == nil {
 				if !c.sample(sub, now) && len(over) < batchSize/adscodec.NotificationOverhead {

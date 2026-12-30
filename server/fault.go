@@ -126,9 +126,16 @@ func (s *Server) SetFaults(decide func(FaultRequest) (Fault, bool)) {
 	s.faults.Store(&decide)
 }
 
-// HoldSamples stops the samples of all subscriptions to the device, or lets them go on. The
-// subscriptions stay. The first sample after it has the value of then.
-func (s *Server) HoldSamples(hold bool) { s.holding.Store(hold) }
+// HoldSamples sets a function that is asked before samples are made: no subscription to the
+// device gets one while it returns true, and each stays. The first sample after that has the
+// value of then. nil lets all go. It must be quick, and must not call the server.
+func (s *Server) HoldSamples(hold func() bool) {
+	if hold == nil {
+		s.holding.Store(nil)
+		return
+	}
+	s.holding.Store(&hold)
+}
 
 // errFault is why a connection ended for a fault.
 var errFault = caused{CauseApplication, errors.New("a fault of the application")}

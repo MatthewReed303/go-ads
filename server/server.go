@@ -40,8 +40,8 @@ type Server struct {
 	swapping sync.RWMutex
 
 	faults  atomic.Pointer[func(FaultRequest) (Fault, bool)]
-	holding atomic.Bool  // no samples: see HoldSamples
-	delayed atomic.Int32 // answers of [FaultDelay]
+	holding atomic.Pointer[func() bool] // see HoldSamples
+	delayed atomic.Int32                // answers of [FaultDelay]
 
 	state atomic.Uint32 // ADS state in the low half, device state in the high one
 
