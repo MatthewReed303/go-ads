@@ -53,7 +53,12 @@ func (d *Device) typesOf(ctx context.Context, whole bool) (*Types, bool, error) 
 // It opens the variable as [Open] does and reads it as [Variable.Read] does: the check
 // after the read is also the one after opening.
 func Read[T any](ctx context.Context, from Source, name string) (T, error) {
-	v, err := open[T](ctx, from, name)
+	return readOnce[T](ctx, from, name, "")
+}
+
+// readOnce is Read of a variable whose type has the text typ, or any when that is empty.
+func readOnce[T any](ctx context.Context, from Source, name, typ string) (T, error) {
+	v, err := open[T](ctx, from, name, typ)
 	if err != nil {
 		var none T
 		return none, err
@@ -66,7 +71,11 @@ func Read[T any](ctx context.Context, from Source, name string) (T, error) {
 // [Variable.Write] does: the check before the write is also the one after opening. When
 // the variable cannot be opened, the error matches [ErrNotSent] and the cause.
 func Write[T any](ctx context.Context, from Source, name string, value T) error {
-	v, err := open[T](ctx, from, name)
+	return writeOnce(ctx, from, name, "", value)
+}
+
+func writeOnce[T any](ctx context.Context, from Source, name, typ string, value T) error {
+	v, err := open[T](ctx, from, name, typ)
 	if err != nil {
 		return &notDone{writes(name), "open the symbol", err}
 	}
@@ -101,7 +110,11 @@ type Variable[T any] struct {
 // For a member or an element it also asks for the structure or the array around it, up to
 // two requests more; see [adscodec.Types.Declaration].
 func Open[T any](ctx context.Context, from Source, name string) (*Variable[T], error) {
-	v, err := open[T](ctx, from, name)
+	return openOnce[T](ctx, from, name, "")
+}
+
+func openOnce[T any](ctx context.Context, from Source, name, typ string) (*Variable[T], error) {
+	v, err := open[T](ctx, from, name, typ)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +126,7 @@ func Open[T any](ctx context.Context, from Source, name string) (*Variable[T], e
 }
 
 // open leaves the check after opening to Read and Write, or to the caller.
-func open[T any](ctx context.Context, from Source, name string) (*Variable[T], error) {
+func open[T any](ctx context.Context, from Source, name, typ string) (*Variable[T], error) {
 	types, fresh, err := from.typesOf(ctx, false)
 	if err == nil && !fresh {
 		err = types.Check(ctx)
@@ -121,22 +134,27 @@ func open[T any](ctx context.Context, from Source, name string) (*Variable[T], e
 	if err != nil {
 		return nil, fmt.Errorf("symbol %q: before it is opened: %w", name, err)
 	}
-	v, err := bindOne[T](ctx, types, name)
+	v, err := bindOne[T](ctx, types, name, typ)
 	if fresh && errors.Is(err, errNoType) {
 		if types, _, err = from.typesOf(ctx, true); err != nil {
 			return nil, fmt.Errorf("symbol %q: before it is opened: %w", name, err)
 		}
-		v, err = bindOne[T](ctx, types, name)
+		v, err = bindOne[T](ctx, types, name, typ)
 	}
 	return v, err
 }
 
-func bindOne[T any](ctx context.Context, types *Types, name string) (*Variable[T], error) {
+func bindOne[T any](ctx context.Context, types *Types, name, typ string) (*Variable[T], error) {
 	b, err := types.d.bind(ctx, types, name)
 	if err != nil {
 		return nil, err
 	}
 	v, err := variable[T](b)
+	if err == nil && typ != "" {
+		if err = b.table.CheckType(b.declared, typ); err != nil {
+			err = fmt.Errorf("symbol %q: %w: %w", name, ErrNotSent, err)
+		}
+	}
 	if err != nil {
 		b.release(ctx)
 		return nil, err

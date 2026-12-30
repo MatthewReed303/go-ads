@@ -289,7 +289,7 @@ func TestSymbols(t *testing.T) {
 </DataAreas></Module>`), Options{})
 	want := []Module{{Name: "M", Symbols: []adscodec.Symbol{
 		{Name: "a", Type: "INT", Comment: "text", Size: 2, DataType: 2},
-		{Name: "bit", Type: "BIT", Size: 1, DataType: idOther, Flags: adscodec.SymbolFlagBitValue},
+		{Name: "bit", Type: "BIT", Size: 1, DataType: 33, Flags: adscodec.SymbolFlagBitValue},
 		{Name: "unsized", Type: "UDINT", DataType: 19},
 	}}}
 	if !reflect.DeepEqual(f.Modules, want) {

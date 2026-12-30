@@ -17,6 +17,13 @@ Each release gets a section here before it is made. The Release workflow publish
 
 - **Start values of a project:** `tmc.File.StartValues` has what each symbol is when the PLC starts, from the symbol, the member or the type that says it. What the file says in a way that is not understood is listed, and never a silent zero. Compared with the PLC sources of two projects of Beckhoff.
 - `tmc` reads the methods with `TcRpcEnable`, for `Server.HandleMethod` and `Types.MethodCodec`.
+- **Go code from a TwinCAT project:** package `tmcgen` writes a struct for each structure, a type with constants for each enumeration, and a typed name for each symbol: `plc.MainMotor.Read(ctx, types)`. What cannot be written has no `Write`.
+- `client.Symbol[T]` and `client.ReadOnlySymbol[T]`: a name and its Go type in one value.
+- A tag can say which type of the PLC a field is for, `ads:"sName,type=STRING(80)"`, and a Go type can with `ADSType`. A device with another length, bound, range, encoding or other names of an enumeration is then refused, where the Go type alone fits. `adscodec.Types.TypeText` has the text.
+
+### Fixed
+
+- **A `BIT` from a `.tmc` file**, as a variable at `%MX1.0` has, could not be read from a simulated device as a value. It is a `bool` now, as from a device.
 
 ---
 

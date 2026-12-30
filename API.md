@@ -49,6 +49,7 @@ The packages use one word for one thing:
 | `Device.Type` | One entry of the type table, by name |
 | `Read[T]`, `Write[T]` | One access to a symbol by name, as a Go type: a struct for a structure, or `any`. See [Go types](#go-types) |
 | `Open[T]`, `Variable[T]` | Repeated access. The symbol, the types and their revision belong together. `Read`, `ReadInto` and `Write` check the revision each time; `Subscribe` gives a `TypedSample[T]`; `Decode` converts bytes that were read otherwise; `Writable`, `Check`, `Symbol`, `Types`, `Revision`, `Close`; `Raw` is the `Handle` below |
+| `Symbol[T]`, `NewSymbol`, `ReadOnlySymbol[T]`, `NewReadOnlySymbol`, `ReadOnlyVariable[T]` | A name with its Go type, without a connection: `Read`, `Write` and `Open` take the types of a device. `Symbol.ReadOnly` gives the read-only one, which has no `Write`. Package `tmcgen` writes them |
 | `ReadMany[T]`, `WriteMany[T]`, `Elements` | Many symbols by name with a few sum commands, and one check of the revision |
 | `OpenMany[T]`, `CloseMany[T]`, `ReadAll`, `WriteAll`, `Variable.Into`, `Variable.With`, `ReadItem`, `WriteItem` | Repeated access to many variables, of different types too |
 | `WriteMembers` | Writes a structure, a function block or the members of a union one by one, in one sum command: only what the value has. For what `Write` refuses as a whole |
@@ -423,7 +424,7 @@ Reads the `.tmc` file that TwinCAT writes when it builds a PLC project. It needs
 |---|---|
 | `Parse`, `Options` | Reads a file. `Options.PointerSize` chooses between 32 and 64 bits when the file has both |
 | `File`, `Module` | Its types, for `adscodec.NewTypes`, and the symbols of each module |
-| `File.StartValues`, `StartValue`, `Unused` | What each symbol is when the PLC starts, as bytes for `Server.SetValue`, and what the file says that was not used |
+| `File.StartValues`, `StartValue`, `Unused` | What each symbol is when the PLC starts, as bytes for `Server.SetValue`, and what the file says that was not used: `Unused.Err` is `ErrStartForm`, `ErrStartPlace` or `ErrStartValue`. The values take at most `DefaultStartMemory` unless told otherwise |
 | `File.Incomplete` | The types whose layout the file does not give, or not clearly. Code that needs every type should refuse a file that has any it uses |
 
 ```go
@@ -434,6 +435,25 @@ start, unused, err := f.StartValues(0)
 ```
 
 The file describes a build, and nothing in it tells whether the device runs that build. The client writes structures only with the types of the device (`Device.Types`).
+
+## Package `tmcgen`
+
+Writes Go code from what `tmc` reads. The same file and options give the same code, byte for byte.
+
+| Identifier | Purpose |
+|---|---|
+| `Generate`, `Options` | The code for all symbols, or for those that a pattern chooses, with the types that they need. `Rename` is for two names that become one in Go, and `Size` bounds the code (`DefaultSize`). Errors: `ErrName`, `ErrPattern`, `ErrLimit` |
+| `Code`, `Symbol`, `Omitted` | The file, the typed names in it, and what has no code with the reason. Look at `Omitted`: the code does not show that something is missing |
+
+```go
+code, err := tmcgen.Generate(f, tmcgen.Options{Package: "plc"})
+
+// in a program that uses the code:
+motor, err := plc.MainMotor.Read(ctx, types)   // a plc.STMotor
+err = plc.MainMotorSpeed.Write(ctx, types, 12.5)
+```
+
+Before a value is read or written, the client compares the type with the one of the device: the members, and what a Go type cannot say, such as the length of a text, the bounds of an array or a range, and the names of an enumeration. `adscodec.Types.TypeText` has the text for that, and `Types.CheckType` compares it with a symbol. A tag has it as `ads:"sName,type=STRING(80)"`, also in a struct of your own, and a Go type can give it with `ADSType` (`adscodec.TypeTexter`). Another type is `adscodec.ErrMapping`. That it fits does not say that the device runs the same project.
 
 ## Package `ams`
 

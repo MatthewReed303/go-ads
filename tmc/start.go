@@ -165,7 +165,7 @@ func (f *File) StartValues(memory int) ([]StartValue, []Unused, error) {
 				}
 				continue
 			}
-			item := adscodec.DataType{Type: s.Type, DataType: s.DataType, Size: s.Size, Attributes: s.Attributes}
+			item := adscodec.DataType{Type: types.TypeOf(s), DataType: s.DataType, Size: s.Size, Attributes: s.Attributes}
 			data, err := v.part(s.Name, item, own)
 			if err != nil {
 				return nil, nil, fmt.Errorf("symbol %.100q: %w", s.Name, err)
@@ -483,7 +483,7 @@ func (v *values) scalar(p place, name string, item adscodec.DataType, s *start) 
 		v.refuse(name, s.text, ErrStartValue, "%s", item.Type)
 		return
 	}
-	if on, bit := value.(bool); bit && len(p.data) == 1 && (p.bit || key(item.Type) == "BIT") { // package adscodec has no BIT of its own
+	if on, bit := value.(bool); bit && p.bit {
 		p.data[0] &^= 1 << p.at
 		if on {
 			p.data[0] |= 1 << p.at
@@ -500,9 +500,6 @@ func (v *values) scalar(p place, name string, item adscodec.DataType, s *start) 
 
 // base returns the ADS data type ID under a type.
 func (v *values) base(name string) uint32 {
-	if key(name) == "BIT" {
-		return 33 // as a BOOL
-	}
 	if id, err := adscodec.DataTypeID(name); err == nil {
 		return id
 	}
@@ -517,6 +514,9 @@ func (v *values) value(item adscodec.DataType, s *start) (any, bool) {
 	}
 	if s.form == formTime && strings.Contains(s.text, "#") {
 		return duration(s.text)
+	}
+	if item.Flags&adscodec.TypeFlagBitValues != 0 {
+		return s.value(33) // whatever its type is: a bit is a BOOL
 	}
 	return s.value(v.base(item.Type))
 }

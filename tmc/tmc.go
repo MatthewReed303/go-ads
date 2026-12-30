@@ -506,7 +506,8 @@ func (r *reader) undescribed(f *File) {
 			continue
 		}
 		described, there := r.types[k]
-		if elementary(u.name) || described != nil && described.known {
+		// A BIT is a BOOL for adscodec.Types.TypeOf, when no entry says something else.
+		if elementary(u.name) || described != nil && described.known || k == "BIT" && u.size == 1 {
 			continue
 		}
 		t := adscodec.DataType{Name: u.name, Size: u.size}
@@ -543,6 +544,7 @@ var system = map[string]struct {
 	"DT": {4, 19, ""}, "DATE_AND_TIME": {4, 19, ""}, "LTIME": {8, 21, ""}, "LDATE": {8, 21, ""},
 	"LTOD": {8, 21, ""}, "LTIME_OF_DAY": {8, 21, ""}, "LDT": {8, 21, ""}, "LDATE_AND_TIME": {8, 21, ""},
 	"OTCID": {4, 19, "UDINT"}, "HRESULT": {4, idOther, "DINT"},
+	"BIT": {1, 33, ""}, // a symbol at an address such as %MX1.0: a byte that is 0 or 1
 }
 
 // elementary tells whether a type needs no entry in the table: package adscodec
