@@ -1,10 +1,20 @@
 # Test without a PLC
 
-A simulated PLC for a program in any language: it has the names, types and start values of a TwinCAT project, and its values change as you say. You need no TwinCAT and no controller. You need Go 1.26 or later to start it, and your program needs none.
+A simulated PLC for a program in any language: it has the names, types and start values of a TwinCAT project, and its values change as you say. You need no TwinCAT and no controller. You need Docker, or Go 1.26 or later, to start it.
 
 ## Start it
 
-The repository has a small project, a tank that fills and drains:
+There is a small project to begin with, a tank that fills and drains. The container image of [adsctl](https://github.com/otfabric/adsctl/blob/main/docs/container.md) has it:
+
+```bash
+docker run --rm --name plc -p 127.0.0.1:48898:48898 ghcr.io/otfabric/adsctl:0.24.0 \
+  serve --listen 0.0.0.0:48898 --project /example/Tank.tmc --scenario /example/scenario.json \
+  --project-writable --insecure-allow-any-client
+```
+
+It lets in every client that reaches the port, so publish that on `127.0.0.1` only. [Who gets in](https://github.com/otfabric/adsctl/blob/main/docs/container.md#who-gets-in) has the other ways, with Secure ADS among them. Another image tag is another version, and a tag is never replaced: in CI, [name its digest](https://github.com/otfabric/adsctl/blob/main/docs/container.md#in-ci) too.
+
+The same with Go, from this repository:
 
 ```bash
 git clone https://github.com/otfabric/go-ads
@@ -12,7 +22,7 @@ cd go-ads
 go run ./examples/twin -serve -listen 127.0.0.1:48898
 ```
 
-It says `serving 127.0.0.1.1.1:851 on 127.0.0.1:48898`, and runs until you press Ctrl+C.
+Both run until you press Ctrl+C, and are the same PLC:
 
 | Your client needs | Value |
 |---|---|
@@ -73,7 +83,7 @@ After a restart the time begins at zero, so this one comes every five minutes. `
 
 ## Use your own project
 
-TwinCAT writes a `.tmc` file when it builds a PLC project, in the folder of that project. Put it and a scenario in place of the two files of the example. A scenario with `{"version": 1}` alone is one: the PLC then has the start values of the project, and nothing changes but by a client.
+TwinCAT writes a `.tmc` file when it builds a PLC project, in the folder of that project. Put it and a scenario in a directory `plc`, add `-v "$PWD/plc:/plc:ro"` to `docker run`, and name `/plc/Plc.tmc` and `/plc/scenario.json`. With Go, put them in place of the two files of the example. A scenario with `{"version": 1}` alone is one: the PLC then has the start values of the project, and nothing changes but by a client.
 
 The file has the names of your machine and its parts. Look at who can read a repository or a CI log before you put it there.
 
@@ -101,6 +111,6 @@ A Go program needs no second process. [examples/twin](../../examples/twin/main.g
 - **It runs no PLC code.** Nothing happens because of the project but that it has these names, types and start values.
 - It says whether your program works with these types and survives these faults. It does not say that your program works with your machine.
 - Nothing here was compared with a running TwinCAT. [INTEROPERABILITY.md](../../INTEROPERABILITY.md) says what was tested, and with what.
-- The simulated PLC has no encryption and no login. The example lets every client that reaches its address read and write everything. Keep it on `127.0.0.1` or in a network of its own.
+- As started here, the simulated PLC has no encryption and no login: every client that reaches its address reads and writes everything. Keep it on `127.0.0.1` or in a network of its own.
 
 Next: [Test connection failures and recovery](test-failures-and-recovery.md), or, for Go, [Generate type-safe Go code from TwinCAT projects](generate-go-code.md).
