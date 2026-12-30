@@ -105,7 +105,7 @@ func program(symbols ...string) string {
 	return `<Module><DataAreas><DataArea><AreaNo CreateSymbols="1"/>` + strings.Join(symbols, "") + "</DataArea></DataAreas></Module>"
 }
 
-func variable(name, typ string, bits int, rest string) string {
+func variable[N int | int64](name, typ string, bits N, rest string) string {
 	return fmt.Sprintf("<Symbol><Name>%s</Name><BitSize>%d</BitSize><BaseType>%s</BaseType>%s</Symbol>", name, bits, typ, rest)
 }
 
@@ -231,7 +231,7 @@ func TestStartValuesByType(t *testing.T) {
 
 // A few bytes can declare arrays of gigabytes, and arrays in arrays.
 func TestStartMemory(t *testing.T) {
-	array := func(n, bits int) []byte {
+	array := func(n int, bits int64) []byte {
 		return doc("<DataType><Name>Level</Name><BitSize>8</BitSize><BaseType>SINT</BaseType>"+val("7")+"</DataType>",
 			program(variable("M.a", "Level", bits, fmt.Sprintf("<ArrayInfo><LBound>0</LBound><Elements>%d</Elements></ArrayInfo>", n))))
 	}
