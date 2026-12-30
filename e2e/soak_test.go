@@ -42,7 +42,8 @@ func must(t *testing.T, what string, err error) {
 func TestSoak(t *testing.T) {
 	leakcheck.Check(t)
 	const guests, cells = 6, 40
-	mine, its := testcert.New(t, nil), testcert.New(t, nil)
+	lasting := testcert.Valid(-time.Hour, 24*time.Hour) // longer than a soak test may take
+	mine, its := testcert.New(t, nil, lasting), testcert.New(t, nil, lasting)
 	tls := secure.Client{Certificate: mine.Certificate, Fingerprints: []secure.Fingerprint{its.Fingerprint()}}
 	var asked, events atomic.Uint64
 	opts := []server.Option{
