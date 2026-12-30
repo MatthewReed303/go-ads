@@ -36,6 +36,7 @@ What each release since the third edition of the gap analysis delivered. [RELEAS
 | v0.26.0 | 2026-12-28 | Released | A recording explained (W4, O17, P1): package `capture`, [ADR 0019](adr/0019-analysis-of-captures.md) |
 | v0.27.0 | 2026-12-28 | Released | The traffic of a running client (W5, O18, P1): `capture.Recorder` and `client.WithRecorder`, [ADR 0020](adr/0020-live-tracing.md) |
 | v0.30.0 | 2026-12-30 | Released | A device from a project and Go code for it (O2, O4 in part, P2): packages `twin` and `tmcgen`, faults on demand, three guides. [ADR 0021](adr/0021-digital-twins-and-generated-code.md) |
+| v0.31.0 | 2026-12-30 | Released | The counters for any metrics system (O9, P4): package `metrics`, with examples for Prometheus and OpenTelemetry. [ADR 0022](adr/0022-metrics.md) |
 
 With v0.23.0 to v0.25.0 go-ads has the union of the references as far as public evidence allows. The [generated comparison](https://github.com/otfabric/ads-interop/blob/main/docs/FUNCTIONALITY.md#against-all-references-together) of ads-interop has the current numbers. **No gap that can be implemented is open.** Those that wait for protocol evidence, and those left out on purpose, remain in the gap inventory of the [gap analysis](GAP-ANALYSIS.md). They are not unfinished release commitments, and are no condition for a release.
 
@@ -50,13 +51,13 @@ The maintainer set this order on 2026-12-28, and changed it on 2026-12-30:
 | | | Status |
 |---|---|---|
 | P1 | Analysis of recordings, and live tracing: W4 and W5 | Done in v0.26.0 and v0.27.0 |
-| P2 | Digital twins, simulation from a project (O4), and Go code from the same `.tmc` file (O2) | **Current work.** A server from a `.tmc` file exists since v0.21.0. Start values, values that change, methods, faults, restarts and the generator are in v0.30.0. Open: the container and the commands in adsctl, and tests with the clients in ads-interop |
-| P4 | Metrics: a hook (O9) | Open. Counters, events and the recorder are there |
+| P2 | Digital twins, simulation from a project (O4), and Go code from the same `.tmc` file (O2) | Delivered on 2026-12-30: v0.30.0, and adsctl v0.24.0 with `serve --scenario`, `generate go` and the public container. Seven other clients are tested against it |
+| P4 | Metrics (O9) | Done in v0.31.0: the counters for any metrics system, with examples for Prometheus and OpenTelemetry. [ADR 0022](adr/0022-metrics.md) |
 | P5 | Guides, and examples from real systems: O8 | Three [guides](guides/test-without-a-plc.md) in v0.30.0, beside P2. Open: more of them |
 
 P3, benchmarks against the other implementations (O13), was dropped by the maintainer. The numbers keep their gaps, so that older documents stay right.
 
-**go-ads has a hook for metrics and no exporter.** What a program does with the numbers, and with which system, is the choice of that program. There is no module for OpenTelemetry or another such system, and none is planned.
+**go-ads gives its counters to any metrics system, and has no exporter.** What a program does with the numbers, and with which system, is the choice of that program. There is no module for OpenTelemetry or another such system, and none is planned.
 
 Open beside these, in no fixed order: O7, a recording replayed as a server. O5, groups of values. Neither exists in the code.
 
