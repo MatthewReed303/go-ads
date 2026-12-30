@@ -27,8 +27,8 @@ import (
 	"github.com/otfabric/go-ads/adsmqtt"
 	"github.com/otfabric/go-ads/ams"
 	"github.com/otfabric/go-ads/client"
+	"github.com/otfabric/go-ads/internal/interop"
 	"github.com/otfabric/go-ads/internal/testcert"
-	"github.com/otfabric/go-ads/interop"
 	"github.com/otfabric/go-ads/secure"
 	"github.com/otfabric/go-ads/server"
 )
@@ -51,38 +51,26 @@ var images = map[string]string{
 // chosen is what ADS_INTEROP_ADAPTERS selects in place of the two references. With the
 // adapter otfabric, which is this module in a container, a run compares the stack with
 // itself: that is internal evidence, and no interoperability with another implementation.
-// The rules are those of package interop of the root module, which this module has from
-// a release: its copy here goes when that release has them.
+// The rules are those of the suite of the root module.
 var chosen, chosenErr = selection(os.Getenv(adaptersVariable))
 
 const (
-	adaptersVariable = "ADS_INTEROP_ADAPTERS"
-	own              = "otfabric" // no pinned image: ADS_INTEROP_OTFABRIC_IMAGE only
+	adaptersVariable = interop.AdaptersVariable
+	own              = interop.Own // no pinned image: ADS_INTEROP_OTFABRIC_IMAGE only
 )
 
 // selection reads the list. Without one it is both references.
 func selection(value string) ([]string, error) {
-	if strings.TrimSpace(value) == "" {
-		return []string{dotnet, aioads}, nil
-	}
-	var names []string
-	for name := range strings.SplitSeq(value, ",") {
-		name = strings.TrimSpace(name)
-		if !slices.Contains([]string{dotnet, aioads, own}, name) || slices.Contains(names, name) {
-			return nil, fmt.Errorf("%s: %q is twice in %q, or none of %s, %s and %s", adaptersVariable, name, value, dotnet, aioads, own)
-		}
-		names = append(names, name)
-	}
-	return names, nil
+	references := []string{dotnet, aioads}
+	s, err := interop.ParseSelection(value, references)
+	return s.List(references), err
 }
 
 // image returns the pinned image, unless ADS_INTEROP_<NAME>_IMAGE names another. The
 // adapter otfabric has that one only, and require fails without it.
 func image(name string) string {
-	if v := os.Getenv("ADS_INTEROP_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_IMAGE"); v != "" {
-		return v
-	}
-	return images[name]
+	ref, _ := interop.Image(name, images, os.Getenv) // the only error is that there is none
+	return ref
 }
 
 // serverOf returns the adapter that serves: the adapter otfabric in place of the .NET one

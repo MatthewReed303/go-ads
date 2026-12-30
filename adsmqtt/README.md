@@ -6,7 +6,7 @@ ADS over an MQTT broker for [go-ads](../README.md), as TwinCAT has it from build
 go get github.com/otfabric/go-ads/adsmqtt
 ```
 
-The module requires go-ads v0.29.0 or later, and its tests run on v0.29.0.
+The module requires go-ads v1.0.0 or later, and its tests run on v1.0.0.
 
 | | |
 |---|---|
