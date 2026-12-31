@@ -58,7 +58,7 @@ type Replaced struct {
 // see [Server.SetState].
 func (s *Server) Restart(p Program) (Replaced, error) {
 	r, on, err := s.replace(p, false)
-	each(on, func(c *conn) { c.lose(caused{CauseApplication, errors.New("the device restarted")}) })
+	each(on, func(c *conn) { c.lose(caused{cause: CauseApplication, error: errors.New("the device restarted")}) })
 	return r, err
 }
 

@@ -138,7 +138,7 @@ func (s *Server) HoldSamples(hold func() bool) {
 }
 
 // errFault is why a connection ended for a fault.
-var errFault = caused{CauseApplication, errors.New("a fault of the application")}
+var errFault = caused{cause: CauseApplication, error: errors.New("a fault of the application")}
 
 // disturb asks for a fault, and begins it. It returns over when nothing is left to do for the
 // request, and otherwise the codes of the items of a sum, with those that were refused.

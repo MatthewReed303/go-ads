@@ -169,7 +169,9 @@ func (c *link) close(reason error) {
 		// the connection does not return from its Close.
 		defer func() {
 			cause := causeOf(reason)
-			e := c.eventOf(ConnectionClosed, ams.Addr{}, reason.Error())
+			var known caused
+			_ = errors.As(reason, &known) // without one, no request ended the connection
+			e := c.eventOf(ConnectionClosed, known.source, reason.Error())
 			e.Cause, e.Suppressed = cause, c.leftOut()
 			c.h.event(e)
 			c.h.log(slogInfo, "connection closed", slog.Uint64("conn", c.id), slog.String("remote", c.remote.String()), slog.String("cause", cause.String()))
@@ -456,10 +458,10 @@ func (c *link) request(h ams.Header) error {
 		return c.localFrame(h)
 	}
 	if c.router != nil && h.Source.NetID != *c.router {
-		return caused{CauseForeignSource, fmt.Errorf("AMS NetID %s on the connection of %s", h.Source.NetID, *c.router)}
+		return caused{CauseForeignSource, fmt.Errorf("AMS NetID %s on the connection of %s", h.Source.NetID, *c.router), h.Source}
 	}
 	if !c.peer && !c.h.allowed(h.Source.NetID, c.remote.Addr()) {
-		return caused{CauseNoRoute, fmt.Errorf("no route for AMS NetID %s", h.Source.NetID)}
+		return caused{CauseNoRoute, fmt.Errorf("no route for AMS NetID %s", h.Source.NetID), h.Source}
 	}
 	if h.StateFlags&adscodec.FlagResponse != 0 || h.StateFlags&adscodec.FlagCommand == 0 {
 		c.h.stats.malformed.Add(1)
