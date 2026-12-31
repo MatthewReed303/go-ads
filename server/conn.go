@@ -368,11 +368,16 @@ func answerHeader(req ams.Header, code adscodec.ReturnCode, n int) []byte {
 // data answers a Read or ReadWrite with size bytes, which add appends to the
 // frame. They must fit what the client asked for, limit. The memory is reserved
 // before it is allocated, and copied once.
-func (c *conn) data(h ams.Header, size int, limit uint32, add func(b []byte) []byte) {
+//
+// add returns the bytes as they were, and a code, for a value that cannot be read now.
+func (c *conn) data(h ams.Header, size int, limit uint32, add adder) {
 	c.send(c.dataFrame(h, size, limit, add))
 }
 
-func (c *conn) dataFrame(h ams.Header, size int, limit uint32, add func(b []byte) []byte) outFrame {
+// adder appends the data of an answer, unless there is a code in its place.
+type adder func(b []byte) ([]byte, adscodec.ReturnCode)
+
+func (c *conn) dataFrame(h ams.Header, size int, limit uint32, add adder) outFrame {
 	if int64(size) > int64(limit) || int64(size)+8 > int64(c.frame) {
 		return answerFrame(h, adscodec.CodeInvalidSize, nil)
 	}
@@ -383,7 +388,10 @@ func (c *conn) dataFrame(h ams.Header, size int, limit uint32, add func(b []byte
 	defer held.free()
 	b := adscodec.AppendResult(answerHeader(h, 0, size+8), adscodec.CodeOK)
 	b = binary.LittleEndian.AppendUint32(b, count32(size))
-	b = add(b)
+	b, code := add(b)
+	if code != adscodec.CodeOK {
+		return answerFrame(h, code, nil)
+	}
 	return outFrame{b: b, reserved: held.pass()}
 }
 
@@ -391,8 +399,8 @@ func (c *conn) counted(h ams.Header, data []byte, limit uint32) {
 	c.data(h, len(data), limit, appendTo(data))
 }
 
-func appendTo(data []byte) func([]byte) []byte {
-	return func(b []byte) []byte { return append(b, data...) }
+func appendTo(data []byte) adder {
+	return func(b []byte) ([]byte, adscodec.ReturnCode) { return append(b, data...), adscodec.CodeOK }
 }
 
 func (c *link) read() {
@@ -675,30 +683,31 @@ func (c *conn) command(h ams.Header, body []byte, verdicts []adscodec.ReturnCode
 }
 
 // outcome is what a request to an index group of the server gives: a return
-// code and, for CodeOK, size bytes that add appends.
+// code and, for CodeOK, size bytes that add appends. A value that cannot be read now has its
+// code in add, which looks at the same moment as it takes the bytes.
 type outcome struct {
 	code adscodec.ReturnCode
 	size int
-	add  func(b []byte) []byte
+	add  adder
 }
 
 func failed(code adscodec.ReturnCode) outcome { return outcome{code: code} }
 
 func bytesOutcome(data []byte) outcome {
-	return outcome{size: len(data), add: func(b []byte) []byte { return append(b, data...) }}
+	return outcome{size: len(data), add: appendTo(data)}
 }
 
 // entryOutcome is an entry of the symbol or type table with size bytes. It is made when
 // there is room for it in the answer and in the memory of the server.
 func entryOutcome(size uint64, appendTo func(b []byte) ([]byte, error)) outcome {
-	return outcome{size: int(min(size, math.MaxInt32)), add: func(b []byte) []byte {
+	return outcome{size: int(min(size, math.MaxInt32)), add: func(b []byte) ([]byte, adscodec.ReturnCode) {
 		b, _ = appendTo(b) // whoever has the size has seen that it can be written
-		return b
+		return b, adscodec.CodeOK
 	}}
 }
 
 func (c *conn) regionOutcome(r region) outcome {
-	return outcome{size: int(r.size), add: func(b []byte) []byte { return c.s.table.appendTo(b, r) }}
+	return outcome{size: int(r.size), add: func(b []byte) ([]byte, adscodec.ReturnCode) { return c.s.table.readTo(b, r) }}
 }
 
 // reply answers a Read or ReadWrite with an outcome.
@@ -833,6 +842,9 @@ func (c *conn) streamByHandle(handle uint32) *stream {
 }
 
 func (c *conn) writeRequest(h ams.Header, r adscodec.WriteRequest) bool {
+	if ask := c.asking(r.Group, r.Offset); ask != nil {
+		return c.handle(h, ask, 0, true, c.requestOf(h, r.Group, r.Offset, 0, r.Data))
+	}
 	if code, ok := c.writeOwn(h, r); ok {
 		c.answer(h, code, nil)
 		return false
@@ -845,28 +857,10 @@ func (c *conn) writeRequest(h ams.Header, r adscodec.WriteRequest) bool {
 // if it can change a symbol. It returns false for any other group.
 func (c *conn) writeOwn(h ams.Header, r adscodec.WriteRequest) (adscodec.ReturnCode, bool) {
 	code := adscodec.CodeSymbolNotFound
-	if reg, code, ok := c.s.table.at(r.Group, r.Offset, count32(len(r.Data))); ok {
-		if code == adscodec.CodeOK {
-			code = c.s.table.write(reg, r.Data)
-		}
-		c.changeEvent(h, r.Group, r.Offset, code, "")
-		return code, true
-	}
 	if c.application(r.Group, r.Offset, nil) != nil {
 		return 0, false
 	}
 	switch r.Group {
-	case adscodec.GroupValueByHandle:
-		if v := c.streamByHandle(r.Offset); v != nil {
-			code = c.s.table.writeStream(v, r.Data)
-		} else if reg, ok := c.byHandle(r.Offset); ok {
-			code = adscodec.CodeInvalidSize
-			if uint64(len(r.Data)) <= uint64(reg.size) {
-				code = c.s.table.write(reg, r.Data)
-			}
-		} else {
-			code = c.noHandle(r.Offset)
-		}
 	case adscodec.GroupReleaseHandle:
 		handle, err := adscodec.ParseHandle(r.Data)
 		c.handleMu.Lock()
@@ -879,11 +873,38 @@ func (c *conn) writeOwn(h ams.Header, r adscodec.WriteRequest) (adscodec.ReturnC
 			code = adscodec.CodeOK
 		}
 		return code, true
-	default:
+	case adscodec.GroupValueByHandle:
+		if v := c.streamByHandle(r.Offset); v != nil {
+			code = c.s.table.writeStream(v, r.Data, nil)
+			c.changeEvent(h, r.Group, r.Offset, code, "")
+			return code, true
+		}
+	}
+	reg, code, ok := c.written(r.Group, r.Offset, r.Data)
+	if !ok {
 		return 0, false
+	}
+	if code == adscodec.CodeOK {
+		code = c.s.table.write(reg, r.Data, nil)
 	}
 	c.changeEvent(h, r.Group, r.Offset, code, "")
 	return code, true
+}
+
+// written returns the bytes of the memory that a Write is for, at an address or by a handle.
+// It returns false for any other index group.
+func (c *conn) written(group, offset uint32, data []byte) (region, adscodec.ReturnCode, bool) {
+	if group != adscodec.GroupValueByHandle {
+		return c.s.table.at(group, offset, count32(len(data)))
+	}
+	reg, ok := c.byHandle(offset)
+	switch {
+	case !ok:
+		return region{}, c.noHandle(offset), true
+	case uint64(len(data)) > uint64(reg.size):
+		return region{}, adscodec.CodeInvalidSize, true
+	}
+	return reg, adscodec.CodeOK, true
 }
 
 func (c *conn) changeEvent(h ams.Header, group, offset uint32, code adscodec.ReturnCode, reason string) {

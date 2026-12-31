@@ -449,16 +449,7 @@ func (sel *Selection) resolveLocked() (missing error) {
 			missing = fmt.Errorf("%w %q: not found", ErrSymbol, name)
 		}
 	}
-	slices.SortFunc(sel.spans, func(a, b span) int { return cmp.Compare(a.from, b.from) })
-	merged := sel.spans[:0]
-	for _, s := range sel.spans {
-		if n := len(merged); n > 0 && s.from <= merged[n-1].to {
-			merged[n-1].to = max(merged[n-1].to, s.to)
-			continue
-		}
-		merged = append(merged, s)
-	}
-	sel.spans = merged
+	sel.spans = merged(sel.spans)
 	return missing
 }
 
@@ -473,10 +464,8 @@ func (sel *Selection) addValue(t *table, name string) (found bool) {
 	if v := t.supplied[key]; v != nil {
 		sel.supplied[v], found = true, true
 	}
-	for of, v := range t.streams {
-		if rest, ok := strings.CutPrefix(of, key); ok && (rest == "" || rest[0] == '.' || rest[0] == '[') {
-			sel.streams[v] = true
-		}
+	for _, v := range t.appendStreams(nil, name) {
+		sel.streams[v] = true
 	}
 	return found
 }
